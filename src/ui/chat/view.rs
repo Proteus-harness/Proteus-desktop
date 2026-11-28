@@ -56,12 +56,18 @@ impl Render for Chat {
             prefs::visual(cx).view.compact_tools,
             self.history.range(&self.session.transcript),
         );
-        self.thread_view.update(cx, |thread, cx| {
-            thread.row_context = row_context;
-            thread.footer = footer_state;
-            thread.running = running;
-            cx.notify();
-        });
+        let thread = self.thread_view.read(cx);
+        if thread.row_context != row_context
+            || thread.footer != footer_state
+            || thread.running != running
+        {
+            self.thread_view.update(cx, |thread, cx| {
+                thread.row_context = row_context;
+                thread.footer = footer_state;
+                thread.running = running;
+                cx.notify();
+            });
+        }
         v_flex()
             .id("chat")
             .relative()
@@ -290,5 +296,55 @@ impl Chat {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use ::gpui::TestAppContext;
+
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn unchanged_chat_render_does_not_notify_the_thread_view() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        let chat = visual.update(|window, cx| {
+            cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    crate::ui::chat::Session::new("/synthetic/thread-presentation".into()),
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            })
+        });
+        let notifications = Rc::new(Cell::new(0));
+        let _observation = app.update(|cx| {
+            let thread = chat.read(cx).thread_view.clone();
+            let notifications = notifications.clone();
+            cx.observe(&thread, move |_, _| {
+                notifications.set(notifications.get() + 1)
+            })
+        });
+
+        for _ in 0..2 {
+            visual.update(|window, cx| {
+                chat.update(cx, |chat, cx| {
+                    let _ = chat.render(window, cx);
+                });
+            });
+        }
+        app.run_until_parked();
+        assert_eq!(notifications.get(), 0);
     }
 }
