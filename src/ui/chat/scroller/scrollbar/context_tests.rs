@@ -256,11 +256,11 @@ fn clipped_tool_runs_keep_complete_group_facts_on_repeated_native_visits() {
             });
             assert_eq!(bar.native_height(row), None);
             assert!(bar.scroll_to(ScrollTarget { row, fraction: 0.5 }));
-            bar.settle();
+            assert!(!bar.settle(), "a clipped row does not request another frame");
             assert!(bar.state.get().local.is_some(), "clipped row cannot settle");
         }
         visit(cx, &bar, &chat, &messages, 0..messages.len());
-        bar.settle();
+        assert!(bar.settle(), "neighbor measurements unlock the fraction");
         assert!(bar.state.get().local.is_none());
         assert_eq!(bar.content_size().height, extent);
     }

@@ -943,6 +943,7 @@ impl RenderOnce for ChatList {
         let press = self.state.clone();
         let laid_out = list_state.clone();
         let laid_out_scrollbar = scrollbar.clone();
+        let seek_scroller = self.state.downgrade();
         let viewport_origin = list_state.viewport_bounds().origin;
         let jump = self.state.update(cx, |state, cx| {
             let status = jump::JumpStatus::new(self.running, state.footer.thinking, scrolled_up);
@@ -1006,9 +1007,19 @@ impl RenderOnce for ChatList {
                     .child(rows)
                     .child(
                         canvas(
-                            move |_, _, _| {
+                            move |_, window, cx| {
                                 painted.set(Some(laid_out.logical_scroll_top()));
-                                laid_out_scrollbar.did_layout();
+                                if laid_out_scrollbar.did_layout() {
+                                    // The current rows have already been positioned. Apply
+                                    // the measured fraction after this draw has finished.
+                                    window.defer(cx, move |_, cx| {
+                                        let _ = seek_scroller.update(cx, |state, cx| {
+                                            if state.scrollbar.settle() {
+                                                cx.notify();
+                                            }
+                                        });
+                                    });
+                                }
                             },
                             |_, _, _, _| {},
                         )

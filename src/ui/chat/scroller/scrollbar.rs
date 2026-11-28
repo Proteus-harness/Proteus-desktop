@@ -338,8 +338,8 @@ impl HistoryScrollbar {
         true
     }
 
-    /// A newly fetched row is measured by the next list layout. Apply the
-    /// fractional position then, without guessing the actual message height.
+    /// Apply the fractional position when the list knows the row's height.
+    /// Waiting for another page is not a reason to request another frame.
     pub fn settle(&self) -> bool {
         let mut state = self.state.get();
         let (Some(target), Some(range)) = (state.local, state.range) else {
@@ -359,7 +359,7 @@ impl HistoryScrollbar {
         } else if let Some(height) = self.native_height(target.row) {
             height
         } else {
-            return true;
+            return false;
         };
         self.list.scroll_to(ListOffset {
             item_ix: index,
@@ -449,10 +449,11 @@ impl HistoryScrollbar {
 
     /// Offset reads during native wheel bubbling are provisional. Only the
     /// real list layout, alongside the wheel's painted anchor, commits ours.
-    pub(super) fn did_layout(&self) {
+    /// Returns whether the completed layout can settle a pending fraction.
+    pub(super) fn did_layout(&self) -> bool {
         let state = self.state.get();
         let Some(range) = state.range else {
-            return;
+            return false;
         };
         let footer = self.footer.get();
         if let Some(height) = footer {
@@ -486,8 +487,11 @@ impl HistoryScrollbar {
         );
         self.refresh_geometry(range);
         // Remote/fractional seeks pin their requested position in settle.
-        if state.displayed.is_some() || state.waiting || state.local.is_some() {
-            return;
+        if let Some(target) = state.local {
+            return self.native_height(target.row).is_some();
+        }
+        if state.displayed.is_some() || state.waiting {
+            return false;
         }
         #[cfg(debug_assertions)]
         scroll_trace::record(|| {
@@ -501,6 +505,7 @@ impl HistoryScrollbar {
                 "facts_revision":geometry.facts_revision(), "height_cache":geometry.diagnostic_cache(),
                 "bottom":self.at_bottom(range), "viewport":f32::from(self.list.viewport_bounds().size.height)})
         });
+        false
     }
 }
 

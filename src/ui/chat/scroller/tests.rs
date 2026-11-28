@@ -84,7 +84,10 @@ fn a_cancelled_context_request_drops_its_unresolved_fraction_without_moving_the_
                 row: 75,
                 fraction: 0.5
             }));
-            assert!(state.scrollbar.settle(), "fraction still waits for context");
+            assert!(
+                !state.scrollbar.settle(),
+                "an unresolved fraction must not drive another frame"
+            );
             let anchor = state.list.logical_scroll_top();
             state.history_cancelled(cx);
             assert!(
