@@ -176,6 +176,7 @@ fn native_rich_text_prepares_behind_fallback_and_keeps_ready_replacements_visibl
                 lifetime: Lifetime::Preview,
                 show_source: false,
                 body: false,
+                body_layout: None,
                 layout_ready,
             }
         });

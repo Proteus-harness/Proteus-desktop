@@ -94,7 +94,6 @@ fn app() -> TestAppContext {
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
-        cx.global::<RetryBounds>().0.set(None);
         window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
@@ -126,6 +125,12 @@ fn failed_finished_child_retries_in_place_only_on_request() {
         .center();
     cx.simulate_click(retry, Default::default());
     draw(cx);
+    cx.update(|window, cx| {
+        // Presence can be recorded on an earlier frame that is reused.
+        // Take a fresh measurement only to verify the button disappeared.
+        cx.global::<RetryBounds>().0.set(None);
+        window.refresh();
+    });
     draw(cx);
     assert!(
         cx.update(|_, cx| cx.global::<RetryBounds>().0.get())

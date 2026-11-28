@@ -329,7 +329,7 @@ mod tests {
             })
         });
         let notifications = Rc::new(Cell::new(0));
-        let _observation = app.update(|cx| {
+        let _observation = visual.update(|_, cx| {
             let thread = chat.read(cx).thread_view.clone();
             let notifications = notifications.clone();
             cx.observe(&thread, move |_, _| {
@@ -344,7 +344,7 @@ mod tests {
                 });
             });
         }
-        app.run_until_parked();
+        visual.run_until_parked();
         assert_eq!(notifications.get(), 0);
     }
 }
