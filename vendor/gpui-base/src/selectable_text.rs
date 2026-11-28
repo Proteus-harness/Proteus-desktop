@@ -1,13 +1,17 @@
 use std::ops::Range;
 
 use gpui::{
-    App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels,
-    Point, SharedString, StyledText, Subscription, TextStyleRefinement, Window, transparent_black,
+    App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, EntityId,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
+    PaintQuad, Pixels, Point, SharedString, StyledText, Subscription, TextStyleRefinement, Window,
+    transparent_black,
 };
 
 use crate::text::cursor::text_cursor_bounds;
-use crate::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
+use crate::{
+    TextSelection, TextSelectionEvent, TextSelectionHandle, TextSelectionRegistration,
+    TextSelectionRun,
+};
 
 /// Plain text that participates in the window-scoped [`TextSelection`].
 ///
@@ -27,11 +31,11 @@ pub struct SelectableText {
     selection_color: Option<Hsla>,
 }
 
-/// Retain one refresh listener with the element's selection participant. Unlike
-/// TextView, this lightweight element has no view entity observing the handle.
+/// Retain the element's selection participant and the view that paints it.
 struct SelectionState {
     handle: TextSelectionHandle,
     shared: bool,
+    owner: EntityId,
     _subscription: Subscription,
 }
 
@@ -173,18 +177,30 @@ impl Element for SelectableText {
                             .as_ref()
                             .is_none_or(|handle| state.handle.entity_id() == handle.entity_id())
                 });
-                let state = retained.unwrap_or_else(|| {
-                    let handle = self
-                        .handle
-                        .clone()
-                        .unwrap_or_else(|| TextSelectionHandle::new(self.text.clone(), cx));
-                    let subscription = handle.refresh_window_on_change(window, cx);
-                    SelectionState {
-                        handle,
-                        shared: self.handle.is_some(),
-                        _subscription: subscription,
+                let owner = window.current_view();
+                let state = match retained {
+                    Some(state) if state.owner == owner => state,
+                    previous => {
+                        let handle = previous
+                            .map(|state| state.handle)
+                            .or_else(|| self.handle.clone())
+                            .unwrap_or_else(|| TextSelectionHandle::new(self.text.clone(), cx));
+                        let subscription = handle.subscribe(
+                            move |event, cx| {
+                                if matches!(event, TextSelectionEvent::SelectionChanged(_)) {
+                                    cx.notify(owner);
+                                }
+                            },
+                            cx,
+                        );
+                        SelectionState {
+                            handle,
+                            shared: self.handle.is_some(),
+                            owner,
+                            _subscription: subscription,
+                        }
                     }
-                });
+                };
                 (state.handle.clone(), state)
             },
         );
