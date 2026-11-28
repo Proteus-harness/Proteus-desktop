@@ -55,7 +55,7 @@ impl Slots {
                 if let Some(view) = &slot.view {
                     view.update(cx, |view, cx| {
                         view.set_layout_parent(parent);
-                        view.set_source(&specification.language, &specification.source, window, cx)
+                        view.set_source(&specification.language, &specification.source, cx)
                     });
                 }
                 continue;

@@ -163,6 +163,7 @@ fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
         assert_eq!(entries.len(), 3);
         let first_key = entries[0].key;
         let first_text = entries[0].text.clone();
+        assert_eq!(chat.row_of(first_key), Some(0));
         assert!(!chat.supports_core());
         assert!(!chat.session.connected);
         assert!(chat.session.durable_id().is_none());
@@ -185,6 +186,7 @@ fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
         assert_eq!(entries[0].key, first_key);
         assert!(std::sync::Arc::ptr_eq(&first_text, &entries[0].text));
         assert_eq!(&*entries[3].text, "row 13");
+        assert_eq!(chat.row_of(entries[3].key), Some(3));
         assert_eq!(entries.len(), 4);
         assert_eq!(chat.session.durable_id(), Some(id(1)));
     });

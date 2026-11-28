@@ -127,7 +127,7 @@ impl DeclarativeView {
             if let Some(view) = &content.view {
                 view.update(cx, |view, cx| {
                     view.set_layout_parent(self.layout_owner.as_ref());
-                    view.set_source(language, source, window, cx);
+                    view.set_source(language, source, cx);
                 });
             } else if let Some(fallback) = &content.fallback {
                 fallback.update(cx, |view, cx| view.set_source(source, cx));

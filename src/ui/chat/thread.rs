@@ -121,14 +121,15 @@ impl Chat {
                 scroller.remeasure_items(row..row + 1, cx)
             });
         }
-        cx.notify();
     }
 
     pub(super) fn row_of(&self, key: u64) -> Option<usize> {
+        let row = self.row_positions.get(&key).copied()?;
         self.display_transcript()
             .entries()
-            .iter()
-            .position(|entry| entry.key == key)
+            .get(row)
+            .filter(|entry| entry.key == key)
+            .map(|_| row)
     }
 
     fn render_row(

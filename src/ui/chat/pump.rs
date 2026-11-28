@@ -324,31 +324,47 @@ impl Chat {
     }
 
     pub(super) fn apply_change(&mut self, change: Change, cx: &mut Context<Self>) {
+        let entries = self
+            .codex
+            .as_ref()
+            .and_then(|binding| binding.archive.as_ref())
+            .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
+            .entries();
         if reconciles_rows(change) {
-            let entries = self
-                .codex
-                .as_ref()
-                .and_then(|binding| binding.archive.as_ref())
-                .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
-                .entries();
+            self.row_positions.clear();
+            self.row_positions.extend(
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(row, entry)| (entry.key, row)),
+            );
             if !self.replies.is_empty()
                 || !self.tool_diffs.is_empty()
                 || !self.expanded.is_empty()
                 || !self.full_blocks.is_empty()
                 || !self.open_chains.is_empty()
             {
-                let keys = entries.iter().map(|entry| entry.key).collect();
-                self.replies.retain(&keys);
-                self.tool_diffs.retain(|key, _| keys.contains(key));
-                self.expanded.retain(|key| keys.contains(key));
-                self.full_blocks.retain(|(key, _)| keys.contains(key));
-                self.open_chains.retain(|key| keys.contains(key));
+                self.replies.reconcile(entries, &self.row_positions, cx);
+                self.tool_diffs
+                    .retain(|key, _| self.row_positions.contains_key(key));
+                self.expanded
+                    .retain(|key| self.row_positions.contains_key(key));
+                self.full_blocks
+                    .retain(|(key, _)| self.row_positions.contains_key(key));
+                self.open_chains
+                    .retain(|key| self.row_positions.contains_key(key));
             }
             self.sent_images.retain(entries);
         }
-        let layout = row_layout(self.display_transcript().entries(), change);
+        let layout = row_layout(entries, change);
         if let Some(layout) = layout {
+            if let Change::Updated(row) = layout.primary
+                && let Some(entry) = entries.get(row)
+            {
+                self.replies.sync_entry(entry, cx);
+            }
             if let Some(key) = layout.fresh_key {
+                self.row_positions.insert(key, entries.len() - 1);
                 self.fresh_rows.mark(key);
             }
             self.scroller

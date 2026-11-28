@@ -185,6 +185,7 @@ pub(super) struct Chat {
     saved_drafts: Vec<SavedDraft>,
     sent_images: SentImages,
     replies: Replies,
+    row_positions: HashMap<u64, usize>,
     expanded: HashSet<u64>,
     /// Individual result/argument blocks the user asked to see in full.
     full_blocks: HashSet<(u64, usize)>,
@@ -404,6 +405,13 @@ impl Chat {
         let composer_input =
             cx.new(|_| composer::ComposerInput::new(chat.clone(), composer.clone()));
         let thread_view = cx.new(|cx| view::ChatListView::new(chat, scroller.clone(), cx));
+        let row_positions = session
+            .transcript
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(row, entry)| (entry.key, row))
+            .collect();
         Self {
             api,
             restarting_backend: false,
@@ -431,6 +439,7 @@ impl Chat {
             saved_drafts: Vec::new(),
             sent_images: SentImages::default(),
             replies: Replies::default(),
+            row_positions,
             expanded: HashSet::new(),
             full_blocks: HashSet::new(),
             tool_diffs: HashMap::new(),

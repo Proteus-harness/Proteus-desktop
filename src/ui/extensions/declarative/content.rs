@@ -1,7 +1,7 @@
 //! Generic retained chat and document content. Registration belongs to
 //! packages; the native shell only owns source, copy, fallback and lifetime.
 
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -140,6 +140,17 @@ pub(in crate::ui) struct WillResize;
 
 impl EventEmitter<WillResize> for ContentView {}
 
+/// A body changed its measured height or finished an asynchronous layout.
+pub(in crate::ui) struct LayoutChanged;
+
+impl EventEmitter<LayoutChanged> for ContentView {}
+
+#[derive(Clone, Copy)]
+struct BodyLayout {
+    height: Pixels,
+    ready: bool,
+}
+
 pub(in crate::ui) struct ContentView {
     rendered: Entity<DeclarativeView>,
     content: Arc<Content>,
@@ -147,6 +158,7 @@ pub(in crate::ui) struct ContentView {
     lifetime: crate::ui::extensions::host::Lifetime,
     show_source: bool,
     body: bool,
+    body_layout: Option<Rc<Cell<Option<BodyLayout>>>>,
     layout_ready: crate::ui::layout_readiness::Token,
     _rendered: Subscription,
     _resize: Subscription,
@@ -191,6 +203,7 @@ impl ContentView {
             lifetime,
             show_source: false,
             body: false,
+            body_layout: None,
             layout_ready,
         }
     }
@@ -213,6 +226,11 @@ impl ContentView {
         let mut view = Self::new(host, id, content, Arc::from(""), window, cx);
         view.body = true;
         view
+    }
+
+    pub(in crate::ui) fn observe_body_layout(mut self) -> Self {
+        self.body_layout = Some(Rc::default());
+        self
     }
 
     /// Nested content routing is generic; a renderer never names a package.
@@ -305,7 +323,6 @@ impl ContentView {
         &mut self,
         language: &str,
         source: impl AsRef<str> + Into<ContentSource>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut context = self.content.context.clone();
@@ -316,8 +333,16 @@ impl ContentView {
         self.layout_ready.set_ready(false);
         self.content = content.clone();
         self.rendered
-            .update(cx, |view, cx| view.set_content(content, window, cx));
+            .update(cx, |view, cx| view.set_content(content, cx));
         cx.notify();
+    }
+
+    pub(in crate::ui) fn refresh_source_context(&mut self, cx: &mut Context<Self>) {
+        let content = self.content.clone();
+        match &content.source {
+            ContentSource::Owned(source) => self.set_source(&content.language, source, cx),
+            ContentSource::Shared(source) => self.set_source(&content.language, source, cx),
+        }
     }
 
     pub(in crate::ui) fn rehost(
@@ -348,8 +373,8 @@ impl Render for ContentView {
         let view = self.rendered.read(cx);
         let ready = enabled && view.ready(cx);
         let error = view.error(cx);
-        self.layout_ready
-            .set_ready(!enabled || self.show_source || !view.layout_pending(cx));
+        let layout_ready = !enabled || self.show_source || !view.layout_pending(cx);
+        self.layout_ready.set_ready(layout_ready);
         self.layout_ready
             .set_descendants_active(enabled && !self.show_source && ready);
         crate::ui::layout_readiness::track(&self.layout_ready);
@@ -387,7 +412,26 @@ impl Render for ContentView {
                 self.rendered.clone().into_any_element()
             });
         if self.body {
-            return body.into_any_element();
+            return body
+                .when_some(self.body_layout.clone(), |body, measured| {
+                    let content = cx.weak_entity();
+                    body.on_prepaint(move |bounds, window, cx| {
+                        let current = BodyLayout {
+                            height: bounds.size.height,
+                            ready: layout_ready,
+                        };
+                        if measured.replace(Some(current)).is_some_and(|previous| {
+                            previous.height != current.height || !previous.ready && current.ready
+                        }) {
+                            // The enclosing list is prepainting now. Invalidate
+                            // its settled measurement after that pass ends.
+                            window.defer(cx, move |_, cx| {
+                                let _ = content.update(cx, |_, cx| cx.emit(LayoutChanged));
+                            });
+                        }
+                    })
+                })
+                .into_any_element();
         }
         let toggle = kit::button("content-source")
             .icon(IconName::Code)

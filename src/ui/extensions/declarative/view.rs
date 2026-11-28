@@ -177,12 +177,7 @@ impl DeclarativeView {
         )
     }
 
-    pub(super) fn set_content(
-        &mut self,
-        content: Arc<Content>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_content(&mut self, content: Arc<Content>, cx: &mut Context<Self>) {
         self.source_revision = content.source_revision;
         self.failure = None;
         let id = self.view.clone();
