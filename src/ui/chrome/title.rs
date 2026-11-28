@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,13 +19,32 @@ pub(super) fn title_bar<L: IntoElement, R: IntoElement>(
 ) -> impl IntoElement + use<L, R> {
     let theme = cx.theme();
     let (background, border) = (theme.title_bar, theme.transparent);
+    let height = prefs::scaled(super::BAR_HEIGHT);
+    let frame_meter = prefs::current(cx).show_frame_meter.then(|| {
+        let font = font(theme.mono_font_family.clone());
+        let font_size = prefs::scaled(11.).to_pixels(window.rem_size());
+        let (foreground, background) = (theme.foreground, theme.secondary);
+        move |bar_bounds, window: &mut Window, _: &mut App| {
+            window.set_frame_meter(Some(FrameMeterStyle {
+                bar_bounds,
+                font,
+                font_size,
+                foreground,
+                background,
+            }));
+        }
+    });
+    if frame_meter.is_none() {
+        window.set_frame_meter(None);
+    }
     let decorated = matches!(window.window_decorations(), Decorations::Client { .. });
     let moving = window.use_state(cx, |_, _| Cell::new(false));
     let (down, up, out, drag) = (moving.clone(), moving.clone(), moving.clone(), moving);
     h_flex()
         .id("title-bar")
+        .when_some(frame_meter, |bar, configure| bar.relative().on_prepaint(configure))
         .flex_shrink_0()
-        .h(prefs::scaled(super::BAR_HEIGHT))
+        .h(height)
         .pl_1()
         .items_center()
         .bg(background)

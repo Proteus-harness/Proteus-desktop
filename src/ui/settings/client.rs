@@ -107,6 +107,11 @@ const MOTION: RowText = text(
     "Анимации",
     Some("Уменьшенные оставляют плавное появление без сдвигов; выключенные показывают всё сразу."),
 );
+const FRAME_METER: RowText = text(
+    Preference::FrameMeter,
+    "FPS-метр",
+    Some("Частота перерисовки окна и пиковое время отрисовки в верхней панели."),
+);
 const HINT_TITLE: RowText = text(
     Preference::HintTitle,
     "Название в подсказке",
@@ -187,7 +192,7 @@ const NOTIFICATIONS_ROW: RowText = text(
     Some("Когда окно в фоне: агент закончил, ждёт подтверждения или ответа."),
 );
 
-pub(super) const APPEARANCE_ROWS: [&RowText; 13] = [
+pub(super) const APPEARANCE_ROWS: [&RowText; 14] = [
     &THEME,
     &DARK_PALETTE,
     &LIGHT_PALETTE,
@@ -197,6 +202,7 @@ pub(super) const APPEARANCE_ROWS: [&RowText; 13] = [
     &SURFACE_RADIUS,
     &SETTINGS_WIDTH,
     &MOTION,
+    &FRAME_METER,
     &TRUNCATION,
     &HINT_TITLE,
     &HINT_DESCRIPTION,
@@ -344,6 +350,15 @@ impl SettingsView {
                 cx,
             )
             .into_any_element(),
+            self.text_row(
+                &FRAME_METER,
+                kit::switch("pref-frame-meter")
+                    .checked(current.show_frame_meter)
+                    .on_click(|checked, _, cx| {
+                        prefs::update(cx, |prefs| prefs.show_frame_meter = *checked);
+                    }),
+                cx,
+            ),
             self.text_row(
                 &TRUNCATION,
                 choice(

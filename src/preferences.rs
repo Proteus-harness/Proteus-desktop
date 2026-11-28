@@ -129,6 +129,8 @@ pub struct Preferences {
     pub label_truncation: LabelTruncation,
     pub send: SendMode,
     pub notifications: Notifications,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub show_frame_meter: bool,
     pub view: ViewPreferences,
     pub extensions: ExtensionPreferences,
     pub catalogs: crate::catalog::Preferences,
@@ -198,6 +200,7 @@ pub enum Preference {
     Scale,
     SurfaceRadius,
     Motion,
+    FrameMeter,
     HintTitle,
     HintDescription,
     HintShortcut,
@@ -228,6 +231,7 @@ impl Preference {
                 prefs.view.surface_radius == ViewPreferences::default().surface_radius
             }
             Self::Motion => prefs.motion == MotionPreference::default(),
+            Self::FrameMeter => !prefs.show_frame_meter,
             Self::HintTitle => prefs.hints.title == Hints::default().title,
             Self::HintDescription => prefs.hints.description == Hints::default().description,
             Self::HintShortcut => prefs.hints.shortcut == Hints::default().shortcut,
@@ -262,6 +266,7 @@ impl Preference {
                 prefs.view.surface_radius = ViewPreferences::default().surface_radius
             }
             Self::Motion => prefs.motion = MotionPreference::default(),
+            Self::FrameMeter => prefs.show_frame_meter = false,
             Self::HintTitle => prefs.hints.title = Hints::default().title,
             Self::HintDescription => prefs.hints.description = Hints::default().description,
             Self::HintShortcut => prefs.hints.shortcut = Hints::default().shortcut,

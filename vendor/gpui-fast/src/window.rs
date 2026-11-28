@@ -1338,6 +1338,7 @@ pub struct Window {
     pub(crate) inspector: Option<Entity<Inspector>>,
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
+    pub(crate) frame_meter: Option<Box<crate::fast::frame_meter::FrameMeter>>,
     pub(crate) a11y: A11y,
 }
 
@@ -2247,6 +2248,7 @@ impl Window {
             inspector: None,
             #[cfg(feature = "profiler")]
             debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
+            frame_meter: None,
             a11y: A11y::new(
                 a11y_active_flag,
                 accessibility_force_disabled,
@@ -3475,8 +3477,12 @@ impl Window {
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
         let started = self.begin_frame_sample();
+        let meter_start = self.frame_meter.as_ref().map(|_| std::time::Instant::now());
         let result =
             cx.with_window_global_scope(self.handle.id, |cx| self.draw_in_window_scope(cx));
+        if let (Some(meter), Some(start)) = (&mut self.frame_meter, meter_start) {
+            meter.record(start);
+        }
         if let Some(started) = started {
             self.end_frame_sample(started);
         }
@@ -3825,6 +3831,7 @@ impl Window {
         self.paint_inspector(inspector_element, cx);
 
         crate::fast::composition::begin_overlay(self);
+        self.paint_frame_meter(cx);
         self.paint_deferred_draws(cx);
 
         if let Some(mut prompt_element) = prompt_element {

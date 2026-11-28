@@ -170,6 +170,7 @@ pub(in crate::ui) fn settings(cx: &App) -> Preferences {
     let device = current(cx);
     value.send = device.send;
     value.notifications = device.notifications;
+    value.show_frame_meter = device.show_frame_meter;
     value.shortcuts = device.shortcuts.clone();
     value
 }
@@ -183,6 +184,7 @@ pub(in crate::ui) fn update_settings(cx: &mut App, change: impl FnOnce(&mut Pref
     update(cx, |device| {
         device.send = value.send;
         device.notifications = value.notifications;
+        device.show_frame_meter = value.show_frame_meter;
         device.shortcuts = value.shortcuts;
     });
 }
@@ -281,6 +283,7 @@ impl Effects {
                 || previous.visual_configs != value.visual_configs
                 || previous.sidebar != value.sidebar
                 || previous.send != value.send
+                || previous.show_frame_meter != value.show_frame_meter
                 || previous.notifications != value.notifications,
         }
     }
