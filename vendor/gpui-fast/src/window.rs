@@ -515,6 +515,7 @@ pub(crate) struct FocusRef {
 impl FocusId {
     /// Obtains whether the element associated with this handle is currently focused.
     pub fn is_focused(&self, window: &Window) -> bool {
+        crate::fast::dependencies::read_focus(window);
         window.focus == Some(*self)
     }
 
@@ -2436,6 +2437,7 @@ impl Window {
 
     /// Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
     pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
+        crate::fast::dependencies::read_focus(self);
         self.focus
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
     }
@@ -2457,11 +2459,11 @@ impl Window {
             return;
         }
 
-        self.focus = Some(handle.id);
+        let previous = self.focus.replace(handle.id);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.clear_pending_keystrokes(cx);
 
-        self.refresh();
+        self.invalidate_focus(previous, cx);
     }
 
     /// Remove focus from all elements within this context's window.
@@ -2472,11 +2474,38 @@ impl Window {
             return;
         }
 
-        if self.focus.is_some() {
+        if let Some(previous) = self.focus.take() {
             self.focus_generation = self.focus_generation.wrapping_add(1);
+            self.invalidate_focus(Some(previous), cx);
         }
-        self.focus = None;
-        self.refresh();
+    }
+
+    fn invalidate_focus(&mut self, previous: Option<FocusId>, cx: &mut App) {
+        cx.ambient_changed::<crate::fast::dependencies::ambient::Focus>();
+        if !self.invalidator.not_drawing() {
+            return;
+        }
+
+        let dispatch = &self.rendered_frame.dispatch_tree;
+        for id in previous.into_iter().chain(self.focus) {
+            let owner = dispatch.focusable_node_id(id).and_then(|node_id| {
+                dispatch
+                    .dispatch_path(node_id)
+                    .into_iter()
+                    .rev()
+                    .find_map(|node_id| dispatch.node(node_id).view_id)
+            });
+            if let Some(owner) = owner {
+                // Marking the owning view dirty also marks the rest of its
+                // dispatch path during the next draw.
+                self.invalidator.invalidate_view(owner, cx);
+            } else {
+                // A newly mounted or disappearing focus target may not have
+                // an owning view in the last frame.
+                self.refresh();
+                break;
+            }
+        }
     }
 
     /// Blur the window and don't allow anything in it to be focused again.
@@ -5425,7 +5454,7 @@ impl Window {
     /// This method should only be called as part of the prepaint phase of element drawing.
     pub fn set_focus_handle(&mut self, focus_handle: &FocusHandle, _: &App) {
         self.invalidator.debug_assert_prepaint();
-        if focus_handle.is_focused(self) {
+        if self.focus == Some(focus_handle.id) {
             self.next_frame.focus = Some(focus_handle.id);
         }
         self.next_frame.dispatch_tree.set_focus_id(focus_handle.id);

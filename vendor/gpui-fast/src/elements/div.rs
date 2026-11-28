@@ -2849,12 +2849,6 @@ impl Interactivity {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let is_focused = self
-            .tracked_focus_handle
-            .as_ref()
-            .map(|handle| handle.is_focused(window))
-            .unwrap_or(false);
-
         // If this element can be focused, register a mouse down listener
         // that will automatically transfer focus when hitting the element.
         // This behavior can be suppressed by using `cx.prevent_default()`.
@@ -3032,6 +3026,21 @@ impl Interactivity {
         }
 
         if let Some(element_state) = element_state {
+            // Only a hover listener or tooltip reads the pending press
+            // during drawing. Click and drag handlers share it directly.
+            let redraw_press = self.hover_listener.is_some() || self.tooltip_builder.is_some();
+            let tracks_active = self.active_style.is_some()
+                || self.group_active_style.as_ref().is_some()
+                || cfg!(feature = "inspector");
+            let redraw = (redraw_press || tracks_active).then(|| {
+                let current_view = window.current_view();
+                let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
+                move |window: &mut Window, cx: &mut App| {
+                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
+                    cx.notify(current_view);
+                }
+            });
+
             if !click_listeners.is_empty()
                 || !aux_click_listeners.is_empty()
                 || drag_listener.is_some()
@@ -3055,13 +3064,16 @@ impl Interactivity {
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
-                    move |event: &MouseDownEvent, phase, window, _cx| {
+                    let redraw = redraw.as_ref().filter(|_| redraw_press).cloned();
+                    move |event: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble
                             && (event.button == MouseButton::Left || has_aux_click_listeners)
                             && hitbox.is_hovered(window)
                         {
                             *pending_mouse_down.borrow_mut() = Some(event.clone());
-                            window.refresh();
+                            if let Some(redraw) = &redraw {
+                                redraw(window, cx);
+                            }
                         }
                     }
                 });
@@ -3111,7 +3123,11 @@ impl Interactivity {
                     }
                 });
 
-                if is_focused {
+                if self
+                    .tracked_focus_handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_focused(window))
+                {
                     // Record the focus generation at which an enter/space key
                     // down event happened on this element. The next key up
                     // event will be mapped to a click event if both of the
@@ -3181,23 +3197,20 @@ impl Interactivity {
                 window.on_mouse_event({
                     let mut captured_mouse_down = None;
                     let hitbox = hitbox.clone();
+                    let redraw = redraw.as_ref().filter(|_| redraw_press).cloned();
                     move |event: &MouseUpEvent, phase, window, cx| match phase {
                         // Clear the pending mouse down during the capture phase,
                         // so that it happens even if another event handler stops
                         // propagation.
                         DispatchPhase::Capture => {
-                            let mut pending_mouse_down = pending_mouse_down.borrow_mut();
-                            if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
-                                captured_mouse_down = pending_mouse_down.take();
-                                window.refresh();
-                            } else if pending_mouse_down.is_some() {
-                                // Clear the pending mouse down event (without firing click handlers)
-                                // if the hitbox is not being hovered.
-                                // This avoids dragging elements that changed their position
-                                // immediately after being clicked.
-                                // See https://github.com/zed-industries/zed/issues/24600 for more details
-                                pending_mouse_down.take();
-                                window.refresh();
+                            if let Some(mouse_down) = pending_mouse_down.borrow_mut().take() {
+                                // A release outside the hitbox cancels the click and
+                                // clears the pending press before another drag.
+                                captured_mouse_down =
+                                    hitbox.is_hovered(window).then_some(mouse_down);
+                                if let Some(redraw) = &redraw {
+                                    redraw(window, cx);
+                                }
                             }
                         }
                         // Fire click handlers during the bubble phase.
@@ -3328,30 +3341,28 @@ impl Interactivity {
                 );
             }
 
-            // We unconditionally bind both the mouse up and mouse down active state handlers
-            // Because we might not get a chance to render a frame before the mouse up event arrives.
-            let active_state = element_state
-                .clicked_state
-                .get_or_insert_with(Default::default)
-                .clone();
-
-            {
-                let active_state = active_state.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
-                        *active_state.borrow_mut() = ElementClickedState::default();
-                        window.refresh();
+            if let Some(redraw) = redraw.filter(|_| tracks_active) {
+                // Bind both handlers in the same frame: a release can arrive
+                // before the press has been drawn.
+                let active_state = element_state
+                    .clicked_state
+                    .get_or_insert_with(Default::default)
+                    .clone();
+                let redraw_on_release = redraw.clone();
+                let active_on_release = active_state.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && active_on_release.borrow().is_clicked() {
+                        *active_on_release.borrow_mut() = ElementClickedState::default();
+                        redraw_on_release(window, cx);
                     }
                 });
-            }
 
-            {
                 let active_group_hitbox = self
                     .group_active_style
                     .as_ref()
                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
                 let hitbox = hitbox.clone();
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && !window.default_prevented() {
                         let group_hovered = active_group_hitbox
                             .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
@@ -3361,7 +3372,7 @@ impl Interactivity {
                                 group: group_hovered,
                                 element: element_hovered,
                             };
-                            window.refresh();
+                            redraw(window, cx);
                         }
                     }
                 });

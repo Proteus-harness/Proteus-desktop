@@ -166,6 +166,8 @@ pub(crate) mod ambient {
     /// The modifier keys and caps lock: [`crate::Window::modifiers`] and
     /// [`crate::Window::capslock`].
     pub(crate) struct Keys;
+    /// The currently focused element: [`crate::Window::focused`].
+    pub(crate) struct Focus;
 }
 
 /// A window's handle on the app's dependency recording, so that reading the
@@ -203,6 +205,12 @@ pub(crate) fn read_pointer(window: &crate::Window) {
 #[inline(always)]
 pub(crate) fn read_keys(window: &crate::Window) {
     window.retained_state.ambient_reads.note::<ambient::Keys>();
+}
+
+/// Records focus reads even when the view is outside the focused dispatch path.
+#[inline(always)]
+pub(crate) fn read_focus(window: &crate::Window) {
+    window.retained_state.ambient_reads.note::<ambient::Focus>();
 }
 
 /// The pointer and modifier keys before a window handled an input event, to
