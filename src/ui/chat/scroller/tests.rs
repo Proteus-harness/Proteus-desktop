@@ -448,7 +448,7 @@ fn archived_wheel_movement_stays_paused_and_an_explicit_jump_still_works() {
             state.wheel.painted.set(Some(anchor));
             state.user_scroll(point(px(0.), px(-6.)));
             let now = Instant::now();
-            assert!(!state.step(now, false));
+            assert_eq!(state.step(now, false), super::FrameStep::Scroll);
             assert!(!state.following);
             assert_eq!(
                 state.list.logical_scroll_top(),
@@ -460,7 +460,7 @@ fn archived_wheel_movement_stays_paused_and_an_explicit_jump_still_works() {
             assert_eq!(state.last_offset, Some(px(150.)));
 
             state.scroll_to_end(cx);
-            assert!(state.step(now, false));
+            assert_eq!(state.step(now, false), super::FrameStep::Layout);
             assert!(state.following);
             assert_eq!(state.list.logical_scroll_top().item_ix, 51);
             assert_eq!(state.last_offset, None);

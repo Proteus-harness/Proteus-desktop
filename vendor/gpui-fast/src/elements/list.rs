@@ -561,6 +561,17 @@ impl ListState {
         self.0.borrow().logical_scroll_top()
     }
 
+    /// Invalidate the owning view after a programmatic scroll. Use this for
+    /// offset changes alone so the list can reuse its painted rows.
+    pub fn notify_scrolled(&self, owner: EntityId, window: &mut Window, cx: &mut App) {
+        crate::fast::layers::invalidate::note_list_scrolled(
+            window,
+            &self.0.borrow().version,
+            owner,
+        );
+        cx.notify(owner);
+    }
+
     /// Scroll the list by the given offset
     pub fn scroll_by(&self, distance: Pixels) {
         if distance == px(0.) {

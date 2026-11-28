@@ -106,6 +106,13 @@ impl EventEmitter<HistorySeek> for ChatScroller {}
 pub(super) struct HistorySeekCanceled;
 impl EventEmitter<HistorySeekCanceled> for ChatScroller {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameStep {
+    Idle,
+    Scroll,
+    Layout,
+}
+
 /// Rows whose height animates after the user toggled them.
 struct Hold {
     rows: Range<usize>,
@@ -617,8 +624,29 @@ impl ChatScroller {
                 }
     }
 
-    fn step_frame(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
-        let running = self.step(now, motion::plays(cx));
+    fn schedule_frame_step(&mut self, owner: EntityId, window: &Window, cx: &mut Context<Self>) {
+        let window_id = window.window_handle().window_id();
+        if self.frame_step_window == Some(window_id) {
+            return;
+        }
+        self.frame_step_window = Some(window_id);
+        let weak = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = weak.update(cx, |state, cx| {
+                if state.frame_step_window == Some(window_id) {
+                    state.frame_step_window = None;
+                    match state.step_frame(Instant::now(), cx) {
+                        FrameStep::Idle => {}
+                        FrameStep::Scroll => state.list.notify_scrolled(owner, window, cx),
+                        FrameStep::Layout => cx.notify(),
+                    }
+                }
+            });
+        });
+    }
+
+    fn step_frame(&mut self, now: Instant, cx: &mut Context<Self>) -> FrameStep {
+        let step = self.step(now, motion::plays(cx));
         let edges = self.page_edges();
         if edges.0 && !self.history_edges.0 {
             cx.emit(HistoryEdge(super::history::Direction::Older));
@@ -626,11 +654,12 @@ impl ChatScroller {
             cx.emit(HistoryEdge(super::history::Direction::Newer));
         }
         self.history_edges = edges;
-        running
+        step
     }
 
-    /// Advance following by one frame; returns whether another frame is needed.
-    fn step(&mut self, now: Instant, animate: bool) -> bool {
+    /// Advance following by one frame and classify the work still to draw.
+    fn step(&mut self, now: Instant, animate: bool) -> FrameStep {
+        let before = self.list.logical_scroll_top();
         let positioning = self.scrollbar.settle();
         let forward_room = if self.dirty || positioning {
             px(0.)
@@ -658,10 +687,10 @@ impl ChatScroller {
         let dirty = std::mem::take(&mut self.dirty);
         let had_hold = self.hold.is_some();
         if self.hold(now, offset) {
-            return true;
+            return FrameStep::Layout;
         }
         let tail_changed = self.settle_tail();
-        let mut running = dirty || tail_changed || positioning || wheeling;
+        let mut moved = wheeling;
         let mut geometry_changed = had_hold || tail_changed;
         if let Some(gap) = gap {
             if !self.following
@@ -678,12 +707,12 @@ impl ChatScroller {
                     self.list.scroll_to_end();
                     // The end anchor reads past the content until laid out.
                     self.last_offset = None;
-                    return true;
+                    return FrameStep::Layout;
                 }
                 let share = 1. - (-dt / GLIDE_SECONDS).exp();
                 self.list.scroll_by((gap * share).max(px(1.)).min(gap));
+                moved = true;
                 geometry_changed = true;
-                running = true;
             }
             if self.following && !self.autoscroll && !dirty && gap <= SETTLED {
                 // A jump without autoscroll ends once the end is reached.
@@ -696,10 +725,16 @@ impl ChatScroller {
         } else {
             offset
         });
-        if !running {
+        if dirty || had_hold || tail_changed || positioning {
+            FrameStep::Layout
+        } else if moved || before != self.list.logical_scroll_top() {
+            // The last queued wheel step can move the list with no pixels
+            // remaining. Draw that offset even after the queue is empty.
+            FrameStep::Scroll
+        } else {
             self.last_frame = None;
+            FrameStep::Idle
         }
-        running
     }
 }
 
@@ -730,6 +765,7 @@ impl ChatScroller {
     fn clear_tail(&mut self) {
         if self.tail.clear() {
             self.remeasure_tail();
+            self.dirty = true;
         }
     }
 
@@ -850,8 +886,8 @@ impl RenderOnce for ChatList {
         };
         let reading_gap =
             crate::ui::prefs::scaled(super::composer::INPUT_GAP).to_pixels(window.rem_size());
-        let window_id = window.window_handle().window_id();
-        let (running, middle_active, schedule_step) = self.state.update(cx, |state, cx| {
+        let owner = self.step_on_frame.then(|| window.current_view());
+        let (running, middle_active) = self.state.update(cx, |state, cx| {
             let gap_changed = state.set_reading_gap(reading_gap);
             if state.update_footer(footer_state) || gap_changed {
                 cx.notify();
@@ -861,28 +897,15 @@ impl RenderOnce for ChatList {
             }
             let now = Instant::now();
             let middle_active = state.step_middle(now, window.is_window_active(), cx);
-            let running = !self.step_on_frame && state.step_frame(now, cx);
-            let schedule_step = self.step_on_frame && state.frame_step_window != Some(window_id);
-            if schedule_step {
-                state.frame_step_window = Some(window_id);
-            }
-            (running, middle_active, schedule_step)
+            let running = if let Some(owner) = owner {
+                state.schedule_frame_step(owner, window, cx);
+                false
+            } else {
+                state.step_frame(now, cx) != FrameStep::Idle
+            };
+            (running, middle_active)
         });
-        if schedule_step {
-            let state = self.state.downgrade();
-            window.on_next_frame(move |_, cx| {
-                state
-                    .update(cx, |state, cx| {
-                        if state.frame_step_window == Some(window_id) {
-                            state.frame_step_window = None;
-                            if state.step_frame(Instant::now(), cx) {
-                                cx.notify();
-                            }
-                        }
-                    })
-                    .ok();
-            });
-        } else if running {
+        if running {
             window.request_animation_frame();
         }
         if middle_active {
@@ -973,13 +996,21 @@ impl RenderOnce for ChatList {
             })
             .on_scroll(move |event, window, cx| {
                 wheel.update(cx, |state, cx| {
+                    let was_following = state.following;
                     if let Some(canceled) =
                         state.user_scroll(event.delta.pixel_delta(window.line_height()))
                     {
                         if canceled {
                             cx.emit(HistorySeekCanceled);
                         }
-                        cx.notify();
+                        if let Some(owner) = owner {
+                            state.schedule_frame_step(owner, window, cx);
+                            if state.dirty || state.following != was_following {
+                                cx.notify();
+                            }
+                        } else {
+                            cx.notify();
+                        }
                     }
                 });
             })
