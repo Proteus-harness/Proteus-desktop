@@ -6,6 +6,8 @@ use super::drivers::CoreConnection;
 use crate::agents::codex::{CatalogEvent, CodexService};
 use crate::api::Api;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -13,13 +15,54 @@ use gpui_kit::*;
 
 use super::{Status, Workspace};
 use crate::connection::BackendGuard;
+use crate::conversations::ConversationSummary;
+use crate::launch::Target;
 use crate::preferences::TabWorkspace;
 use crate::tabs::{self, ChatSpaces, TabLayout};
-use crate::ui::{launcher::Launcher, prefs};
+use crate::ui::prefs;
 
 #[cfg(test)]
 #[path = "windows/tests.rs"]
 mod tests;
+
+/// The launcher opens a native shell synchronously; Workspace supplies the
+/// retained state, then transfers the tab only after the open succeeds.
+pub(in crate::ui) type OpenDetachedWindow =
+    fn(DetachedWorkspace, &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>;
+
+pub(in crate::ui) struct DetachedWorkspace {
+    path: PathBuf,
+    api: Option<Api>,
+    target: Target,
+    spaces: ChatSpaces,
+    group: WindowGroup,
+    sessions: Vec<ConversationSummary>,
+    session_projects: HashMap<PathBuf, PathBuf>,
+    codex_models: Arc<[crate::agents::codex::Model]>,
+    visual: prefs::WindowVisualPreferences,
+}
+
+impl DetachedWorkspace {
+    pub(in crate::ui) fn mount(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Entity<Workspace>, Target) {
+        let shell_target = self.target.clone();
+        prefs::inherit_visual_window(self.visual, cx);
+        let view = cx.new(|cx| {
+            let mut workspace =
+                Workspace::empty(self.path, self.target, self.spaces, self.group, window, cx);
+            workspace.api = self.api;
+            workspace.sessions = self.sessions;
+            workspace.session_projects = self.session_projects;
+            workspace.codex_models = self.codex_models;
+            workspace.status = Status::Ready;
+            workspace
+        });
+        (view, shell_target)
+    }
+}
 
 #[derive(Default, Clone)]
 pub(in crate::ui) struct WindowGroup(Rc<RefCell<Group>>);
@@ -27,6 +70,7 @@ pub(in crate::ui) struct WindowGroup(Rc<RefCell<Group>>);
 #[derive(Default)]
 struct Group {
     owner: Option<TabWorkspace>,
+    open_detached_window: Option<OpenDetachedWindow>,
     core: Arc<Mutex<Option<CoreConnection>>>,
     codex: Arc<Mutex<Option<CodexService>>>,
     windows: Vec<(WeakEntity<Workspace>, ChatSpaces)>,
@@ -35,11 +79,20 @@ struct Group {
 }
 
 impl WindowGroup {
-    pub(super) fn new(workspace: &std::path::Path, target: &crate::launch::Target) -> Self {
+    pub(super) fn new(
+        workspace: &std::path::Path,
+        target: &Target,
+        open_detached_window: OpenDetachedWindow,
+    ) -> Self {
         Self(Rc::new(RefCell::new(Group {
             owner: TabWorkspace::new(workspace, target),
+            open_detached_window: Some(open_detached_window),
             ..Group::default()
         })))
+    }
+
+    fn detached_opener(&self) -> Option<OpenDetachedWindow> {
+        self.0.borrow().open_detached_window
     }
 
     pub(super) fn register(&self, view: WeakEntity<Workspace>, layout: ChatSpaces) {
@@ -457,33 +510,24 @@ impl Workspace {
         if !tabs::is_chat(id) && self.ensure_document(id, window, cx).is_none() {
             return;
         }
-        let (path, api, target, group, sessions, session_projects, codex_models) = (
-            self.workspace_path.clone(),
-            self.api.clone(),
-            self.target.clone(),
-            self.windows.clone(),
-            self.sessions.clone(),
-            self.session_projects.clone(),
-            self.codex_models.clone(),
-        );
-        let root_target = target.clone();
-        let mut detached_spaces = ChatSpaces::default();
-        detached_spaces.set_active(self.spaces.active_root(), TabLayout::default());
-        let visual_snapshot = prefs::visual_snapshot(cx);
-        let opened = gpui_kit::open_window(crate::window_options(cx), cx, move |window, cx| {
-            prefs::inherit_visual_window(visual_snapshot, cx);
-            let view = cx.new(|cx| {
-                let mut workspace = Self::empty(path, target, detached_spaces, group, window, cx);
-                workspace.api = api;
-                workspace.sessions = sessions;
-                workspace.session_projects = session_projects;
-                workspace.codex_models = codex_models;
-                workspace.status = Status::Ready;
-                workspace
-            });
-            cx.new(|cx| Launcher::from_workspace(view, root_target, window, cx))
-        });
-        let (handle, launcher) = match opened {
+        // Do not hold the group borrow while the new workspace registers.
+        let Some(open_window) = self.windows.detached_opener() else {
+            return;
+        };
+        let mut spaces = ChatSpaces::default();
+        spaces.set_active(self.spaces.active_root(), TabLayout::default());
+        let seed = DetachedWorkspace {
+            path: self.workspace_path.clone(),
+            api: self.api.clone(),
+            target: self.target.clone(),
+            spaces,
+            group: self.windows.clone(),
+            sessions: self.sessions.clone(),
+            session_projects: self.session_projects.clone(),
+            codex_models: self.codex_models.clone(),
+            visual: prefs::visual_snapshot(cx),
+        };
+        let (handle, destination) = match open_window(seed, cx) {
             Ok(opened) => opened,
             Err(error) => return self.report(format!("Не удалось открыть окно: {error:#}"), cx),
         };
@@ -499,39 +543,35 @@ impl Workspace {
         // the same event turn: no frame can observe the entity in both roots.
         handle
             .update(cx, |_, window, cx| {
-                launcher
-                    .read(cx)
-                    .workspace()
-                    .clone()
-                    .update(cx, |this, cx| {
-                        if let Some(chat) = chat {
-                            this.adopt_chat(id, chat.view, window, cx);
-                        }
-                        if let Some(document) = document {
-                            document.rehost(cx.weak_entity(), window, cx);
-                            this.documents.insert(id.to_owned(), document);
-                        }
-                        if let Some(title) = title {
-                            this.document_titles.insert(id.to_owned(), title);
-                        }
-                        if let Some(stream) = stream
-                            && let Some(dir) = tabs::chat_dir(id)
-                        {
-                            this.startup_streams.insert(dir.to_path_buf(), stream);
-                        }
-                        this.update_tabs(cx, |layout| {
-                            layout.open(id, |_| false);
-                            layout.keep(id);
-                            layout.set_pinned(id, pinned);
-                        });
-                        if let Some(key) = tabs::chat_key(id)
-                            && !this.chats.contains_key(id)
-                        {
-                            this.ensure_chat(key, window, cx);
-                        }
-                        this.focus_active(window, cx);
-                        window.activate_window();
+                destination.update(cx, |this, cx| {
+                    if let Some(chat) = chat {
+                        this.adopt_chat(id, chat.view, window, cx);
+                    }
+                    if let Some(document) = document {
+                        document.rehost(cx.weak_entity(), window, cx);
+                        this.documents.insert(id.to_owned(), document);
+                    }
+                    if let Some(title) = title {
+                        this.document_titles.insert(id.to_owned(), title);
+                    }
+                    if let Some(stream) = stream
+                        && let Some(dir) = tabs::chat_dir(id)
+                    {
+                        this.startup_streams.insert(dir.to_path_buf(), stream);
+                    }
+                    this.update_tabs(cx, |layout| {
+                        layout.open(id, |_| false);
+                        layout.keep(id);
+                        layout.set_pinned(id, pinned);
                     });
+                    if let Some(key) = tabs::chat_key(id)
+                        && !this.chats.contains_key(id)
+                    {
+                        this.ensure_chat(key, window, cx);
+                    }
+                    this.focus_active(window, cx);
+                    window.activate_window();
+                });
             })
             .expect("newly created tab window is live");
     }

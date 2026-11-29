@@ -28,7 +28,8 @@ mod spaces;
 pub(super) mod startup;
 mod windows;
 use startup::{Boot, boot};
-use windows::WindowGroup;
+pub(super) use windows::DetachedWorkspace;
+use windows::{OpenDetachedWindow, WindowGroup};
 
 impl Workspace {
     pub(in crate::ui) fn profile_path<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
@@ -220,9 +221,10 @@ impl Workspace {
         }
     }
 
-    pub fn new(
+    pub(super) fn new(
         options: LaunchOptions,
         preparation: Option<startup::Preparation>,
+        open_detached_window: OpenDetachedWindow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -232,7 +234,7 @@ impl Workspace {
         } else {
             super::prefs::current(cx).spaces_for(&workspace_path, &options.target)
         };
-        let windows = WindowGroup::new(&workspace_path, &options.target);
+        let windows = WindowGroup::new(&workspace_path, &options.target, open_detached_window);
         let mut workspace = Self::empty(
             workspace_path.clone(),
             options.target.clone(),

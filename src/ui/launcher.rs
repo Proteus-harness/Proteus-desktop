@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use super::chrome::{self, Projects, WorkspaceRequest};
 use super::prefs;
-use super::workspace::{Status, Workspace};
+use super::workspace::{DetachedWorkspace, Status, Workspace};
 use crate::launch::{LaunchOptions, StartupIntent, Target};
 use crate::ui::fade::faded;
 use crate::ui::kit;
@@ -75,11 +75,17 @@ impl Launcher {
         }
     }
 
-    pub(super) fn workspace(&self) -> &Entity<Workspace> {
-        match &self.stage {
-            Stage::Ready(view) => view,
-            Stage::Picking { .. } => unreachable!("tab windows start with a workspace"),
-        }
+    fn open_detached_workspace(
+        seed: DetachedWorkspace,
+        cx: &mut App,
+    ) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
+        let mut workspace = None;
+        let (handle, _) = gpui_kit::open_window(crate::window_options(cx), cx, |window, cx| {
+            let (view, target) = seed.mount(window, cx);
+            workspace = Some(view.clone());
+            cx.new(|cx| Self::from_workspace(view, target, window, cx))
+        })?;
+        Ok((handle, workspace.expect("new tab window has a workspace")))
     }
 
     /// Starts the workspace right away when `options` name one.
@@ -208,7 +214,9 @@ impl Launcher {
             startup,
         };
         let preparation = self.preparation.take();
-        let view = cx.new(|cx| Workspace::new(options, preparation, window, cx));
+        let view = cx.new(|cx| {
+            Workspace::new(options, preparation, Self::open_detached_workspace, window, cx)
+        });
         self._workspace_requests = Some(cx.subscribe_in(
             &view,
             window,
