@@ -230,7 +230,7 @@ impl Chat {
                 // Markdown syntax. The client owns no parsing policy.
                 let reply = self.replies.part(
                     entry.key,
-                    "text/plain",
+                    entry.role,
                     &entry.text,
                     self.workspace.clone(),
                     self.session.key.clone(),
@@ -249,7 +249,7 @@ impl Chat {
             (Role::Assistant, _, _) => {
                 let reply = self.replies.part(
                     entry.key,
-                    "text/markdown",
+                    entry.role,
                     &entry.text,
                     self.workspace.clone(),
                     self.session.key.clone(),

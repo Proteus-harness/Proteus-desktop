@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use super::Chat;
 use crate::declarative::protocol::Content;
-use crate::transcript::Entry;
+use crate::transcript::{Entry, Role};
 use crate::ui::extensions::{Host, content};
 use crate::ui::workspace::Workspace;
 
@@ -32,7 +32,25 @@ struct Reply {
     _resize: Subscription,
 }
 
+fn media_type(role: Role) -> Option<&'static str> {
+    match role {
+        Role::User => Some("text/plain"),
+        Role::Assistant => Some("text/markdown"),
+        Role::Reasoning | Role::System => None,
+    }
+}
+
 impl Reply {
+    /// A corrected item may retain its row key but need a different renderer.
+    /// Never send the new source to the view for the previous format.
+    fn sync(&mut self, entry: &Entry, cx: &mut Context<Chat>) -> bool {
+        if media_type(entry.role) != Some(self.media_type) {
+            return false;
+        }
+        self.set_text(&entry.text, cx);
+        true
+    }
+
     fn set_text(&mut self, text: &Arc<str>, cx: &mut Context<Chat>) {
         if Arc::ptr_eq(&self.text, text) {
             return;
@@ -48,7 +66,7 @@ impl Replies {
     pub(super) fn part(
         &mut self,
         key: u64,
-        media_type: &'static str,
+        role: Role,
         text: &Arc<str>,
         workspace: WeakEntity<Workspace>,
         session: ChatKey,
@@ -56,6 +74,10 @@ impl Replies {
         window: &mut Window,
         cx: &mut Context<Chat>,
     ) -> Part {
+        let Some(media_type) = media_type(role) else {
+            self.0.remove(&key);
+            return Part::Plain(text.clone());
+        };
         let Some(renderer) = content::format(media_type, cx) else {
             // Plain text is already shared by the transcript entry. Only
             // renderer views carry state worth retaining between frames.
@@ -130,8 +152,12 @@ impl Replies {
     }
 
     pub(super) fn sync_entry(&mut self, entry: &Entry, cx: &mut Context<Chat>) {
-        if let Some(reply) = self.0.get_mut(&entry.key) {
-            reply.set_text(&entry.text, cx);
+        if self
+            .0
+            .get_mut(&entry.key)
+            .is_some_and(|reply| !reply.sync(entry, cx))
+        {
+            self.0.remove(&entry.key);
         }
     }
 
@@ -146,8 +172,7 @@ impl Replies {
             let Some(&row) = rows.get(key) else {
                 return false;
             };
-            reply.set_text(&entries[row].text, cx);
-            true
+            reply.sync(&entries[row], cx)
         });
     }
 }
@@ -197,11 +222,7 @@ mod tests {
                             let current: Arc<str> = format!("{version} reply {key}").into();
                             let part = chat.replies.part(
                                 key,
-                                if key % 2 == 0 {
-                                    "text/markdown"
-                                } else {
-                                    "text/plain"
-                                },
+                                if key % 2 == 0 { Role::Assistant } else { Role::User },
                                 &current,
                                 chat.workspace.clone(),
                                 chat.session.key.clone(),
@@ -220,6 +241,105 @@ mod tests {
                     })
                 },
             );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn same_key_role_change_discards_retained_renderer_before_syncing_text() {
+        use crate::agents::codex::{Item, ItemKind};
+        use crate::transcript::Change;
+
+        let item = |kind| Item {
+            id: "one-item".into(),
+            turn_id: "one-turn".into(),
+            kind,
+            status: "completed".into(),
+            timestamp_ms: None,
+        };
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        for reconcile in [false, true] {
+            let (chat, renderer, key) = visual.update(|window, cx| {
+                let chat = cx.new(|cx| {
+                    Chat::base(
+                        None,
+                        WeakEntity::new_invalid(),
+                        super::super::Session::new("/synthetic/role-correction".into()),
+                        std::rc::Rc::new(|_, _, _| None),
+                        window,
+                        cx,
+                    )
+                });
+                let (renderer, key) = chat.update(cx, |chat, cx| {
+                    let transcript = &mut chat.session.transcript;
+                    let change = transcript.external_upsert(item(ItemKind::Assistant {
+                        text: "Draft answer".into(),
+                    }));
+                    assert_eq!(change, Change::Pushed);
+                    let initial = &transcript.entries()[0];
+                    let (key, text) = (initial.key, initial.text.clone());
+                    chat.apply_change(change, cx);
+                    let format = media_type(Role::Assistant).unwrap();
+                    let renderer = content::ContentView::test_unstarted(
+                        Content {
+                            language: format.into(),
+                            source: (&text).into(),
+                            context: serde_json::Value::Null,
+                            source_revision: Some(0),
+                        },
+                        window,
+                        cx,
+                    );
+                    chat.replies.0.insert(
+                        key,
+                        Reply {
+                            text,
+                            languages: Vec::new(),
+                            renderer: "readiness-fixture",
+                            media_type: format,
+                            view: renderer.clone(),
+                            _changes: cx.observe(&renderer, |_, _, _| {}),
+                            _resize: cx.observe(&renderer, |_, _, _| {}),
+                        },
+                    );
+                    (renderer, key)
+                });
+                (chat, renderer, key)
+            });
+            visual.update(|_, cx| {
+                chat.update(cx, |chat, cx| {
+                    let edit = chat.session.transcript.external_upsert(item(ItemKind::Assistant {
+                        text: "Edited answer".into(),
+                    }));
+                    assert_eq!(edit, Change::Updated(0));
+                    chat.apply_change(edit, cx);
+                    assert_eq!(chat.replies.0[&key].view.entity_id(), renderer.entity_id());
+                    assert_eq!(renderer.read(cx).test_payload(), ("Edited answer", Some(1)));
+
+                    let kind = if reconcile {
+                        ItemKind::Reasoning { text: "Notes".into() }
+                    } else {
+                        ItemKind::User { text: "Corrected prompt".into() }
+                    };
+                    let edit = chat.session.transcript.external_upsert(item(kind));
+                    assert_eq!(edit, Change::Updated(0));
+                    assert_eq!(chat.session.transcript.entries()[0].key, key);
+                    chat.apply_change(
+                        if reconcile {
+                            Change::Spliced { start: 0, removed: 1, inserted: 1 }
+                        } else {
+                            edit
+                        },
+                        cx,
+                    );
+                    assert!(chat.replies.is_empty());
+                    assert_eq!(renderer.read(cx).test_payload(), ("Edited answer", Some(1)));
+                });
+            });
         }
     }
 }
