@@ -23,8 +23,8 @@ use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::kit::Pressable as _;
-use crate::ui::panels::SidebarDrag;
 use crate::ui::prefs;
+use crate::ui::workspace::SidebarDrag;
 use crate::ui::{divider, drag};
 
 pub(super) fn page_icon(page: &PageId) -> Icon {

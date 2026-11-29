@@ -10,7 +10,6 @@ mod sidebar;
 
 pub(super) use session_list::{SessionList, bind_keys};
 pub(super) use session_menu::Renaming;
-pub(super) use sidebar::SidebarDrag;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::*;

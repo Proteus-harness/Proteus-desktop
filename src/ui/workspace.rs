@@ -14,10 +14,12 @@ use super::chats::OpenChat;
 use super::chrome::WorkspaceRequest;
 use super::extensions::{OpenDocument, SurfaceView};
 use super::panels::{Renaming, SessionList};
+use super::prefs;
 use super::settings::SettingsView;
 use super::tabs::{SplitResize, TabDrop, TabMotion};
 use crate::api::Api;
 use crate::launch::{LaunchOptions, StartupIntent, Target};
+use crate::preferences::{SIDEBAR_WIDTH, SidebarPreferences};
 use crate::tabs::{ChatSpaces, PaneId, TabLayout};
 
 mod documents;
@@ -58,6 +60,16 @@ pub(super) enum Status {
 }
 
 impl EventEmitter<WorkspaceRequest> for Workspace {}
+
+/// Payload of the side panel's edge while it is dragged.
+#[derive(Clone)]
+pub(in crate::ui) struct SidebarDrag;
+
+impl Render for SidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 pub struct Workspace {
     pub(super) workspace_path: PathBuf,
@@ -168,6 +180,33 @@ impl Workspace {
     #[cfg(test)]
     pub(in crate::ui) fn test_set_api(&mut self, api: Api) {
         self.api = Some(api);
+    }
+
+    /// Chat panels and Settings occupy the same slot beside the rail and
+    /// share both its transient drag and its persisted logical width.
+    pub(in crate::ui) fn sidebar_width(&self, cx: &App) -> Rems {
+        let dragged = cx.has_active_drag().then_some(self.sidebar_drag).flatten();
+        prefs::scaled(dragged.unwrap_or(prefs::visual(cx).sidebar.width))
+    }
+
+    pub(in crate::ui) fn move_sidebar_resize(&mut self, offset: Pixels, cx: &mut Context<Self>) {
+        let width = offset.as_f32() / prefs::scale(cx);
+        self.sidebar_drag = Some(width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn reset_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_drag = None;
+        prefs::update_visual(cx, |prefs| {
+            prefs.sidebar.width = SidebarPreferences::default().width
+        });
+    }
+
+    /// Stores the width the side panel's edge was released at.
+    pub(in crate::ui) fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(width) = self.sidebar_drag.take() {
+            prefs::update_visual(cx, |prefs| prefs.sidebar.width = width);
+        }
     }
 
     /// Hidden tabs and the chat area covered by Settings keep no composer
@@ -504,5 +543,53 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn sidebar_resize_commits_logical_width_only_on_finish() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let other_handle = app.add_empty_window().window_handle();
+        let mut other = ::gpui::VisualTestContext::from_window(other_handle, &app);
+        let initial = other.update(|_, cx| prefs::visual(cx).sidebar.width);
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| {
+                prefs::update_visual(cx, |prefs| prefs.view.scale = 200);
+                let scale = prefs::scale(cx);
+                assert_ne!(scale, 1.);
+
+                workspace.move_sidebar_resize(px(350. * scale), cx);
+                assert_eq!(workspace.sidebar_drag, Some(350.));
+                assert_eq!(workspace.sidebar_width(cx), prefs::scaled(initial));
+                assert_eq!(prefs::visual(cx).sidebar.width, initial);
+                workspace.finish_sidebar_resize(cx);
+                assert_eq!(workspace.sidebar_drag, None);
+                assert_eq!(workspace.sidebar_width(cx), prefs::scaled(350.));
+                assert_eq!(prefs::visual(cx).sidebar.width, 350.);
+
+                for (offset, limit) in [(0., *SIDEBAR_WIDTH.start()), (2000., *SIDEBAR_WIDTH.end())] {
+                    workspace.move_sidebar_resize(px(offset * scale), cx);
+                    assert_eq!(workspace.sidebar_drag, Some(limit));
+                    workspace.finish_sidebar_resize(cx);
+                    assert_eq!(prefs::visual(cx).sidebar.width, limit);
+                }
+                workspace.move_sidebar_resize(px(360. * scale), cx);
+                workspace.reset_sidebar_resize(cx);
+                assert_eq!(workspace.sidebar_drag, None);
+                workspace.finish_sidebar_resize(cx);
+                assert_eq!(prefs::visual(cx).sidebar.width, initial);
+            });
+        });
+        other.update(|_, cx| assert_eq!(prefs::visual(cx).sidebar.width, initial));
     }
 }

@@ -7,41 +7,10 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::preferences::{SIDEBAR_WIDTH, SidebarPreferences};
-use crate::ui::workspace::Workspace;
+use crate::ui::workspace::{SidebarDrag, Workspace};
 use crate::ui::{divider, drag, motion, prefs};
 
-/// Payload of the side panel's edge while it is dragged.
-#[derive(Clone)]
-pub(in crate::ui) struct SidebarDrag;
-
-impl Render for SidebarDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
 impl Workspace {
-    /// Chat panels and Settings occupy the same slot beside the rail and
-    /// share both its transient drag and its persisted logical width.
-    pub(in crate::ui) fn sidebar_width(&self, cx: &App) -> Rems {
-        let dragged = cx.has_active_drag().then_some(self.sidebar_drag).flatten();
-        prefs::scaled(dragged.unwrap_or(prefs::visual(cx).sidebar.width))
-    }
-
-    pub(in crate::ui) fn move_sidebar_resize(&mut self, offset: Pixels, cx: &mut Context<Self>) {
-        let width = offset.as_f32() / prefs::scale(cx);
-        self.sidebar_drag = Some(width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
-        cx.notify();
-    }
-
-    pub(in crate::ui) fn reset_sidebar_resize(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_drag = None;
-        prefs::update_visual(cx, |prefs| {
-            prefs.sidebar.width = SidebarPreferences::default().width
-        });
-    }
-
     pub(in crate::ui) fn render_sidebar(
         &mut self,
         max_width: Rems,
@@ -124,12 +93,5 @@ impl Workspace {
                     .then(|| seam.render(grip, cx).absolute().right_0().top_0()),
             );
         Some((slot.into_any_element(), extent))
-    }
-
-    /// Stores the width the side panel's edge was released at.
-    pub(in crate::ui) fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
-        if let Some(width) = self.sidebar_drag.take() {
-            prefs::update_visual(cx, |prefs| prefs.sidebar.width = width);
-        }
     }
 }

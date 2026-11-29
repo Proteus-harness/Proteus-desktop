@@ -209,7 +209,7 @@ impl Render for Workspace {
             .on_action(|_: &ZoomReset, _, cx| prefs::update_visual(cx, |prefs| prefs.view.zoom(0)))
             .on_drop(cx.listener(|this, _: &tabs::SplitDrag, _, cx| this.finish_resize(cx)))
             .on_drop(
-                cx.listener(|this, _: &panels::SidebarDrag, _, cx| this.finish_sidebar_resize(cx)),
+                cx.listener(|this, _: &workspace::SidebarDrag, _, cx| this.finish_sidebar_resize(cx)),
             );
         let root = root
             .child(self.render_top_bar(window, cx))
