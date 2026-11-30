@@ -113,16 +113,7 @@ fn discovery_skips_sdk_directories_and_nonproviders_but_reports_broken_provider_
         .to_string(),
     )
     .unwrap();
-    let discover = || {
-        discover_with_inventory(
-            &[],
-            Inventory::read(
-                Some(&root.join("bin/proteus")),
-                &root.join("extensions"),
-                None,
-            ),
-        )
-    };
+    let discover = || discover_with_root(&[], Some(&root));
     let discovery = discover();
     assert!(discovery.choices.is_empty());
     assert!(discovery.problems.is_empty(), "{:?}", discovery.problems);
@@ -159,5 +150,40 @@ fn discovery_skips_sdk_directories_and_nonproviders_but_reports_broken_provider_
             discovery.problems
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn discovery_keeps_provider_validation_and_first_choice_for_duplicate_command() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("build/verification")
+        .join(format!("connection-order-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/demo"), b"synthetic executable").unwrap();
+    let modules = root.join("share/modules");
+    // Create z before a: the winner comes from sorted paths, not directory order.
+    for (dir, package) in [("z-choice", "second"), ("a-choice", "first")] {
+        std::fs::create_dir_all(modules.join(dir)).unwrap();
+        let manifest = json!({
+            "id": package, "version": "", "command": ["bin/demo"],
+            "exports": {"model": ["*"]},
+            "sha256": format!("{:x}", Sha256::digest(b"synthetic executable")),
+            "model_connections": [{
+                "id": "synthetic", "title": "Synthetic", "description": "",
+                "module_id": "work", "module_config": {}, "env_allowlist": []
+            }]
+        });
+        std::fs::write(modules.join(dir).join("module.json"), manifest.to_string()).unwrap();
+    }
+    std::fs::write(modules.join("not-a-directory"), b"synthetic file").unwrap();
+    let result = discover_with_root(&[], Some(&root));
+    assert_eq!(result.choices.len(), 1);
+    assert_eq!(result.choices[0].package, "first");
+    assert_eq!(
+        result.choices[0].command,
+        [root.join("bin/demo").to_str().unwrap()]
+    );
+    assert_eq!(result.problems.len(), 1);
+    assert!(result.problems[0].starts_with("not-a-directory:"));
     std::fs::remove_dir_all(root).unwrap();
 }

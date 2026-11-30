@@ -9,7 +9,7 @@ use std::{
 use serde::Deserialize;
 
 use super::{
-    Source,
+    Source, bundled_modules, local_backend, module_root,
     open::OFFICIAL,
     schema::{self, Kind},
 };
@@ -29,23 +29,8 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    pub fn module_packages(&self) -> impl Iterator<Item = (&str, &Package)> {
-        self.modules
-            .iter()
-            .map(|(id, package)| (id.as_str(), package))
-    }
-
-    /// Provider choices only consume module paths; leave extension presence to the catalog.
-    pub(super) fn local_modules() -> Self {
-        let mut inventory = Self::default();
-        if let Some(backend) = resolve_binary(&crate::backend::proteus_binary()) {
-            inventory.read_modules(&backend);
-        }
-        inventory
-    }
-
     pub fn local() -> Self {
-        let backend = resolve_binary(&crate::backend::proteus_binary());
+        let backend = local_backend();
         let bundled = crate::declarative::manifest::bundled_root();
         let user = crate::declarative::manifest::root();
         Self::read(backend.as_deref(), &bundled, user.as_deref())
@@ -98,24 +83,10 @@ impl Inventory {
     }
 
     fn read_modules(&mut self, backend: &Path) {
-        let Some(bin) = backend.parent() else { return };
-        let root = if bin.file_name().is_some_and(|name| name == "bin") {
-            bin.parent().unwrap_or(bin)
-        } else {
-            bin
-        };
-        let Ok(entries) = std::fs::read_dir(root.join("share/modules")) else {
+        let Some(root) = module_root(backend) else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(id) = path
-                .file_name()
-                .and_then(|id| id.to_str())
-                .filter(|id| schema::slug(id))
-            else {
-                continue;
-            };
+        for (id, path) in bundled_modules(root) {
             let manifest = path.join("module.json");
             let parsed = (|| -> anyhow::Result<Module> {
                 anyhow::ensure!(
@@ -144,7 +115,7 @@ impl Inventory {
                 Err(error) => (None, Some(format!("{error:#}"))),
             };
             self.modules.insert(
-                id.to_owned(),
+                id,
                 Package {
                     version,
                     path,
@@ -160,18 +131,6 @@ struct Module {
     id: String,
     version: String,
     command: Vec<String>,
-}
-
-fn resolve_binary(binary: &Path) -> Option<PathBuf> {
-    if binary.components().count() > 1 || binary.is_absolute() {
-        return std::fs::canonicalize(binary).ok();
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|directory| {
-        let path = directory.join(binary);
-        path.is_file()
-            .then(|| std::fs::canonicalize(path).ok())
-            .flatten()
-    })
 }
 
 #[cfg(test)]

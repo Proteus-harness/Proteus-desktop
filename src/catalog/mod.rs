@@ -11,12 +11,50 @@ pub mod open;
 pub mod schema;
 pub mod skills;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use schema::Kind;
+
+fn local_backend() -> Option<PathBuf> {
+    let binary = crate::backend::proteus_binary();
+    if binary.components().count() > 1 || binary.is_absolute() {
+        return std::fs::canonicalize(binary).ok();
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|directory| {
+        let path = directory.join(&binary);
+        path.is_file()
+            .then(|| std::fs::canonicalize(path).ok())
+            .flatten()
+    })
+}
+
+fn module_root(backend: &Path) -> Option<&Path> {
+    let bin = backend.parent()?;
+    Some(if bin.file_name().is_some_and(|name| name == "bin") {
+        bin.parent().unwrap_or(bin)
+    } else {
+        bin
+    })
+}
+
+/// Enumerate package locations without reading any manifest. Catalog inventory
+/// and provider discovery each apply their own manifest and executable checks.
+fn bundled_modules(root: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    std::fs::read_dir(root.join("share/modules"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let id = path.file_name()?.to_str()?;
+            if !schema::slug(id) {
+                return None;
+            }
+            Some((id.to_owned(), path))
+        })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

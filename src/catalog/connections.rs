@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{Installed, Target, inventory::Inventory, schema};
+use super::{Installed, Target, bundled_modules, local_backend, module_root, schema};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -215,22 +215,15 @@ pub struct Discovery {
 /// Bundled and already installed packages share one metadata format. No
 /// provider calls, key reads or package downloads are part of discovery.
 pub fn discover(installed: &[Installed]) -> Discovery {
-    discover_with_inventory(installed, Inventory::local_modules())
+    let backend = local_backend();
+    discover_with_root(installed, backend.as_deref().and_then(module_root))
 }
 
-fn discover_with_inventory(installed: &[Installed], inventory: Inventory) -> Discovery {
+fn discover_with_root(installed: &[Installed], root: Option<&Path>) -> Discovery {
     let mut paths = BTreeMap::new();
-    for (id, package) in inventory.module_packages() {
-        if let Some(root) = package
-            .path
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-        {
-            paths.insert(
-                package.path.join("module.json"),
-                (root.to_path_buf(), id.to_owned()),
-            );
+    if let Some(root) = root {
+        for (id, path) in bundled_modules(root) {
+            paths.insert(path.join("module.json"), (root.to_path_buf(), id));
         }
     }
     for entry in installed {
