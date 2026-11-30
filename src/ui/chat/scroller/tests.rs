@@ -283,8 +283,16 @@ fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
         cx.new(|_| {
             let mut state = ChatScroller::new(false);
             state.list.splice(0..0, 6);
+            state.scrollbar.set_range(
+                Some(HistoryRange {
+                    start: 0,
+                    rows: 6,
+                    total: 6,
+                }),
+                false,
+            );
             state.following = false;
-            state.list.scroll_to(anchor);
+            state.wheel_up = true;
             state
         })
     });
@@ -301,17 +309,27 @@ fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
         });
     };
     draw(cx);
-    cx.update(|_, cx| scroller.update(cx, |state, cx| state.toggled(3..4, true, cx)));
+    cx.update(|_, cx| scroller.update(cx, |state, _| state.list.scroll_to(anchor)));
     draw(cx);
     cx.update(|_, cx| {
+        assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
+    });
+    cx.update(|_, cx| scroller.update(cx, |state, cx| state.toggled(3..4, true, cx)));
+    draw(cx);
+    height.set(px(100.));
+    cx.update(|_, cx| {
         scroller.update(cx, |state, _| {
-            let deadline = state.hold.as_ref().unwrap().until.unwrap();
-            state.step(deadline, true);
-            assert_eq!(state.tail.height(), px(600.));
+            // The render performs the frame step just before laying out the
+            // new height. Advance the deadline without adding a second step.
+            state.hold.as_mut().unwrap().until = Some(Instant::now());
         });
     });
-    height.set(px(100.));
     draw(cx);
+    cx.update(|_, cx| {
+        let state = scroller.read(cx);
+        assert_eq!(state.list.logical_scroll_top(), anchor);
+        assert!(state.tail.height() > px(0.));
+    });
     draw(cx);
     cx.update(|_, cx| {
         assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
