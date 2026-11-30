@@ -14,38 +14,71 @@ use crate::preferences::BadgePlace;
 mod arrange;
 pub(super) use arrange::BadgeArrangement;
 
+/// The last reconciled placement for this window, shared by all strips
+/// (including the composer, whose view can render separately).
+#[derive(Default)]
+pub(super) struct BadgeStrips([Vec<&'static str>; BadgePlace::SHOWN.len()]);
+
+impl BadgeStrips {
+    fn add(&mut self, place: BadgePlace, id: &'static str) {
+        if let Some(index) = BadgePlace::SHOWN.iter().position(|&slot| slot == place) {
+            self.0[index].push(id);
+        }
+    }
+
+    fn ids(&self, place: BadgePlace) -> &[&'static str] {
+        BadgePlace::SHOWN
+            .iter()
+            .position(|&slot| slot == place)
+            .map_or(&[], |index| self.0[index].as_slice())
+    }
+
+    fn composer_changed(&self, next: &Self) -> bool {
+        [BadgePlace::ComposerStart, BadgePlace::ComposerEnd]
+            .into_iter()
+            .any(|place| self.ids(place) != next.ids(place))
+    }
+}
+
 impl Workspace {
     /// Builds icons that became visible and drops the hidden ones, so an
     /// icon keeps its state while it moves between the strips.
     pub(super) fn sync_badges(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_context() {
-            self.badges.clear();
-            return;
-        }
-        let visible: Vec<_> = BadgePlace::SHOWN
-            .into_iter()
-            .flat_map(|place| extensions::visible_badges(place, cx))
-            .collect();
-        let before = self.badges.len();
+        let visible = if self.core_context() {
+            extensions::visible_badges(cx)
+        } else {
+            Vec::new()
+        };
+        self.sync_visible_badges(visible, window, cx);
+    }
+
+    fn sync_visible_badges(
+        &mut self,
+        visible: Vec<(BadgePlace, &'static extensions::Manifest)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.badges
-            .retain(|id, _| visible.iter().any(|manifest| manifest.id == *id));
-        let mut changed = self.badges.len() != before;
-        for manifest in visible {
+            .retain(|id, _| visible.iter().any(|(_, manifest)| manifest.id == *id));
+        let mut strips = BadgeStrips::default();
+        for (place, manifest) in visible {
             let Some(badge) = &manifest.badge else {
                 continue;
             };
-            if !self.badges.contains_key(manifest.id) {
-                let view = (badge.build)(
+            self.badges.entry(manifest.id).or_insert_with(|| {
+                (badge.build)(
                     Host::new(cx.weak_entity(), manifest.id).for_command_chat(),
                     window,
                     cx,
-                );
-                self.badges.insert(manifest.id, view);
-                changed = true;
-            }
+                )
+            });
+            strips.add(place, manifest.id);
         }
-        // The composer strip is drawn inside the chat's cached view.
-        if changed && let Some(chat) = self.active_chat_view() {
+        let composer_changed = self.badge_strips.composer_changed(&strips);
+        self.badge_strips = strips;
+        // The composer's cached view must also notice order and placement
+        // changes that leave every retained badge entity intact.
+        if composer_changed && let Some(chat) = self.active_chat_view() {
             chat.update(cx, |_, cx| cx.notify());
         }
     }
@@ -56,12 +89,8 @@ impl Workspace {
         if !self.core_context() {
             return None;
         }
-        let ids: Vec<&'static str> = extensions::visible_badges(place, cx)
-            .into_iter()
-            .map(|manifest| manifest.id)
-            .filter(|id| self.badges.contains_key(id))
-            .collect();
-        let frame = arrange::frame(&self.badge_arrangement, place, &ids, cx);
+        let ids = self.badge_strips.ids(place);
+        let frame = arrange::frame(&self.badge_arrangement, place, ids, cx);
         // Keep an empty destination while dragging, but do not reserve a row
         // when this place has neither a widget nor an active drop target.
         if ids.is_empty() && frame.dragging.is_none() {
@@ -273,5 +302,123 @@ fn slot_name(place: BadgePlace) -> &'static str {
         BadgePlace::RailStart => "rail-start",
         BadgePlace::RailEnd => "rail-end",
         BadgePlace::Hidden => "hidden",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use extensions::{BadgeSurface, Manifest};
+    use std::path::Path;
+
+    struct FixtureBadge;
+
+    impl Render for FixtureBadge {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    fn manifest(id: &'static str) -> &'static Manifest {
+        Box::leak(Box::new(Manifest {
+            id,
+            tags: Vec::new(),
+            title: id,
+            author: "",
+            description: "",
+            icon: gpui_kit::assets::IconName::Plus,
+            page: None,
+            page_embedded: false,
+            preview: None,
+            activity: false,
+            requires_core: false,
+            tool_dependencies: &[],
+            agent_instructions: &[],
+            package_dir: Path::new("."),
+            panel: None,
+            document: None,
+            content: None,
+            badge: Some(BadgeSurface {
+                initially_hidden: false,
+                build: |_, _, cx| cx.new(|_| FixtureBadge).into(),
+                place: BadgePlace::HeaderStart,
+                narrow: true,
+            }),
+        }))
+    }
+
+    #[::core::prelude::v1::test]
+    fn first_reconcile_makes_header_badge_available_and_moves_keep_view_identity() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| {
+                let a = manifest("fixture-a");
+                let b = manifest("fixture-b");
+                assert!(
+                    workspace
+                        .render_badge_strip(BadgePlace::HeaderStart, cx)
+                        .is_none()
+                );
+
+                workspace.sync_visible_badges(
+                    vec![(BadgePlace::HeaderStart, a), (BadgePlace::ComposerStart, b)],
+                    window,
+                    cx,
+                );
+                assert!(
+                    workspace
+                        .render_badge_strip(BadgePlace::HeaderStart, cx)
+                        .is_some()
+                );
+                let before = [
+                    workspace.badges[a.id].entity_id(),
+                    workspace.badges[b.id].entity_id(),
+                ];
+
+                workspace.sync_visible_badges(
+                    vec![
+                        (BadgePlace::ComposerStart, b),
+                        (BadgePlace::ComposerStart, a),
+                    ],
+                    window,
+                    cx,
+                );
+                let mut reordered = BadgeStrips::default();
+                reordered.add(BadgePlace::ComposerStart, a.id);
+                reordered.add(BadgePlace::ComposerStart, b.id);
+                assert!(workspace.badge_strips.composer_changed(&reordered));
+                workspace.sync_visible_badges(
+                    vec![
+                        (BadgePlace::ComposerStart, a),
+                        (BadgePlace::ComposerStart, b),
+                    ],
+                    window,
+                    cx,
+                );
+                assert!(!workspace.badge_strips.composer_changed(&reordered));
+                assert_eq!(
+                    workspace.badge_strips.ids(BadgePlace::ComposerStart),
+                    &[a.id, b.id]
+                );
+                assert_eq!(
+                    [
+                        workspace.badges[a.id].entity_id(),
+                        workspace.badges[b.id].entity_id()
+                    ],
+                    before
+                );
+                assert!(
+                    workspace
+                        .render_badge_strip(BadgePlace::HeaderStart, cx)
+                        .is_none()
+                );
+            });
+        });
     }
 }

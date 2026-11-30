@@ -308,15 +308,24 @@ pub(super) fn fits(place: BadgePlace, manifest: &Manifest) -> bool {
     !place.is_rail() || manifest.badge.as_ref().is_some_and(|badge| badge.narrow)
 }
 
-/// Enabled icons shown in `place`, in the user's order.
-pub(super) fn visible_badges(place: BadgePlace, cx: &App) -> Vec<&'static Manifest> {
+/// Enabled, non-hidden badge placements in saved order, from one catalog snapshot.
+pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Manifest)> {
+    let catalog = catalog();
     let extensions = &prefs::visual(cx).extensions;
+    let known: Vec<_> = catalog
+        .iter()
+        .filter(|manifest| manifest.badge.is_some())
+        .map(|manifest| manifest.id)
+        .collect();
     extensions
-        .badges_ordered(&badge_ids())
+        .badges_ordered(&known)
         .into_iter()
         .filter(|id| extensions.is_enabled(id))
-        .filter_map(find)
-        .filter(|manifest| badge_place(manifest, cx) == place)
+        .filter_map(|id| {
+            let manifest = catalog.iter().copied().find(|manifest| manifest.id == id)?;
+            let place = badge_place(manifest, cx);
+            (place != BadgePlace::Hidden).then_some((place, manifest))
+        })
         .collect()
 }
 

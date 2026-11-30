@@ -208,9 +208,13 @@ impl Render for Workspace {
             .on_action(|_: &ZoomOut, _, cx| prefs::update_visual(cx, |prefs| prefs.view.zoom(-1)))
             .on_action(|_: &ZoomReset, _, cx| prefs::update_visual(cx, |prefs| prefs.view.zoom(0)))
             .on_drop(cx.listener(|this, _: &tabs::SplitDrag, _, cx| this.finish_resize(cx)))
-            .on_drop(
-                cx.listener(|this, _: &workspace::SidebarDrag, _, cx| this.finish_sidebar_resize(cx)),
-            );
+            .on_drop(cx.listener(|this, _: &workspace::SidebarDrag, _, cx| {
+                this.finish_sidebar_resize(cx)
+            }));
+        if matches!(self.status, Status::Ready) {
+            self.sync_window_title(window, cx);
+            self.sync_badges(window, cx);
+        }
         let root = root
             .child(self.render_top_bar(window, cx))
             .child(drag::release_boundary());
@@ -244,8 +248,6 @@ impl Render for Workspace {
                     ),
             )),
             Status::Ready => {
-                self.sync_window_title(window, cx);
-                self.sync_badges(window, cx);
                 let rail = self.render_rail(cx);
                 let (radius, chrome, panel) = (
                     cx.theme().radius_lg,

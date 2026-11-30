@@ -134,6 +134,7 @@ pub struct Workspace {
     pub(super) document_titles: HashMap<String, SharedString>,
     pub(super) extension_processes: HashMap<&'static str, AnyEntity>,
     pub(super) badges: HashMap<&'static str, AnyView>,
+    pub(super) badge_strips: super::badges::BadgeStrips,
     pub(super) header_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) rail_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Horizontal space outside the workspace, measured inside the window frame.
@@ -350,6 +351,7 @@ impl Workspace {
             document_titles: HashMap::new(),
             extension_processes: HashMap::new(),
             badges: HashMap::new(),
+            badge_strips: Default::default(),
             header_bounds: Rc::default(),
             rail_bounds: Rc::default(),
             workspace_insets: Rc::default(),
