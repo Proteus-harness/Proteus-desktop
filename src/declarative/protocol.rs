@@ -567,6 +567,10 @@ mod tests {
         let output = std::process::Command::new("python3")
             .arg(root.join("tests/wire.py"))
             .arg("--wire")
+            .env(
+                "PROTEUS_TEST_EXTENSION_HELLO",
+                json!({"protocol": PROTOCOL, "features": FEATURES}).to_string(),
+            )
             .output()
             .unwrap();
         assert!(
