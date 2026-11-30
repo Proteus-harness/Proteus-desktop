@@ -77,6 +77,10 @@ pub(super) enum ComposerSlot {
     Start,
     /// The right extension section of the activity strip above the input.
     End,
+    /// The bottom controls, after Attach.
+    ControlsStart,
+    /// The bottom controls, before Stop and Send.
+    ControlsEnd,
 }
 
 pub(super) enum ChatEvent {
@@ -176,7 +180,7 @@ pub(super) struct Chat {
     transcript_entered_at: Option<std::time::Instant>,
     /// A separate view owns animation ticks so they never repaint the thread.
     thinking_caption: Entity<super::motion::Shimmer>,
-    composer_strip_bounds: Rc<Cell<Bounds<Pixels>>>,
+    composer_popup_bounds: Rc<Cell<Option<(Bounds<Pixels>, bool)>>>,
     attachments: Attachments,
     attachments_loading: bool,
     /// A delayed picker/read must not land in a newer composer draft.
@@ -188,7 +192,7 @@ pub(super) struct Chat {
     row_positions: HashMap<u64, usize>,
     expanded: HashSet<u64>,
     /// Individual result/argument blocks the user asked to see in full.
-    full_blocks: HashSet<(u64, usize)>,
+    full_blocks: HashMap<u64, HashSet<tool_row::BlockPart>>,
     /// Shared diff state survives folding and virtualized chat rows.
     tool_diffs: HashMap<u64, Entity<crate::ui::diff::DiffView>>,
     /// Folded tool runs the user opened, by the key of their first row.
@@ -432,7 +436,7 @@ impl Chat {
             send_button,
             transcript_entered_at: None,
             thinking_caption: cx.new(|_| super::motion::Shimmer::new("Думаю")),
-            composer_strip_bounds: Rc::default(),
+            composer_popup_bounds: Rc::default(),
             attachments: Attachments::default(),
             attachments_loading: false,
             attachment_generation: 0,
@@ -441,7 +445,7 @@ impl Chat {
             replies: Replies::default(),
             row_positions,
             expanded: HashSet::new(),
-            full_blocks: HashSet::new(),
+            full_blocks: HashMap::new(),
             tool_diffs: HashMap::new(),
             open_chains: HashSet::new(),
             fresh_rows: Recent::default(),

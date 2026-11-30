@@ -102,15 +102,22 @@ impl Chat {
     }
 
     /// Opens just the chosen result/argument block, keeping its preview.
-    pub(super) fn toggle_full(&mut self, key: u64, part: usize, cx: &mut Context<Self>) {
-        let block = (key, part);
-        let open = !self.full_blocks.remove(&block);
+    pub(super) fn toggle_full(
+        &mut self,
+        key: u64,
+        part: super::tool_row::BlockPart,
+        cx: &mut Context<Self>,
+    ) {
+        let blocks = self.full_blocks.entry(key).or_default();
+        let open = !blocks.remove(&part);
         if open {
-            self.full_blocks.insert(block);
+            blocks.insert(part.clone());
+        } else if blocks.is_empty() {
+            self.full_blocks.remove(&key);
         }
         motion::toggled_in(
             self.thread_view.entity_id(),
-            super::tool_row::full_reveal_key(cx.entity_id(), key, part),
+            super::tool_row::full_reveal_key(cx.entity_id(), key, &part),
             open,
             cx,
         );
@@ -215,7 +222,6 @@ impl Chat {
             })
             .unwrap_or_default();
         let expanded = self.expanded.contains(&entry.key);
-        let full = [0, 1].map(|part| self.full_blocks.contains(&(entry.key, part)));
         let fresh = self.fresh_rows.is_fresh(entry.key);
         let key = entry.key;
         let mut spacing = row_spacing(entry);
@@ -295,7 +301,7 @@ impl Chat {
                 entry.key,
                 tool,
                 expanded,
-                full,
+                self.full_blocks.get(&entry.key),
                 self.tool_diffs.get(&entry.key).cloned(),
                 false,
                 self.session.connected,
@@ -388,12 +394,11 @@ impl Chat {
         for (n, entry) in entries[run].iter().enumerate() {
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
-                let full = [0, 1].map(|part| self.full_blocks.contains(&(entry.key, part)));
                 render_tool(
                     entry.key,
                     tool,
                     expanded,
-                    full,
+                    self.full_blocks.get(&entry.key),
                     self.tool_diffs.get(&entry.key).cloned(),
                     moving_at.is_some(),
                     self.session.connected,
@@ -474,8 +479,19 @@ impl Chat {
                 });
                 cx.subscribe(
                     &diff,
-                    move |this, _, _: &crate::ui::diff::DiffHeightChanged, cx| {
-                        this.remeasure_row(key, cx);
+                    move |this, _, event: &crate::ui::diff::DiffHeightChanged, cx| {
+                        use crate::ui::diff::DiffHeightChanged;
+
+                        match event {
+                            DiffHeightChanged::Layout => this.remeasure_row(key, cx),
+                            DiffHeightChanged::UserChange { animated } => {
+                                if let Some(row) = this.row_of(key) {
+                                    this.scroller.update(cx, |scroller, cx| {
+                                        scroller.toggled(row..row + 1, *animated, cx)
+                                    });
+                                }
+                            }
+                        }
                     },
                 )
                 .detach();

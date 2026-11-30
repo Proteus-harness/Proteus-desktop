@@ -16,8 +16,8 @@ fn known_tools_name_the_action_and_its_subject() {
             command.subject_key.as_deref()
         ),
         vec![
-            ("justification".to_owned(), "j".to_owned()),
-            ("workdir".to_owned(), "/w".to_owned())
+            ("justification", ArgumentValue::Inline("j".to_owned())),
+            ("workdir", ArgumentValue::Inline("/w".to_owned()))
         ]
     );
     let files = headline(
@@ -33,17 +33,13 @@ fn string_previews_clip_normalized_text_at_scalar_boundaries() {
     let prefix = "я🦀".repeat(149);
     let tail = "\r\n\n\u{2002}  \r\n  🦀 done  \r\nignored";
     let cmd = format!(" \t{prefix}{tail}");
-    let args = json!({"cmd": cmd, "note": format!("{}\n ⛳ remaining", "а".repeat(159))});
+    let args = json!({"cmd": cmd});
     let subject = headline("exec_command", &args).subject.unwrap();
     assert_eq!(subject, format!("{prefix} ↵"));
     assert_eq!(subject.chars().count(), 300);
     assert_eq!(
         headline("external", &args).subject.as_deref(),
         Some(subject.as_str())
-    );
-    assert_eq!(
-        other_args(&args, Some("cmd")),
-        vec![("note".to_owned(), format!("{} ", "а".repeat(159)))]
     );
     let singleton = json!({"paths":[false, cmd, null]});
     assert_eq!(
@@ -53,6 +49,31 @@ fn string_previews_clip_normalized_text_at_scalar_boundaries() {
     assert_eq!(
         headline("exec_command", &json!({"cmd":"\r\n\u{2002}\t "})).subject,
         None
+    );
+}
+
+#[test]
+fn expanded_string_arguments_keep_long_text_and_line_breaks() {
+    let multiline = "let value = 1;\r\n\tconsole.log(value);\n";
+    let boundary = "🦀".repeat(ARG_LIMIT);
+    let long = format!("{boundary}я");
+    let args = json!({
+        "cmd": "echo",
+        "content": multiline,
+        "boundary": boundary,
+        "long": long,
+        "flag": true,
+        "timeout_ms": 1000,
+    });
+    assert_eq!(
+        other_args(&args, Some("cmd")),
+        [
+            ("boundary", ArgumentValue::Inline(boundary)),
+            ("content", ArgumentValue::Block(multiline)),
+            ("flag", ArgumentValue::Inline("true".to_owned())),
+            ("long", ArgumentValue::Block(&long)),
+            ("timeout_ms", ArgumentValue::Inline("1000".to_owned())),
+        ],
     );
 }
 
@@ -78,7 +99,7 @@ fn code_mode_uses_the_complete_script_as_its_disclosed_subject() {
     assert_eq!(args["code"].as_str(), Some(code.as_str()));
     assert_eq!(
         other_args(&args, headline.subject_key.as_deref()),
-        [("timeout_ms".to_owned(), "1000".to_owned())]
+        [("timeout_ms", ArgumentValue::Inline("1000".to_owned()))]
     );
 }
 

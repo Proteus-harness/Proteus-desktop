@@ -17,6 +17,7 @@
 //! drops movement, «выключены» also sets gpui's reduce-motion flag so every
 //! animation renders its final frame.
 
+mod appearance;
 mod collapse;
 mod disclosure;
 mod enter;
@@ -41,7 +42,6 @@ pub(super) use number::Number;
 pub(super) use popup::{
     Popup, PopupPanel, popup, popup_inner_height, popup_inner_width, restore_focus,
 };
-pub(super) use reveal::PopupOrigin;
 pub(super) use shimmer::Shimmer;
 pub(super) use slide::{Slide, blend, glide};
 pub(super) use spinner::Spinner;

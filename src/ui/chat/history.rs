@@ -600,8 +600,7 @@ impl Chat {
         for (row, entry) in entries.iter().enumerate() {
             let key = entry.key;
             if self.expanded.contains(&key)
-                || self.full_blocks.contains(&(key, 0))
-                || self.full_blocks.contains(&(key, 1))
+                || self.full_blocks.contains_key(&key)
                 || self.open_chains.contains(&key)
                 || self.tool_diffs.contains_key(&key)
             {

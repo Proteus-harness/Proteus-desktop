@@ -350,7 +350,7 @@ impl Chat {
                 self.expanded
                     .retain(|key| self.row_positions.contains_key(key));
                 self.full_blocks
-                    .retain(|(key, _)| self.row_positions.contains_key(key));
+                    .retain(|key, _| self.row_positions.contains_key(key));
                 self.open_chains
                     .retain(|key| self.row_positions.contains_key(key));
             }

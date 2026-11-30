@@ -147,8 +147,18 @@ pub fn path_list_preview(headline: &Headline, args: &Value) -> Option<String> {
     Some(rows.join("\n"))
 }
 
-/// Arguments not already shown in the headline, as short `key: value` pairs.
-pub fn other_args(args: &Value, subject_key: Option<&str>) -> Vec<(String, String)> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArgumentValue<'a> {
+    Inline(String),
+    Block(&'a str),
+}
+
+/// Bounded, ordered arguments not already shown in the headline. Long strings
+/// stay borrowed so the caller can disclose the original text on demand.
+pub fn other_args<'a>(
+    args: &'a Value,
+    subject_key: Option<&str>,
+) -> Vec<(&'a str, ArgumentValue<'a>)> {
     let Some(map) = args.as_object() else {
         return Vec::new();
     };
@@ -177,7 +187,7 @@ pub fn other_args(args: &Value, subject_key: Option<&str>) -> Vec<(String, Strin
         selected
             .into_iter()
             .flatten()
-            .map(|(key, value)| (key.clone(), arg_preview(value))),
+            .map(|(key, value)| (key.as_str(), argument_value(value))),
     );
     args
 }
@@ -405,13 +415,25 @@ fn take_chars<'a>(text: &'a str, remaining: &mut usize) -> &'a str {
     text
 }
 
-fn arg_preview(value: &Value) -> String {
-    match value {
-        Value::String(text) => single_line(text, ARG_LIMIT).unwrap_or_default(),
+fn argument_value(value: &Value) -> ArgumentValue<'_> {
+    let inline = match value {
+        Value::String(text) => {
+            let mut chars = text.chars();
+            if !chars
+                .by_ref()
+                .take(ARG_LIMIT)
+                .all(|ch| !matches!(ch, '\r' | '\n'))
+                || chars.next().is_some()
+            {
+                return ArgumentValue::Block(text);
+            }
+            text.trim().to_owned()
+        }
         Value::Array(items) => format!("[{}]", items.len()),
         Value::Object(map) => format!("{{{}}}", map.len()),
         other => other.to_string(),
-    }
+    };
+    ArgumentValue::Inline(inline)
 }
 
 fn limit(text: String, max_chars: usize) -> String {

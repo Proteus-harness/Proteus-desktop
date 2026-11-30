@@ -10,8 +10,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppQueuedUserMessage;
 
-use super::Chat;
 use super::draft::SavedDraft;
+use super::{Chat, ComposerSlot};
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
@@ -24,9 +24,10 @@ mod gap;
 pub(super) use gap::INPUT_GAP;
 
 impl Chat {
-    /// The whole framed strip, including padding and expanded activity details.
-    pub(in crate::ui) fn composer_strip_bounds(&self) -> Bounds<Pixels> {
-        self.composer_strip_bounds.get()
+    /// Outer bounds of the top surface that a popup can join, including any
+    /// expanded activity details. The flag distinguishes dock and input fills.
+    pub(in crate::ui) fn composer_popup_bounds(&self) -> Option<(Bounds<Pixels>, bool)> {
+        self.composer_popup_bounds.get()
     }
 
     /// The composer with what the agent waits on and its plan right above.
@@ -38,19 +39,29 @@ impl Chat {
         let theme = cx.theme().clone();
         let dock = self.render_activity_dock(window, cx);
         let dock_present = dock.is_some();
-        if !dock_present {
-            self.composer_strip_bounds.set(Bounds::default());
+        let start = (self.extras)(cx.entity_id(), ComposerSlot::ControlsStart, cx);
+        let end = (self.extras)(cx.entity_id(), ComposerSlot::ControlsEnd, cx);
+        let popup_anchor = dock_present || start.is_some() || end.is_some();
+        if !popup_anchor {
+            self.composer_popup_bounds.set(None);
         }
+        let banner = self.render_connection_banner(cx);
+        let surface_index = usize::from(banner.is_some());
         h_flex().w_full().justify_center().px_6().pb_4().child(
             v_flex()
-                .when(dock_present, |composer| {
-                    composer.on_children_prepainted(kit::record_first_child(
-                        self.composer_strip_bounds.clone(),
-                    ))
+                .when(popup_anchor, |composer| {
+                    let anchor = self.composer_popup_bounds.clone();
+                    composer.on_children_prepainted(move |children, _, _| {
+                        anchor.set(
+                            children
+                                .get(surface_index)
+                                .map(|&bounds| (bounds, dock_present)),
+                        );
+                    })
                 })
                 .w_full()
                 .max_w(prefs::chat_width(cx))
-                .children(self.render_connection_banner(cx))
+                .children(banner)
                 .children(dock.map(|dock| {
                     div()
                         .mx_3()
@@ -66,7 +77,7 @@ impl Chat {
                         .relative()
                         .surface_frame(cx)
                         .bg(kit::composer_background(&theme))
-                        .child(self.render_input_box(cx)),
+                        .child(self.render_input_box(start, end, cx)),
                 ),
         )
     }
@@ -117,7 +128,12 @@ impl Chat {
         )
     }
 
-    fn render_input_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_input_box(
+        &self,
+        start: Option<AnyElement>,
+        end: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         self.update_send_button(cx);
         let session = &self.session;
         if self.composer_input.read(cx).connected != session.connected {
@@ -196,12 +212,16 @@ impl Chat {
                     .gap_x_2()
                     .gap_y_1()
                     .children(self.supports_core().then_some(attach))
+                    .children(start)
                     .child(
                         h_flex()
                             .ml_auto()
+                            .min_w_0()
+                            .max_w_full()
                             .gap_2()
-                            .children(stop)
-                            .child(self.send_button.clone()),
+                            .children(end)
+                            .children(stop.map(|button| button.flex_none()))
+                            .child(div().flex_none().child(self.send_button.clone())),
                     ),
             )
     }

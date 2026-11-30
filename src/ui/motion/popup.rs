@@ -1,6 +1,6 @@
 //! Popup presence shared by native menus, project pickers and process views.
 //! Logical dismissal restores focus immediately. Only the inert drawing is
-//! retained until its reversible reveal/fade reaches zero; no removal timer
+//! retained until its reversible fade reaches zero; no removal timer
 //! can race a freshly reopened popup.
 
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -9,7 +9,7 @@ use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosit
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{PopupOrigin, SLOW, ease_enter};
+use super::{SLOW, appearance::Appearance, ease_enter};
 
 const POPUP_MARGIN: Pixels = px(12.);
 
@@ -25,7 +25,7 @@ pub(in crate::ui) fn popup_inner_width(window: &Window) -> Pixels {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Effect {
-    Reveal,
+    Float,
     Fade,
     None,
 }
@@ -34,7 +34,7 @@ fn effect(moves: bool, plays: bool, reduced: bool) -> Effect {
     if !plays || reduced {
         Effect::None
     } else if moves {
-        Effect::Reveal
+        Effect::Float
     } else {
         Effect::Fade
     }
@@ -62,7 +62,7 @@ impl PopupFrame {
         self
     }
 
-    /// Tint the existing frame without changing its layout or reveal bounds.
+    /// Tint the existing frame without changing its layout.
     pub fn border_color(mut self, color: Hsla) -> Self {
         self.border_color = Some(color);
         self
@@ -234,8 +234,8 @@ impl<T> Popup<T> {
             effect(super::moves(cx), super::plays(cx), cx.reduce_motion()),
         )?;
         // A first position pass resolves possible flipping. Schedule one more
-        // frame so attached styling and the reveal mask use that actual side,
-        // including when motion is disabled.
+        // frame so attached styling uses that actual side, including when
+        // motion is disabled.
         if frame.progress != destination(frame.open) || frame.position.get().is_none() {
             window.request_animation_frame();
         }
@@ -268,7 +268,7 @@ impl<T> Popup<T> {
     }
 }
 
-/// The same anchor, flipping, mask and inert exit for all popup owners.
+/// The same anchor, flipping, appearance and inert exit for all popup owners.
 pub(in crate::ui) fn popup(
     element: impl IntoElement + 'static,
     id: impl Into<ElementId>,
@@ -310,6 +310,7 @@ pub(in crate::ui) fn popup(
                 .h(position.bounds.size.height)
                 .overflow_hidden()
         })
+        .when(frame.open, |surface| surface.occlude())
         .when(!frame.open, |surface| {
             surface.child(
                 div()
@@ -324,22 +325,11 @@ pub(in crate::ui) fn popup(
                     .on_scroll(|_, _, cx| cx.stop_propagation()),
             )
         });
+    let surface = Appearance::new(id, Some(frame.progress), surface);
     let surface = match frame.effect {
-        Effect::Reveal => super::reveal::Reveal::popup(
-            id,
-            if frame.attachment.is_some() && resolved_placement.is_horizontal() {
-                PopupOrigin::Horizontal(frame.anchor)
-            } else if fixed.is_some_and(|position| position.placement == Some(Placement::Top)) {
-                PopupOrigin::Bottom
-            } else {
-                PopupOrigin::Anchor(frame.anchor)
-            },
-            surface.into_any_element(),
-        )
-        .with_progress(frame.progress)
-        .into_any_element(),
-        Effect::Fade => surface.opacity(frame.progress).into_any_element(),
-        Effect::None => surface.into_any_element(),
+        Effect::Float => surface.from_popup(frame.position.clone(), resolved_placement),
+        Effect::Fade => surface.fade_only(),
+        Effect::None => surface,
     };
     let positioner = if let Some(position) = fixed {
         match position.placement.unwrap_or(frame.placement) {
@@ -364,7 +354,6 @@ pub(in crate::ui) fn popup(
             } else {
                 POPUP_MARGIN
             })
-            .when(frame.open, |positioner| positioner.occlude())
             .child(surface),
     )
     .with_priority(POPUP_PRIORITY)
@@ -396,20 +385,20 @@ mod tests {
         let now = Instant::now();
         let mut popup = Popup::default();
         popup.show_at("menu", now);
-        assert_eq!(popup.frame_at(now, Effect::Reveal).unwrap().progress, 0.);
+        assert_eq!(popup.frame_at(now, Effect::Float).unwrap().progress, 0.);
         let middle = now + SLOW / 2;
-        let progress = popup.frame_at(middle, Effect::Reveal).unwrap().progress;
+        let progress = popup.frame_at(middle, Effect::Float).unwrap().progress;
         assert!(progress > 0. && progress < 1.);
         assert!(popup.close_at(middle));
         assert!(!popup.is_open());
         assert_eq!(popup.current(), None);
         assert_eq!(popup.value(), Some(&"menu"));
         assert_eq!(
-            popup.frame_at(middle, Effect::Reveal).unwrap().progress,
+            popup.frame_at(middle, Effect::Float).unwrap().progress,
             progress
         );
         assert!(!popup.close_at(middle + Duration::from_millis(10)));
-        assert!(popup.frame_at(middle + SLOW, Effect::Reveal).is_none());
+        assert!(popup.frame_at(middle + SLOW, Effect::Float).is_none());
         assert_eq!(popup.value(), None);
     }
 
@@ -420,15 +409,15 @@ mod tests {
         let old = popup.show_at("old", now);
         popup.close_at(now + SLOW);
         let again = now + SLOW + SLOW / 2;
-        let progress = popup.frame_at(again, Effect::Reveal).unwrap().progress;
+        let progress = popup.frame_at(again, Effect::Float).unwrap().progress;
         let new = popup.show_at("new", again);
         assert_ne!(new, old);
         assert!(!popup.close_if(old));
         assert_eq!(
-            popup.frame_at(again, Effect::Reveal).unwrap().progress,
+            popup.frame_at(again, Effect::Float).unwrap().progress,
             progress
         );
-        let complete = popup.frame_at(again + SLOW * 2, Effect::Reveal).unwrap();
+        let complete = popup.frame_at(again + SLOW * 2, Effect::Float).unwrap();
         assert_eq!(complete.progress, 1.);
         assert!(complete.open);
         assert_eq!(popup.current(), Some(&"new"));
@@ -436,7 +425,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn reduced_fades_and_off_snaps_without_replaying_when_motion_returns() {
-        assert_eq!(effect(true, true, false), Effect::Reveal);
+        assert_eq!(effect(true, true, false), Effect::Float);
         assert_eq!(effect(false, true, false), Effect::Fade);
         assert_eq!(effect(false, false, true), Effect::None);
         let now = Instant::now();
@@ -458,7 +447,7 @@ mod tests {
         );
         assert_eq!(
             popup
-                .frame_at(now + SLOW / 2, Effect::Reveal)
+                .frame_at(now + SLOW / 2, Effect::Float)
                 .unwrap()
                 .progress,
             1.
@@ -475,7 +464,7 @@ mod tests {
         let mut popup = Popup::default();
         popup.show_at(1, now);
         popup.update_anchor(a);
-        let open = popup.frame_at(now + SLOW, Effect::Reveal).unwrap();
+        let open = popup.frame_at(now + SLOW, Effect::Float).unwrap();
         let resolved = ResolvedPosition {
             bounds: a,
             placement: Some(Placement::Top),
@@ -483,12 +472,12 @@ mod tests {
         open.position.set(Some(resolved));
         popup.close_at(now + SLOW);
         popup.update_anchor(b);
-        let closing = popup.frame_at(now + SLOW, Effect::Reveal).unwrap();
+        let closing = popup.frame_at(now + SLOW, Effect::Float).unwrap();
         assert_eq!(closing.anchor, a);
         assert_eq!(closing.position.get(), Some(resolved));
         popup.show_at(2, now + SLOW);
         popup.update_anchor(b);
-        let reopened = popup.frame_at(now + SLOW, Effect::Reveal).unwrap();
+        let reopened = popup.frame_at(now + SLOW, Effect::Float).unwrap();
         assert_eq!(reopened.anchor, b);
         assert!(reopened.position.get().is_none());
         open.position.set(Some(resolved));
@@ -531,11 +520,11 @@ mod tests {
         let mut popup = Popup::default();
         popup.show_at(1, now);
         popup.close_at(now);
-        assert!(popup.frame_at(now, Effect::Reveal).is_none());
+        assert!(popup.frame_at(now, Effect::Float).is_none());
         let old = popup.show_at(2, now);
         popup.clear();
         assert!(!popup.close_if(old));
         assert!(popup.value().is_none());
-        assert!(popup.frame_at(now, Effect::Reveal).is_none());
+        assert!(popup.frame_at(now, Effect::Float).is_none());
     }
 }

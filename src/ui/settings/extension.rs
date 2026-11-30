@@ -24,9 +24,17 @@ pub(super) fn preview_key(id: &str) -> String {
     format!("extension-preview:{id}")
 }
 
-const BADGE_PLACES: [(BadgePlace, &str); 7] = [
-    (BadgePlace::ComposerStart, "Под полем ввода, слева"),
-    (BadgePlace::ComposerEnd, "Под полем ввода, справа"),
+const BADGE_PLACES: [(BadgePlace, &str); BadgePlace::SHOWN.len() + 1] = [
+    (BadgePlace::ComposerStart, "Над полем ввода, слева"),
+    (BadgePlace::ComposerEnd, "Над полем ввода, справа"),
+    (
+        BadgePlace::ComposerControlsStart,
+        "В поле ввода, рядом с «+»",
+    ),
+    (
+        BadgePlace::ComposerControlsEnd,
+        "В поле ввода, рядом с отправкой",
+    ),
     (BadgePlace::HeaderStart, "В верхней полосе, слева"),
     (BadgePlace::HeaderEnd, "В верхней полосе, справа"),
     (BadgePlace::RailStart, "На боковой полосе, сверху"),
@@ -273,9 +281,7 @@ impl SettingsView {
                          Расположение и закрепление не делают его постоянно видимым."
                             .into()
                     } else {
-                        "Виджет можно перетащить мышью между полем ввода, верхней полосой \
-                         и боковой полосой."
-                            .into()
+                        "Виджет можно перетащить мышью между полосами чата и окна.".into()
                     }),
                     if enabled {
                         badge_select(entry, cx)

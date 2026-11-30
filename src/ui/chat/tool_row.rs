@@ -9,9 +9,10 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use proteus_contracts::contracts::ToolTerminalRef;
 use serde_json::Value;
+use std::{collections::HashSet, fmt};
 
 use super::Chat;
-use crate::tool_display::{self, PlanStep, StepStatus};
+use crate::tool_display::{self, ArgumentValue, PlanStep, StepStatus};
 use crate::ui::fade::faded;
 use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Hint as _, Pressable as _};
@@ -25,6 +26,42 @@ const FULL_LINES: usize = 400;
 const FULL_CHARS: usize = 40_000;
 fn row_id(name: &'static str, key: u64) -> ElementId {
     ElementId::NamedInteger(name.into(), key)
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum BlockPart {
+    Result,
+    Subject,
+    Argument(SharedString),
+}
+
+impl fmt::Display for BlockPart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Result => formatter.write_str("result"),
+            Self::Subject => formatter.write_str("subject"),
+            Self::Argument(name) => write!(formatter, "arg-{name}"),
+        }
+    }
+}
+
+impl BlockPart {
+    fn id(&self, action: &str, key: u64) -> ElementId {
+        ElementId::NamedInteger(format!("tool-{action}-{self}").into(), key)
+    }
+
+    fn source<'a>(&self, tool: &'a AppTranscriptTool) -> Option<&'a str> {
+        let args = tool_args(tool);
+        match self {
+            Self::Result => tool.result.as_deref(),
+            Self::Subject => tool_display::headline(&tool.name, args)
+                .subject_key
+                .as_deref()
+                .and_then(|key| args.get(key))
+                .and_then(Value::as_str),
+            Self::Argument(name) => args.get(name.as_ref()).and_then(Value::as_str),
+        }
+    }
 }
 
 pub(in crate::ui) fn tool_args(tool: &AppTranscriptTool) -> &Value {
@@ -100,7 +137,7 @@ pub(super) fn render_tool(
     key: u64,
     tool: &AppTranscriptTool,
     expanded: bool,
-    full: [bool; 2],
+    full: Option<&HashSet<BlockPart>>,
     diff: Option<Entity<crate::ui::diff::DiffView>>,
     external_clip: bool,
     connected: bool,
@@ -182,26 +219,21 @@ pub(super) fn render_tool(
 
 /// Long blocks of one row are shown cut, with a fade, until the user asks
 /// for all of them.
-struct Fold {
+struct Fold<'a> {
     key: u64,
-    full: [bool; 2],
+    full: Option<&'a HashSet<BlockPart>>,
     clip: bool,
     chat: WeakEntity<Chat>,
 }
 
-impl Fold {
+impl Fold<'_> {
     /// `block` built from `text`; a long one is cut short unless shown in
     /// full, with a button switching between the two. `part` tells the
     /// blocks of a row apart.
-    fn block(&self, part: usize, text: &str, build: impl Fn(String) -> Div, cx: &App) -> Div {
+    fn block(&self, part: BlockPart, text: &str, build: impl Fn(String) -> Div, cx: &App) -> Div {
         let build = |text| clipped_surface(build(text), self.clip, cx);
-        let full = self.full.get(part).copied().unwrap_or(false);
-        let lines = (!full).then(|| text.lines().count());
-        let long = text.len() > PEEK_CHARS
-            || match lines {
-                Some(lines) => lines > PEEK_LINES,
-                None => text.lines().nth(PEEK_LINES).is_some(),
-            };
+        let full = self.full.is_some_and(|parts| parts.contains(&part));
+        let long = text.len() > PEEK_CHARS || text.lines().nth(PEEK_LINES).is_some();
         if !long {
             return build(text.trim_end().to_owned());
         }
@@ -209,14 +241,18 @@ impl Fold {
         let theme = cx.theme();
         let chat = self.chat.clone();
         let copy_chat = self.chat.clone();
+        let toggle_part = part.clone();
+        let copy_part = part.clone();
         let key = self.key;
-        let label = if let Some(lines) = lines {
-            match lines.saturating_sub(preview.lines().count()) {
+        let label = if full {
+            "Свернуть".to_owned()
+        } else if text.len() <= FULL_CHARS {
+            match text.lines().count().saturating_sub(preview.lines().count()) {
                 0 => "Показать больше".to_owned(),
                 hidden => format!("Показать больше · ещё строк: {hidden}"),
             }
         } else {
-            "Свернуть".to_owned()
+            "Показать больше".to_owned()
         };
         v_flex()
             .gap_1()
@@ -226,19 +262,13 @@ impl Fold {
                     .child(
                         v_flex().flex_1().min_w_0().child(
                             h_flex()
-                                .id(ElementId::NamedInteger(
-                                    format!("tool-more-{part}").into(),
-                                    key,
-                                ))
+                                .id(part.id("more", key))
                                 .min_w_0()
                                 .gap_1()
                                 .text_xs()
                                 .chat_disclosure(cx)
                                 .child(chevron(
-                                    ElementId::NamedInteger(
-                                        format!("tool-more-chevron-{part}").into(),
-                                        key,
-                                    ),
+                                    part.id("more-chevron", key),
                                     full,
                                     theme.chat_secondary_foreground,
                                     cx,
@@ -246,26 +276,27 @@ impl Fold {
                                 .child(faded(label))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    chat.update(cx, |chat, cx| chat.toggle_full(key, part, cx))
-                                        .ok();
+                                    chat.update(cx, |chat, cx| {
+                                        chat.toggle_full(key, toggle_part.clone(), cx)
+                                    })
+                                    .ok();
                                 }),
                         ),
                     )
                     .child(
-                        kit::button(ElementId::NamedInteger(
-                            format!("tool-copy-{part}").into(),
-                            key,
-                        ))
-                        .icon(IconName::Copy)
-                        .hint("Копировать весь текст", cx)
-                        .quiet(cx)
-                        .xsmall()
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            copy_chat
-                                .update(cx, |chat, cx| chat.copy_tool_block(key, part, cx))
-                                .ok();
-                        }),
+                        kit::button(part.id("copy", key))
+                            .icon(IconName::Copy)
+                            .hint("Копировать весь текст", cx)
+                            .quiet(cx)
+                            .xsmall()
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                copy_chat
+                                    .update(cx, |chat, cx| {
+                                        chat.copy_tool_block(key, &copy_part, cx)
+                                    })
+                                    .ok();
+                            }),
                     ),
             )
             // Keep the trigger above the changing height. A bottom control
@@ -277,7 +308,7 @@ impl Fold {
                     .w_full()
                     .min_w_0()
                     .child(preview_reveal(
-                        full_reveal_key(self.chat.entity_id(), key, part),
+                        full_reveal_key(self.chat.entity_id(), key, &part),
                         full,
                         cx,
                         div()
@@ -299,14 +330,14 @@ impl Fold {
     }
 }
 
-pub(super) fn full_reveal_key(chat: EntityId, key: u64, part: usize) -> SharedString {
+pub(super) fn full_reveal_key(chat: EntityId, key: u64, part: &BlockPart) -> SharedString {
     format!("tool-preview-{chat}-{key}-{part}").into()
 }
 
 impl Chat {
     /// Copy the source instead of the bounded preview; fetch it at click
     /// time, so large tool results are not cloned for a toolbar every frame.
-    fn copy_tool_block(&self, key: u64, part: usize, cx: &mut Context<Self>) {
+    fn copy_tool_block(&self, key: u64, part: &BlockPart, cx: &mut Context<Self>) {
         let Some(tool) = self
             .display_transcript()
             .entries()
@@ -316,19 +347,7 @@ impl Chat {
         else {
             return;
         };
-        let text = match part {
-            0 => tool.result.as_deref(),
-            1 => {
-                let args = tool_args(tool);
-                tool_display::headline(&tool.name, args)
-                    .subject_key
-                    .as_deref()
-                    .and_then(|key| args.get(key))
-                    .and_then(Value::as_str)
-            }
-            _ => None,
-        };
-        if let Some(text) = text {
+        if let Some(text) = part.source(tool) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         }
     }
@@ -356,7 +375,7 @@ fn clipped_surface(surface: Div, clip: bool, cx: &App) -> Div {
 }
 
 fn tool_details(
-    fold: &Fold,
+    fold: &Fold<'_>,
     tool: &AppTranscriptTool,
     diff: Option<Entity<crate::ui::diff::DiffView>>,
     cx: &App,
@@ -364,7 +383,7 @@ fn tool_details(
     let key = fold.key;
     let args = tool_args(tool);
     let code_mode = tool.name == tool_display::CODE_MODE;
-    let details = v_flex().pl_5().gap_2();
+    let details = v_flex().w_full().min_w_0().pl_5().gap_2();
     let patch = (tool.name == tool_display::APPLY_PATCH)
         .then(|| tool_display::patch_text(args))
         .flatten();
@@ -400,7 +419,7 @@ fn tool_details(
         .filter(|result| show_result && !result.trim().is_empty())
         .map(|result| {
             fold.block(
-                0,
+                BlockPart::Result,
                 result,
                 |text| {
                     code_block(row_id("tool-result", key), text, cx).when(failed, |block| {
@@ -421,21 +440,21 @@ fn tool_details(
     }
 }
 
-fn detail_section(title: &'static str, body: impl IntoElement, cx: &App) -> Div {
+fn detail_section(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) -> Div {
     v_flex()
         .gap_1()
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().chat_secondary_foreground)
-                .child(title),
+                .child(faded(title)),
         )
         .child(body)
 }
 
-/// The subject and the remaining
-/// arguments as `key: value` lines.
-fn argument_details(fold: &Fold, tool: &AppTranscriptTool, cx: &App) -> Vec<AnyElement> {
+/// Keep compact values alongside their names and display long strings in
+/// the same bounded, selectable surface as tool commands and results.
+fn argument_details(fold: &Fold<'_>, tool: &AppTranscriptTool, cx: &App) -> Vec<AnyElement> {
     let key = fold.key;
     let theme = cx.theme();
     let args = tool_args(tool);
@@ -452,7 +471,7 @@ fn argument_details(fold: &Fold, tool: &AppTranscriptTool, cx: &App) -> Vec<AnyE
         })
         .map(|text| {
             let block = fold.block(
-                1,
+                BlockPart::Subject,
                 text,
                 |text| code_block(row_id("tool-subject", key), text, cx),
                 cx,
@@ -471,19 +490,39 @@ fn argument_details(fold: &Fold, tool: &AppTranscriptTool, cx: &App) -> Vec<AnyE
     let rows = tool_display::other_args(args, subject_key)
         .into_iter()
         .map(|(name, value)| {
-            h_flex()
-                .gap_2()
-                .min_w_0()
-                .text_xs()
-                .font_family(mono.clone())
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{name}:")),
-                )
-                .child(div().min_w_0().child(faded(value)))
-                .into_any_element()
+            let part = BlockPart::Argument(name.to_owned().into());
+            let value_id = part.id("argument", key);
+            match value {
+                ArgumentValue::Block(text) => {
+                    let block = fold.block(
+                        part,
+                        text,
+                        |text| code_block(value_id.clone(), text, cx),
+                        cx,
+                    );
+                    detail_section(name.to_owned(), block, cx).into_any_element()
+                }
+                ArgumentValue::Inline(value) => h_flex()
+                    .gap_2()
+                    .items_start()
+                    .min_w_0()
+                    .text_xs()
+                    .font_family(mono.clone())
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.4))
+                            .text_color(theme.muted_foreground)
+                            .child(faded(format!("{name}:"))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(SelectableText::new(value_id, value)),
+                    )
+                    .into_any_element(),
+            }
         });
     full_subject.into_iter().chain(rows).collect()
 }
@@ -515,7 +554,10 @@ pub(super) fn plan_list(steps: &[PlanStep], cx: &App) -> Div {
 }
 
 pub(super) fn code_block(id: ElementId, text: String, cx: &App) -> Div {
-    kit::code_surface(cx).child(SelectableText::new(id, text))
+    kit::code_surface(cx)
+        .min_w_0()
+        .whitespace_normal()
+        .child(SelectableText::new(id, text))
 }
 
 #[cfg(test)]

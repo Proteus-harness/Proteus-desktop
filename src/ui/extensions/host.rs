@@ -326,11 +326,18 @@ impl Host {
         let theme = cx.theme();
         self.read(cx, |host| {
             let (bounds, placement, background) = match place {
-                BadgePlace::ComposerStart | BadgePlace::ComposerEnd => (
-                    host.chat?.composer_strip_bounds(),
-                    Placement::Top,
-                    crate::ui::kit::composer_dock_background(theme),
-                ),
+                BadgePlace::ComposerStart
+                | BadgePlace::ComposerEnd
+                | BadgePlace::ComposerControlsStart
+                | BadgePlace::ComposerControlsEnd => {
+                    let (bounds, dock) = host.chat?.composer_popup_bounds()?;
+                    let background = if dock {
+                        crate::ui::kit::composer_dock_background(theme)
+                    } else {
+                        crate::ui::kit::composer_background(theme)
+                    };
+                    (bounds, Placement::Top, background)
+                }
                 BadgePlace::HeaderStart | BadgePlace::HeaderEnd => (
                     host.workspace.header_bounds.get(),
                     Placement::Bottom,
@@ -344,7 +351,10 @@ impl Host {
                 BadgePlace::Hidden => return None,
             };
             let align = match place {
-                BadgePlace::ComposerEnd | BadgePlace::HeaderEnd | BadgePlace::RailEnd => Align::End,
+                BadgePlace::ComposerEnd
+                | BadgePlace::ComposerControlsEnd
+                | BadgePlace::HeaderEnd
+                | BadgePlace::RailEnd => Align::End,
                 _ => Align::Start,
             };
             (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then_some(PopupPanel {

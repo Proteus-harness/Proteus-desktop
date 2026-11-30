@@ -74,7 +74,10 @@ pub(in crate::ui) struct DiffView {
 
 /// Embedded content changed size. Its owning virtual chat row must be
 /// remeasured, including intermediate disclosure animation frames.
-pub(in crate::ui) struct DiffHeightChanged;
+pub(in crate::ui) enum DiffHeightChanged {
+    Layout,
+    UserChange { animated: bool },
+}
 impl EventEmitter<DiffHeightChanged> for DiffView {}
 
 impl DiffView {
@@ -238,7 +241,7 @@ impl DiffView {
         if let Some(list) = &self.list {
             list.remeasure_items(0..self.files.len());
         } else {
-            cx.emit(DiffHeightChanged);
+            cx.emit(DiffHeightChanged::Layout);
         }
     }
 
@@ -251,7 +254,11 @@ impl DiffView {
             return;
         }
         self.split = split;
-        self.resized(cx);
+        if self.list.is_some() {
+            self.resized(cx);
+        } else {
+            cx.emit(DiffHeightChanged::UserChange { animated: false });
+        }
         cx.notify();
     }
 
@@ -277,7 +284,7 @@ impl DiffView {
         if let Some(list) = &self.list {
             list.remeasure_items(index..index + 1);
         } else {
-            cx.emit(DiffHeightChanged);
+            cx.emit(DiffHeightChanged::UserChange { animated: true });
         }
         cx.notify();
     }
@@ -468,7 +475,7 @@ impl Render for DiffView {
                         }
                         if embedded && this.height != Some(height) {
                             this.height = Some(height);
-                            cx.emit(DiffHeightChanged);
+                            cx.emit(DiffHeightChanged::Layout);
                         }
                     });
                 });
@@ -514,7 +521,11 @@ impl Render for DiffView {
         v_flex()
             .relative()
             .w_full()
-            .when(embedded, |view| view.flex_none())
+            .when(embedded, |view| {
+                view.flex_none()
+                    .bg(cx.theme().muted)
+                    .rounded(cx.theme().radius_lg)
+            })
             .when(!embedded, |view| view.h_full())
             .min_w_0()
             .overflow_hidden()

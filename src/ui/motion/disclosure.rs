@@ -1,4 +1,4 @@
-//! Disclosures: chevrons that turn and content that grows or shrinks.
+//! Disclosures: chevrons that turn and whole content blocks that fade in.
 
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use super::reveal::Reveal;
+use super::appearance::Appearance;
 use super::{SLOW, Tween, ease_enter, moves};
 
 const SPRING: SpringConfig = SpringConfig::new(420., 34., 1.);
@@ -112,8 +112,8 @@ impl Toggle {
 }
 
 /// Records that the disclosure `key` was just opened or closed, so its
-/// content grows or shrinks instead of jumping. A toggle during a running
-/// animation continues from the current height.
+/// content fades and moves as a unit. A toggle during a running animation
+/// continues from the current opacity and offset.
 pub(in crate::ui) fn toggled(key: impl Into<SharedString>, open: bool, cx: &mut App) {
     record_toggle(key.into(), open, None, cx);
 }
@@ -160,8 +160,7 @@ fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mu
 }
 
 /// Content of a disclosure. While `toggled` animates it, the content is
-/// clipped to a growing or shrinking height and stays mounted until it has
-/// closed; otherwise it is simply present when open.
+/// laid out at its natural size and stays mounted until it has faded out.
 pub(in crate::ui) fn reveal(
     key: impl Into<SharedString>,
     open: bool,
@@ -186,21 +185,13 @@ pub(in crate::ui) fn reveal_at(
     if !open && progress.is_none() {
         return None;
     }
-    // Moving, the reveal lays its child out on its own; without a full width
-    // the child would shrink to its content and widen only once it rests.
-    // The content fades along with its height, so a tall block does not
-    // show up at full contrast behind the moving edge.
-    let mut child = div().w_full();
-    if let Some(progress) = progress {
-        child = child.opacity(progress);
-    }
-    let child = child.child(content()).into_any_element();
-    Some(Reveal::new(ElementId::Name(key), progress, child).into_any_element())
+    let body = div().w_full().min_w_0().child(content());
+    Some(Appearance::new(ElementId::Name(key), progress, body).into_any_element())
 }
 
 /// A disclosure with a persistent preview instead of an empty closed state.
-/// Both endpoints are measured at the same width; the shared transition
-/// animates between their heights and reverses from its current position.
+/// The full body enters with its natural layout. The preview returns once
+/// the body has faded out.
 /// The branches have separate element paths, so selection state cannot leak
 /// from the shortened preview into the complete content.
 pub(in crate::ui) fn preview_reveal<E: IntoElement>(
@@ -227,31 +218,17 @@ fn preview_with_progress<E: IntoElement>(
     preview: impl IntoElement,
     content: impl FnOnce() -> E,
 ) -> AnyElement {
-    // Both endpoints are needed while moving, including a closing or reversed
-    // transition. A settled preview never builds, lays out or paints its tail.
-    // Consume the builder now; Reveal retains elements, never this closure.
-    let content = (open || progress.is_some()).then(content);
-    Reveal::preview(
-        ElementId::Name(key),
-        progress,
-        open,
-        div()
-            .id("preview")
-            .w_full()
-            .child(preview)
-            .into_any_element(),
-        div()
-            .id("content")
-            .w_full()
-            .children(content)
-            .into_any_element(),
-    )
-    .into_any_element()
+    let body = if open || progress.is_some() {
+        div().id("content").w_full().min_w_0().child(content())
+    } else {
+        div().id("preview").w_full().min_w_0().child(preview)
+    };
+    Appearance::new(ElementId::Name(key), progress, body).into_any_element()
 }
 
 /// Whether `toggled` is animating `key` towards `open` right now. A caller
 /// that splits a disclosure into several rows at rest draws them as one
-/// block meanwhile, so the whole block grows like any other disclosure.
+/// block meanwhile, so all its rows move and fade together.
 pub(in crate::ui) fn moving(key: &str, open: bool, cx: &App) -> bool {
     moving_at(key, open, Instant::now(), cx)
 }

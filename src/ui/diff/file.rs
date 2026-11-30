@@ -20,8 +20,14 @@ impl DiffView {
     pub(super) fn file(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let file = self.files[index].clone();
         let open = !self.folded.contains(&file.path);
+        let embedded = self.list.is_none();
         let theme = cx.theme();
-        let (muted, hover, border) = (theme.muted_foreground, theme.list_hover, theme.border);
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let hover = if embedded {
+            theme.muted.blend(theme.list_hover)
+        } else {
+            theme.list_hover
+        };
         let (name, parent) = file
             .path
             .rsplit_once('/')
@@ -45,7 +51,7 @@ impl DiffView {
             .px_2()
             .gap_2()
             .text_sm()
-            .bg(theme.background)
+            .when(!embedded, |header| header.bg(theme.background))
             .border_b_1()
             .border_color(border.opacity(0.6))
             .cursor_pointer()
@@ -118,7 +124,7 @@ impl DiffView {
                 )
             });
         let syntax = self.syntax[index].clone();
-        let horizontal = self.list.is_none().then_some(&self.horizontal[index]);
+        let horizontal = embedded.then_some(&self.horizontal[index]);
         let body = motion::reveal(self.key(index, cx), open, cx, || {
             if !split {
                 return code(file, syntax, None, width, horizontal.map(|h| &h[0]), cx);

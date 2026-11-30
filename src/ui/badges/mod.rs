@@ -1,5 +1,5 @@
-//! Rows of extension icons at both ends of the composer row and the top
-//! bar, and columns of them at both ends of the rail.
+//! Rows of extension icons in the composer and top bar, and columns at
+//! both ends of the rail.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,8 +34,9 @@ impl BadgeStrips {
     }
 
     fn composer_changed(&self, next: &Self) -> bool {
-        [BadgePlace::ComposerStart, BadgePlace::ComposerEnd]
+        BadgePlace::SHOWN
             .into_iter()
+            .filter(|place| place.is_composer())
             .any(|place| self.ids(place) != next.ids(place))
     }
 }
@@ -106,6 +107,7 @@ impl Workspace {
         let tag = slot_name(place);
         let generation = frame.generation;
         let vertical = place.is_rail();
+        let controls = place.is_composer_controls();
         // While an icon is dragged every gap among the others is there; the
         // open one eases to the icon's length and holds the icon itself, so
         // the icons around it slide apart and its old place closes up.
@@ -168,7 +170,16 @@ impl Workspace {
             strip
                 .id(SharedString::from(format!("badge-strip-{tag}")))
                 .relative()
-                .flex_none()
+                .when(!controls, |strip| strip.flex_none())
+                // Keep the text field and send actions reachable even if the
+                // user places several wide widgets in the same position.
+                .when(controls, |strip| {
+                    strip
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .max_w_full()
+                        .overflow_x_scroll()
+                })
                 .items_center()
                 // An empty row offers room for exactly one icon.
                 .when(dragging && others.is_empty(), |strip| {
@@ -299,6 +310,8 @@ fn slot_name(place: BadgePlace) -> &'static str {
     match place {
         BadgePlace::ComposerStart => "composer-start",
         BadgePlace::ComposerEnd => "composer-end",
+        BadgePlace::ComposerControlsStart => "composer-controls-start",
+        BadgePlace::ComposerControlsEnd => "composer-controls-end",
         BadgePlace::HeaderStart => "header_start",
         BadgePlace::HeaderEnd => "header-end",
         BadgePlace::RailStart => "rail-start",
@@ -393,7 +406,6 @@ mod tests {
                     cx,
                     &mut build,
                 );
-                assert_eq!(created, 2);
                 assert!(!workspace.badge_strips.composer_changed(&reordered));
                 assert_eq!(
                     workspace.badge_strips.ids(BadgePlace::ComposerStart),
@@ -410,6 +422,23 @@ mod tests {
                     workspace
                         .render_badge_strip(BadgePlace::HeaderStart, cx)
                         .is_none()
+                );
+
+                let start = BadgePlace::ComposerControlsStart;
+                let end = BadgePlace::ComposerControlsEnd;
+                assert!(workspace.render_badge_strip(start, cx).is_none());
+                assert!(workspace.render_badge_strip(end, cx).is_none());
+                workspace.sync_visible_badges(vec![(start, a), (end, b)], cx, &mut build);
+                assert_eq!(created, 2);
+                assert!(workspace.badge_strips.composer_changed(&reordered));
+                assert!(workspace.render_badge_strip(start, cx).is_some());
+                assert!(workspace.render_badge_strip(end, cx).is_some());
+                assert_eq!(
+                    [
+                        workspace.badges[a.id()].entity_id(),
+                        workspace.badges[b.id()].entity_id(),
+                    ],
+                    before
                 );
             });
         });

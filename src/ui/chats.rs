@@ -472,8 +472,7 @@ impl Workspace {
         );
     }
 
-    /// Both public extension places share the activity strip above the
-    /// input. Retained badges belong to the active chat.
+    /// Retained composer widgets belong to the active chat.
     pub(super) fn composer_extras(&self, cx: &Context<Self>) -> ComposerExtras {
         let workspace = cx.weak_entity();
         Rc::new(move |chat, slot, cx| {
@@ -481,6 +480,8 @@ impl Workspace {
             let place = match slot {
                 ComposerSlot::Start => BadgePlace::ComposerStart,
                 ComposerSlot::End => BadgePlace::ComposerEnd,
+                ComposerSlot::ControlsStart => BadgePlace::ComposerControlsStart,
+                ComposerSlot::ControlsEnd => BadgePlace::ComposerControlsEnd,
             };
             (workspace.active_chat_view()?.entity_id() == chat)
                 .then(|| workspace.render_badge_strip(place, cx))

@@ -207,9 +207,7 @@ pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &
 }
 
 fn is_composer_selector(has_popup: bool, place: BadgePlace, face: &Face) -> bool {
-    has_popup
-        && matches!(place, BadgePlace::ComposerStart | BadgePlace::ComposerEnd)
-        && matches!(face, Face::Text { caret: true, .. })
+    has_popup && place.is_composer() && matches!(face, Face::Text { caret: true, .. })
 }
 
 fn icon_size(rail: bool) -> gpui_kit::component::Size {
@@ -274,8 +272,7 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             let caret_open = caret_open.filter(|_| *caret);
             // Default is ordinary readable text, as in Node::Text.
             // Only an explicitly muted face inherits the badge tint.
-            let color =
-                (!matches!(tone, Tone::Muted)).then(|| super::tone::tone_color(*tone, cx));
+            let color = (!matches!(tone, Tone::Muted)).then(|| super::tone::tone_color(*tone, cx));
             let text = text.clone();
             let chevron_color = cx.theme().muted_foreground;
             let animate_chevron = crate::ui::motion::moves(cx);
