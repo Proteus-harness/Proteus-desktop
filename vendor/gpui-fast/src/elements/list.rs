@@ -32,6 +32,7 @@ pub fn list(
         render_item: crate::fast::layers::lists::spanned_render_item(render_item),
         style: StyleRefinement::default(),
         sizing_behavior: ListSizingBehavior::default(),
+        native_wheel_scrolling: true,
     }
 }
 
@@ -41,12 +42,20 @@ pub struct List {
     render_item: Box<RenderItemFn>,
     style: StyleRefinement,
     sizing_behavior: ListSizingBehavior,
+    native_wheel_scrolling: bool,
 }
 
 impl List {
     /// Set the sizing behavior for the list.
     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
+        self
+    }
+
+    /// Enable the list's built-in wheel scrolling (on by default).
+    /// Disable it when a containing element applies wheel input to the list state.
+    pub fn with_native_wheel_scrolling(mut self, enabled: bool) -> Self {
+        self.native_wheel_scrolling = enabled;
         self
     }
 }
@@ -1705,32 +1714,30 @@ impl Element for List {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let current_view = window.current_view();
-
-        // Register the scroll listener before painting children so that, in
-        // the bubble phase (which runs in reverse registration order),
-        // children's scroll-wheel handlers run first and can stop propagation
-        // to prevent the list from scrolling. This matches the ordering of
-        // div-based scroll containers.
-        let list_state = self.state.clone();
-        let height = bounds.size.height;
-        let scroll_top = prepaint.layout.scroll_top;
-        let hitbox_id = prepaint.hitbox.id;
-        let mut accumulated_scroll_delta = ScrollDelta::default();
-        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
-                list_state.0.borrow_mut().scroll(
-                    &scroll_top,
-                    height,
-                    pixel_delta,
-                    current_view,
-                    window,
-                    cx,
-                )
-            }
-        });
+        if self.native_wheel_scrolling {
+            let current_view = window.current_view();
+            // Children can stop the wheel event before this listener runs in
+            // the bubble phase, which visits listeners in reverse paint order.
+            let list_state = self.state.clone();
+            let height = bounds.size.height;
+            let scroll_top = prepaint.layout.scroll_top;
+            let hitbox_id = prepaint.hitbox.id;
+            let mut accumulated_scroll_delta = ScrollDelta::default();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+                    accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+                    let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                    list_state.0.borrow_mut().scroll(
+                        &scroll_top,
+                        height,
+                        pixel_delta,
+                        current_view,
+                        window,
+                        cx,
+                    )
+                }
+            });
+        }
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             crate::fast::layers::lists::begin_paint_list(window, cx, &self.state);

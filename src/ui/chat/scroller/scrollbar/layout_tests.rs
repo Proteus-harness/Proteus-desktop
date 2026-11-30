@@ -398,7 +398,7 @@ fn native_wheel_observer_cannot_reanchor_the_thumb_before_parent_replays_pixels(
         bar.list.scroll_to_end();
         draw(cx, &bar, range);
         let wheel = WheelScroll::default();
-        wheel.painted.set(Some(bar.list.logical_scroll_top()));
+        wheel.painted.set(true);
         let _ = bar.offset();
         (bar, wheel)
     };
@@ -407,24 +407,18 @@ fn native_wheel_observer_cannot_reanchor_the_thumb_before_parent_replays_pixels(
     let mut pages = 0;
     let mut largest_difference = px(0.);
     for burst in 0..70 {
-        control.list.scroll_by(px(-1800.));
-        observed.list.scroll_by(px(-1800.));
-        // Kit's scrollbar bubble listener reads offset after the native list
-        // moved, before ChatList's parent restores/replays that movement.
+        // Kit's scrollbar bubble listener can read the offset before the
+        // queued wheel movement is applied on the next frame.
         let _ = observed.offset();
-        control_wheel.push(px(1800.), &control.list);
-        observed_wheel.push(px(1800.), &observed.list);
+        control_wheel.push(px(1800.));
+        observed_wheel.push(px(1800.));
         for frame in 0..9 {
             control_wheel.step(&control.list, px(400.), px(0.));
             observed_wheel.step(&observed.list, px(400.), px(0.));
             draw(cx, &control, range);
             draw(cx, &observed, range);
-            control_wheel
-                .painted
-                .set(Some(control.list.logical_scroll_top()));
-            observed_wheel
-                .painted
-                .set(Some(observed.list.logical_scroll_top()));
+            control_wheel.painted.set(true);
+            observed_wheel.painted.set(true);
             assert_eq!(
                 control.list.logical_scroll_top(),
                 observed.list.logical_scroll_top()
@@ -444,9 +438,9 @@ fn native_wheel_observer_cannot_reanchor_the_thumb_before_parent_replays_pixels(
                         bar.list.splice(range.rows..old_rows + 50, 0);
                     }
                     bar.set_range(Some(range), false);
-                    wheel.invalidate(&bar.list);
+                    wheel.invalidate();
                     draw(cx, bar, range);
-                    wheel.painted.set(Some(bar.list.logical_scroll_top()));
+                    wheel.painted.set(true);
                 }
                 pages += 1;
                 largest_difference =

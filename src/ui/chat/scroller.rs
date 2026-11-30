@@ -290,8 +290,8 @@ impl ChatScroller {
         cx.notify();
     }
 
-    /// The native list handles pixels first, after nested scrollers. Its
-    /// parent then records intent even if there was no local room to move.
+    /// Queue wheel input after nested scrollers and record intent even
+    /// when there is no local room to move.
     fn user_scroll(&mut self, delta: Point<Pixels>) -> Option<bool> {
         if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
             return None;
@@ -302,7 +302,7 @@ impl ChatScroller {
             || serde_json::json!({"phase":"wheel", "delta":f32::from(delta.y), "top":format!("{:?}",self.list.logical_scroll_top())}),
         );
         self.scrollbar.begin_browsing();
-        self.wheel.push(delta.y, &self.list);
+        self.wheel.push(delta.y);
         // An explicit gesture takes over from a disclosure's stationary
         // anchor. Scrolling down ends at content, not retained empty room.
         self.hold = None;
@@ -339,9 +339,9 @@ impl ChatScroller {
             self.last_offset = None;
         }
         if whole {
-            self.wheel.clear(&self.list);
+            self.wheel.clear();
         } else {
-            self.wheel.invalidate(&self.list);
+            self.wheel.invalidate();
         }
         self.changed(cx);
     }
@@ -433,7 +433,7 @@ impl ChatScroller {
         self.clear_tail();
         self.last_offset = None;
         self.scrollbar.scroll_to(target);
-        self.wheel.clear(&self.list);
+        self.wheel.clear();
         // Resident positions also supersede any older page request.
         cx.emit(HistorySeek(target));
         self.changed(cx);
@@ -458,7 +458,7 @@ impl ChatScroller {
     }
 
     pub(super) fn remeasure(&mut self, cx: &mut Context<Self>) {
-        self.wheel.invalidate(&self.list);
+        self.wheel.invalidate();
         self.list.remeasure();
         self.scrollbar.invalidate_layout();
         self.height_metrics = None;
@@ -486,7 +486,7 @@ impl ChatScroller {
     /// grows downwards instead of being pulled up after the end.
     pub(super) fn toggled(&mut self, rows: Range<usize>, animated: bool, cx: &mut Context<Self>) {
         self.scrollbar.exclude_disk(rows.clone());
-        self.wheel.clear(&self.list);
+        self.wheel.clear();
         self.following = false;
         if self.tail.hold(self.list.viewport_bounds().size.height) {
             self.remeasure_tail();
@@ -504,7 +504,7 @@ impl ChatScroller {
         if self.scrollbar.cancel_target() {
             cx.emit(HistorySeekCanceled);
         }
-        self.wheel.clear(&self.list);
+        self.wheel.clear();
         self.hold = None;
         self.clear_tail();
         self.following = true;
@@ -533,7 +533,7 @@ impl ChatScroller {
             self.last_offset = None;
         }
         if resized {
-            self.wheel.invalidate(&self.list);
+            self.wheel.invalidate();
         }
         if resized {
             if self.following {
@@ -958,13 +958,13 @@ impl RenderOnce for ChatList {
                 row_context.is_complete(ix),
             )
         })
+        .with_native_wheel_scrolling(false)
         .size_full()
         .min_h_0()
         .py(EDGE);
         let wheel = self.state.clone();
         let resized = self.state.clone();
         let press = self.state.clone();
-        let laid_out = list_state.clone();
         let laid_out_scrollbar = scrollbar.clone();
         let seek_scroller = self.state.downgrade();
         let viewport_origin = list_state.viewport_bounds().origin;
@@ -1039,7 +1039,7 @@ impl RenderOnce for ChatList {
                     .child(
                         canvas(
                             move |_, window, cx| {
-                                painted.set(Some(laid_out.logical_scroll_top()));
+                                painted.set(true);
                                 if laid_out_scrollbar.did_layout() {
                                     // The current rows have already been positioned. Apply
                                     // the measured fraction after this draw has finished.
