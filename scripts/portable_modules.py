@@ -4,7 +4,8 @@ import json
 import shutil
 import stat
 import subprocess
-from pathlib import Path
+
+from sources import copy_tracked
 
 
 def require_node():
@@ -13,21 +14,6 @@ def require_node():
     ).strip()
     if tuple(map(int, version.split(".")[:2])) < (22, 18):
         raise SystemExit("Portable hook modules require Node.js 22.18+ on PATH")
-
-
-def copy_tracked(repository, source, target):
-    source = Path(source)
-    tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", str(source)], cwd=repository,
-    )
-    if not tracked:
-        raise SystemExit(f"No tracked module sources found in {repository / source}")
-    for name in tracked.split(b"\0"):
-        if name:
-            relative = Path(name.decode())
-            destination = target / relative.relative_to(source)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(repository / relative, destination)
 
 
 def install_launcher(portable, name, entry):

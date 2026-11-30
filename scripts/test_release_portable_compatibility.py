@@ -36,7 +36,7 @@ def load(name, filename):
 def load_portable():
     state = load("_compatibility_state", "portable_state.py")
     replacements = {
-        "sources": module("sources", resolve=forbidden),
+        "sources": module("sources", resolve=forbidden, copy_tracked=forbidden),
         "limits": module("limits", limit=forbidden),
         "cargo_binary": module("cargo_binary", build_binary=forbidden),
         "desktop_toolchain": module("desktop_toolchain", prepare_desktop=forbidden),

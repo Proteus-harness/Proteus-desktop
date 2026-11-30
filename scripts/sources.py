@@ -1,7 +1,8 @@
-"""Resolve separate source repositories for builds and process fixtures."""
+"""Resolve build sources and copy tracked slices of their worktrees."""
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,3 +30,19 @@ def resolve(name):
     subprocess.run(["git", "checkout", "--detach", spec["rev"]], cwd=path, check=True,
                    stdout=subprocess.DEVNULL)
     return path
+
+
+def copy_tracked(repository, source, target, *, required=True):
+    """Use tracked names but copy current worktree bytes and file metadata."""
+    source = Path(source)
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", str(source)], cwd=repository,
+    )
+    if required and not tracked:
+        raise SystemExit(f"No tracked module sources found in {repository / source}")
+    for name in tracked.split(b"\0"):
+        if name:
+            relative = Path(name.decode())
+            destination = target / relative.relative_to(source)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repository / relative, destination)

@@ -45,7 +45,7 @@ def load_portable():
     state = load_source('_serialization_state', 'portable_state.py')
     # Scope fake imports to loading only, retaining any pre-existing modules.
     replacements = {
-        'sources': module('sources', resolve=forbidden),
+        'sources': module('sources', resolve=forbidden, copy_tracked=forbidden),
         'limits': module('limits', limit=forbidden),
         'cargo_binary': module('cargo_binary', build_binary=forbidden),
         'desktop_toolchain': module('desktop_toolchain', prepare_desktop=forbidden),

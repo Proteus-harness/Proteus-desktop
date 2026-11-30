@@ -19,7 +19,7 @@ import tempfile
 
 from portable_state import (OPENCODE_LAUNCHER, OPENCODE_WORKER, bundled_module_program,
                             verify_packaged_extensions)
-from sources import resolve
+from sources import copy_tracked, resolve
 from limits import limit
 from cargo_binary import build_binary
 from desktop_toolchain import prepare_desktop
@@ -66,12 +66,7 @@ def install_core(stage, core, flags):
                          core / "crates/proteus-core/Cargo.toml")
     install_file(agent, stage / "bin/proteus", True)
     shutil.rmtree(stage / "share/configs", ignore_errors=True)
-    output = subprocess.run(["git", "ls-files", "-z", "configs"], cwd=core,
-                            check=True, capture_output=True).stdout
-    for name in output.split(b"\0"):
-        if name:
-            path = Path(name.decode())
-            install_file(core / path, stage / "share" / path)
+    copy_tracked(core, "configs", stage / "share/configs", required=False)
 
 
 def assemble(stage, selected, roots, profile, base_record=None):
