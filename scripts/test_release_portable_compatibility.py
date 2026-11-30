@@ -255,6 +255,46 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.resolve.assert_not_called()
         self.portable.run.assert_not_called()
 
+    def test_each_compatibility_gate_reads_its_extension_manifests_once(self):
+        base = self.portable.PORTABLE
+        native = self.portable.NATIVE
+        source = self.source["extensions"]
+        packaged_dir = base / "share/extensions"
+        source_dir = source / "packages"
+        for directory in (packaged_dir, source_dir):
+            (directory / "sample").rename(directory / "second")
+            extension_files(directory)
+        calls = (
+            (packaged_dir, lambda: self.state.verify_protocol(base, native, ("desktop",), {})),
+            (packaged_dir, lambda: self.state.verify_packaged_extensions(base, record(self.state))),
+            (source_dir, lambda: self.state.verify_extension_source(base, source, record(self.state))),
+        )
+        read_text = Path.read_text
+        for index, (directory, check) in enumerate(calls):
+            with self.subTest(gate=index):
+                reads = []
+
+                def observe(path, *args, **kwargs):
+                    if path.name == "extension.json":
+                        reads.append(path)
+                    return read_text(path, *args, **kwargs)
+
+                with patch.object(Path, "read_text", observe):
+                    check()
+                self.assertCountEqual(reads, [
+                    directory / "sample/extension.json",
+                    directory / "second/extension.json",
+                ])
+
+    def test_protocol_mismatch_precedes_feature_validation(self):
+        base = self.portable.PORTABLE
+        manifest = base / "share/extensions/sample/extension.json"
+        spec = json.loads(manifest.read_text())
+        spec.update(protocol=5, required_features=None)
+        manifest.write_text(json.dumps(spec))
+        with self.assertRaisesRegex(SystemExit, "another protocol"):
+            self.state.verify_packaged_extensions(base, record(self.state))
+
     def test_extensions_output_is_checked_after_successful_preflight(self):
         self.shipped_required = [FEATURE]
         self.assert_rejected_unchanged(["--components", "extensions"], "unsupported.*" + FEATURE)
