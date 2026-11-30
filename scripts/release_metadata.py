@@ -36,7 +36,7 @@ def source_record(name, root):
 
 
 def manifest(desktop, core, modules, extensions):
-    from portable_state import desktop_compatibility
+    from runtime_paths import desktop_compatibility
     roots = {"desktop": desktop, "core": core, "modules": modules, "extensions": extensions}
     sources = {name: source_record(name, roots[component])
                for component, name in SOURCE_NAMES.items()}

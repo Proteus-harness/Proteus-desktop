@@ -4,9 +4,10 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import shutil
 from pathlib import Path
+
+from runtime_paths import desktop_compatibility, verify_feature_requirements
 
 from component_names import SOURCE_NAMES
 
@@ -57,34 +58,6 @@ def extension_protocols(base):
             for path in (base / "share/extensions").glob("*/extension.json")}
 
 
-def desktop_compatibility(native):
-    """Capture protocol and features from the same Desktop source read."""
-    source = (native / "src/declarative/protocol.rs").read_text()
-    protocol = re.search(r"pub const PROTOCOL: u32 = (\d+);", source)
-    if not protocol:
-        raise SystemExit("Cannot determine Desktop extension protocol")
-    features = re.search(r'pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.S)
-    return {
-        "desktop_protocol": int(protocol[1]),
-        "desktop_features": sorted(set(re.findall(r'"([^"\n]+)"', features[1]))) if features else [],
-    }
-
-
-def verify_features(manifests, supported):
-    requirements = ((path, json.loads(path.read_text()).get("required_features", []))
-                    for path in manifests)
-    _verify_feature_requirements(requirements, supported)
-
-
-def _verify_feature_requirements(requirements, supported):
-    if supported is None:
-        raise SystemExit("Ready Desktop has no supported-feature provenance; explicitly rebuild Desktop first")
-    for path, required in requirements:
-        missing = sorted(set(required) - set(supported))
-        if missing:
-            raise SystemExit(f"Extension {path.parent.name} requires unsupported Desktop features: {', '.join(missing)}; select compatible packages or rebuild Desktop")
-
-
 def _extension_compatibility(directory):
     protocols = set()
     requirements = []
@@ -102,7 +75,7 @@ def verify_protocol(base, native, selected, record):
         if protocols != {desktop["desktop_protocol"]}:
             raise SystemExit("Ready extensions use another protocol; explicitly select "
                              "--components desktop extensions (no components are rebuilt automatically)")
-        _verify_feature_requirements(requirements, desktop["desktop_features"])
+        verify_feature_requirements(requirements, desktop["desktop_features"])
     # The selected Extensions protocol comes from its own source checkout,
     # not an unrelated, unselected Desktop checkout.
 
@@ -115,7 +88,7 @@ def verify_packaged_extensions(base, record):
     protocols, requirements = _extension_compatibility(base / "share/extensions")
     if protocols != {expected}:
         raise SystemExit("Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions")
-    _verify_feature_requirements(requirements, record.get("desktop_features"))
+    verify_feature_requirements(requirements, record.get("desktop_features"))
 
 
 def verify_extension_source(base, extensions, record):
@@ -127,7 +100,7 @@ def verify_extension_source(base, extensions, record):
     if protocols != {expected}:
         raise SystemExit("Selected extensions use another protocol than the ready Desktop; "
                          "explicitly select --components desktop extensions")
-    _verify_feature_requirements(requirements, record.get("desktop_features"))
+    verify_feature_requirements(requirements, record.get("desktop_features"))
 
 
 def binary_hashes(stage):

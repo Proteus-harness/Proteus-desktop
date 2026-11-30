@@ -91,6 +91,27 @@ class ReadyTests(unittest.TestCase):
         runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
 
 
+    def test_ready_preflight_does_not_import_the_portable_publisher(self):
+        native = self.root / "native"
+        source = native / "src/declarative/protocol.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        folder = package(self.root)
+        binary(folder / "bin/sample")
+        manifest = folder / "extension.json"
+        spec = {"command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"]}
+        manifest.write_text(json.dumps(spec))
+        with patch.dict(sys.modules, {"portable_state": None}):
+            self.assertEqual(
+                runtime.require_extensions(folder.parent, hint="fixture", native=native),
+                folder.parent,
+            )
+            spec["required_features"] = ["future.v1"]
+            manifest.write_text(json.dumps(spec))
+            with self.assertRaisesRegex(SystemExit, "unsupported.*future.v1"):
+                runtime.require_extensions(folder.parent, hint="fixture", native=native)
+
+
 class RunTests(unittest.TestCase):
     def setUp(self):
         self.sources = types.ModuleType("sources")

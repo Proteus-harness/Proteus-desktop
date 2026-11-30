@@ -25,7 +25,8 @@ from cargo_binary import build_binary
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules
 from portable_state import (COMPONENTS, SOURCE_NAMES, binary_hashes, clear_modules,
-                            desktop_compatibility, publish, read_record, update_lock, verify_extension_source, verify_protocol)
+                            publish, read_record, update_lock, verify_extension_source, verify_protocol)
+from runtime_paths import desktop_compatibility
 from release_metadata import install_component_notices, source_record, version, write_manifest
 
 NATIVE = Path(__file__).resolve().parent.parent

@@ -1,8 +1,37 @@
 """Validate existing runtime artifacts without resolving sources or building them."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
+
+
+def desktop_compatibility(native):
+    """Capture protocol and features from the same Desktop source read."""
+    source = (native / "src/declarative/protocol.rs").read_text()
+    protocol = re.search(r"pub const PROTOCOL: u32 = (\d+);", source)
+    if not protocol:
+        raise SystemExit("Cannot determine Desktop extension protocol")
+    features = re.search(r'pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.S)
+    return {
+        "desktop_protocol": int(protocol[1]),
+        "desktop_features": sorted(set(re.findall(r'"([^"\n]+)"', features[1]))) if features else [],
+    }
+
+
+def verify_features(manifests, supported):
+    requirements = ((path, json.loads(path.read_text()).get("required_features", []))
+                    for path in manifests)
+    verify_feature_requirements(requirements, supported)
+
+
+def verify_feature_requirements(requirements, supported):
+    if supported is None:
+        raise SystemExit("Ready Desktop has no supported-feature provenance; explicitly rebuild Desktop first")
+    for path, required in requirements:
+        missing = sorted(set(required) - set(supported))
+        if missing:
+            raise SystemExit(f"Extension {path.parent.name} requires unsupported Desktop features: {', '.join(missing)}; select compatible packages or rebuild Desktop")
 
 
 def executable(command, *, cwd=None, path=None):
@@ -20,7 +49,6 @@ def require_extensions(directory, *, hint, path=None, native=None):
     """Check every declared package command before starting Cargo or a UI."""
     directory = Path(directory)
     if native is not None:
-        from portable_state import desktop_compatibility, verify_features
         desktop = desktop_compatibility(native)
         protocol = desktop["desktop_protocol"]
         features = desktop["desktop_features"]
