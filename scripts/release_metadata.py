@@ -64,14 +64,6 @@ def manifest(desktop, core, modules, extensions):
 LICENSE_FILES = ("LICENSE", "LICENSE-GPL", "LICENSE-APACHE")
 
 
-def install_notices(portable, desktop, core, modules, extensions):
-    for name, root in (("Proteus-desktop", desktop), ("Proteus-core", core),
-                       ("Proteus-modules", modules), ("Proteus-desktop-extensions", extensions)):
-        install_component_notices(portable, name, root)
-    target = portable / "share/licenses"
-    (target / "README.txt").write_text(NOTICE_README)
-
-
 def install_component_notices(portable, name, root):
     target = portable / "share/licenses"
     destination = target / name

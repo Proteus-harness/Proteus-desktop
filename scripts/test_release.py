@@ -9,10 +9,11 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
+import portable
 import release
-from release_metadata import VERSION_PATTERN, install_notices
+from release_metadata import NOTICE_README, VERSION_PATTERN
 
 
 class ReleaseSourcesTests(unittest.TestCase):
@@ -169,68 +170,53 @@ class MetadataTests(unittest.TestCase):
     def test_packaged_notices_retain_each_repository_and_vendored_notice(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
-            roots = [base / name for name in ("desktop", "core", "modules", "extensions")]
-            for root in roots:
-                root.mkdir()
-                (root / "LICENSE").write_text(root.name)
-            for relative in ("tool/codex-patch", "hook/codex-context-preparation/src/upstream"):
-                path = roots[2] / relative
-                path.mkdir(parents=True)
-                for name in ("LICENSE", "NOTICE"):
-                    (path / name).write_text(relative + name)
-            for vendored_name in ("gpui-fast-linux", "gpui-fast-wgpu", "gpui-component"):
-                vendored = roots[0] / "vendor" / vendored_name
-                vendored.mkdir(parents=True)
-                for name in ("LICENSE.upstream", "README.proteus.md"):
-                    (vendored / name).write_text("synthetic " + vendored_name + " " + name)
-            ghostty_files = {}
-            for vendored_name in ("ghostty-vt", "ghostty-vt-sys"):
-                vendored = roots[0] / "vendor" / vendored_name
-                vendored.mkdir(parents=True)
-                names = ["LICENSE", "LICENSE-APACHE", "LICENSE-GHOSTTY", "PROTEUS.md"]
-                if vendored_name == "ghostty-vt-sys":
-                    names.extend(["GHOSTTY.lock", "THIRD_PARTY_NOTICES"])
-                for name in names:
-                    text = "synthetic " + vendored_name + " " + name
-                    (vendored / name).write_text(text)
-                    ghostty_files[Path("vendor") / vendored_name / name] = text
-            font = roots[0] / "assets/fonts/noto-color-emoji"
-            font.mkdir(parents=True)
-            for name in ("OFL.txt", "UPSTREAM.md"):
-                (font / name).write_text("synthetic Noto " + name)
-            palettes = roots[0] / "src/ui/theme/palettes"
-            palettes.mkdir(parents=True)
-            for name in ("LICENSE-APACHE.upstream", "SOURCES.json"):
-                (palettes / name).write_text("synthetic palettes " + name)
-            portable = base / "portable"
-            install_notices(portable, *roots)
-            self.assertEqual((portable / "share/licenses/Proteus-core/LICENSE").read_text(), "core")
-            self.assertTrue((portable / "share/licenses/Proteus-modules/tool/codex-patch/NOTICE").is_file())
-            self.assertEqual(
-                (portable / "share/licenses/Proteus-desktop/vendor/gpui-fast-linux/LICENSE.upstream").read_text(),
-                "synthetic gpui-fast-linux LICENSE.upstream",
-            )
-            self.assertEqual(
-                (portable / "share/licenses/Proteus-desktop/vendor/gpui-fast-wgpu/LICENSE.upstream").read_text(),
-                "synthetic gpui-fast-wgpu LICENSE.upstream",
-            )
-            self.assertEqual(
-                (portable / "share/licenses/Proteus-desktop/vendor/gpui-component/LICENSE.upstream").read_text(),
-                "synthetic gpui-component LICENSE.upstream",
-            )
-            self.assertIn("Apache-2.0", (portable / "share/licenses/README.txt").read_text())
-            for relative, text in ghostty_files.items():
-                self.assertEqual((portable / "share/licenses/Proteus-desktop" / relative).read_text(), text)
-            for name in ("OFL.txt", "UPSTREAM.md"):
-                self.assertEqual(
-                    (portable / "share/licenses/Proteus-desktop/assets/fonts/noto-color-emoji" / name).read_text(),
-                    "synthetic Noto " + name,
-                )
-            for name in ("LICENSE-APACHE.upstream", "SOURCES.json"):
-                self.assertEqual(
-                    (portable / "share/licenses/Proteus-desktop/src/ui/theme/palettes" / name).read_text(),
-                    "synthetic palettes " + name,
-                )
+            fixtures = {
+                "desktop": ("Proteus-desktop", {
+                    "LICENSE", "LICENSE-APACHE", "LICENSE-GPL",
+                    *(f"vendor/{crate}/{name}"
+                      for crate in ("gpui-fast-linux", "gpui-fast-wgpu", "gpui-component")
+                      for name in ("LICENSE.upstream", "README.proteus.md")),
+                    *(f"vendor/{crate}/{name}" for crate in ("ghostty-vt", "ghostty-vt-sys")
+                      for name in ("LICENSE", "LICENSE-APACHE", "LICENSE-GHOSTTY", "PROTEUS.md")),
+                    "vendor/ghostty-vt-sys/GHOSTTY.lock",
+                    "vendor/ghostty-vt-sys/THIRD_PARTY_NOTICES",
+                    "assets/fonts/noto-color-emoji/OFL.txt",
+                    "assets/fonts/noto-color-emoji/UPSTREAM.md",
+                    "src/ui/theme/palettes/LICENSE-APACHE.upstream",
+                    "src/ui/theme/palettes/SOURCES.json",
+                }),
+                "core": ("Proteus-core", {"LICENSE"}),
+                "modules": ("Proteus-modules", {
+                    "LICENSE", "tool/codex-patch/LICENSE", "tool/codex-patch/NOTICE",
+                    "hook/codex-context-preparation/src/upstream/LICENSE",
+                    "hook/codex-context-preparation/src/upstream/NOTICE",
+                }),
+                "extensions": ("Proteus-desktop-extensions", {"LICENSE"}),
+            }
+            sources = {component: base / component for component in fixtures}
+            expected = {"README.txt": NOTICE_README}
+            for component, (repository, files) in fixtures.items():
+                for relative in files:
+                    source = sources[component] / relative
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    contents = f"synthetic notice for {repository}/{relative}\n"
+                    source.write_text(contents)
+                    expected[f"{repository}/{relative}"] = contents
+            stage = base / "portable"
+            licenses = stage / "share/licenses"
+            stale = licenses / "Proteus-modules/retired.txt"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("must not survive component replacement")
+            with patch.multiple(
+                portable, NATIVE=sources["desktop"], install_desktop=DEFAULT,
+                install_core=DEFAULT, run=DEFAULT, assemble_modules=DEFAULT,
+                write_manifest=DEFAULT,
+            ):
+                portable.assemble(stage, portable.COMPONENTS, sources, "debug")
+            actual = {path.relative_to(licenses).as_posix(): path.read_text()
+                      for path in licenses.rglob("*") if path.is_file()}
+            self.assertEqual(set(actual), set(expected))
+            self.assertEqual(actual, expected)
 
 
 class GateScopeTests(unittest.TestCase):
