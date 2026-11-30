@@ -49,29 +49,31 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        self.sync_visible_badges(visible, window, cx);
+        self.sync_visible_badges(visible, cx, |id, cx| {
+            extensions::build_badge(
+                Host::new(cx.weak_entity(), id).for_command_chat(),
+                window,
+                cx,
+            )
+        });
     }
 
     fn sync_visible_badges(
         &mut self,
         visible: Vec<(BadgePlace, &'static extensions::Manifest)>,
-        window: &mut Window,
         cx: &mut Context<Self>,
+        mut build: impl FnMut(&'static str, &mut Context<Self>) -> AnyView,
     ) {
         self.badges
             .retain(|id, _| visible.iter().any(|(_, manifest)| manifest.id == *id));
         let mut strips = BadgeStrips::default();
         for (place, manifest) in visible {
-            let Some(badge) = &manifest.badge else {
+            if manifest.badge.is_none() {
                 continue;
-            };
-            self.badges.entry(manifest.id).or_insert_with(|| {
-                (badge.build)(
-                    Host::new(cx.weak_entity(), manifest.id).for_command_chat(),
-                    window,
-                    cx,
-                )
-            });
+            }
+            self.badges
+                .entry(manifest.id)
+                .or_insert_with(|| build(manifest.id, cx));
             strips.add(place, manifest.id);
         }
         let composer_changed = self.badge_strips.composer_changed(&strips);
@@ -340,7 +342,6 @@ mod tests {
             content: None,
             badge: Some(BadgeSurface {
                 initially_hidden: false,
-                build: |_, _, cx| cx.new(|_| FixtureBadge).into(),
                 place: BadgePlace::HeaderStart,
                 narrow: true,
             }),
@@ -360,6 +361,11 @@ mod tests {
             workspace.update(cx, |workspace, cx| {
                 let a = manifest("fixture-a");
                 let b = manifest("fixture-b");
+                let mut created = 0;
+                let mut build = |_, cx: &mut Context<Workspace>| {
+                    created += 1;
+                    cx.new(|_| FixtureBadge).into()
+                };
                 assert!(
                     workspace
                         .render_badge_strip(BadgePlace::HeaderStart, cx)
@@ -368,8 +374,8 @@ mod tests {
 
                 workspace.sync_visible_badges(
                     vec![(BadgePlace::HeaderStart, a), (BadgePlace::ComposerStart, b)],
-                    window,
                     cx,
+                    &mut build,
                 );
                 assert!(
                     workspace
@@ -386,8 +392,8 @@ mod tests {
                         (BadgePlace::ComposerStart, b),
                         (BadgePlace::ComposerStart, a),
                     ],
-                    window,
                     cx,
+                    &mut build,
                 );
                 let mut reordered = BadgeStrips::default();
                 reordered.add(BadgePlace::ComposerStart, a.id);
@@ -398,9 +404,10 @@ mod tests {
                         (BadgePlace::ComposerStart, a),
                         (BadgePlace::ComposerStart, b),
                     ],
-                    window,
                     cx,
+                    &mut build,
                 );
+                assert_eq!(created, 2);
                 assert!(!workspace.badge_strips.composer_changed(&reordered));
                 assert_eq!(
                     workspace.badge_strips.ids(BadgePlace::ComposerStart),

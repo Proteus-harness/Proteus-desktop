@@ -83,13 +83,12 @@ impl Workspace {
         if let Some(view) = self.documents.get(id) {
             return Some(view.clone());
         }
-        let surface = manifest.document.as_ref()?;
         let host = Host::new(cx.weak_entity(), manifest.id);
         let host = match self.space_root_key() {
             Some(root) => host.for_space(root),
             None => host,
         };
-        let view = (surface.build)(host, &argument, window, cx);
+        let view = extensions::build_document(host, argument, window, cx);
         self.documents.insert(id.to_string(), view.clone());
         Some(view)
     }

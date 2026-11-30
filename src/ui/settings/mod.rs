@@ -494,7 +494,7 @@ impl Render for SettingsView {
                 let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id);
                 self.extension_view = Some((
                     extension.id.to_owned(),
-                    (extension.page.unwrap())(host, window, cx),
+                    crate::ui::extensions::build_page(host, window, cx),
                 ));
             }
         } else {
@@ -523,7 +523,7 @@ impl Render for SettingsView {
                 let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id);
                 self.extension_preview = Some((
                     extension.id.to_owned(),
-                    (extension.preview.unwrap())(host, window, cx),
+                    crate::ui::extensions::build_preview(host, window, cx),
                 ));
             }
         } else {

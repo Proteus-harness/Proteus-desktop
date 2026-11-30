@@ -75,8 +75,7 @@ impl Workspace {
         if let Some(view) = self.panels.get(manifest.id) {
             return Some(view.clone());
         }
-        let view =
-            (manifest.panel.as_ref()?.build)(Host::new(cx.weak_entity(), manifest.id), window, cx);
+        let view = extensions::build_panel(Host::new(cx.weak_entity(), manifest.id), window, cx);
         self.panels.insert(manifest.id, view.clone());
         Some(view)
     }

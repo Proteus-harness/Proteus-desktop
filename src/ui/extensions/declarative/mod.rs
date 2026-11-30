@@ -6,6 +6,7 @@
 mod activity;
 pub(in crate::ui) use activity::{ActivityContribution, ActivitySummary};
 mod badge;
+pub(in crate::ui) use badge::build as build_badge;
 mod bar;
 mod button;
 mod cells;
@@ -113,15 +114,9 @@ fn entry(extension: Installed) -> Entry {
         description: &manifest.description,
         tags: manifest.tags().collect(),
         icon: icon(manifest.icon.as_deref()),
-        page: surfaces
-            .page
-            .as_ref()
-            .map(|_| build_page as super::BuildFocused),
+        page: surfaces.page.as_ref(),
         page_embedded: surfaces.page.as_ref().is_some_and(|page| page.embedded),
-        preview: surfaces
-            .preview
-            .as_ref()
-            .map(|_| preview as super::BuildFocused),
+        preview: surfaces.preview.as_ref(),
         activity: surfaces.activity.is_some(),
         requires_core: manifest.dependencies.core,
         tool_dependencies: manifest.dependencies.tools.as_slice(),
@@ -129,16 +124,13 @@ fn entry(extension: Installed) -> Entry {
         package_dir: &installed.dir,
         panel: surfaces.panel.as_ref().map(|panel| PanelSurface {
             title: &panel.title,
-            build: build_panel,
         }),
         document: surfaces.document.as_ref().map(|document| DocumentSurface {
-            build: build_document,
             label: document.label.as_deref(),
             command: document.command.as_deref(),
         }),
         content: surfaces.content.as_ref(),
         badge: surfaces.badge.as_ref().map(|badge| BadgeSurface {
-            build: badge::build,
             place: badge.place,
             narrow: badge.narrow,
             initially_hidden: badge.initially_hidden,
@@ -322,11 +314,20 @@ fn surface_view(view: Entity<DeclarativeView>, cx: &App) -> SurfaceView {
     }
 }
 
-fn build_panel(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
+pub(in crate::ui) fn build_panel(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
     surface(host, SurfaceKind::Panel, None, window, cx)
 }
 
-fn build_page(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
+pub(in crate::ui) fn build_document(
+    host: Host,
+    argument: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> SurfaceView {
+    surface(host, SurfaceKind::Document, Some(argument), window, cx)
+}
+
+pub(in crate::ui) fn build_page(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
     let embedded = installed(host.extension())
         .and_then(|extension| extension.manifest.surfaces.page.as_ref())
         .is_some_and(|page| page.embedded);
@@ -338,7 +339,7 @@ fn build_page(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
 }
 
 /// Explicitly selected extension demo, released when its settings view closes.
-pub(super) fn preview(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
+pub(in crate::ui) fn preview(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
     settings_surface(host, SurfaceKind::Preview, true, window, cx)
 }
 
@@ -369,14 +370,4 @@ pub(super) fn reload_runtimes(cx: &mut App) {
     for runtime in live_runtimes(None, cx) {
         runtime.update(cx, |runtime, cx| runtime.reload(cx));
     }
-}
-
-fn build_document(host: Host, argument: &str, window: &mut Window, cx: &mut App) -> SurfaceView {
-    surface(
-        host,
-        SurfaceKind::Document,
-        Some(argument.into()),
-        window,
-        cx,
-    )
 }

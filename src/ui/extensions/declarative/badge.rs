@@ -34,7 +34,7 @@ pub(super) struct DeclarativeBadge {
     _view: Subscription,
 }
 
-pub(super) fn build(host: Host, window: &mut Window, cx: &mut App) -> AnyView {
+pub(in crate::ui) fn build(host: Host, window: &mut Window, cx: &mut App) -> AnyView {
     let runtime = runtime(&host, window, cx).expect("catalog lists installed extensions only");
     let view = cx.new(|cx| {
         DeclarativeView::new(runtime, host.clone(), SurfaceKind::Badge, None, window, cx)

@@ -17,6 +17,9 @@ use std::path::Path;
 pub(super) use badge::DraggedBadge;
 pub(in crate::ui) use declarative::content;
 pub(in crate::ui) use declarative::{ActivityContribution, ActivitySummary};
+pub(super) use declarative::{
+    build_badge, build_document, build_page, build_panel, preview as build_preview,
+};
 pub(super) use host::{Host, HostEvent, OpenDocument};
 
 use super::prefs;
@@ -74,25 +77,13 @@ pub(in crate::ui) fn bump_render_generation(cx: &mut App) {
     cx.set_global(RenderGeneration(next));
 }
 
-/// Builds an icon view. Runs inside a workspace update, so it must not read
-/// the [`Host`] synchronously.
-pub(super) type BuildView = fn(Host, &mut Window, &mut App) -> AnyView;
-
-/// Builds a panel; same rules as [`BuildView`].
-pub(super) type BuildFocused = fn(Host, &mut Window, &mut App) -> SurfaceView;
-
-/// Builds the view of one document, e.g. a file; same rules as [`BuildView`].
-pub(super) type BuildDocument = fn(Host, &str, &mut Window, &mut App) -> SurfaceView;
-
 /// Panel shown in the side panel beside the rail, like the session list.
 pub(super) struct PanelSurface {
     pub title: &'static str,
-    pub build: BuildFocused,
 }
 
 /// Documents opened as tabs with ids `<extension>:<argument>`.
 pub(super) struct DocumentSurface {
-    pub build: BuildDocument,
     /// Short tab title of an argument.
     pub label: Option<&'static str>,
     pub command: Option<&'static str>,
@@ -102,7 +93,6 @@ pub(super) struct DocumentSurface {
 pub(super) struct BadgeSurface {
     /// Hide the icon until the package supplies a presentation.
     pub initially_hidden: bool,
-    pub build: BuildView,
     pub place: BadgePlace,
     /// No wider than a plain icon, so it fits the rail.
     pub narrow: bool,
@@ -138,10 +128,10 @@ pub(super) struct Manifest {
     pub description: &'static str,
     pub icon: Lucide,
     /// Read-only analytics page among the extension pages of the settings.
-    pub page: Option<BuildFocused>,
+    pub page: Option<&'static crate::declarative::manifest::PageSurface>,
     pub page_embedded: bool,
     /// User-triggered synthetic preview; never opened by catalog enumeration.
-    pub preview: Option<BuildFocused>,
+    pub preview: Option<&'static crate::declarative::manifest::PreviewSurface>,
     /// A fixed composer contribution, distinct from a movable widget.
     pub activity: bool,
     /// Local surfaces can run without a Core conversation or server.
