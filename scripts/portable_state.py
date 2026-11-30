@@ -58,20 +58,17 @@ def extension_protocols(base):
             for path in (base / "share/extensions").glob("*/extension.json")}
 
 
-def desktop_protocol(native):
+def desktop_compatibility(native):
+    """Capture protocol and features from the same Desktop source read."""
     source = (native / "src/declarative/protocol.rs").read_text()
-    match = re.search(r"pub const PROTOCOL: u32 = (\d+);", source)
-    if not match:
+    protocol = re.search(r"pub const PROTOCOL: u32 = (\d+);", source)
+    if not protocol:
         raise SystemExit("Cannot determine Desktop extension protocol")
-    return int(match[1])
-
-
-def desktop_features(native):
-    source = (native / "src/declarative/protocol.rs").read_text()
-    match = re.search(r'pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.S)
-    if not match:
-        raise SystemExit("Cannot determine Desktop extension features")
-    return sorted(set(re.findall(r'"([^"\n]+)"', match[1])))
+    features = re.search(r'pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.S)
+    return {
+        "desktop_protocol": int(protocol[1]),
+        "desktop_features": sorted(set(re.findall(r'"([^"\n]+)"', features[1]))) if features else [],
+    }
 
 
 def verify_features(manifests, supported):
@@ -102,10 +99,11 @@ def _extension_compatibility(directory):
 def verify_protocol(base, native, selected, record):
     if "desktop" in selected and "extensions" not in selected:
         protocols, requirements = _extension_compatibility(base / "share/extensions")
-        if protocols != {desktop_protocol(native)}:
+        desktop = desktop_compatibility(native)
+        if protocols != {desktop["desktop_protocol"]}:
             raise SystemExit("Ready extensions use another protocol; explicitly select "
                              "--components desktop extensions (no components are rebuilt automatically)")
-        _verify_feature_requirements(requirements, desktop_features(native))
+        _verify_feature_requirements(requirements, desktop["desktop_features"])
     # The selected Extensions protocol comes from its own source checkout,
     # not an unrelated, unselected Desktop checkout.
 

@@ -225,6 +225,60 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertEqual(saved["desktop_protocol"], 4)
         self.assertEqual(saved["desktop_features"], [])
 
+    def test_desktop_preflight_and_postbuild_each_read_one_compatibility_snapshot(self):
+        p = self.portable
+        self.features = ["old.snapshot.v1"]
+        self.set_native()
+        protocol_file = p.NATIVE / "src/declarative/protocol.rs"
+        original = Path.read_text
+        reads = []
+
+        def observe(path, *args, **kwargs):
+            if path == protocol_file:
+                reads.append(path)
+            return original(path, *args, **kwargs)
+
+        def rebuild(stage, flags):
+            desktop_files(stage)
+            self.features = [FEATURE, FEATURE]
+            self.set_native()
+
+        p.install_desktop.side_effect = rebuild
+        with patch.object(Path, "read_text", observe):
+            self.run_main(["--components", "desktop"])
+        self.assertEqual(reads, [protocol_file, protocol_file])
+        saved = self.state.read_record(p.PORTABLE)
+        self.assertEqual(saved["desktop_protocol"], self.protocol)
+        self.assertEqual(saved["desktop_features"], [FEATURE])
+
+    def test_full_release_manifest_and_runtime_preflight_use_one_read_each(self):
+        native = self.portable.NATIVE
+        self.features = [FEATURE, FEATURE]
+        self.set_native()
+        protocol_file = native / "src/declarative/protocol.rs"
+        original = Path.read_text
+        reads = []
+
+        def observe(path, *args, **kwargs):
+            if path == protocol_file:
+                reads.append(path)
+            return original(path, *args, **kwargs)
+
+        release = load("_compatibility_metadata", "release_metadata.py")
+        paths = load("_compatibility_paths", "runtime_paths.py")
+        release.command = lambda *args: "synthetic"
+        release.version = lambda *args: "1.0.0"
+        folder = self.portable.PORTABLE / "share/extensions"
+        extension_files(folder, required=[FEATURE])
+        with patch.dict(sys.modules, {"portable_state": self.state}), \
+             patch.object(Path, "read_text", observe):
+            manifest = release.manifest(native, self.root, self.root, self.root)
+            self.assertEqual(reads, [protocol_file])
+            self.assertEqual(manifest["desktop_protocol"], self.protocol)
+            self.assertEqual(manifest["desktop_features"], [FEATURE])
+            self.assertEqual(paths.require_extensions(folder, native=native, hint="fixture"), folder)
+        self.assertEqual(reads, [protocol_file, protocol_file])
+
     def test_unrepaired_missing_provenance_rejected(self):
         path = self.portable.PORTABLE / "share/release-sources.json"
         original = json.loads(path.read_text())

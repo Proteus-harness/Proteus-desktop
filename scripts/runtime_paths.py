@@ -20,9 +20,10 @@ def require_extensions(directory, *, hint, path=None, native=None):
     """Check every declared package command before starting Cargo or a UI."""
     directory = Path(directory)
     if native is not None:
-        from portable_state import desktop_protocol, desktop_features, verify_features
-        protocol = desktop_protocol(native)
-        features = desktop_features(native)
+        from portable_state import desktop_compatibility, verify_features
+        desktop = desktop_compatibility(native)
+        protocol = desktop["desktop_protocol"]
+        features = desktop["desktop_features"]
     else:
         protocol = None
     manifests = sorted(directory.glob("*/extension.json"))
