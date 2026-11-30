@@ -163,8 +163,8 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
     });
     paint(cx);
     let mut wheel = super::super::wheel::WheelScroll::default();
-    wheel.painted.set(true);
-    wheel.push(px(607.));
+    wheel.painted.set(Some(bar.list.logical_scroll_top()));
+    wheel.push(px(607.), &bar.list);
     bar.list.splice(0..0, 50);
     bar.set_range(
         Some(HistoryRange {
@@ -174,7 +174,7 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
         }),
         false,
     );
-    wheel.invalidate();
+    wheel.invalidate(&bar.list);
     assert!(
         wheel.step(&bar.list, px(400.), px(0.)),
         "no layout means no replay yet"
@@ -182,7 +182,7 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
     assert_eq!(bar.list.logical_scroll_top().item_ix, 50);
     for _ in 0..8 {
         paint(cx);
-        wheel.painted.set(true);
+        wheel.painted.set(Some(bar.list.logical_scroll_top()));
         if !wheel.step(&bar.list, px(400.), px(0.)) {
             break;
         }

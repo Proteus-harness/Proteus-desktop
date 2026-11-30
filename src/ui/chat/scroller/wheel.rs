@@ -5,17 +5,23 @@
 //! whole unmeasured page. Replay the requested pixels between real layouts.
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{ListState, Pixels, px};
+use gpui_kit::{ListOffset, ListState, Pixels, px};
 
 #[derive(Default)]
 pub(super) struct WheelScroll {
-    pub(super) painted: Rc<Cell<bool>>,
+    pub(super) painted: Rc<Cell<Option<ListOffset>>>,
+    anchor: Option<ListOffset>,
     remaining: Pixels,
 }
 
 impl WheelScroll {
-    pub(super) fn push(&mut self, delta: Pixels) {
-        self.remaining -= delta;
+    /// Called after the native list's bubble handler, so nested scroll areas
+    /// retain first refusal. Undo its estimated movement before replaying it.
+    pub(super) fn push(&mut self, delta: Pixels, list: &ListState) {
+        if let Some(top) = self.painted.get().or(self.anchor) {
+            list.scroll_to(top);
+            self.remaining -= delta;
+        }
     }
 
     /// At most one step per layout. Toward newer rows, a large burst may
@@ -28,7 +34,7 @@ impl WheelScroll {
         overdraw: Pixels,
         forward_room: Pixels,
     ) -> bool {
-        if self.remaining != px(0.) && self.painted.take() {
+        if self.remaining != px(0.) && self.painted.take().is_some() {
             let normal = overdraw / 2.;
             let forward = (self.remaining / 2.)
                 .min(forward_room)
@@ -37,17 +43,21 @@ impl WheelScroll {
             let distance = self.remaining.clamp(-normal, forward);
             self.remaining -= distance;
             list.scroll_by(distance);
+            self.anchor = Some(list.logical_scroll_top());
         }
         self.remaining != px(0.)
     }
 
-    pub(super) fn invalidate(&mut self) {
-        self.painted.set(false);
+    pub(super) fn invalidate(&mut self, list: &ListState) {
+        // Keep the splice-adjusted anchor for input arriving before layout,
+        // but do not replay against its new, still unmeasured neighbours.
+        self.anchor = Some(list.logical_scroll_top());
+        self.painted.set(None);
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(super) fn clear(&mut self, list: &ListState) {
         self.remaining = px(0.);
-        self.invalidate();
+        self.invalidate(list);
     }
 }
 
@@ -61,18 +71,20 @@ mod tests {
         let list =
             ListState::new(1000, ListAlignment::Top, px(400.)).with_uniform_item_height(px(20.));
         let mut wheel = WheelScroll::default();
-        wheel.painted.set(true);
+        wheel.painted.set(Some(list.logical_scroll_top()));
         for _ in 0..3 {
-            wheel.push(px(-180.));
+            // The native handler already moved before the parent's handler.
+            list.scroll_by(px(180.));
+            wheel.push(px(-180.), &list);
         }
         assert_eq!(list.logical_scroll_top().item_ix, 0);
         assert!(wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().item_ix, 10);
         assert!(wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().item_ix, 10);
-        wheel.painted.set(true);
+        wheel.painted.set(Some(list.logical_scroll_top()));
         assert!(wheel.step(&list, px(400.), px(0.)));
-        wheel.painted.set(true);
+        wheel.painted.set(Some(list.logical_scroll_top()));
         assert!(!wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().item_ix, 27);
         assert_eq!(list.logical_scroll_top().offset_in_item, px(0.));
@@ -87,14 +99,14 @@ mod tests {
             offset_in_item: px(7.),
         });
         let mut wheel = WheelScroll::default();
-        wheel.painted.set(true);
-        wheel.push(px(-600.));
-        wheel.push(px(600.));
+        wheel.painted.set(Some(list.logical_scroll_top()));
+        wheel.push(px(-600.), &list);
+        wheel.push(px(600.), &list);
         assert!(!wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().offset_in_item, px(7.));
-        wheel.push(px(-600.));
-        wheel.clear();
-        wheel.painted.set(true);
+        wheel.push(px(-600.), &list);
+        wheel.clear(&list);
+        wheel.painted.set(Some(list.logical_scroll_top()));
         assert!(!wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().item_ix, 20);
     }
@@ -108,20 +120,21 @@ mod tests {
             offset_in_item: px(7.),
         });
         let mut wheel = WheelScroll::default();
-        wheel.painted.set(true);
-        wheel.push(px(-600.));
+        wheel.painted.set(Some(list.logical_scroll_top()));
+        wheel.push(px(-600.), &list);
         // Newly prepended rows really have zero height until their layout.
         // The native list preserves the old row, now at resident index 70.
         list.splice(0..0, 50);
         list.remeasure();
-        wheel.invalidate();
+        wheel.invalidate(&list);
         // Native input during the page/layout gap must not consume those
         // zero-height rows either. It joins the same pending pixel request.
-        wheel.push(px(-180.));
+        list.scroll_by(px(180.));
+        wheel.push(px(-180.), &list);
         assert!(wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().item_ix, 70);
         assert_eq!(list.logical_scroll_top().offset_in_item, px(7.));
-        wheel.painted.set(true);
+        wheel.painted.set(Some(list.logical_scroll_top()));
         assert!(wheel.step(&list, px(400.), px(0.)));
         assert_eq!(list.logical_scroll_top().item_ix, 80);
         assert_eq!(list.logical_scroll_top().offset_in_item, px(7.));
@@ -137,12 +150,12 @@ mod tests {
         };
         list.scroll_to(start);
         let mut wheel = WheelScroll::default();
-        wheel.painted.set(true);
-        wheel.push(px(-3600.));
+        wheel.painted.set(Some(start));
+        wheel.push(px(-3600.), &list);
         assert!(wheel.step(&list, px(400.), px(340.)));
         assert_eq!(list.logical_scroll_top().item_ix, 417);
         for _ in 0..11 {
-            wheel.painted.set(true);
+            wheel.painted.set(Some(list.logical_scroll_top()));
             if !wheel.step(&list, px(400.), px(340.)) {
                 break;
             }

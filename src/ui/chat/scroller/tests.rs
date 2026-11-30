@@ -445,7 +445,7 @@ fn archived_wheel_movement_stays_paused_and_an_explicit_jump_still_works() {
                 offset_in_item: px(4.),
             };
             state.list.scroll_to(anchor);
-            state.wheel.painted.set(true);
+            state.wheel.painted.set(Some(anchor));
             state.user_scroll(point(px(0.), px(-6.)));
             let now = Instant::now();
             assert_eq!(state.step(now, false), super::FrameStep::Scroll);

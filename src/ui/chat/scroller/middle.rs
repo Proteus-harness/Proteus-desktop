@@ -79,7 +79,7 @@ impl ChatScroller {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.wheel.clear();
+        self.wheel.clear(&self.list);
         self.hold = None;
         let deadzone = prefs::scaled(12.).to_pixels(window.rem_size());
         self.middle.begin(origin, deadzone, Instant::now());
@@ -109,7 +109,7 @@ impl ChatScroller {
         if !self.middle.stop() {
             return false;
         }
-        self.wheel.clear();
+        self.wheel.clear(&self.list);
         cx.notify();
         true
     }
@@ -120,7 +120,7 @@ impl ChatScroller {
         }
         self.middle.moved(event.position, event.pressed_button);
         if self.middle.origin().is_none() {
-            self.wheel.clear();
+            self.wheel.clear(&self.list);
         }
         cx.notify();
         true
@@ -136,7 +136,7 @@ impl ChatScroller {
             return false;
         }
         let Some(distance) = self.middle.step(now, focused) else {
-            self.wheel.clear();
+            self.wheel.clear(&self.list);
             cx.notify();
             return false;
         };

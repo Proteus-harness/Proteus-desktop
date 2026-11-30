@@ -26,7 +26,7 @@ impl ChatScroller {
             return false;
         }
         self.reading_gap = gap;
-        self.wheel.invalidate();
+        self.wheel.invalidate(&self.list);
         self.remeasure_tail();
         self.last_offset = None;
         self.dirty = true;
@@ -55,7 +55,7 @@ impl ChatScroller {
             self.tail.hold(self.footer_height + self.reading_gap);
         }
         self.footer = footer;
-        self.wheel.invalidate();
+        self.wheel.invalidate(&self.list);
         self.remeasure_tail();
         self.dirty = true;
         true
