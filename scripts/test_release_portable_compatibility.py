@@ -354,6 +354,69 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.install_core.assert_not_called()
         self.portable.publish.assert_called_once()
 
+    def test_modules_only_skips_old_workers_without_changing_the_result(self):
+        base = self.root / "ready-base"
+        seed(base, self.state)
+        old = "bin/module"
+        old_contents = b"old executable" * 65536
+        (base / old).write_bytes(old_contents)
+        node = "share/opencode-runtime/workflow/opencode-runtime/worker.mjs"
+        launcher = "bin/proteus-opencode-module"
+        descriptor = "share/modules/opencode-runtime/module.json"
+        put(base / node, "optional external worker")
+        put(base / launcher, "optional launcher", executable=True)
+        put(base / descriptor, json.dumps({"command": [launcher]}))
+        put(base / "bin/unrelated", "not a module worker", executable=True)
+        (base / "bin/alias").symlink_to("unrelated")
+        before = snapshot(base)
+        destination = self.portable.PORTABLE
+        args = ["--components", "modules"]
+        self.portable.shutil.copytree(base, destination, dirs_exist_ok=True, symlinks=True)
+
+        with patch.object(self.portable, "_ignore_replaced_module_workers", return_value=None):
+            with self.copied_from(destination) as copied_before:
+                self.run_main(args)
+        self.assertEqual(copied_before[old], len(old_contents))
+        expected = snapshot(destination)
+        destination.rename(self.root / "unoptimized-result")
+        self.portable.shutil.copytree(base, destination, dirs_exist_ok=True, symlinks=True)
+
+        with self.copied_from(destination) as copied_after:
+            self.run_main(args)
+        self.assertEqual(sum(copied_before.values()) - sum(copied_after.values()), len(old_contents))
+        self.assertNotIn(old, copied_after)
+        self.assertIn("share/modules/sample/module.json", copied_after)
+        self.assertEqual(snapshot(destination), expected)
+        self.assertEqual(snapshot(base), before)
+        self.assertEqual((destination / "bin/alias").readlink(), Path("unrelated"))
+        for name in (node, launcher, descriptor, "bin/unrelated"):
+            self.assertEqual(expected[name], before[name])
+
+    def test_modules_only_keeps_legacy_copy_when_opencode_worker_is_linked(self):
+        base = self.portable.PORTABLE
+        node = base / "share/opencode-runtime/workflow/opencode-runtime/worker.mjs"
+        node.parent.mkdir(parents=True)
+        node.symlink_to("../../../../bin/module")
+        self.assertTrue(node.is_file())
+        with self.copied_from(base) as copied:
+            self.run_main(["--components", "modules"])
+        self.assertIn("bin/module", copied)
+
+    def test_modules_only_keeps_legacy_copy_for_a_separate_base(self):
+        base = self.root / "ready-base"
+        seed(base, self.state)
+        with self.copied_from(base) as copied:
+            self.run_main(["--components", "modules", "--base", str(base)])
+        self.assertIn("bin/module", copied)
+
+    def test_modules_bundle_failure_keeps_the_ready_installation(self):
+        base = self.portable.PORTABLE
+        (base / "bin/module").write_bytes(b"old worker")
+        self.portable.run.side_effect = SystemExit("inert module bundle failed")
+        with self.copied_from(base) as copied:
+            self.assert_rejected_unchanged(["--components", "modules"], "inert module bundle failed")
+        self.assertNotIn("bin/module", copied)
+
     def test_old_subtree_is_copied_for_reuse_mixed_or_aliased_base(self):
         base = self.root / "ready-base"
         seed(base, self.state)

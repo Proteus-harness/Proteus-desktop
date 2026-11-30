@@ -147,19 +147,25 @@ def binary_hashes(stage):
     return result
 
 
+OPENCODE_WORKER = Path("share/opencode-runtime/workflow/opencode-runtime/worker.mjs")
+OPENCODE_LAUNCHER = Path("bin/proteus-opencode-module")
+
+
+def bundled_module_program(path):
+    program = Path(json.loads(path.read_text())["command"][0])
+    if program.parent != Path("bin"):
+        raise SystemExit(f"Unexpected bundled module command: {program}")
+    return program
+
+
 def clear_modules(stage):
     root = stage / "share/modules"
     optional = root / "opencode-runtime"
-    runtime_present = (
-        (stage / "share/opencode-runtime/workflow/opencode-runtime/worker.mjs").is_file()
-        and (stage / "bin/proteus-opencode-module").is_file()
-    )
+    runtime_present = (stage / OPENCODE_WORKER).is_file() and (stage / OPENCODE_LAUNCHER).is_file()
     preserved = None
     for path in root.glob("*/module.json"):
-        program = Path(json.loads(path.read_text())["command"][0])
-        if program.parent != Path("bin"):
-            raise SystemExit(f"Unexpected bundled module command: {program}")
-        if runtime_present and path.parent == optional and program == Path("bin/proteus-opencode-module"):
+        program = bundled_module_program(path)
+        if runtime_present and path.parent == optional and program == OPENCODE_LAUNCHER:
             preserved = optional
             continue
         (stage / program).unlink(missing_ok=True)

@@ -17,7 +17,8 @@ import sys
 import tarfile
 import tempfile
 
-from portable_state import verify_packaged_extensions
+from portable_state import (OPENCODE_LAUNCHER, OPENCODE_WORKER, bundled_module_program,
+                            verify_packaged_extensions)
 from sources import resolve
 from limits import limit
 from cargo_binary import build_binary
@@ -169,21 +170,54 @@ def main(argv=None):
         _update(args, selected)
 
 
-def _ignore_replaced_extensions(base):
-    share = base / "share"
+def _ordinary_directory(directory):
+    try:
+        mode = directory.lstat().st_mode
+    except OSError:
+        return False
     ordinary = stat.S_IRWXU
     special = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
-    for directory in (share, share / "extensions"):
-        try:
-            mode = directory.lstat().st_mode
-        except OSError:
-            return None
-        # Links and unusual directory modes retain the old copy/delete path.
-        if not stat.S_ISDIR(mode) or mode & (ordinary | special) != ordinary:
-            return None
+    return stat.S_ISDIR(mode) and mode & (ordinary | special) == ordinary
+
+
+def _ignore_replaced_extensions(base):
+    share = base / "share"
+    if not all(map(_ordinary_directory, (share, share / "extensions"))):
+        return None
 
     def ignore(directory, _names):
         return ("extensions",) if Path(directory) == share else ()
+
+    return ignore
+
+
+def _ignore_replaced_module_workers(base):
+    bin_dir = base / "bin"
+    modules = base / "share/modules"
+    if not all(map(_ordinary_directory, (bin_dir, modules.parent, modules))):
+        return None
+
+    # Preserve the existing stage-relative OpenCode presence check. If either
+    # path crosses a link, its target might be a worker we're about to omit.
+    discarded = set()
+    try:
+        for relative in (OPENCODE_LAUNCHER, OPENCODE_WORKER):
+            if any((base / path).is_symlink() for path in (relative, *relative.parents)):
+                return None
+        for manifest in modules.glob("*/module.json"):
+            if not _ordinary_directory(manifest.parent) or not stat.S_ISREG(manifest.lstat().st_mode):
+                return None
+            program = bundled_module_program(manifest)
+            worker = base / program
+            if (program != OPENCODE_LAUNCHER and stat.S_ISREG(worker.lstat().st_mode)
+                    and os.access(worker, os.R_OK)):
+                discarded.add(program.name)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, SystemExit):
+        # The ordinary staging path owns the original diagnostics and cleanup.
+        return None
+
+    def ignore(directory, names):
+        return discarded.intersection(names) if Path(directory) == bin_dir else ()
 
     return ignore
 
@@ -217,9 +251,13 @@ def _update(args, selected):
     try:
         if not complete:
             ignore = None
-            if selected == ("extensions",) and base_input.absolute() == base:
-                # This exact subtree is discarded before bundling Extensions.
-                ignore = _ignore_replaced_extensions(base)
+            if base_input.absolute() == base:
+                if selected == ("extensions",):
+                    ignore = _ignore_replaced_extensions(base)
+                elif selected == ("modules",) and base == PORTABLE:
+                    # Worker names depend on manifests; only plan from the
+                    # installed base covered by this update's lock.
+                    ignore = _ignore_replaced_module_workers(base)
             shutil.copytree(base, stage, dirs_exist_ok=True, symlinks=True, ignore=ignore)
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
