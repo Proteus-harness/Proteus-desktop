@@ -1,5 +1,6 @@
 //! Native event coverage for holding, dragging and dropping ordered rows.
 use super::*;
+use crate::order::move_before;
 use ::gpui::{TestAppContext, VisualTestContext};
 use std::cell::RefCell;
 

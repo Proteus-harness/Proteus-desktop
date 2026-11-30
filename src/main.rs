@@ -10,6 +10,7 @@ mod graphics;
 mod launch;
 mod navigation;
 mod notify;
+mod order;
 mod packages;
 mod preferences;
 mod recent;

@@ -16,7 +16,6 @@ mod hold;
 mod removal;
 #[cfg(test)]
 mod tests;
-pub(crate) use geometry::move_before;
 use geometry::{Arrangement, Pending, keyboard_target, preview_order};
 use hold::Hold;
 use removal::{Removal, RemovalTarget};

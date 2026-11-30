@@ -601,18 +601,14 @@ fn ordered<'a>(saved: &[String], known: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn move_before(saved: &mut Vec<String>, known: &[&str], id: &str, before: Option<&str>) {
-    if before == Some(id) {
+    if before == Some(id) || !known.contains(&id) {
         return;
     }
     let mut items = ordered(saved, known);
-    let Some(from) = items.iter().position(|item| *item == id) else {
-        return;
-    };
-    let item = items.remove(from);
-    let to = before
-        .and_then(|before| items.iter().position(|item| *item == before))
-        .unwrap_or(items.len());
-    items.insert(to, item);
+    // A saved preference drop with a stale target has always meant append.
+    let before = before.filter(|target| known.contains(target));
+    crate::order::move_before(&mut items, &id, before.as_ref());
+    // Persist the current catalogue even when the position did not change.
     *saved = items.into_iter().map(str::to_string).collect();
 }
 
@@ -1123,6 +1119,18 @@ mod tests {
             extensions.badges_ordered(&["plan", "quota", "files"]),
             ["files", "plan", "quota"]
         );
+    }
+
+    #[test]
+    fn extension_order_materializes_known_ids_and_appends_on_stale_target() {
+        let mut prefs = ExtensionPreferences::default();
+        let known = ["a", "b", "c"];
+        prefs.move_extension(&known, "a", Some("b"));
+        assert_eq!(prefs.order, ["a", "b", "c"]);
+        prefs.move_extension(&known, "a", Some("removed"));
+        assert_eq!(prefs.order, ["b", "c", "a"]);
+        prefs.move_extension(&known, "removed", None);
+        assert_eq!(prefs.order, ["b", "c", "a"]);
     }
 
     #[test]

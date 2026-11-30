@@ -141,7 +141,7 @@ impl SessionMarks {
         };
         let mut order: Vec<_> = group.iter().map(|row| row.summary.key.clone()).collect();
         let before = order.get(at + usize::from(after)).cloned();
-        if crate::ui::reorder::move_before(&mut order, source, before.as_ref()) {
+        if crate::order::move_before(&mut order, source, before.as_ref()) {
             for (rank, key) in order.iter().enumerate() {
                 self.change(key, |mark| mark.order = Some(rank));
             }

@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::widgets::{card, hashed_id, item_row, named, note, section};
+use crate::order::move_before;
 use crate::settings::catalog::{HOOK_SLOT, module_info};
 use crate::ui::kit;
 use crate::ui::prefs;
@@ -53,7 +54,7 @@ impl SettingsView {
                             let id = id.to_string();
                             let before = before.map(|id| id.to_string());
                             this.update_draft(cx, |draft| {
-                                reorder::move_before(&mut draft.hooks, &id, before.as_ref());
+                                move_before(&mut draft.hooks, &id, before.as_ref());
                             });
                         });
                     })

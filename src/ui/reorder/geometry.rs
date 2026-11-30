@@ -109,31 +109,6 @@ impl Position {
     }
 }
 
-/// Moves an identity before another one, or to the end. Unknown identities
-/// are a no-op; the target is resolved after removal, so moving downward
-/// cannot accidentally skip a row.
-pub(crate) fn move_before<T: Clone + PartialEq>(
-    rows: &mut Vec<T>,
-    id: &T,
-    before: Option<&T>,
-) -> bool {
-    let Some(from) = rows.iter().position(|row| row == id) else {
-        return false;
-    };
-    if before == Some(id) {
-        return false;
-    }
-    if before.is_some_and(|before| !rows.contains(before)) {
-        return false;
-    }
-    let row = rows.remove(from);
-    let at = before
-        .and_then(|before| rows.iter().position(|row| row == before))
-        .unwrap_or(rows.len());
-    rows.insert(at, row);
-    at != from
-}
-
 pub(super) fn preview_order(
     ids: &[SharedString],
     dragged: Option<&SharedString>,
@@ -152,7 +127,7 @@ pub(super) fn preview_order(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arrangement, Pending, keyboard_target, move_before, preview_order};
+    use super::{Arrangement, Pending, keyboard_target, preview_order};
     use crate::ui::motion;
     use gpui_kit::{Pixels, SharedString, px};
     use std::{collections::HashMap, time::Instant};
@@ -286,20 +261,6 @@ mod tests {
             keyboard_target(&source, &source[1], false),
             Some(Some(source[0].clone()))
         );
-    }
-
-    #[::core::prelude::v1::test]
-    fn moving_down_resolves_the_target_after_removal_and_handles_cancel_targets() {
-        let mut rows = vec!["a", "b", "c", "d"];
-        assert!(move_before(&mut rows, &"a", Some(&"c")));
-        assert_eq!(rows, ["b", "a", "c", "d"]);
-        assert!(move_before(&mut rows, &"a", None));
-        assert_eq!(rows, ["b", "c", "d", "a"]);
-        let before = rows.clone();
-        for (id, target) in [("a", Some("a")), ("missing", None), ("a", Some("gone"))] {
-            assert!(!move_before(&mut rows, &id, target.as_ref()));
-            assert_eq!(rows, before);
-        }
     }
 
     #[::core::prelude::v1::test]
