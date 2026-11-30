@@ -1,6 +1,5 @@
 //! Present project roots without materializing a second list of visible rows.
 use crate::sessions::Row;
-use proteus_tabs::ChatKey;
 
 /// Chats a project folder shows before "show more".
 pub(super) const PROJECT_ROWS: usize = 5;
@@ -9,7 +8,6 @@ pub(super) const PROJECT_ROWS: usize = 5;
 /// need row references; only the in-flight reveal needs the extra rows.
 pub(super) fn visit<'r, 's>(
     rows: &'r [Row<'s>],
-    current: Option<&ChatKey>,
     all: bool,
     more_moving: bool,
     mut show: impl FnMut(&'r Row<'s>),
@@ -21,7 +19,7 @@ pub(super) fn visit<'r, 's>(
         return (hidden, extra);
     }
     for (index, row) in rows.iter().enumerate() {
-        if index < PROJECT_ROWS || current.is_some_and(|key| row.contains(key)) {
+        if index < PROJECT_ROWS || row.on_active_path {
             show(row);
         } else {
             if !all {
@@ -40,6 +38,7 @@ mod tests {
     use super::*;
     use crate::conversations::ConversationSummary;
     use crate::sessions::{SessionMarks, View};
+    use proteus_tabs::ChatKey;
 
     #[test]
     fn active_nested_root_precedes_animation_extras() {
@@ -61,11 +60,12 @@ mod tests {
             &View {
                 archived: false,
                 search: "",
+                active: Some(&key(8)),
             },
         );
         let roots = &listing.projects[0].rows;
         let mut shown = Vec::new();
-        let (hidden, extra) = visit(roots, Some(&key(8)), false, true, |row| {
+        let (hidden, extra) = visit(roots, false, true, |row| {
             shown.push(row.summary.key.clone());
         });
         assert_eq!(shown, [0, 1, 2, 3, 4, 7].map(key));

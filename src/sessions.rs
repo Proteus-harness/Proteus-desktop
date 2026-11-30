@@ -133,6 +133,7 @@ impl SessionMarks {
             &View {
                 archived: false,
                 search: "",
+                active: None,
             },
         );
         let Some((group, at)) = sibling_group(&listing, source, target) else {
@@ -223,6 +224,7 @@ impl SessionMarks {
                     index,
                     summary,
                     mark,
+                    on_active_path: view.active == Some(&summary.key),
                     children: Vec::new(),
                 })
             })
@@ -240,7 +242,9 @@ impl SessionMarks {
                 .filter_map(|child| rows[*child].take())
                 .collect();
             sort_siblings(&mut descendants);
-            rows[i].as_mut().unwrap().children = descendants;
+            let row = rows[i].as_mut().unwrap();
+            row.on_active_path |= descendants.iter().any(|child| child.on_active_path);
+            row.children = descendants;
         }
         let mut listing = Listing {
             archived_count,
@@ -328,6 +332,7 @@ fn sibling_group<'r, 's>(
 pub struct View<'q> {
     pub archived: bool,
     pub search: &'q str,
+    pub active: Option<&'q ChatKey>,
 }
 
 pub struct Row<'a> {
@@ -335,9 +340,12 @@ pub struct Row<'a> {
     pub index: usize,
     pub summary: &'a ConversationSummary,
     pub mark: SessionMark,
+    /// This visible row is selected or contains the selected row.
+    pub on_active_path: bool,
     pub children: Vec<Row<'a>>,
 }
 
+#[cfg(test)]
 impl Row<'_> {
     pub fn contains(&self, dir: &ChatKey) -> bool {
         let mut pending = Vec::new();
@@ -462,7 +470,11 @@ mod tests {
     }
 
     fn view(archived: bool, search: &str) -> View<'_> {
-        View { archived, search }
+        View {
+            archived,
+            search,
+            active: None,
+        }
     }
 
     fn summary(dir: &str) -> ConversationSummary {
@@ -741,20 +753,57 @@ mod tests {
     }
 
     #[test]
-    fn contains_returns_to_siblings_after_a_deep_branch_miss() {
+    fn active_path_follows_visible_edges_after_pin_archive_filter_and_cycle_cut() {
         let sessions = [
             linked(1, None, "root"),
             linked(2, Some(1), "side"),
             linked(3, Some(1), "chain"),
             linked(4, Some(3), "child"),
             linked(5, Some(4), "leaf"),
+            linked(6, Some(7), "cycle a"),
+            linked(7, Some(6), "cycle b"),
         ];
-        let listing = SessionMarks::default().arrange(&sessions, &view(false, ""));
-        let root = &listing.projects[0].rows[0];
-        assert!(root.contains(&key("/s/5")));
-        assert!(root.contains(&key("/s/2")));
-        assert!(!root.contains(&key("/s/missing")));
-        assert!(!root.contains(&ChatKey::Codex("/s/5".into())));
+        let mut marks = SessionMarks::default();
+
+        let active_path = |marks: &SessionMarks, active: &ChatKey, archived, search| {
+            let listing = marks.arrange(
+                &sessions,
+                &View {
+                    active: Some(active),
+                    ..view(archived, search)
+                },
+            );
+            let mut pending: Vec<_> = listing
+                .pinned
+                .iter()
+                .chain(listing.projects.iter().flat_map(|project| &project.rows))
+                .chain(&listing.archived)
+                .collect();
+            let mut path = Vec::new();
+            while let Some(row) = pending.pop() {
+                assert_eq!(row.on_active_path, row.contains(active));
+                if row.on_active_path {
+                    path.push(row.index);
+                }
+                pending.extend(&row.children);
+            }
+            path
+        };
+
+        let leaf = key("/s/5");
+        assert_eq!(active_path(&marks, &leaf, false, ""), [0, 2, 3, 4]);
+        assert_eq!(active_path(&marks, &key("/s/2"), false, ""), [0, 1]);
+        assert!(active_path(&marks, &ChatKey::Codex("/s/5".into()), false, "").is_empty());
+        assert!(active_path(&marks, &leaf, false, "side").is_empty());
+        assert_eq!(active_path(&marks, &leaf, false, "leaf"), [0, 2, 3, 4]);
+        assert!(active_path(&marks, &key("/s/6"), false, "").contains(&5));
+
+        marks.set_pinned(&key("/s/3"), true);
+        assert_eq!(active_path(&marks, &leaf, false, ""), [2, 3, 4]);
+        marks.set_archived(&key("/s/4"), true);
+        marks.set_archived(&leaf, true);
+        assert!(active_path(&marks, &leaf, false, "").is_empty());
+        assert_eq!(active_path(&marks, &leaf, true, ""), [3, 4]);
     }
 
     #[test]

@@ -191,9 +191,7 @@ impl SessionLayout<'_> {
         let dir = &row.summary.key;
         let open = self.searching
             || self.branches.contains(dir)
-            || self
-                .current
-                .is_some_and(|current| current != dir && row.contains(current));
+            || (row.on_active_path && self.current != Some(dir));
         let branch_fits = row.children.len() <= self.limit;
         let item = Item::new(Content::Session {
             key: Rc::new(dir.clone()),
@@ -289,6 +287,7 @@ impl Workspace {
             &View {
                 archived: self.show_archived || archive_moving,
                 search: &self.session_list.search,
+                active: current.as_ref(),
             },
         );
         let mut items = Vec::new();
@@ -323,10 +322,9 @@ impl Workspace {
             let more_moving = animate_more && layout.moving(&more, all, cx);
             let group =
                 layout.order_group(project.rows.len(), || OrderGroup::Project(path.clone()));
-            let (hidden, rest) =
-                project_rows::visit(&project.rows, current.as_ref(), all, more_moving, |row| {
-                    layout.add(row, 1, group.as_ref(), &mut body, cx)
-                });
+            let (hidden, rest) = project_rows::visit(&project.rows, all, more_moving, |row| {
+                layout.add(row, 1, group.as_ref(), &mut body, cx)
+            });
             let has_more = self
                 .codex_catalogs
                 .get(project.path)
