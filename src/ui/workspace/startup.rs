@@ -94,14 +94,6 @@ pub(super) struct Boot {
     pub codex_failed: Vec<(String, String)>,
 }
 
-/// Override the executable for portable installs and deterministic local peers.
-pub(in crate::ui) fn codex_program() -> PathBuf {
-    std::env::var_os("PROTEUS_CODEX_EXECUTABLE")
-        .filter(|program| !program.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("codex"))
-}
-
 #[cfg(test)]
 fn required_chats(saved: &TabLayout) -> Vec<ChatKey> {
     required_chats_with_owner(saved, None)
@@ -113,9 +105,7 @@ fn required_chats_with_owner(saved: &TabLayout, owner: Option<&str>) -> Vec<Chat
     let active = saved.active_chat(None);
     let mut required: Vec<_> = saved
         .chats()
-        .filter(|id| {
-            saved.is_visible(id) || active.as_deref() == Some(*id)
-        })
+        .filter(|id| saved.is_visible(id) || active.as_deref() == Some(*id))
         .filter_map(tabs::chat_key)
         .collect();
     if let Some(owner) = owner.and_then(tabs::chat_key)
@@ -147,7 +137,7 @@ fn boot_from_layout(
         saved,
         owner,
         connection::connect_with_preference,
-        |program, cwd| Ok(CodexService::spawn(program, cwd)?),
+        |cwd| Ok(CodexService::spawn_installed(cwd)?),
     )
 }
 
@@ -156,7 +146,7 @@ fn boot_spaces_with(
     options: &LaunchOptions,
     saved: ChatSpaces,
     connect: impl FnOnce(&LaunchOptions, Option<&Path>) -> Result<(Api, Option<BackendGuard>)>,
-    spawn_codex: impl FnOnce(PathBuf, PathBuf) -> Result<CodexService>,
+    spawn_codex: impl FnOnce(PathBuf) -> Result<CodexService>,
 ) -> Result<Boot> {
     boot_with_owner(
         options,
@@ -172,7 +162,7 @@ fn boot_with(
     options: &LaunchOptions,
     saved: TabLayout,
     connect: impl FnOnce(&LaunchOptions, Option<&Path>) -> Result<(Api, Option<BackendGuard>)>,
-    spawn_codex: impl FnOnce(PathBuf, PathBuf) -> Result<CodexService>,
+    spawn_codex: impl FnOnce(PathBuf) -> Result<CodexService>,
 ) -> Result<Boot> {
     boot_with_owner(options, &saved, None, connect, spawn_codex)
 }
@@ -182,7 +172,7 @@ fn boot_with_owner(
     saved: &TabLayout,
     owner: Option<&str>,
     connect: impl FnOnce(&LaunchOptions, Option<&Path>) -> Result<(Api, Option<BackendGuard>)>,
-    spawn_codex: impl FnOnce(PathBuf, PathBuf) -> Result<CodexService>,
+    spawn_codex: impl FnOnce(PathBuf) -> Result<CodexService>,
 ) -> Result<Boot> {
     let _trace = crate::startup_trace::span("workspace.boot");
     // A config picked by the user must never acquire an old chat merely
@@ -247,8 +237,8 @@ fn boot_with_owner(
         }
     }
     if !codex_ids.is_empty() || (required.is_empty() && options.agent == AgentKind::Codex) {
-        let service = spawn_codex(codex_program(), options.workspace.clone())
-            .context("Starting Codex app-server")?;
+        let service =
+            spawn_codex(options.workspace.clone()).context("Starting Codex app-server")?;
         restore_codex(&mut boot, service, &codex_ids, &options.workspace)?;
         crate::startup_trace::mark("codex.ready");
     }

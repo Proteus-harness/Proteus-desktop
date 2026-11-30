@@ -74,7 +74,7 @@ fn owned_restore_prefers_a_required_address_not_an_unrelated_hidden_chat() {
             assert_eq!(preferred, Some(Path::new("/sessions/visible")));
             Ok((server.api(), None))
         },
-        |_, _| panic!("no Codex chat is required"),
+        |_| panic!("no Codex chat is required"),
     )
     .unwrap();
     assert_eq!(boot.resumed, paths(&["/sessions/visible"]));
@@ -167,7 +167,7 @@ fn opening_another_config_creates_fresh_history_without_restoring_saved_tabs_or_
             );
             Ok((server.api(), None))
         },
-        |_, _| panic!("fresh config must not restore the other agent"),
+        |_| panic!("fresh config must not restore the other agent"),
     )
     .unwrap();
     assert_eq!(boot.startup, Some(PathBuf::from("/sessions/fresh-config")));
@@ -218,7 +218,7 @@ fn codex_only_restore_keeps_hidden_core_tabs_without_starting_core_or_reading_ca
         &options,
         saved,
         |_, _| panic!("Codex restore must not launch Core"),
-        |_, _| Ok(codex_peer("opaque:target", false)),
+        |_| Ok(codex_peer("opaque:target", false)),
     )
     .unwrap();
     assert!(boot.api.is_none());
@@ -236,7 +236,7 @@ fn fresh_codex_launch_creates_own_thread_without_choosing_other_clients_history(
         &codex_options(),
         TabLayout::default(),
         |_, _| panic!("Fresh Codex launch must not start Core"),
-        |_, _| Ok(codex_peer("", false)),
+        |_| Ok(codex_peer("", false)),
     )
     .unwrap();
     assert!(boot.api.is_none());
@@ -252,7 +252,7 @@ fn failed_codex_thread_is_local_and_does_not_create_a_replacement_thread() {
         &codex_options(),
         saved,
         |_, _| panic!("Missing Codex thread must not start Core"),
-        |_, _| Ok(codex_peer("opaque:missing", true)),
+        |_| Ok(codex_peer("opaque:missing", true)),
     )
     .unwrap();
     assert!(boot.codex.is_some());
@@ -272,7 +272,7 @@ fn missing_codex_thread_preserves_healthy_split_restoration() {
         &codex_options(),
         saved,
         |_, _| panic!("Codex restore must not launch Core"),
-        |_, _| Ok(codex_peer_many(&["opaque:healthy", "opaque:missing"], true)),
+        |_| Ok(codex_peer_many(&["opaque:healthy", "opaque:missing"], true)),
     )
     .unwrap();
     assert_eq!(boot.codex_opened.len(), 1);
@@ -288,7 +288,7 @@ fn lost_codex_transport_still_fails_restoration() {
         &codex_options(),
         saved,
         |_, _| panic!("Codex restore must not launch Core"),
-        |_, _| Ok(codex_peer("opaque:disconnected", false)),
+        |_| Ok(codex_peer("opaque:disconnected", false)),
     );
     assert!(result.is_err());
 }
@@ -377,7 +377,7 @@ fn codex_restart_resumes_child_and_owner_but_no_inactive_area() {
         &codex_options(),
         spaces,
         |_, _| panic!("Inactive Core area must not launch Core"),
-        |_, _| Ok(codex_peer_many(&["opaque:child", "opaque:root"], false)),
+        |_| Ok(codex_peer_many(&["opaque:child", "opaque:root"], false)),
     )
     .unwrap();
     assert!(boot.api.is_none());

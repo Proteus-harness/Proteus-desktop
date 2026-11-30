@@ -15,7 +15,8 @@ Codex-compatible model/tool adapters внутри Proteus этим решени�
 Нужен отдельно установленный `codex` с app-server и уже настроенным входом.
 Desktop использует обычные конфигурацию и авторизацию Codex; ключи из профилей
 Proteus в него не переносит. Путь к executable задаётся через
-`PROTEUS_CODEX_EXECUTABLE`, по умолчанию используется `codex` из `PATH`:
+`PROTEUS_CODEX_EXECUTABLE`. Без него Desktop ищет `codex` сначала в `PATH`,
+затем [в стандартных местах установки](../README.md#экспериментальное-подключение-codex--отложено) на Unix:
 
 ```bash
 ./build/Proteus/proteus-native /path/to/project --agent codex

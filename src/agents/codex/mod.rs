@@ -1,5 +1,6 @@
 //! Shared native Codex app-server service. RPC methods block: run off the UI thread.
 mod catalog;
+mod executable;
 mod projection;
 mod recovery;
 mod router;
@@ -78,8 +79,8 @@ impl Drop for Lease {
 }
 
 impl CodexService {
-    pub fn spawn(program: PathBuf, cwd: PathBuf) -> Result<Self, Error> {
-        Self::launch(Launch::codex(program, cwd))
+    pub fn spawn_installed(cwd: PathBuf) -> Result<Self, Error> {
+        Self::launch(Launch::codex(executable::installed(), cwd))
     }
     /// Explicit launch also allows deterministic synthetic peers in repository tests.
     pub fn launch(launch: Launch) -> Result<Self, Error> {

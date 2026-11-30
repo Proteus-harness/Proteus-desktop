@@ -581,7 +581,7 @@ fn installed_app_server_smoke_without_turns() {
         .unwrap()
         .join("build/verification/codex-driver-smoke");
     std::fs::create_dir_all(&cwd).unwrap();
-    let service = CodexService::spawn(program, cwd.clone()).unwrap();
+    let service = CodexService::launch(Launch::codex(program, cwd.clone())).unwrap();
     let models = service.models().unwrap();
     assert!(!models.is_empty());
     let opened = service.new_thread(&cwd).unwrap();

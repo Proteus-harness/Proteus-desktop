@@ -223,10 +223,11 @@ assets. Это ориентир для разделения затрат rendere
 прежнее подключение. Установка Codex, вход, ограничения панелей и команды запуска
 описаны в [руководстве по агентам](docs/agent-drivers.md#codex-сохранённый-эксперимент).
 
-Ярлык и `scripts/run.py` ищут Codex в `PATH`, настроенном npm prefix,
+Desktop ищет Codex при запуске app-server: в `PATH`, настроенном npm prefix,
 `~/.local/bin`, `~/.npm-global/bin`, `~/.cargo/bin` и каталоге приложения ChatGPT
 на Linux (`/usr/lib/chatgpt/resources/codex`). Явный `PROTEUS_CODEX_EXECUTABLE`
-имеет приоритет. При прямом запуске бинарника нужен этот путь или `codex` в `PATH`.
+имеет приоритет. Правила одинаковы для ярлыка, `scripts/run.py` и прямого
+запуска бинарника.
 
 ## Терминал и окно
 

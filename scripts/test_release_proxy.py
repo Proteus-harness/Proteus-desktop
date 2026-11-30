@@ -74,7 +74,6 @@ class PortableProxyTests(unittest.TestCase):
             for relative in ("proteus-native", "system_proxy.py"):
                 target = portable / ("share" if relative.endswith(".py") else "") / relative
                 shutil.copy2(ASSETS / relative, target)
-            shutil.copy2(ASSETS.parent / "codex_executable.py", portable / "share/codex_executable.py")
             binary = portable / "bin/proteus-native"
             binary.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
                               "print(json.dumps({'args':sys.argv[1:],'proxy':os.environ.get('HTTPS_PROXY'),"
@@ -105,7 +104,7 @@ class PortableProxyTests(unittest.TestCase):
             self.assertEqual(output["proxy"], "http://configured.invalid:8080")
             self.assertIn("127.0.0.1", output["bypass"])
             self.assertEqual(output["server"], str(portable / "bin/proteus"))
-            self.assertEqual(output["codex"], str(codex))
+            self.assertIsNone(output["codex"])
             # The same launcher must use current desktop settings on every launch.
             (config / "environment").unlink()
             settings = root / "settings.json"
@@ -126,7 +125,7 @@ class PortableProxyTests(unittest.TestCase):
                 expected = f"http://127.0.0.1:{port}" if mode == "manual" else None
                 self.assertEqual(output["proxy"], expected)
                 self.assertEqual(output["args"], args)
-                self.assertEqual(output["codex"], str(codex))
+                self.assertIsNone(output["codex"])
             (config / "environment").write_text("export PROTEUS_CODEX_EXECUTABLE='/missing/explicit codex'\n")
             result = subprocess.run([portable / "proteus-native"], cwd=root, env=env,
                                     capture_output=True, text=True, check=True, timeout=10)

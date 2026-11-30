@@ -94,8 +94,7 @@ impl Workspace {
                     let service = {
                         let mut slot = slot.lock().unwrap();
                         if slot.as_ref().is_none_or(|service| !service.is_connected()) {
-                            *slot =
-                                Some(CodexService::spawn(super::startup::codex_program(), cwd)?);
+                            *slot = Some(CodexService::spawn_installed(cwd)?);
                         }
                         slot.as_ref().unwrap().clone()
                     };
