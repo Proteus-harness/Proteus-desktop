@@ -69,6 +69,20 @@ fn unknown_tools_keep_their_name_and_find_a_conventional_subject() {
 }
 
 #[test]
+fn code_mode_uses_the_complete_script_as_its_disclosed_subject() {
+    let code = format!("const text = {:?};\nconsole.log(text);", "a".repeat(200));
+    let args = json!({"code": code, "timeout_ms": 1000});
+    let headline = headline(CODE_MODE, &args);
+    assert_eq!(display_name(CODE_MODE), "Code Mode");
+    assert_eq!(headline.subject_key.as_deref(), Some("code"));
+    assert_eq!(args["code"].as_str(), Some(code.as_str()));
+    assert_eq!(
+        other_args(&args, headline.subject_key.as_deref()),
+        [("timeout_ms".to_owned(), "1000".to_owned())]
+    );
+}
+
+#[test]
 fn patches_list_files_with_line_stats() {
     let patch = "\
 *** Begin Patch

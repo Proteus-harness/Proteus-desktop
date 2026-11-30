@@ -1,11 +1,8 @@
-//! Runs of consecutive tool calls that the chat may fold into one row.
+//! Tool calls and the reasoning between them that the chat may fold into one row.
 
 use std::ops::Range;
 
 use super::{Entry, Role};
-
-/// Shorter runs stay expanded: folding two calls saves nothing.
-pub const MIN_CHAIN: usize = 3;
 
 fn is_tool(entry: &Entry) -> bool {
     entry.role == Role::System
@@ -15,15 +12,25 @@ fn is_tool(entry: &Entry) -> bool {
             .is_some_and(|tool| tool.terminal.is_none() && !super::subagent::is_task(tool))
 }
 
-/// The run of tool rows containing `ix`, when it is long enough to fold.
+fn can_join_run(entry: &Entry) -> bool {
+    is_tool(entry) || entry.role == Role::Reasoning
+}
+
+/// A foldable run starts and ends with a tool. Reasoning at the edges,
+/// including the model's current reasoning before its next call, stays visible.
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
-    tool_run(entries, ix).filter(|run| run.len() >= MIN_CHAIN)
+    let span = tool_run(entries, ix)?;
+    let members = &entries[span.clone()];
+    let first = members.iter().position(is_tool)?;
+    let last = members.iter().rposition(is_tool)?;
+    let run = span.start + first..span.start + last + 1;
+    (first < last && run.contains(&ix)).then_some(run)
 }
 
 /// Rows whose look may change when row `ix` changes: the whole run of tool
 /// rows around it, since a growing run can start folding.
 pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
-    let mut rows = tool_run(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
+    let mut rows = tool_chain(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
     if let Some(entry) = entries.get(ix) {
         if entry
             .tool
@@ -58,18 +65,19 @@ pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
     rows
 }
 
-/// The semantic tool run, including short fragments at partial page edges.
+/// Candidate span, including reasoning that may join the run after an
+/// adjacent history page is loaded.
 pub(crate) fn tool_run(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
-    if !entries.get(ix).is_some_and(is_tool) {
+    if !entries.get(ix).is_some_and(can_join_run) {
         return None;
     }
     let start = entries[..ix]
         .iter()
-        .rposition(|entry| !is_tool(entry))
+        .rposition(|entry| !can_join_run(entry))
         .map_or(0, |before| before + 1);
     let end = entries[ix..]
         .iter()
-        .position(|entry| !is_tool(entry))
+        .position(|entry| !can_join_run(entry))
         .map_or(entries.len(), |after| ix + after);
     Some(start..end)
 }
@@ -111,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn folds_only_long_runs_of_tools() {
+    fn folds_pairs_and_keeps_answers_as_boundaries() {
         let rows = [
             entry(0, false),
             entry(1, true),
@@ -122,10 +130,28 @@ mod tests {
             entry(6, true),
         ];
         assert_eq!(tool_chain(&rows, 0), None);
-        assert_eq!(tool_chain(&rows, 1), None);
+        assert_eq!(tool_chain(&rows, 1), Some(1..3));
         assert_eq!(tool_chain(&rows, 5), Some(4..7));
         assert_eq!(affected_rows(&rows, 6), 4..7);
         assert_eq!(affected_rows(&rows, 3), 3..4);
+    }
+
+    #[test]
+    fn reasons_between_calls_fold_without_hiding_leading_or_live_tail_reasoning() {
+        let mut rows: Vec<_> = (0..8).map(|key| entry(key, false)).collect();
+        for ix in [0, 2, 3, 5, 7] {
+            rows[ix].role = Role::Reasoning;
+        }
+        rows[1] = entry(1, true);
+        rows[4] = entry(4, true);
+        assert_eq!(tool_chain(&rows, 0), None);
+        assert_eq!(tool_chain(&rows, 2), Some(1..5));
+        assert_eq!(tool_chain(&rows, 5), None);
+        assert_eq!(affected_rows(&rows, 5), 5..6);
+        assert_eq!(tool_run(&rows, 0), Some(0..6));
+        rows[5] = entry(5, true);
+        assert_eq!(affected_rows(&rows, 5), 1..6);
+        assert_eq!(tool_chain(&rows, 7), None);
     }
 
     #[test]
@@ -155,7 +181,7 @@ mod tests {
         Arc::make_mut(rows[2].tool.as_mut().unwrap()).metadata =
             serde_json::json!({"tool":"task","child_thread_id":"exact-child"});
         assert_eq!(tool_chain(&rows, 2), None);
-        assert_eq!(tool_chain(&rows, 0), None);
+        assert_eq!(tool_chain(&rows, 0), Some(0..2));
         assert_eq!(affected_rows(&rows, 2), 0..5);
         let bound = proteus_contracts::app_protocol::AppSubagentSession {
             session_id: uuid::Uuid::from_u128(5),
@@ -165,15 +191,17 @@ mod tests {
             serde_json::to_value(&bound).unwrap();
         let mut progress = entry(5, false);
         progress.role = Role::System;
-        progress.subagent = Some(Arc::new(proteus_contracts::app_protocol::AppTranscriptSubagent {
-            child_thread_id: "exact-child".into(),
-            session: Some(bound),
-            role: "explorer".into(),
-            description: None,
-            status: "running".into(),
-            iterations: None,
-            tools: Vec::new(),
-        }));
+        progress.subagent = Some(Arc::new(
+            proteus_contracts::app_protocol::AppTranscriptSubagent {
+                child_thread_id: "exact-child".into(),
+                session: Some(bound),
+                role: "explorer".into(),
+                description: None,
+                status: "running".into(),
+                iterations: None,
+                tools: Vec::new(),
+            },
+        ));
         rows.push(progress);
         assert_eq!(
             super::super::subagent::progress_row(&rows, rows[2].tool.as_ref().unwrap()),
@@ -207,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn forward_groups_keep_short_runs_and_separators_independent() {
+    fn forward_groups_keep_single_calls_and_separators_independent() {
         let rows: Vec<_> = [false, true, true, false, true, true, true, false, true]
             .into_iter()
             .enumerate()
@@ -215,7 +243,7 @@ mod tests {
             .collect();
         assert_eq!(
             preparation_groups(&rows, true),
-            vec![0..1, 1..2, 2..3, 3..4, 4..7, 7..8, 8..9]
+            vec![0..1, 1..3, 3..4, 4..7, 7..8, 8..9]
         );
         assert_eq!(
             preparation_groups(&rows, false),
@@ -226,7 +254,8 @@ mod tests {
 
     #[test]
     fn forward_groups_visit_a_long_chain_once_and_recompute_after_growth() {
-        let mut rows = vec![entry(0, true), entry(1, true)];
+        let mut rows = vec![entry(0, true), entry(1, false)];
+        rows[1].role = Role::Reasoning;
         assert_eq!(preparation_groups(&rows, true), vec![0..1, 1..2]);
         rows.push(entry(2, true));
         assert_eq!(preparation_groups(&rows, true), vec![0..3]);

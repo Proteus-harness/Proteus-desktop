@@ -138,7 +138,7 @@ pub(super) fn render_tool(
         div()
             .id(row_id("tool-name", key))
             .min_w_0()
-            .child(faded(tool.name.clone())),
+            .child(faded(tool_display::display_name(&tool.name).to_owned())),
         cx.entity().downgrade(),
         key,
         tool.call_id.clone(),
@@ -146,6 +146,19 @@ pub(super) fn render_tool(
     let header = line_with_name(tool, name, connected, cx)
         .id(row_id("tool", key))
         .chat_disclosure(cx)
+        .children(
+            (tool.name == tool_display::CODE_MODE)
+                .then(|| tool.metadata["tool_calls"].as_u64())
+                .flatten()
+                .filter(|count| *count > 0)
+                .map(|count| {
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("Вызовов: {count}"))
+                }),
+        )
         .when_some(
             terminal_supported.then(|| tool.terminal.clone()).flatten(),
             |header, terminal| {
@@ -350,6 +363,7 @@ fn tool_details(
 ) -> Div {
     let key = fold.key;
     let args = tool_args(tool);
+    let code_mode = tool.name == tool_display::CODE_MODE;
     let details = v_flex().pl_5().gap_2();
     let patch = (tool.name == tool_display::APPLY_PATCH)
         .then(|| tool_display::patch_text(args))
@@ -371,6 +385,7 @@ fn tool_details(
             )
         })),
         (None, Some(steps)) => details.child(plan_list(&steps, cx)),
+        (None, None) if code_mode => details,
         (None, None) => details.children(argument_details(fold, tool, cx)),
     };
     let failed = matches!(tool.status.as_str(), "failed" | "denied");
@@ -397,7 +412,25 @@ fn tool_details(
                 cx,
             )
         });
-    details.children(result)
+    if code_mode {
+        details
+            .children(result.map(|output| detail_section("Вывод", output, cx)))
+            .children(argument_details(fold, tool, cx))
+    } else {
+        details.children(result)
+    }
+}
+
+fn detail_section(title: &'static str, body: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().chat_secondary_foreground)
+                .child(title),
+        )
+        .child(body)
 }
 
 /// The subject and the remaining
@@ -418,13 +451,17 @@ fn argument_details(fold: &Fold, tool: &AppTranscriptTool, cx: &App) -> Vec<AnyE
                 .any(|ch| !ch.is_whitespace() && !ch.is_control())
         })
         .map(|text| {
-            fold.block(
+            let block = fold.block(
                 1,
                 text,
                 |text| code_block(row_id("tool-subject", key), text, cx),
                 cx,
-            )
-            .into_any_element()
+            );
+            if tool.name == tool_display::CODE_MODE {
+                detail_section("JavaScript", block, cx).into_any_element()
+            } else {
+                block.into_any_element()
+            }
         })
         .or_else(|| {
             tool_display::path_list_preview(&headline, args)

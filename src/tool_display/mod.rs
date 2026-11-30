@@ -14,6 +14,14 @@ pub use patch::{PatchFile, patch_files, patch_line_stats, patch_stats};
 
 pub const APPLY_PATCH: &str = "apply_patch";
 pub const UPDATE_PLAN: &str = "update_plan";
+pub const CODE_MODE: &str = "code_mode";
+
+pub fn display_name(name: &str) -> &str {
+    match name {
+        CODE_MODE => "Code Mode",
+        _ => name,
+    }
+}
 
 /// Conventional argument names that usually carry the subject of an unknown tool.
 const SUBJECT_KEYS: [&str; 8] = [
@@ -43,6 +51,7 @@ fn known_subject(name: &str) -> Option<&'static str> {
         "find_files" | "grep" => "pattern",
         "web_search" => "query",
         "request_permissions" => "justification",
+        CODE_MODE => "code",
         "git_status" | "git_log" | APPLY_PATCH | UPDATE_PLAN => "",
         _ => return None,
     })
@@ -155,8 +164,8 @@ pub fn other_args(args: &Value, subject_key: Option<&str>) -> Vec<(String, Strin
         if len == MAX_ARGS && selected[MAX_ARGS - 1].is_some_and(|(last, _)| last < key) {
             continue;
         }
-        let index = selected[..len]
-            .partition_point(|entry| entry.is_some_and(|(prior, _)| prior < key));
+        let index =
+            selected[..len].partition_point(|entry| entry.is_some_and(|(prior, _)| prior < key));
         let end = len.min(MAX_ARGS - 1);
         selected.copy_within(index..end, index + 1);
         selected[index] = Some((key, value));

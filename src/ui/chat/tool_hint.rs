@@ -135,7 +135,7 @@ fn details(tool: &AppTranscriptTool, budget: usize, cx: &App) -> Div {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(tool.name.clone()),
+                        .child(crate::tool_display::display_name(&tool.name).to_owned()),
                 )
                 .child(div().text_color(cx.theme().muted_foreground).child(status)),
         )

@@ -100,9 +100,9 @@ impl Render for MeasuredRow {
         let body = match self.layout {
             Layout::Combined(count) => v_flex()
                 .child(header())
-                .child(
-                    v_flex().children((0..count).map(|n| run_call(call(), n == 0, n + 1 == count))),
-                )
+                .child(v_flex().children(
+                    (0..count).map(|n| run_member(call(), TOOL_SPACING, n == 0, n + 1 == count)),
+                ))
                 .into_any_element(),
             Layout::Head => v_flex()
                 .child(header())

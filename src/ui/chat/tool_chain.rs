@@ -133,10 +133,11 @@ pub(super) fn render_chain_header<'a>(
                 .gap_2()
                 .overflow_hidden()
                 .children(labels.into_iter().map(|(name, count)| {
+                    let display_name = crate::tool_display::display_name(name);
                     let label = if count == 1 {
-                        name.to_owned()
+                        display_name.to_owned()
                     } else {
-                        format!("{name} ×{count}")
+                        format!("{display_name} ×{count}")
                     };
                     super::tool_hint::group(
                         div()

@@ -215,7 +215,8 @@ impl Chat {
                 bottom: 0.,
             },
             (Role::System, Some(_)) => TOOL_SPACING,
-            (Role::System, None) | (Role::Reasoning, _) => Spacing {
+            (Role::Reasoning, _) => REASONING_SPACING,
+            (Role::System, None) => Spacing {
                 top: 2.,
                 bottom: 2.,
             },
@@ -298,7 +299,7 @@ impl Chat {
                                 self.supports_core(),
                                 cx,
                             );
-                            div().pt_1().child(tool).into_any_element()
+                            div().pl_4().pt_1().child(tool).into_any_element()
                         })
                     };
                     v_flex().child(header).children(calls).into_any_element()
@@ -326,6 +327,9 @@ impl Chat {
             div()
                 .id(row_id("message-copy", key))
                 .w_full()
+                .when(chain.is_some_and(|chain| ix != chain.rows.start), |row| {
+                    row.pl_4()
+                })
                 .child(body)
                 .selection_copy_menu()
                 .w_full()
@@ -379,8 +383,7 @@ impl Chat {
         div().w_full().min_w_0().child(row).into_any_element()
     }
 
-    /// Every call of a run as one block, spaced as their rows are at rest,
-    /// so the block ends exactly where the rows will.
+    /// Lay out calls and reasoning with the same spacing as the settled rows.
     fn render_run(
         &self,
         run: Range<usize>,
@@ -396,25 +399,38 @@ impl Chat {
         let count = run.len();
         #[cfg(debug_assertions)]
         let head = entries[run.start].key;
-        let mut block = v_flex();
+        let mut block = v_flex().pl_4();
         for (n, entry) in entries[run].iter().enumerate() {
-            let Some(tool) = &entry.tool else {
-                continue;
-            };
             let expanded = self.expanded.contains(&entry.key);
-            let full = [0, 1].map(|part| self.full_blocks.contains(&(entry.key, part)));
-            let call = div().child(render_tool(
-                entry.key,
-                tool,
-                expanded,
-                full,
-                self.tool_diffs.get(&entry.key).cloned(),
-                true,
-                self.session.connected,
-                self.supports_core(),
-                cx,
+            let (body, spacing) = if let Some(tool) = &entry.tool {
+                let full = [0, 1].map(|part| self.full_blocks.contains(&(entry.key, part)));
+                let body = render_tool(
+                    entry.key,
+                    tool,
+                    expanded,
+                    full,
+                    self.tool_diffs.get(&entry.key).cloned(),
+                    true,
+                    self.session.connected,
+                    self.supports_core(),
+                    cx,
+                );
+                (body, TOOL_SPACING)
+            } else {
+                let body = super::reasoning::render(
+                    entry,
+                    expanded,
+                    self.session.connected && self.session.running(),
+                    cx,
+                );
+                (body, REASONING_SPACING)
+            };
+            block = block.child(run_member(
+                div().child(body),
+                spacing,
+                n == 0,
+                n + 1 == count,
             ));
-            block = block.child(run_call(call, n == 0, n + 1 == count));
         }
         #[cfg(debug_assertions)]
         let block = block.on_prepaint(move |bounds, _, _| {
@@ -499,16 +515,21 @@ const TOOL_SPACING: Spacing = Spacing {
 /// Keep the same separate paddings as the settled virtual rows. GPUI snaps
 /// authored lengths to device pixels before layout: round(bottom + top)
 /// differs from round(bottom) + round(top) at fractional interface scales.
-fn run_call(call: Div, first: bool, last: bool) -> Div {
+const REASONING_SPACING: Spacing = Spacing {
+    top: 2.,
+    bottom: 2.,
+};
+
+fn run_member(call: Div, spacing: Spacing, first: bool, last: bool) -> Div {
     let call = if first {
         call.pt_1()
     } else {
-        call.pt(prefs::scaled(TOOL_SPACING.top * 4.))
+        call.pt(prefs::scaled(spacing.top * 4.))
     };
     if last {
         call
     } else {
-        call.pb(prefs::scaled(TOOL_SPACING.bottom * 4.))
+        call.pb(prefs::scaled(spacing.bottom * 4.))
     }
 }
 
