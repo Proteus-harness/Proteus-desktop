@@ -6,7 +6,7 @@ use proteus_contracts::app_protocol::{AppExecutionState, AppRun, AppRunStatus, A
 use proteus_contracts::domain::Event as RuntimeEvent;
 
 use super::context_usage::ContextUsage;
-use super::row_layout::{reconciles_rows, row_layout};
+use super::row_layout::{reconciles_rows, row_layout, spliced_tool_runs};
 use super::stream_batch::{BatchItem, batches, ready_batch, yield_after_batch};
 use super::{Chat, ChatEvent};
 use crate::connection::PumpItem;
@@ -383,8 +383,17 @@ impl Chat {
             inserted,
         } = change
         {
+            let compact = super::prefs::visual(cx).view.compact_tools;
             self.scroller.update(cx, |scroller, cx| {
-                scroller.splice(start..start + removed, inserted, cx)
+                scroller.splice(start..start + removed, inserted, cx);
+                if compact {
+                    for rows in spliced_tool_runs(entries, start, inserted)
+                        .into_iter()
+                        .flatten()
+                    {
+                        scroller.remeasure_splice_rows(rows);
+                    }
+                }
             });
         }
     }

@@ -346,6 +346,14 @@ impl ChatScroller {
         self.changed(cx);
     }
 
+    /// After a splice the retained native rows already have their new
+    /// indices, while the scrollbar is still bound to the prior history page.
+    pub(super) fn remeasure_splice_rows(&mut self, rows: Range<usize>) {
+        if rows.end <= self.row_count() {
+            self.list.remeasure_items(rows);
+        }
+    }
+
     pub(super) fn set_archived(&mut self, archived: bool, cx: &mut Context<Self>) {
         if archived != self.archived {
             self.archived = archived;

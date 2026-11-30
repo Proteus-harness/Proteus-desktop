@@ -14,13 +14,14 @@ use super::stamp;
 use super::tool_chain::{chain_reveal_key, render_chain_header};
 use super::tool_row::{render_tool, status_icon};
 use super::{Chat, ChatEvent};
-use crate::transcript::{Entry, Role};
+use crate::transcript::{Entry, Role, tool_chain_key};
 use crate::ui::fade::{caption, faded};
 use crate::ui::kit::{Pressable as _, SelectionCopyMenu as _};
 use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
 
 struct ChainRender {
+    key: u64,
     rows: Range<usize>,
     open: bool,
     moving: Option<SharedString>,
@@ -165,18 +166,24 @@ impl Chat {
             *last_chain = self
                 .chain_at(ix, prefs::visual(cx).view.compact_tools)
                 .map(|rows| {
-                    let head = entries[rows.start].key;
-                    let open = self.chain_open(head);
-                    let moving = chain_reveal_key(cx.entity_id(), head, rows.len())
+                    let key = tool_chain_key(entries, &rows);
+                    let open = self.chain_open(key);
+                    let moving = chain_reveal_key(cx.entity_id(), key, rows.len())
                         .filter(|key| motion::moving_at(key, open, frame_at, cx));
-                    ChainRender { rows, open, moving }
+                    ChainRender {
+                        key,
+                        rows,
+                        open,
+                        moving,
+                    }
                 });
         }
         let chain = last_chain.as_ref();
         if chain.is_some_and(|chain| chain.hides(ix)) {
             return Empty.into_any_element();
         }
-        let end = chain
+        let head_chain = chain.filter(|chain| ix == chain.rows.start);
+        let end = head_chain
             .filter(|chain| !chain.open || chain.moving.is_some())
             .map_or(ix + 1, |chain| chain.rows.end);
         let ending = stamp::turn_end(entries, end, self.complete_stamp_tail());
@@ -211,28 +218,30 @@ impl Chat {
         let full = [0, 1].map(|part| self.full_blocks.contains(&(entry.key, part)));
         let fresh = self.fresh_rows.is_fresh(entry.key);
         let key = entry.key;
-        let mut spacing = match (&entry.role, &entry.tool) {
-            (Role::User, _) => Spacing {
-                top: 4.,
-                bottom: 0.,
-            },
-            (Role::Assistant, _) => Spacing {
-                top: 2.,
-                bottom: 0.,
-            },
-            (Role::System, Some(_)) => TOOL_SPACING,
-            (Role::Reasoning, _) => REASONING_SPACING,
-            (Role::System, None) => Spacing {
-                top: 2.,
-                bottom: 2.,
-            },
-        };
+        let mut spacing = row_spacing(entry);
+        if end > ix + 1 {
+            spacing.bottom = row_spacing(&entries[end - 1]).bottom;
+        }
         // The turn footer owns actions; the user bubble needs only a small gap.
         if ix > 0 && entries[ix - 1].role == Role::User && entry.role != Role::User {
             spacing.top = 4.;
         }
-        let body = match (&entry.role, &entry.tool, &entry.subagent) {
-            (Role::User, _, _) => {
+        let body = match (head_chain, &entry.role, &entry.tool, &entry.subagent) {
+            (Some(chain), _, _, _) => {
+                let tools = entries[chain.rows.clone()]
+                    .iter()
+                    .filter_map(|entry| entry.tool.as_deref());
+                let header =
+                    render_chain_header(chain.key, tools, chain.open, self.session.connected, cx);
+                let members = if let Some(reveal) = &chain.moving {
+                    let run = self.render_run(chain.rows.clone(), Some(frame_at), cx);
+                    motion::reveal_at(reveal.clone(), chain.open, frame_at, cx, || run)
+                } else {
+                    chain.open.then(|| self.render_run(ix..ix + 1, None, cx))
+                };
+                v_flex().child(header).children(members).into_any_element()
+            }
+            (_, Role::User, _, _) => {
                 // A plain-text contributor adds links while preserving authored
                 // Markdown syntax. The client owns no parsing policy.
                 let reply = self.replies.part(
@@ -247,13 +256,13 @@ impl Chat {
                 );
                 render_user(entry, &self.sent_images, reply, cx)
             }
-            (Role::Reasoning, _, _) => super::reasoning::render(
+            (_, Role::Reasoning, _, _) => super::reasoning::render(
                 entry,
                 expanded,
                 self.session.connected && self.session.running(),
                 cx,
             ),
-            (Role::Assistant, _, _) => {
+            (_, Role::Assistant, _, _) => {
                 let reply = self.replies.part(
                     entry.key,
                     entry.role,
@@ -266,7 +275,7 @@ impl Chat {
                 );
                 render_assistant(entry, reply, cx)
             }
-            (Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
+            (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
                 let (role, description) = crate::transcript::subagent::task_caption(tool);
                 let agent = AppTranscriptSubagent {
                     child_thread_id: tool.metadata["child_thread_id"]
@@ -282,50 +291,21 @@ impl Chat {
                 };
                 render_subagent(entry.key, &agent, self.session.connected, cx)
             }
-            (Role::System, Some(tool), _) => match chain {
-                Some(chain) if ix == chain.rows.start => {
-                    let tools = entries[chain.rows.clone()]
-                        .iter()
-                        .filter_map(|entry| entry.tool.as_deref());
-                    let header =
-                        render_chain_header(key, tools, chain.open, self.session.connected, cx);
-                    let calls = if let Some(reveal) = &chain.moving {
-                        let run = self.render_run(chain.rows.clone(), frame_at, cx);
-                        motion::reveal_at(reveal.clone(), chain.open, frame_at, cx, || run)
-                    } else {
-                        chain.open.then(|| {
-                            let tool = render_tool(
-                                entry.key,
-                                tool,
-                                expanded,
-                                full,
-                                self.tool_diffs.get(&entry.key).cloned(),
-                                false,
-                                self.session.connected,
-                                self.supports_core(),
-                                cx,
-                            );
-                            div().pl_4().pt_1().child(tool).into_any_element()
-                        })
-                    };
-                    v_flex().child(header).children(calls).into_any_element()
-                }
-                _ => render_tool(
-                    entry.key,
-                    tool,
-                    expanded,
-                    full,
-                    self.tool_diffs.get(&entry.key).cloned(),
-                    false,
-                    self.session.connected,
-                    self.supports_core(),
-                    cx,
-                ),
-            },
-            (Role::System, None, Some(agent)) => {
+            (_, Role::System, Some(tool), _) => render_tool(
+                entry.key,
+                tool,
+                expanded,
+                full,
+                self.tool_diffs.get(&entry.key).cloned(),
+                false,
+                self.session.connected,
+                self.supports_core(),
+                cx,
+            ),
+            (_, Role::System, None, Some(agent)) => {
                 render_subagent(entry.key, agent, self.session.connected, cx)
             }
-            (Role::System, None, None) => render_note(entry, cx),
+            (_, Role::System, None, None) => render_note(entry, cx),
         };
         let body = if entry.role == Role::User {
             body
@@ -342,8 +322,7 @@ impl Chat {
                 .into_any_element()
         };
         #[cfg(debug_assertions)]
-        let trace_chain =
-            chain.map(|chain| (entries[chain.rows.start].key, chain.moving.is_some()));
+        let trace_chain = chain.map(|chain| (chain.key, chain.moving.is_some()));
         if !missing.is_empty() {
             self.fetch_images(missing, image_edge, cx);
         }
@@ -393,7 +372,7 @@ impl Chat {
     fn render_run(
         &self,
         run: Range<usize>,
-        _frame_at: Instant,
+        moving_at: Option<Instant>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entries = self
@@ -404,43 +383,43 @@ impl Chat {
             .entries();
         let count = run.len();
         #[cfg(debug_assertions)]
-        let head = entries[run.start].key;
+        let head = moving_at.map(|_| tool_chain_key(entries, &run));
         let mut block = v_flex().pl_4();
         for (n, entry) in entries[run].iter().enumerate() {
             let expanded = self.expanded.contains(&entry.key);
-            let (body, spacing) = if let Some(tool) = &entry.tool {
+            let body = if let Some(tool) = &entry.tool {
                 let full = [0, 1].map(|part| self.full_blocks.contains(&(entry.key, part)));
-                let body = render_tool(
+                render_tool(
                     entry.key,
                     tool,
                     expanded,
                     full,
                     self.tool_diffs.get(&entry.key).cloned(),
-                    true,
+                    moving_at.is_some(),
                     self.session.connected,
                     self.supports_core(),
                     cx,
-                );
-                (body, TOOL_SPACING)
+                )
             } else {
-                let body = super::reasoning::render(
+                super::reasoning::render(
                     entry,
                     expanded,
                     self.session.connected && self.session.running(),
                     cx,
-                );
-                (body, REASONING_SPACING)
+                )
             };
             block = block.child(run_member(
                 div().child(body),
-                spacing,
+                row_spacing(entry),
                 n == 0,
                 n + 1 == count,
             ));
         }
         #[cfg(debug_assertions)]
-        let block = block.on_prepaint(move |bounds, _, _| {
-            super::tool_chain::trace_run(head, _frame_at, bounds);
+        let block = block.when_some(head.zip(moving_at), |block, (head, frame_at)| {
+            block.on_prepaint(move |bounds, _, _| {
+                super::tool_chain::trace_run(head, frame_at, bounds);
+            })
         });
         block.into_any_element()
     }
@@ -467,7 +446,7 @@ impl Chat {
                 let chain = self.chain_at(row, compact);
                 group_end = chain.as_ref().map_or(row + 1, |chain| chain.end);
                 group_visible = chain.is_none_or(|chain| {
-                    let head = entries[chain.start].key;
+                    let head = tool_chain_key(entries, &chain);
                     let open = self.chain_open(head);
                     open || chain_reveal_key(cx.entity_id(), head, chain.len())
                         .is_some_and(|key| motion::moving(&key, open, cx))
@@ -508,6 +487,7 @@ impl Chat {
 
 /// Vertical padding of a row in 4px units: tool calls sit tightly together,
 /// a user turn opens with extra space.
+#[derive(Clone, Copy)]
 struct Spacing {
     top: f32,
     bottom: f32,
@@ -525,6 +505,25 @@ const REASONING_SPACING: Spacing = Spacing {
     top: 2.,
     bottom: 2.,
 };
+
+fn row_spacing(entry: &Entry) -> Spacing {
+    match (&entry.role, &entry.tool) {
+        (Role::User, _) => Spacing {
+            top: 4.,
+            bottom: 0.,
+        },
+        (Role::Assistant, _) => Spacing {
+            top: 2.,
+            bottom: 0.,
+        },
+        (Role::System, Some(_)) => TOOL_SPACING,
+        (Role::Reasoning, _) => REASONING_SPACING,
+        (Role::System, None) => Spacing {
+            top: 2.,
+            bottom: 2.,
+        },
+    }
+}
 
 fn run_member(call: Div, spacing: Spacing, first: bool, last: bool) -> Div {
     let call = if first {

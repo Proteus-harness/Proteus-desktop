@@ -727,8 +727,8 @@ pub(crate) use text_run::{TextRun, TextRunOutcome};
 
 pub use cache::window_changes;
 
-pub(crate) use chains::tool_run;
 pub use chains::{affected_rows, tool_chain};
+pub(crate) use chains::{tool_chain_key, tool_run};
 
 #[cfg(test)]
 mod tests;

@@ -1,4 +1,4 @@
-//! Tool calls and the reasoning between them that the chat may fold into one row.
+//! Tool calls and their adjacent reasoning that the chat may fold into one row.
 
 use std::ops::Range;
 
@@ -16,15 +16,33 @@ fn can_join_run(entry: &Entry) -> bool {
     is_tool(entry) || entry.role == Role::Reasoning
 }
 
-/// A foldable run starts and ends with a tool. Reasoning at the edges,
-/// including the model's current reasoning before its next call, stays visible.
+/// At least two calls can fold together with their reasoning. Keep the live
+/// reasoning tail visible until it completes or the next call arrives.
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
     let span = tool_run(entries, ix)?;
     let members = &entries[span.clone()];
     let first = members.iter().position(is_tool)?;
     let last = members.iter().rposition(is_tool)?;
-    let run = span.start + first..span.start + last + 1;
-    (first < last && run.contains(&ix)).then_some(run)
+    if first == last {
+        return None;
+    }
+    let after_last_tool = span.start + last + 1;
+    let end = entries[after_last_tool..span.end]
+        .iter()
+        .position(|entry| entry.streaming)
+        .map_or(span.end, |offset| after_last_tool + offset);
+    let run = span.start..end;
+    run.contains(&ix).then_some(run)
+}
+
+/// Opening a chain is tied to its first call, even if an older page adds
+/// reasoning before the call and the header moves to that earlier row.
+pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
+    entries[rows.clone()]
+        .iter()
+        .find(|entry| is_tool(entry))
+        .expect("a tool chain contains at least two calls")
+        .key
 }
 
 /// Rows whose look may change when row `ix` changes: the whole run of tool
@@ -137,21 +155,28 @@ mod tests {
     }
 
     #[test]
-    fn reasons_between_calls_fold_without_hiding_leading_or_live_tail_reasoning() {
+    fn tool_chain_folds_edge_reasoning_once_settled_and_keeps_the_answer_visible() {
         let mut rows: Vec<_> = (0..8).map(|key| entry(key, false)).collect();
         for ix in [0, 2, 3, 5, 7] {
             rows[ix].role = Role::Reasoning;
         }
         rows[1] = entry(1, true);
         rows[4] = entry(4, true);
-        assert_eq!(tool_chain(&rows, 0), None);
-        assert_eq!(tool_chain(&rows, 2), Some(1..5));
+        rows[5].streaming = true;
+        assert_eq!(tool_chain(&rows, 0), Some(0..5));
+        assert_eq!(tool_chain(&rows, 2), Some(0..5));
         assert_eq!(tool_chain(&rows, 5), None);
         assert_eq!(affected_rows(&rows, 5), 5..6);
         assert_eq!(tool_run(&rows, 0), Some(0..6));
-        rows[5] = entry(5, true);
-        assert_eq!(affected_rows(&rows, 5), 1..6);
+        rows[5].streaming = false;
+        assert_eq!(tool_chain(&rows, 0), Some(0..6));
+        assert_eq!(affected_rows(&rows, 5), 0..6);
+        assert_eq!(tool_chain(&rows, 6), None);
         assert_eq!(tool_chain(&rows, 7), None);
+        assert_eq!(tool_chain_key(&rows, &(0..6)), 1);
+        let clipped = &rows[1..];
+        let clipped_chain = tool_chain(clipped, 0).unwrap();
+        assert_eq!(tool_chain_key(clipped, &clipped_chain), 1);
     }
 
     #[test]

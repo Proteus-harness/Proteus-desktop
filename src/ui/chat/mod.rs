@@ -232,7 +232,7 @@ fn height_layout_fingerprint(cx: &App) -> [u8; 32] {
     let view = prefs::visual(cx).view;
     // Source stamps were collected by extension discovery already.
     scroller::height_hash(format!(
-        "scalar-v3:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}",
+        "scalar-v4:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{:?}:{:?}",
         env!("PROTEUS_BUILD_COMMIT"),
         fonts.chat,
         fonts.user_chat,

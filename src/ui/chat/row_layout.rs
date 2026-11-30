@@ -2,7 +2,7 @@
 use std::ops::Range;
 
 use super::history::Direction;
-use crate::transcript::{Change, Entry, affected_rows};
+use crate::transcript::{Change, Entry, Role, affected_rows, tool_chain, tool_run};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct RowContext {
@@ -91,9 +91,20 @@ pub(super) fn row_layout(entries: &[Entry], change: Change) -> Option<RowLayout>
     let fresh_key = (change == Change::Pushed)
         .then(|| entries.last().map(|entry| entry.key))
         .flatten();
-    let chain = row
-        .map(|row| affected_rows(entries, row))
-        .filter(|rows| rows.len() > 1);
+    let chain = row.and_then(|row| {
+        let rows = affected_rows(entries, row);
+        if rows.len() > 1 {
+            return Some(rows);
+        }
+        // Appending another row settles the previously streaming tail.
+        // Its group may grow even if the appended row is independent.
+        let previous = row.checked_sub(1)?;
+        if change == Change::Pushed && entries[previous].role == Role::Reasoning {
+            tool_chain(entries, previous)
+        } else {
+            None
+        }
+    });
     Some(RowLayout {
         primary: change,
         fresh_key,
@@ -101,9 +112,73 @@ pub(super) fn row_layout(entries: &[Entry], change: Change) -> Option<RowLayout>
     })
 }
 
+/// Adjacent retained candidates may gain or lose members on a splice, even
+/// if the new rows themselves are independent or the group is now too short.
+pub(super) fn spliced_tool_runs(
+    entries: &[Entry],
+    start: usize,
+    inserted: usize,
+) -> [Option<Range<usize>>; 2] {
+    let left = start.checked_sub(1).and_then(|row| tool_run(entries, row));
+    let next = start + inserted;
+    let right = if left.as_ref().is_some_and(|rows| rows.contains(&next)) {
+        None
+    } else {
+        tool_run(entries, next)
+    };
+    [left, right]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcript::Transcript;
+    use proteus_contracts::app_protocol::{AppTranscriptMessage, AppTranscriptTool};
+
+    #[test]
+    fn settling_reasoning_remeasures_the_retained_group() {
+        let mut transcript = Transcript::default();
+        transcript.reset(
+            ["reasoning", "system", "system", "reasoning", "assistant"]
+                .into_iter()
+                .enumerate()
+                .map(|(row, role)| AppTranscriptMessage {
+                    timestamp_ms: None,
+                    message_id: None,
+                    phase: None,
+                    role: role.into(),
+                    text: role.into(),
+                    images: Vec::new(),
+                    tool: (role == "system").then(|| AppTranscriptTool {
+                        terminal: None,
+                        call_id: format!("call-{row}"),
+                        name: "read_file".into(),
+                        args: serde_json::Value::Null,
+                        effective_args: None,
+                        status: "done".into(),
+                        result: None,
+                        metadata: serde_json::Value::Null,
+                    }),
+                    subagent: None,
+                    streaming: false,
+                })
+                .collect(),
+        );
+        let mut rows = transcript.entries().to_vec();
+        rows[3].streaming = true;
+        assert_eq!(
+            row_layout(&rows[..4], Change::Updated(3)).unwrap().chain,
+            None
+        );
+        rows[3].streaming = false;
+        assert_eq!(
+            row_layout(&rows[..4], Change::Updated(3)).unwrap().chain,
+            Some(0..4),
+        );
+        assert_eq!(row_layout(&rows, Change::Pushed).unwrap().chain, Some(0..4));
+        assert_eq!(spliced_tool_runs(&rows, 0, 1), [None, Some(0..4)]);
+        assert_eq!(spliced_tool_runs(&rows[1..], 0, 0), [None, Some(0..3)]);
+    }
 
     #[test]
     fn layout_measurements_are_incomplete_only_inside_each_clipped_range() {
