@@ -252,6 +252,10 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
     });
     draw(cx);
     cx.update(|_, cx| {
+        scroller.update(cx, |state, _| state.step(Instant::now(), true));
+    });
+    draw(cx);
+    cx.update(|_, cx| {
         let state = scroller.read(cx);
         assert_eq!(state.tail.height(), px(0.));
         assert_eq!(
@@ -260,6 +264,57 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
             "hold expiry must not move the thumb back"
         );
         assert_eq!(state.list.logical_scroll_top(), anchor);
+    });
+}
+
+#[test]
+fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    let anchor = ListOffset {
+        item_ix: 2,
+        offset_in_item: px(44.),
+    };
+    let scroller = cx.update(|_, cx| {
+        cx.new(|_| {
+            let mut state = ChatScroller::new(false);
+            state.list.splice(0..0, 6);
+            state.following = false;
+            state.list.scroll_to(anchor);
+            state
+        })
+    });
+    let height = std::rc::Rc::new(std::cell::Cell::new(px(400.)));
+    let view = cx.update(|_, cx| {
+        cx.new(|_| DisclosureRows {
+            scroller: scroller.clone(),
+            height: height.clone(),
+        })
+    });
+    let draw = |cx: &mut ::gpui::VisualTestContext| {
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(600.)), |_, _| {
+            view.clone().into_any_element()
+        });
+    };
+    draw(cx);
+    cx.update(|_, cx| scroller.update(cx, |state, cx| state.toggled(3..4, true, cx)));
+    draw(cx);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            let deadline = state.hold.as_ref().unwrap().until.unwrap();
+            state.step(deadline, true);
+            assert_eq!(state.tail.height(), px(600.));
+        });
+    });
+    height.set(px(100.));
+    draw(cx);
+    draw(cx);
+    cx.update(|_, cx| {
+        assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
     });
 }
 

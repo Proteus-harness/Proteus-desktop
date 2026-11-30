@@ -814,8 +814,9 @@ impl ChatScroller {
                 self.scrollbar.invalidate(rows.clone());
                 self.list.remeasure_items(rows);
             }
-            self.dirty = true;
-            return false;
+            // The disclosure can keep its full height until its last frame.
+            // Lay out the settled rows before trimming the scroll reserve.
+            return true;
         }
         self.last_offset = Some(offset);
         true
