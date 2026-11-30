@@ -32,7 +32,7 @@ impl Chat {
             let reveal = chain_reveal_key(cx.entity_id(), head, rows.len());
             let animated = reveal.is_some() && motion::moves(cx) && !cx.reduce_motion();
             if let Some(reveal) = reveal {
-                motion::toggled(reveal, open, cx);
+                motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
             }
             self.scroller
                 .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));

@@ -25,9 +25,6 @@ impl Render for Chat {
                 crate::startup_trace::first("chat.saved_tail.rendered");
             }
         }
-        // The chat is retained apart from the window and drives its own
-        // disclosures; caption ticks update their retained child separately.
-        motion::drive(window, cx);
         self.prepare_tool_diffs(cx);
         self.prepare_turn_stamp(cx);
         let live = !self.archived();
@@ -179,10 +176,11 @@ impl ChatListView {
 }
 
 impl Render for ChatListView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(chat) = self.chat.upgrade() else {
             return Empty.into_any_element();
         };
+        motion::drive_owned(window, cx);
         let renderer = super::thread::thread_renderer(chat.clone(), Instant::now());
         let thinking = self.footer.thinking;
         ChatList::new("thread", self.scroller.clone(), renderer)

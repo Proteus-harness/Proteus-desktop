@@ -87,7 +87,12 @@ impl Chat {
         if open {
             self.expanded.insert(key);
         }
-        motion::toggled(reveal_key(cx.entity_id(), key), open, cx);
+        motion::toggled_in(
+            self.thread_view.entity_id(),
+            reveal_key(cx.entity_id(), key),
+            open,
+            cx,
+        );
         if let Some(row) = self.row_of(key) {
             self.scroller
                 .update(cx, |scroller, cx| scroller.toggled(row..row + 1, true, cx));
@@ -102,7 +107,8 @@ impl Chat {
         if open {
             self.full_blocks.insert(block);
         }
-        motion::toggled(
+        motion::toggled_in(
+            self.thread_view.entity_id(),
             super::tool_row::full_reveal_key(cx.entity_id(), key, part),
             open,
             cx,

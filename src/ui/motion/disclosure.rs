@@ -65,6 +65,14 @@ struct Toggles {
 
 impl Global for Toggles {}
 
+impl Toggles {
+    fn running_in(&self, owner: Option<EntityId>, now: Instant) -> bool {
+        self.entries
+            .values()
+            .any(|toggle| toggle.owner == owner && toggle.tween.running(now))
+    }
+}
+
 pub(super) fn register_window_globals(cx: &mut App) {
     cx.set_global(Toggles::default());
     cx.register_window_global::<Toggles>();
@@ -89,6 +97,7 @@ struct Toggle {
     tween: Tween,
     from: f32,
     open: bool,
+    owner: Option<EntityId>,
 }
 
 impl Toggle {
@@ -106,7 +115,20 @@ impl Toggle {
 /// content grows or shrinks instead of jumping. A toggle during a running
 /// animation continues from the current height.
 pub(in crate::ui) fn toggled(key: impl Into<SharedString>, open: bool, cx: &mut App) {
-    let key = key.into();
+    record_toggle(key.into(), open, None, cx);
+}
+
+/// Start a disclosure whose geometry is driven by one retained view.
+pub(in crate::ui) fn toggled_in(
+    owner: EntityId,
+    key: impl Into<SharedString>,
+    open: bool,
+    cx: &mut App,
+) {
+    record_toggle(key.into(), open, Some(owner), cx);
+}
+
+fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mut App) {
     let animate = moves(cx) && !cx.reduce_motion();
     let now = Instant::now();
     let toggles = cx.default_global::<Toggles>();
@@ -132,6 +154,7 @@ pub(in crate::ui) fn toggled(key: impl Into<SharedString>, open: bool, cx: &mut 
             tween: Tween::start(SLOW),
             from,
             open,
+            owner,
         },
     );
 }
@@ -251,18 +274,24 @@ fn progress_at(key: &str, open: bool, at: Instant, cx: &App) -> Option<f32> {
         .and_then(|toggle| toggle.sample(open, at))
 }
 
-/// Keeps a view redrawing while any disclosure animates; call from `render`.
+/// Keep a view redrawing while an unscoped disclosure animates.
 pub(in crate::ui) fn drive(window: &mut Window, cx: &App) {
+    drive_in(None, window, cx);
+}
+
+/// Keep a retained view redrawing for its own disclosures.
+pub(in crate::ui) fn drive_owned(window: &mut Window, cx: &App) {
+    drive_in(Some(window.current_view()), window, cx);
+}
+
+fn drive_in(owner: Option<EntityId>, window: &mut Window, cx: &App) {
     if !moves(cx) || cx.reduce_motion() {
         return;
     }
     let now = Instant::now();
-    let running = cx.try_global::<Toggles>().is_some_and(|toggles| {
-        toggles
-            .entries
-            .values()
-            .any(|toggle| toggle.tween.running(now))
-    });
+    let running = cx
+        .try_global::<Toggles>()
+        .is_some_and(|toggles| toggles.running_in(owner, now));
     if running {
         window.request_animation_frame();
     }
@@ -271,7 +300,7 @@ pub(in crate::ui) fn drive(window: &mut Window, cx: &App) {
 #[cfg(test)]
 mod tests {
     use super::{SLOW, Toggle, Tween, preview_with_progress};
-    use gpui_kit::{ParentElement as _, VisualContext as _, div};
+    use gpui_kit::{AppContext as _, ParentElement as _, VisualContext as _, div};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -353,6 +382,7 @@ mod tests {
             },
             from: 0.,
             open: true,
+            owner: None,
         };
         let reversed_at = start + SLOW / 2;
         let closing = Toggle {
@@ -362,6 +392,7 @@ mod tests {
             },
             from: opening.progress(reversed_at),
             open: false,
+            owner: None,
         };
         assert_eq!(closing.progress(reversed_at), opening.progress(reversed_at));
         for elapsed in [
@@ -391,6 +422,7 @@ mod tests {
                 },
                 from: if open { 0. } else { 1. },
                 open,
+                owner: None,
             };
             let frame_at = start + SLOW - Duration::from_nanos(1);
             let head = toggle.sample(open, frame_at);
@@ -403,6 +435,30 @@ mod tests {
             }
             assert!(toggle.sample(!open, frame_at).is_none());
         }
+    }
+
+    #[test]
+    fn owned_disclosures_only_request_frames_from_their_view() {
+        let app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            let thread = cx.new(|_| ());
+            let other = cx.new(|_| ());
+            let start = Instant::now();
+            let mut toggles = super::Toggles::default();
+            toggles.entries.insert(
+                "thread".into(),
+                Toggle {
+                    tween: Tween::start_at(SLOW, start),
+                    from: 0.,
+                    open: true,
+                    owner: Some(thread.entity_id()),
+                },
+            );
+            assert!(toggles.running_in(Some(thread.entity_id()), start));
+            assert!(!toggles.running_in(Some(other.entity_id()), start));
+            assert!(!toggles.running_in(None, start));
+            assert!(!toggles.running_in(Some(thread.entity_id()), start + SLOW));
+        });
     }
 
     #[test]
