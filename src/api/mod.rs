@@ -27,6 +27,9 @@ mod proxy;
 mod terminals;
 mod transport;
 
+#[cfg(test)]
+mod tests;
+
 /// Blocking HTTP client for the app server; call it off the UI thread.
 #[derive(Clone)]
 pub struct Api {
@@ -187,12 +190,12 @@ impl Api {
         self.command("/send-async", None, request)
     }
 
-    pub fn cancel(&self, session_dir: &Path, run_id: &str) -> Result<Value> {
+    pub fn cancel(&self, session_dir: &Path, run_id: &str) -> Result<()> {
         let body = CancelRequest {
             id: Some(request_id("cancel")),
             target_id: run_id.to_owned(),
         };
-        self.command("/cancel", Some(session_dir), &body)
+        self.command_ack("/cancel", Some(session_dir), &body)
     }
 
     pub fn approve(
@@ -209,10 +212,7 @@ impl Api {
             note: None,
             cache,
         };
-        let response = self.command_response(&self.agent, "/approval", Some(session_dir), &body)?;
-        proteus_client_common::response::command_value(response)
-            .map(|_| ())
-            .map_err(anyhow::Error::msg)
+        self.command_ack("/approval", Some(session_dir), &body)
     }
 
     pub fn answer_user_input(
@@ -220,22 +220,22 @@ impl Api {
         session_dir: &Path,
         request_id_value: &str,
         response: UserInputResponse,
-    ) -> Result<Value> {
+    ) -> Result<()> {
         let body = UserInputRequest {
             id: Some(request_id("user-input")),
             request_id: request_id_value.to_owned(),
             response,
         };
-        self.command("/user-input", Some(session_dir), &body)
+        self.command_ack("/user-input", Some(session_dir), &body)
     }
 
-    pub fn delete_queued(&self, session_dir: &Path, message_id: MessageId) -> Result<Value> {
+    pub fn delete_queued(&self, session_dir: &Path, message_id: MessageId) -> Result<()> {
         let body = DeleteQueuedMessageRequest {
             id: Some(request_id("queue-delete")),
             session_dir: session_dir.to_path_buf(),
             message_id,
         };
-        self.command("/queue/delete", None, &body)
+        self.command_ack("/queue/delete", None, &body)
     }
 
     pub fn config(&self, session_dir: &Path) -> Result<ConfigSummary> {
@@ -422,6 +422,18 @@ impl Api {
     ) -> Result<T> {
         let response = self.command_response(agent, path, session_dir, body)?;
         proteus_client_common::response::command_output(response)
+            .map_err(|error| anyhow!("{path}: {error}"))
+    }
+
+    fn command_ack<B: Serialize>(
+        &self,
+        path: &str,
+        session_dir: Option<&Path>,
+        body: &B,
+    ) -> Result<()> {
+        let response = self.command_response(&self.agent, path, session_dir, body)?;
+        proteus_client_common::response::command_value(response)
+            .map(|_| ())
             .map_err(|error| anyhow!("{path}: {error}"))
     }
 
