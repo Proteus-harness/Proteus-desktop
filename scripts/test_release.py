@@ -93,13 +93,36 @@ class ReleaseSourcesTests(unittest.TestCase):
                 release.check_sources()
 
     def test_source_archive_uses_commits_and_excludes_ignored_local_data(self):
+        import release_metadata
+
+        expected_roots = {
+            "Proteus-desktop": self.desktop,
+            "Proteus-core": self.source["harness"],
+            "Proteus-modules": self.source["modules"],
+            "Proteus-desktop-extensions": self.source["extensions"],
+        }
+        protocol = self.desktop / "src/declarative/protocol.rs"
+        protocol.parent.mkdir(parents=True)
+        protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["fixture"];\n')
+        for name, root in expected_roots.items():
+            (root / "LICENSE").write_text(name + " synthetic license")
+            self.commit(root)
+
+        command = release_metadata.command
+        with patch.object(release_metadata, "command",
+                          side_effect=lambda args, cwd: command(args, cwd) if args[0] == "git" else "fixture"):
+            record = release_metadata.manifest(self.desktop, *self.source.values())
+        self.assertEqual(list(record["sources"]), list(expected_roots))
+
         target = self.desktop / "build/sources.tar.gz"
         target.parent.mkdir()
         release.source_archive(self.source, target)
         with tarfile.open(target) as archive:
             names = archive.getnames()
-            for name in ("Proteus-core", "Proteus-modules", "Proteus-desktop", "Proteus-desktop-extensions"):
-                self.assertIn(f"sources/{name}/LICENSE", names)
+            for name, root in expected_roots.items():
+                self.assertEqual(record["sources"][name]["commit"], release.git(root, "rev-parse", "HEAD"))
+                self.assertEqual(archive.extractfile(f"sources/{name}/LICENSE").read(),
+                                 (name + " synthetic license").encode())
             self.assertFalse(any("ignored-secret" in name or "/.git/" in name for name in names))
 
     def release_assets_fixture(self):

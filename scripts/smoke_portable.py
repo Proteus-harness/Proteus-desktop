@@ -14,6 +14,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from component_names import SOURCE_NAMES
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -73,7 +75,8 @@ def probe(archive, extensions):
         # --version exits before opening a window or starting a server.
         assert source_manifest["version"] in command([portable / "proteus-native", "--version"])
         checks.append("relocated_cli_desktop_launcher_versions")
-        for name in ("Proteus-core", "Proteus-modules", "Proteus-desktop", "Proteus-desktop-extensions"):
+        for component in ("core", "modules", "desktop", "extensions"):
+            name = SOURCE_NAMES[component]
             assert list((portable / "share/licenses" / name).glob("LICENSE*")), name
         for relative in ("tool/codex-patch", "hook/codex-context-preparation/src/upstream"):
             for notice in ("LICENSE", "NOTICE"):

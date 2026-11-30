@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from component_names import SOURCE_NAMES
 from release_metadata import VERSION_PATTERN, manifest, version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,11 +127,11 @@ def source_archive(source, destination):
     with tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary:
         exported = Path(temporary) / "sources"
         exported.mkdir()
-        for name, path in {"Proteus-desktop": ROOT, **{
-            {"harness": "Proteus-core", "modules": "Proteus-modules",
-             "extensions": "Proteus-desktop-extensions"}[key]: value
-            for key, value in source.items()
-        }}.items():
+        # The source checkout key predates the Portable component name.
+        pinned_components = {"harness": "core", "modules": "modules", "extensions": "extensions"}
+        roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
+        for component, path in roots.items():
+            name = SOURCE_NAMES[component]
             snapshot = Path(temporary) / (name + ".tar")
             run(["git", "archive", "--format=tar", f"--prefix={name}/", "-o", snapshot, "HEAD"], path)
             with tarfile.open(snapshot) as archive:

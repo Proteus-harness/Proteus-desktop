@@ -8,10 +8,9 @@ import re
 import shutil
 from pathlib import Path
 
-COMPONENTS = ("desktop", "core", "modules", "extensions")
-SOURCE_NAMES = dict(zip(COMPONENTS, (
-    "Proteus-desktop", "Proteus-core", "Proteus-modules", "Proteus-desktop-extensions",
-)))
+from component_names import SOURCE_NAMES
+
+COMPONENTS = tuple(SOURCE_NAMES)
 
 
 def read_record(base):

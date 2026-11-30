@@ -7,6 +7,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from component_names import SOURCE_NAMES
+
 
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _IDENTIFIER = r"(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -35,10 +37,9 @@ def source_record(name, root):
 
 def manifest(desktop, core, modules, extensions):
     from portable_state import desktop_compatibility
-    sources = {name: source_record(name, root) for name, root in (
-        ("Proteus-desktop", desktop), ("Proteus-core", core),
-        ("Proteus-modules", modules), ("Proteus-desktop-extensions", extensions),
-    )}
+    roots = {"desktop": desktop, "core": core, "modules": modules, "extensions": extensions}
+    sources = {name: source_record(name, roots[component])
+               for component, name in SOURCE_NAMES.items()}
     return {
         "schema_version": 1,
         "version": version(desktop),
