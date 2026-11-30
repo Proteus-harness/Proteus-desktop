@@ -215,6 +215,12 @@ pub struct Installed {
     pub revision: u64,
 }
 
+impl Installed {
+    pub(crate) fn id(&self) -> &str {
+        self.manifest.id.as_str()
+    }
+}
+
 /// A validated installation's identity for catalog display, not runtime use.
 pub(crate) struct Presence {
     pub id: String,

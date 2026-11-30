@@ -64,9 +64,10 @@ impl Render for DeclarativeBadge {
         let icon = super::icon(manifest.icon.as_deref());
         let view = self.view.read(cx);
         let error = view.error(cx);
-        let extension_ui = super::super::find(id);
-        let initially_hidden = extension_ui
-            .and_then(|extension| extension.badge.as_ref())
+        let initially_hidden = manifest
+            .surfaces
+            .badge
+            .as_ref()
             .is_some_and(|badge| badge.initially_hidden);
         if should_hide(
             initially_hidden,
@@ -90,9 +91,7 @@ impl Render for DeclarativeBadge {
             details = details.line(manifest.description.clone());
         }
         let presentation = view.presentation.as_ref();
-        let place = extension_ui.map_or(BadgePlace::Hidden, |extension| {
-            super::super::badge_place(extension, cx)
-        });
+        let place = super::super::badge_place(extension, cx);
         let composer_selector = presentation.is_some_and(|presentation| {
             is_composer_selector(manifest.surfaces.popup.is_some(), place, &presentation.face)
         });
@@ -175,28 +174,27 @@ impl Render for DeclarativeBadge {
 }
 
 pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &App) -> AnyElement {
-    let Some(manifest) = super::super::find(extension_id) else {
+    let Some(entry) = super::super::find(extension_id) else {
         return div().into_any_element();
     };
-    let Some(badge) = &manifest.badge else {
+    let Some(badge) = &entry.manifest.surfaces.badge else {
         return div().into_any_element();
     };
     if badge.narrow && !face.narrow() {
         return div().into_any_element();
     }
-    let place = match super::super::badge_place(manifest, cx) {
+    let place = match super::super::badge_place(entry, cx) {
         BadgePlace::Hidden => badge.place,
         place => place,
     };
-    let has_popup = installed(extension_id)
-        .is_some_and(|extension| extension.manifest.surfaces.popup.is_some());
+    let has_popup = entry.manifest.surfaces.popup.is_some();
     let rail = place.is_rail();
     let face = render_face(
         face,
         FaceStyle {
             id,
-            icon: manifest.icon,
-            title: manifest.title.into(),
+            icon: super::super::icon(entry),
+            title: entry.manifest.title.as_str().into(),
             rail,
             caret_open: (!is_composer_selector(has_popup, place, face)).then_some(false),
         },

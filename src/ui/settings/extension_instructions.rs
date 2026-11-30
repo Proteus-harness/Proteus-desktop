@@ -9,8 +9,9 @@ use super::SettingsView;
 use super::spot::{self, Destination};
 use super::widgets::{Tone, card, chip, hashed_id, item_row, mono, note, section, settings_action};
 use crate::declarative::manifest::AgentInstruction;
+use crate::declarative::manifest::Installed;
 use crate::settings::catalog::PageId;
-use crate::ui::extensions::{Manifest, content::FormattedText};
+use crate::ui::extensions::content::FormattedText;
 use crate::ui::motion::{self, Spinner};
 
 pub(super) struct Instructions {
@@ -102,10 +103,10 @@ fn reveal_key(extension: &str, skill: &str) -> String {
 impl SettingsView {
     pub(super) fn extension_instructions_section(
         &self,
-        manifest: &'static Manifest,
+        entry: &'static Installed,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let rows = manifest.agent_instructions.iter().map(|instruction| {
+        let rows = entry.manifest.agent_instructions.iter().map(|instruction| {
             let status = availability(
                 &instruction.skill,
                 self.addons(),
@@ -114,9 +115,9 @@ impl SettingsView {
             let selected = self
                 .extension_instructions
                 .as_ref()
-                .filter(|view| view.extension == manifest.id && view.skill == instruction.skill);
+                .filter(|view| view.extension == entry.id() && view.skill == instruction.skill);
             let open = selected.is_some_and(|view| view.open);
-            let key = reveal_key(manifest.id, &instruction.skill);
+            let key = reveal_key(entry.id(), &instruction.skill);
             let action = settings_action(
                 hashed_id("extension-instructions-read", &key),
                 if open {
@@ -128,7 +129,7 @@ impl SettingsView {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.extension_instructions.as_ref().is_some_and(|view| {
-                    view.extension == manifest.id && view.skill == instruction.skill && view.open
+                    view.extension == entry.id() && view.skill == instruction.skill && view.open
                 }) {
                     if let Some(view) = &mut this.extension_instructions {
                         view.open = false;
@@ -139,11 +140,11 @@ impl SettingsView {
                     this.page_focus.focus(window, cx);
                     cx.notify();
                 } else {
-                    this.read_extension_instructions(manifest, instruction, cx);
+                    this.read_extension_instructions(entry, instruction, cx);
                 }
             }));
             let body = motion::reveal(
-                super::reveal_key(&reveal_key(manifest.id, &instruction.skill)),
+                super::reveal_key(&reveal_key(entry.id(), &instruction.skill)),
                 open,
                 cx,
                 || match selected.map(|view| &view.content) {
@@ -201,32 +202,32 @@ impl SettingsView {
 
     fn read_extension_instructions(
         &mut self,
-        manifest: &'static Manifest,
+        entry: &'static Installed,
         instruction: &'static AgentInstruction,
         cx: &mut Context<Self>,
     ) {
         let request = uuid::Uuid::new_v4();
         self.extension_instructions = Some(Instructions {
-            extension: manifest.id,
+            extension: entry.id(),
             skill: &instruction.skill,
             request,
             open: true,
             _task: None,
             content: Content::Loading,
         });
-        let key = reveal_key(manifest.id, &instruction.skill);
+        let key = reveal_key(entry.id(), &instruction.skill);
         motion::toggled(super::reveal_key(&key), true, cx);
         let task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::catalog::schema::read_skill(manifest.package_dir, &instruction.path)
-                })
-                .await;
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::catalog::schema::read_skill(&entry.dir, &instruction.path)
+                    })
+                    .await;
             this.update(cx, |this, cx| {
                 // A collapse followed by reopening the same skill is a new read.
                 // Never let the old answer replace it or resurrect an old page.
-                if this.page != PageId::Extension(manifest.id.to_owned())
+                if this.page != PageId::Extension(entry.id().to_owned())
                     || !this
                         .extension_instructions
                         .as_ref()

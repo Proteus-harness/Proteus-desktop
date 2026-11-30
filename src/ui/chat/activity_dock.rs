@@ -119,16 +119,18 @@ impl Chat {
             .min(window.viewport_size().height * 0.4);
         let contributions: Vec<_> = extensions::ordered(cx)
             .into_iter()
-            .filter(|manifest| manifest.activity && extensions::is_enabled(manifest.id, cx))
+            .filter(|entry| {
+                entry.manifest.surfaces.activity.is_some() && extensions::is_enabled(entry.id(), cx)
+            })
             .collect();
         self.extension_activities
-            .retain(|id, _| contributions.iter().any(|manifest| manifest.id == *id));
-        for manifest in &contributions {
-            if !self.extension_activities.contains_key(manifest.id) {
-                let host = Host::new(self.workspace.clone(), manifest.id)
+            .retain(|id, _| contributions.iter().any(|entry| entry.id() == *id));
+        for entry in &contributions {
+            if !self.extension_activities.contains_key(entry.id()) {
+                let host = Host::new(self.workspace.clone(), entry.id())
                     .for_chat(cx.weak_entity(), self.session.key.clone());
                 self.extension_activities
-                    .insert(manifest.id, ActivityContribution::new(host, window, cx));
+                    .insert(entry.id(), ActivityContribution::new(host, window, cx));
             }
         }
         let mut activities = Vec::new();
@@ -160,13 +162,13 @@ impl Chat {
             }));
         }
         let old = self.activity_dock.selected.clone();
-        for manifest in contributions {
+        for entry in contributions {
             let contribution = self
                 .extension_activities
-                .get_mut(manifest.id)
+                .get_mut(entry.id())
                 .expect("visible contribution was built above");
             if contribution.close_requested(cx)
-                && self.activity_dock.selected.as_ref() == Some(&ActivityId::Extension(manifest.id))
+                && self.activity_dock.selected.as_ref() == Some(&ActivityId::Extension(entry.id()))
             {
                 self.activity_dock.selected = None;
             }
@@ -177,7 +179,7 @@ impl Chat {
             }) = contribution.summary(cx)
             {
                 activities.push(Activity {
-                    id: ActivityId::Extension(manifest.id),
+                    id: ActivityId::Extension(entry.id()),
                     label,
                     icon,
                     summary: current,

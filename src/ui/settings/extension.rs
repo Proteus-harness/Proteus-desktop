@@ -13,9 +13,10 @@ use super::widgets::{
     MenuOption, Tone, card, chip, disclosure, hashed_id, item_row, mono, note, row, row_with_reset,
     section, select_menu,
 };
+use crate::declarative::manifest::Installed;
 use crate::preferences::BadgePlace;
 use crate::settings::catalog::PageId;
-use crate::ui::extensions::{self, Manifest};
+use crate::ui::extensions;
 use crate::ui::kit;
 use crate::ui::prefs;
 
@@ -36,8 +37,8 @@ const BADGE_PLACES: [(BadgePlace, &str); 7] = [
 impl SettingsView {
     /// Switch beside the page title; required pages have none.
     pub(super) fn extension_switch(&self, id: &str, cx: &App) -> Option<AnyElement> {
-        let manifest = extensions::find(id)?;
-        let id = manifest.id;
+        let entry = extensions::find(id)?;
+        let id = entry.id();
         Some(
             kit::switch("extension-page-enabled")
                 .checked(extensions::is_enabled(id, cx))
@@ -50,7 +51,7 @@ impl SettingsView {
     }
 
     pub(super) fn extension_page(&self, id: &str, cx: &Context<Self>) -> Vec<AnyElement> {
-        let Some(manifest) = extensions::find(id) else {
+        let Some(entry) = extensions::find(id) else {
             return vec![
                 card(
                     [
@@ -73,35 +74,35 @@ impl SettingsView {
                 .into_any_element(),
             ];
         };
-        let enabled = extensions::is_enabled(manifest.id, cx);
+        let enabled = extensions::is_enabled(entry.id(), cx);
         let mut parts = Vec::new();
         if !enabled {
             parts.push(
                 card([note("Расширение выключено.", cx).into_any_element()], cx).into_any_element(),
             );
         }
-        if !manifest.tags.is_empty() {
+        if entry.manifest.tags().next().is_some() {
             parts.push(
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .children(manifest.tags.iter().map(|tag| chip(*tag, Tone::Muted, cx)))
+                    .children(entry.manifest.tags().map(|tag| chip(tag, Tone::Muted, cx)))
                     .into_any_element(),
             );
         }
         let mut details = Vec::new();
-        if manifest.page_embedded
+        if crate::ui::extensions::page_embedded(entry)
             && let Some((page_id, page)) = &self.extension_view
             && page_id == id
         {
             details.push(page.view.clone().into_any_element());
         }
-        details.extend(self.surface_rows(manifest, enabled, cx));
+        details.extend(self.surface_rows(entry, enabled, cx));
         if !details.is_empty() {
             parts.push(card(details, cx));
         }
-        if !manifest.tool_dependencies.is_empty() {
-            let rows = manifest.tool_dependencies.iter().map(|name| {
+        if !entry.manifest.dependencies.tools.is_empty() {
+            let rows = entry.manifest.dependencies.tools.iter().map(|name| {
                 let tool = self
                     .snapshot()
                     .and_then(|snapshot| crate::settings::catalog::find_tool(snapshot, name));
@@ -129,11 +130,11 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        if !manifest.agent_instructions.is_empty() {
-            parts.push(self.extension_instructions_section(manifest, cx));
+        if !entry.manifest.agent_instructions.is_empty() {
+            parts.push(self.extension_instructions_section(entry, cx));
         }
-        parts.push(self.origin_section(manifest, cx).into_any_element());
-        if manifest.preview.is_some() {
+        parts.push(self.origin_section(entry, cx).into_any_element());
+        if entry.manifest.surfaces.preview.is_some() {
             let key = preview_key(id);
             let open = self.is_open(&key);
             let target = cx.weak_entity();
@@ -175,15 +176,10 @@ impl SettingsView {
         parts
     }
 
-    fn surface_rows(
-        &self,
-        manifest: &'static Manifest,
-        enabled: bool,
-        cx: &App,
-    ) -> Vec<AnyElement> {
-        let id = manifest.id;
+    fn surface_rows(&self, entry: &'static Installed, enabled: bool, cx: &App) -> Vec<AnyElement> {
+        let id = entry.id();
         let mut rows = Vec::new();
-        if manifest.activity {
+        if entry.manifest.surfaces.activity.is_some() {
             rows.push(
                 row(
                     "Панель над полем ввода",
@@ -195,7 +191,7 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if let Some(panel) = &manifest.panel {
+        if let Some(panel) = &entry.manifest.surfaces.panel {
             rows.push(
                 row(
                     format!("Панель «{}»", panel.title),
@@ -207,7 +203,7 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if manifest.document.is_some() {
+        if entry.manifest.surfaces.document.is_some() {
             rows.push(
                 row(
                     "Вкладки",
@@ -219,7 +215,7 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if let Some(content) = manifest.content {
+        if let Some(content) = &entry.manifest.surfaces.content {
             if !content.formats.is_empty() {
                 rows.push(
                     row(
@@ -245,7 +241,7 @@ impl SettingsView {
                 );
             }
         }
-        if let Some(widget) = &manifest.badge {
+        if let Some(widget) = &entry.manifest.surfaces.badge {
             let saved = &prefs::visual(cx).extensions;
             let place_reset = (saved.badge_place(id, widget.place) != widget.place).then(|| {
                 kit::setting_reset(
@@ -282,7 +278,7 @@ impl SettingsView {
                             .into()
                     }),
                     if enabled {
-                        badge_select(manifest, cx)
+                        badge_select(entry, cx)
                     } else {
                         div().into_any_element()
                     },
@@ -312,7 +308,7 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if manifest.page.is_some() && !manifest.page_embedded {
+        if entry.manifest.surfaces.page.is_some() && !crate::ui::extensions::page_embedded(entry) {
             rows.push(
                 row(
                     "Страница",
@@ -327,8 +323,8 @@ impl SettingsView {
         rows
     }
 
-    fn origin_section(&self, manifest: &'static Manifest, cx: &Context<Self>) -> Div {
-        let id = manifest.id;
+    fn origin_section(&self, entry: &'static Installed, cx: &Context<Self>) -> Div {
+        let id = entry.id();
         let mut rows = match extensions::folder(id) {
             None => {
                 let repository =
@@ -390,10 +386,10 @@ impl SettingsView {
                 ]
             }
         };
-        if !manifest.author.is_empty() {
+        if !entry.manifest.author.is_empty() {
             rows.insert(
                 0,
-                note(format!("Автор: {}", manifest.author), cx).into_any_element(),
+                note(format!("Автор: {}", entry.manifest.author), cx).into_any_element(),
             );
         }
         section("Источник", None, None, card(rows, cx), cx)
@@ -402,22 +398,22 @@ impl SettingsView {
 
 /// Where the extension widget lives; it can also be dragged or hidden from
 /// its context menu.
-fn badge_select(manifest: &'static Manifest, cx: &App) -> AnyElement {
-    let current = extensions::badge_place(manifest, cx);
+fn badge_select(entry: &'static Installed, cx: &App) -> AnyElement {
+    let current = extensions::badge_place(entry, cx);
     let label = BADGE_PLACES
         .iter()
         .find(|(place, _)| *place == current)
         .map_or("Скрыт", |(_, label)| label);
     let options = BADGE_PLACES
         .iter()
-        .filter(|(place, _)| extensions::fits(*place, manifest))
+        .filter(|(place, _)| extensions::fits(*place, entry))
         .map(|(place, label)| MenuOption {
             label: (*label).into(),
             value: *place,
             checked: *place == current,
         })
         .collect();
-    let id = manifest.id;
+    let id = entry.id();
     select_menu(
         "extension-page-badge".into(),
         label,

@@ -60,21 +60,21 @@ impl Workspace {
 
     fn sync_visible_badges(
         &mut self,
-        visible: Vec<(BadgePlace, &'static extensions::Manifest)>,
+        visible: Vec<(BadgePlace, &'static crate::declarative::manifest::Installed)>,
         cx: &mut Context<Self>,
         mut build: impl FnMut(&'static str, &mut Context<Self>) -> AnyView,
     ) {
         self.badges
-            .retain(|id, _| visible.iter().any(|(_, manifest)| manifest.id == *id));
+            .retain(|id, _| visible.iter().any(|(_, entry)| entry.id() == *id));
         let mut strips = BadgeStrips::default();
-        for (place, manifest) in visible {
-            if manifest.badge.is_none() {
+        for (place, entry) in visible {
+            if entry.manifest.surfaces.badge.is_none() {
                 continue;
             }
             self.badges
-                .entry(manifest.id)
-                .or_insert_with(|| build(manifest.id, cx));
-            strips.add(place, manifest.id);
+                .entry(entry.id())
+                .or_insert_with(|| build(entry.id(), cx));
+            strips.add(place, entry.id());
         }
         let composer_changed = self.badge_strips.composer_changed(&strips);
         self.badge_strips = strips;
@@ -299,7 +299,7 @@ fn slot_name(place: BadgePlace) -> &'static str {
     match place {
         BadgePlace::ComposerStart => "composer-start",
         BadgePlace::ComposerEnd => "composer-end",
-        BadgePlace::HeaderStart => "header-start",
+        BadgePlace::HeaderStart => "header_start",
         BadgePlace::HeaderEnd => "header-end",
         BadgePlace::RailStart => "rail-start",
         BadgePlace::RailEnd => "rail-end",
@@ -310,8 +310,6 @@ fn slot_name(place: BadgePlace) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use extensions::{BadgeSurface, Manifest};
-    use std::path::Path;
 
     struct FixtureBadge;
 
@@ -321,30 +319,18 @@ mod tests {
         }
     }
 
-    fn manifest(id: &'static str) -> &'static Manifest {
-        Box::leak(Box::new(Manifest {
-            id,
-            tags: Vec::new(),
-            title: id,
-            author: "",
-            description: "",
-            icon: gpui_kit::assets::IconName::Plus,
-            page: None,
-            page_embedded: false,
-            preview: None,
-            activity: false,
-            requires_core: false,
-            tool_dependencies: &[],
-            agent_instructions: &[],
-            package_dir: Path::new("."),
-            panel: None,
-            document: None,
-            content: None,
-            badge: Some(BadgeSurface {
-                initially_hidden: false,
-                place: BadgePlace::HeaderStart,
-                narrow: true,
-            }),
+    fn fixture(id: &'static str) -> &'static crate::declarative::manifest::Installed {
+        Box::leak(Box::new(crate::declarative::manifest::Installed {
+            dir: ".".into(),
+            revision: 0,
+            manifest: serde_json::from_value(serde_json::json!({
+                "protocol": crate::declarative::protocol::PROTOCOL,
+                "id": id,
+                "title": id,
+                "command": ["fixture"],
+                "surfaces": {"badge": {"place": "header_start", "narrow": true}}
+            }))
+            .unwrap(),
         }))
     }
 
@@ -359,8 +345,8 @@ mod tests {
         app.add_empty_window().update(|window, cx| {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             workspace.update(cx, |workspace, cx| {
-                let a = manifest("fixture-a");
-                let b = manifest("fixture-b");
+                let a = fixture("fixture-a");
+                let b = fixture("fixture-b");
                 let mut created = 0;
                 let mut build = |_, cx: &mut Context<Workspace>| {
                     created += 1;
@@ -383,8 +369,8 @@ mod tests {
                         .is_some()
                 );
                 let before = [
-                    workspace.badges[a.id].entity_id(),
-                    workspace.badges[b.id].entity_id(),
+                    workspace.badges[a.id()].entity_id(),
+                    workspace.badges[b.id()].entity_id(),
                 ];
 
                 workspace.sync_visible_badges(
@@ -396,8 +382,8 @@ mod tests {
                     &mut build,
                 );
                 let mut reordered = BadgeStrips::default();
-                reordered.add(BadgePlace::ComposerStart, a.id);
-                reordered.add(BadgePlace::ComposerStart, b.id);
+                reordered.add(BadgePlace::ComposerStart, a.id());
+                reordered.add(BadgePlace::ComposerStart, b.id());
                 assert!(workspace.badge_strips.composer_changed(&reordered));
                 workspace.sync_visible_badges(
                     vec![
@@ -411,12 +397,12 @@ mod tests {
                 assert!(!workspace.badge_strips.composer_changed(&reordered));
                 assert_eq!(
                     workspace.badge_strips.ids(BadgePlace::ComposerStart),
-                    &[a.id, b.id]
+                    &[a.id(), b.id()]
                 );
                 assert_eq!(
                     [
-                        workspace.badges[a.id].entity_id(),
-                        workspace.badges[b.id].entity_id()
+                        workspace.badges[a.id()].entity_id(),
+                        workspace.badges[b.id()].entity_id()
                     ],
                     before
                 );

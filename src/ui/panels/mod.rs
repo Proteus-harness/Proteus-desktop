@@ -33,7 +33,7 @@ pub(super) fn available(cx: &App) -> Vec<PanelInfo> {
     let sessions = info(SESSIONS_PANEL, cx);
     let extensions = extensions::visible_panels(cx)
         .into_iter()
-        .filter_map(|manifest| info(manifest.id, cx));
+        .filter_map(|entry| info(entry.id(), cx));
     sessions.into_iter().chain(extensions).collect()
 }
 
@@ -46,17 +46,17 @@ pub(super) fn info(name: &str, cx: &App) -> Option<PanelInfo> {
             icon: Icon::new(Lucide::MessagesSquare),
         });
     }
-    let manifest = extensions::panel(name, cx)?;
+    let entry = extensions::panel(name, cx)?;
     Some(PanelInfo {
-        name: manifest.id,
-        title: manifest.panel.as_ref()?.title,
-        icon: Icon::new(manifest.icon),
+        name: entry.id(),
+        title: &entry.manifest.surfaces.panel.as_ref()?.title,
+        icon: Icon::new(crate::ui::extensions::icon(entry)),
     })
 }
 
 /// The panel Ctrl+Shift+E goes to: the first extension panel.
 pub(super) fn first_extension_panel(cx: &App) -> Option<&'static str> {
-    Some(extensions::visible_panels(cx).into_iter().next()?.id)
+    Some(extensions::visible_panels(cx).into_iter().next()?.id())
 }
 
 impl Workspace {
@@ -68,15 +68,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SurfaceView> {
-        let manifest = extensions::panel(name, cx)?;
-        if manifest.requires_core && !self.core_context() {
+        let entry = extensions::panel(name, cx)?;
+        if entry.manifest.dependencies.core && !self.core_context() {
             return None;
         }
-        if let Some(view) = self.panels.get(manifest.id) {
+        if let Some(view) = self.panels.get(entry.id()) {
             return Some(view.clone());
         }
-        let view = extensions::build_panel(Host::new(cx.weak_entity(), manifest.id), window, cx);
-        self.panels.insert(manifest.id, view.clone());
+        let view = extensions::build_panel(Host::new(cx.weak_entity(), entry.id()), window, cx);
+        self.panels.insert(entry.id(), view.clone());
         Some(view)
     }
 
@@ -128,7 +128,7 @@ impl Workspace {
                     .focus_handle(cx)
                     .contains_focused(window, cx);
         }
-        match extensions::panel(name, cx).and_then(|m| self.panels.get(m.id)) {
+        match extensions::panel(name, cx).and_then(|m| self.panels.get(m.id())) {
             Some(view) => view.focus.contains_focused(window, cx),
             None => true,
         }

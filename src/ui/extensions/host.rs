@@ -225,7 +225,7 @@ impl Host {
             command_chat: false,
             runtime_scope: RuntimeScope {
                 content_only: super::find(extension)
-                    .is_some_and(|manifest| !manifest.requires_core),
+                    .is_some_and(|entry| !entry.manifest.dependencies.core),
                 ..RuntimeScope::default()
             },
         }
@@ -275,7 +275,7 @@ impl Host {
     pub(in crate::ui) fn with_extension(&self, extension: &'static str) -> Self {
         let mut runtime_scope = self.runtime_scope;
         runtime_scope.content_only |=
-            super::find(extension).is_some_and(|manifest| !manifest.requires_core);
+            super::find(extension).is_some_and(|entry| !entry.manifest.dependencies.core);
         Self {
             extension,
             runtime_scope,

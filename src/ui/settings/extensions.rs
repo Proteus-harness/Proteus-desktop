@@ -16,8 +16,9 @@ use super::widgets::{
     Tone, card, chip, disclosure, item_row, mono, nested_group, package_heading, section,
 };
 use super::{Feedback, SettingsView};
+use crate::declarative::manifest::Installed;
 use crate::settings::catalog::PageId;
-use crate::ui::extensions::{self, Manifest};
+use crate::ui::extensions;
 use crate::ui::fade::caption;
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
@@ -32,17 +33,17 @@ impl SettingsView {
     pub(super) fn extensions_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let rows = extensions::ordered(cx)
             .into_iter()
-            .map(|manifest| {
+            .map(|entry| {
                 reorder::Row::new(
-                    manifest.id,
-                    manifest.title,
-                    self.extension_row(manifest, cx),
+                    entry.id(),
+                    entry.manifest.title.as_str(),
+                    self.extension_row(entry, cx),
                 )
                 .preview({
                     let view = cx.weak_entity();
                     move |cx| {
                         view.update(cx, |this, cx| {
-                            this.extension_row(manifest, cx).into_any_element()
+                            this.extension_row(entry, cx).into_any_element()
                         })
                         .ok()
                     }
@@ -186,26 +187,27 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn extension_row(&self, manifest: &'static Manifest, cx: &Context<Self>) -> Stateful<Div> {
+    fn extension_row(&self, entry: &'static Installed, cx: &Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let id = manifest.id;
+        let id = entry.id();
         let enabled = extensions::is_enabled(id, cx);
         let removable = extensions::folder(id).is_some();
         let confirming = self.removing.as_deref() == Some(id);
         let anchor = TooltipAnchor::default();
-        let mut tags = surface_chips(manifest, cx);
+        let mut tags = surface_chips(entry, cx);
         if removable {
             tags.push(chip("установлено", Tone::Accent, cx));
         }
         let text = package_heading(
-            Icon::new(manifest.icon).tone(if enabled {
+            Icon::new(crate::ui::extensions::icon(entry)).tone(if enabled {
                 IconTone::Normal
             } else {
                 IconTone::Muted
             }),
-            caption("extension-title", manifest.title)
+            caption("extension-title", entry.manifest.title.as_str())
                 .description(
-                    (!manifest.description.trim().is_empty()).then(|| manifest.description.into()),
+                    (!entry.manifest.description.as_str().trim().is_empty())
+                        .then(|| entry.manifest.description.as_str().into()),
                 )
                 .anchor(anchor.clone()),
             tags.into_iter().map(IntoElement::into_any_element),
@@ -377,21 +379,21 @@ fn toggler(key: &'static str, cx: &Context<SettingsView>) -> impl Fn(&mut App) +
 }
 
 /// Kinds of surfaces an extension adds, as short chips.
-fn surface_chips(manifest: &Manifest, cx: &App) -> Vec<Div> {
+fn surface_chips(entry: &Installed, cx: &App) -> Vec<Div> {
     let mut chips = Vec::new();
-    if let Some(panel) = &manifest.panel {
+    if let Some(panel) = &entry.manifest.surfaces.panel {
         chips.push(chip(format!("Панель · {}", panel.title), Tone::Muted, cx));
     }
-    if manifest.document.is_some() {
+    if entry.manifest.surfaces.document.is_some() {
         chips.push(chip("Вкладки", Tone::Muted, cx));
     }
-    if manifest.badge.is_some() {
+    if entry.manifest.surfaces.badge.is_some() {
         chips.push(chip("Виджет", Tone::Muted, cx));
     }
-    if manifest.page.is_some() {
+    if entry.manifest.surfaces.page.is_some() {
         chips.push(chip("Страница", Tone::Muted, cx));
     }
-    chips.extend(manifest.tags.iter().map(|tag| chip(*tag, Tone::Muted, cx)));
+    chips.extend(entry.manifest.tags().map(|tag| chip(tag, Tone::Muted, cx)));
     chips
 }
 

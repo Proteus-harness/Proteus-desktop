@@ -479,9 +479,10 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.release_closed_instructions(cx);
         let extension = match &self.page {
-            PageId::Extension(id) => crate::ui::extensions::find(id).filter(|manifest| {
-                manifest.page.is_some()
-                    && (manifest.page_embedded || crate::ui::extensions::is_enabled(id, cx))
+            PageId::Extension(id) => crate::ui::extensions::find(id).filter(|entry| {
+                entry.manifest.surfaces.page.is_some()
+                    && (crate::ui::extensions::page_embedded(entry)
+                        || crate::ui::extensions::is_enabled(id, cx))
             }),
             _ => None,
         };
@@ -489,11 +490,11 @@ impl Render for SettingsView {
             if self
                 .extension_view
                 .as_ref()
-                .is_none_or(|(id, _)| id != extension.id)
+                .is_none_or(|(id, _)| id != extension.id())
             {
-                let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id);
+                let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id());
                 self.extension_view = Some((
-                    extension.id.to_owned(),
+                    extension.id().to_owned(),
                     crate::ui::extensions::build_page(host, window, cx),
                 ));
             }
@@ -501,10 +502,10 @@ impl Render for SettingsView {
             self.extension_view = None;
         }
         let preview = match &self.page {
-            PageId::Extension(id) => crate::ui::extensions::find(id).filter(|manifest| {
+            PageId::Extension(id) => crate::ui::extensions::find(id).filter(|entry| {
                 let key = extension::preview_key(id);
                 let open = self.is_open(&key);
-                manifest.preview.is_some()
+                entry.manifest.surfaces.preview.is_some()
                     && (open
                         || (self
                             .extension_preview
@@ -518,11 +519,11 @@ impl Render for SettingsView {
             if self
                 .extension_preview
                 .as_ref()
-                .is_none_or(|(id, _)| id != extension.id)
+                .is_none_or(|(id, _)| id != extension.id())
             {
-                let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id);
+                let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id());
                 self.extension_preview = Some((
-                    extension.id.to_owned(),
+                    extension.id().to_owned(),
                     crate::ui::extensions::build_preview(host, window, cx),
                 ));
             }

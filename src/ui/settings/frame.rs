@@ -89,7 +89,8 @@ impl SettingsView {
         }
         if let PageId::Extension(id) = &self.page
             && extensions::is_enabled(id, cx)
-            && extensions::find(id).is_some_and(|manifest| !manifest.page_embedded)
+            && extensions::find(id)
+                .is_some_and(|entry| !crate::ui::extensions::page_embedded(entry))
             && let Some((_, page)) = &self.extension_view
         {
             return self
@@ -135,11 +136,14 @@ impl SettingsView {
         };
         let (title, description, switch) = match &self.page {
             PageId::Extension(id) => {
-                let manifest = extensions::find(id);
+                let entry = extensions::find(id);
                 (
-                    manifest.map_or_else(|| id.clone(), |manifest| manifest.title.to_string()),
-                    manifest
-                        .map_or("", |manifest| manifest.description)
+                    entry.map_or_else(
+                        || id.clone(),
+                        |entry| entry.manifest.title.as_str().to_string(),
+                    ),
+                    entry
+                        .map_or("", |entry| entry.manifest.description.as_str())
                         .to_string(),
                     self.extension_switch(id, cx),
                 )

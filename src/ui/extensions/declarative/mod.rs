@@ -44,23 +44,16 @@ use std::sync::RwLock;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 
-use super::{BadgeSurface, DocumentSurface, Host, Manifest, PanelSurface, SurfaceView};
+use super::{Host, SurfaceView};
 use crate::declarative::manifest::{self, Installed, Problem};
 use crate::declarative::protocol::SurfaceKind;
 use runtime::Lifetime;
 use runtime::Runtime;
 use view::DeclarativeView;
 
-/// An installed extension and its catalog entry. Both live for the rest of
-/// the run, so open surfaces keep working after the folder is rescanned.
-#[derive(Clone, Copy)]
-struct Entry {
-    installed: &'static Installed,
-    manifest: &'static Manifest,
-}
-
 struct Loaded {
-    entries: Vec<Entry>,
+    // Retain installations for existing surfaces across a rescan.
+    entries: Vec<&'static Installed>,
     problems: Vec<Problem>,
 }
 
@@ -84,67 +77,45 @@ pub(super) fn rescan() {
     let (found, problems) =
         manifest::discover_sources(&manifest::bundled_root(), manifest::root().as_deref());
     let mut loaded = LOADED.write().unwrap();
-    let previous: HashMap<_, _> = loaded
-        .take()
-        .map_or_else(Vec::new, |loaded| loaded.entries)
+    let previous = loaded.take().map_or_else(Vec::new, |loaded| loaded.entries);
+    let entries = reuse_installations(previous, found);
+    *loaded = Some(Loaded { entries, problems });
+}
+
+fn reuse_installations(
+    previous: Vec<&'static Installed>,
+    found: Vec<Installed>,
+) -> Vec<&'static Installed> {
+    let previous: HashMap<_, _> = previous
         .into_iter()
-        .map(|entry| (entry.installed.dir.as_path(), entry))
+        .map(|entry| (entry.dir.as_path(), entry))
         .collect();
-    let entries = found
+    found
         .into_iter()
         .map(|extension| {
             previous
                 .get(extension.dir.as_path())
-                .filter(|entry| *entry.installed == extension)
                 .copied()
-                .unwrap_or_else(|| entry(extension))
+                .filter(|entry| **entry == extension)
+                .unwrap_or_else(|| Box::leak(Box::new(extension)))
         })
-        .collect();
-    *loaded = Some(Loaded { entries, problems });
+        .collect()
 }
 
-fn entry(extension: Installed) -> Entry {
-    let installed: &'static Installed = Box::leak(Box::new(extension));
-    let manifest = &installed.manifest;
-    let surfaces = &manifest.surfaces;
-    let manifest = Box::leak(Box::new(Manifest {
-        id: &manifest.id,
-        title: &manifest.title,
-        author: &manifest.author,
-        description: &manifest.description,
-        tags: manifest.tags().collect(),
-        icon: icon(manifest.icon.as_deref()),
-        page: surfaces.page.as_ref(),
-        page_embedded: surfaces.page.as_ref().is_some_and(|page| page.embedded),
-        preview: surfaces.preview.as_ref(),
-        activity: surfaces.activity.is_some(),
-        requires_core: manifest.dependencies.core,
-        tool_dependencies: manifest.dependencies.tools.as_slice(),
-        agent_instructions: &manifest.agent_instructions,
-        package_dir: &installed.dir,
-        panel: surfaces.panel.as_ref().map(|panel| PanelSurface {
-            title: &panel.title,
-        }),
-        document: surfaces.document.as_ref().map(|document| DocumentSurface {
-            label: document.label.as_deref(),
-            command: document.command.as_deref(),
-        }),
-        content: surfaces.content.as_ref(),
-        badge: surfaces.badge.as_ref().map(|badge| BadgeSurface {
-            place: badge.place,
-            narrow: badge.narrow,
-            initially_hidden: badge.initially_hidden,
-        }),
-    }));
-    Entry {
-        installed,
-        manifest,
-    }
+pub(super) fn catalog() -> Vec<&'static Installed> {
+    with_loaded(|loaded| loaded.entries.clone())
 }
 
-/// Catalog entries of installed extensions.
-pub(super) fn manifests() -> Vec<&'static Manifest> {
-    with_loaded(|loaded| loaded.entries.iter().map(|entry| entry.manifest).collect())
+pub(super) fn find(id: &str) -> Option<&'static Installed> {
+    with_loaded(|loaded| find_in(loaded, id))
+}
+
+fn find_in(loaded: &Loaded, id: &str) -> Option<&'static Installed> {
+    loaded
+        .entries
+        .iter()
+        .copied()
+        .find(|entry| entry.id() == id)
 }
 
 /// Folders that look like extensions but did not load.
@@ -153,25 +124,13 @@ pub(super) fn problems() -> Vec<Problem> {
 }
 
 pub(super) fn folder(id: &str) -> Option<&'static Path> {
-    with_loaded(|loaded| {
-        loaded
-            .entries
-            .iter()
-            .find(|entry| entry.manifest.id == id)
-            .filter(|entry| manifest::root().as_deref() == entry.installed.dir.parent())
-            .map(|entry| entry.installed.dir.as_path())
-    })
+    find(id)
+        .filter(|entry| manifest::root().as_deref() == entry.dir.parent())
+        .map(|entry| entry.dir.as_path())
 }
 
 pub(super) fn installed(id: &str) -> Option<&'static Installed> {
-    LOADED
-        .read()
-        .unwrap()
-        .as_ref()?
-        .entries
-        .iter()
-        .find(|entry| entry.manifest.id == id)
-        .map(|entry| entry.installed)
+    find_in(LOADED.read().unwrap().as_ref()?, id)
 }
 
 /// Icons an extension may name in its manifest or on a control: any bundled
@@ -328,9 +287,7 @@ pub(in crate::ui) fn build_document(
 }
 
 pub(in crate::ui) fn build_page(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
-    let embedded = installed(host.extension())
-        .and_then(|extension| extension.manifest.surfaces.page.as_ref())
-        .is_some_and(|page| page.embedded);
+    let embedded = installed(host.extension()).is_some_and(super::page_embedded);
     if embedded {
         settings_surface(host, SurfaceKind::Page, true, window, cx)
     } else {

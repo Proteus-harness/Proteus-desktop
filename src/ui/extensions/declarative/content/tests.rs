@@ -1,6 +1,6 @@
 use super::ContentView;
-use gpui_kit::{App, Entity, Window};
 use super::{Content, updated_content};
+use gpui_kit::{App, Entity, Window};
 use serde_json::json;
 
 fn current(revision: Option<u64>) -> Content {
@@ -285,4 +285,60 @@ fn native_rich_text_prepares_behind_fallback_and_keeps_ready_replacements_visibl
     });
     window.run_until_parked();
     assert!(content.read_with(window, |content, cx| content.rendered.read(cx).ready(cx)));
+}
+
+#[test]
+fn package_selection_and_content_are_from_the_same_revision() {
+    use crate::declarative::manifest::Installed;
+    use crate::preferences::ExtensionPreferences;
+
+    fn fixture(id: &str, revision: u64, language: &str, media_type: &str) -> Installed {
+        Installed {
+            dir: std::path::Path::new("/fixture").join(id),
+            revision,
+            manifest: serde_json::from_value(json!({
+                "protocol": 4,
+                "id": id,
+                "title": id,
+                "command": ["fixture"],
+                "surfaces": {"content": {"languages": [language], "formats": [media_type]}}
+            }))
+            .unwrap(),
+        }
+    }
+
+    let a = fixture("a", 1, "diagram", "text/x-diagram");
+    let b = fixture("b", 1, "diagram", "text/x-diagram");
+    let initial = super::super::reuse_installations(Vec::new(), vec![a.clone(), b.clone()]);
+    let prefs = ExtensionPreferences {
+        order: vec!["b".into(), "a".into()],
+        ..Default::default()
+    };
+    let snapshot = super::super::super::ordered_installations(initial.clone(), &prefs);
+
+    let changed = fixture("b", 2, "chart", "text/x-chart");
+    let replaced = super::super::reuse_installations(initial.clone(), vec![a, changed]);
+    assert!(std::ptr::eq(initial[0], replaced[0]));
+    assert!(!std::ptr::eq(initial[1], replaced[1]));
+
+    let select = |entries, enabled: fn(&str) -> bool| {
+        let languages = super::language_entries(super::contributors(entries, enabled));
+        languages
+            .filter(|(name, _)| *name == "diagram")
+            .map(|(_, id)| id)
+            .next()
+    };
+    assert_eq!(select(snapshot.clone(), |_| true), Some("b"));
+    assert_eq!(select(snapshot.clone(), |id| id != "b"), Some("a"));
+    assert_eq!(
+        super::first_format("text/x-diagram", super::contributors(snapshot, |_| true)),
+        Some("b"),
+    );
+
+    let next = super::super::super::ordered_installations(replaced, &prefs);
+    assert_eq!(select(next.clone(), |_| true), Some("a"));
+    assert_eq!(
+        super::first_format("text/x-diagram", super::contributors(next, |_| true)),
+        Some("a"),
+    );
 }

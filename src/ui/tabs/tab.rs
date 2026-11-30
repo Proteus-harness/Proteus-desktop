@@ -141,13 +141,13 @@ impl Workspace {
             };
         }
         match extensions::document(id, cx) {
-            Some((manifest, argument)) => TabLabel {
+            Some((entry, argument)) => TabLabel {
                 icon: Icon::new(IconName::File),
                 title: self.document_titles.get(id).cloned().unwrap_or_else(|| {
-                    manifest
-                        .document
-                        .as_ref()
-                        .map_or_else(|| argument.clone().into(), |doc| doc.title(&argument))
+                    entry.manifest.surfaces.document.as_ref().map_or_else(
+                        || argument.clone().into(),
+                        |doc| extensions::document_title(doc, &argument),
+                    )
                 }),
                 tooltip: std::path::Path::new(&argument)
                     .parent()

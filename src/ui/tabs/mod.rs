@@ -76,14 +76,14 @@ impl Workspace {
         if super::chat::readonly::Target::parse(id).is_some() {
             return self.ensure_subagent_document(id, window, cx);
         }
-        let (manifest, argument) = extensions::document(id, cx)?;
-        if manifest.requires_core && !self.core_context() {
+        let (entry, argument) = extensions::document(id, cx)?;
+        if entry.manifest.dependencies.core && !self.core_context() {
             return None;
         }
         if let Some(view) = self.documents.get(id) {
             return Some(view.clone());
         }
-        let host = Host::new(cx.weak_entity(), manifest.id);
+        let host = Host::new(cx.weak_entity(), entry.id());
         let host = match self.space_root_key() {
             Some(root) => host.for_space(root),
             None => host,

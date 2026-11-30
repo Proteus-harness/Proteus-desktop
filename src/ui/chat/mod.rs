@@ -481,7 +481,8 @@ impl Chat {
         let before = self.extension_activities.len();
         self.extension_activities.retain(|id, _| {
             crate::ui::extensions::is_enabled(id, cx)
-                && crate::ui::extensions::find(id).is_some_and(|manifest| manifest.activity)
+                && crate::ui::extensions::find(id)
+                    .is_some_and(|entry| entry.manifest.surfaces.activity.is_some())
         });
         if before != self.extension_activities.len() {
             cx.notify();

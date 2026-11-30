@@ -91,12 +91,17 @@ fn chat(cx: &mut VisualTestContext) -> Entity<Chat> {
         // for that missing host, leaving their source heights provisional.
         let contributors: Vec<_> = crate::ui::extensions::catalog()
             .into_iter()
-            .filter(|manifest| {
-                manifest.content.is_some_and(|content| {
-                    content.formats.iter().any(|format| format == "text/plain")
-                })
+            .filter(|entry| {
+                entry
+                    .manifest
+                    .surfaces
+                    .content
+                    .as_ref()
+                    .is_some_and(|content| {
+                        content.formats.iter().any(|format| format == "text/plain")
+                    })
             })
-            .map(|manifest| manifest.id)
+            .map(|entry| entry.id())
             .collect();
         crate::ui::prefs::update_visual(cx, |visual| {
             for id in contributors {

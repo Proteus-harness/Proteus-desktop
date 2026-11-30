@@ -57,7 +57,7 @@ impl Details {
 /// Whether the widget of `id` sits in the rail, where it takes the size of
 /// the rail's own buttons.
 pub(super) fn in_rail(id: &str, cx: &App) -> bool {
-    super::find(id).is_some_and(|manifest| super::badge_place(manifest, cx).is_rail())
+    super::find(id).is_some_and(|entry| super::badge_place(entry, cx).is_rail())
 }
 
 fn badge_box() -> Div {
@@ -96,7 +96,7 @@ pub(super) fn pressable_badge(
 ) -> impl IntoElement + use<> {
     let id = host.extension();
     let hover = cx.theme().tokens.list_hover;
-    let opens = super::find(id).is_some_and(|manifest| manifest.panel.is_some());
+    let opens = super::find(id).is_some_and(|entry| entry.manifest.surfaces.panel.is_some());
     let pinned = prefs::visual(cx).extensions.is_pinned(id);
     let lifted = drag::is_source(&drag_key(id), cx);
     let (click_host, menu_host) = (host.clone(), host.clone());
@@ -165,11 +165,11 @@ fn tooltip_body(details: &Details, cx: &App) -> Div {
 }
 
 fn badge_menu(menu: PopupMenu, id: &'static str, host: &Host, cx: &App) -> PopupMenu {
-    let Some(manifest) = super::find(id) else {
+    let Some(entry) = super::find(id) else {
         return menu;
     };
     let mut menu = menu;
-    if let Some(panel) = &manifest.panel {
+    if let Some(panel) = &entry.manifest.surfaces.panel {
         let host = host.clone();
         menu = menu
             .item(

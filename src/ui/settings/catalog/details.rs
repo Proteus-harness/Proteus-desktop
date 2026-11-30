@@ -85,10 +85,10 @@ impl SettingsView {
             && matches!(item.status, Status::Installed | Status::Update))
         .then(|| extensions::find(&entry.id))
         .flatten()
-        .filter(|manifest| manifest.preview.is_some())
-        .map(|manifest| {
-            let key = extension::preview_key(manifest.id);
-            spot::Destination::new(PageId::Extension(manifest.id.to_owned()))
+        .filter(|entry| entry.manifest.surfaces.preview.is_some())
+        .map(|entry| {
+            let key = extension::preview_key(entry.id());
+            spot::Destination::new(PageId::Extension(entry.id().to_owned()))
                 .open(vec![key.clone()])
                 .spot(key)
         });

@@ -192,8 +192,8 @@ mod tests {
         let chat = visual.update(|window, cx| {
             let contributors: Vec<_> = crate::ui::extensions::catalog()
                 .into_iter()
-                .filter(|manifest| manifest.content.is_some())
-                .map(|manifest| manifest.id)
+                .filter(|entry| entry.manifest.surfaces.content.is_some())
+                .map(|entry| entry.id())
                 .collect();
             crate::ui::prefs::update_visual(cx, |prefs| {
                 for id in contributors {

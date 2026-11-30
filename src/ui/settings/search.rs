@@ -146,7 +146,7 @@ impl SettingsView {
         for page in self.page_list(cx) {
             let about = match &page {
                 PageId::Extension(id) => extensions::find(id)
-                    .map(|manifest| manifest.description.to_string())
+                    .map(|entry| entry.manifest.description.as_str().to_string())
                     .unwrap_or_default(),
                 page => page_description(snapshot, page),
             };

@@ -50,9 +50,9 @@ pub(super) fn page_icon(page: &PageId) -> Icon {
         PageId::Chat => Icon::new(Lucide::MessageSquare),
         PageId::Shortcuts => Icon::new(Lucide::Keyboard),
         PageId::Extensions => Icon::new(Lucide::Blocks),
-        PageId::Extension(id) => {
-            Icon::new(extensions::find(id).map_or(Lucide::Puzzle, |manifest| manifest.icon))
-        }
+        PageId::Extension(id) => Icon::new(
+            extensions::find(id).map_or(Lucide::Puzzle, |entry| crate::ui::extensions::icon(entry)),
+        ),
     }
 }
 
@@ -60,9 +60,10 @@ pub(super) fn page_icon(page: &PageId) -> Icon {
 pub(super) fn nav_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
     match page {
         PageId::Modes => "Policy".into(),
-        PageId::Extension(id) => {
-            extensions::find(id).map_or_else(|| id.clone(), |manifest| manifest.title.to_string())
-        }
+        PageId::Extension(id) => extensions::find(id).map_or_else(
+            || id.clone(),
+            |entry| entry.manifest.title.as_str().to_string(),
+        ),
         page => page_title(snapshot, page),
     }
 }
@@ -73,11 +74,11 @@ impl SettingsView {
     fn extension_page_list(&self, cx: &App) -> Vec<PageId> {
         extensions::ordered(cx)
             .into_iter()
-            .filter(|manifest| {
-                extensions::is_enabled(manifest.id, cx)
-                    || self.page == PageId::Extension(manifest.id.to_string())
+            .filter(|entry| {
+                extensions::is_enabled(entry.id(), cx)
+                    || self.page == PageId::Extension(entry.id().to_string())
             })
-            .map(|manifest| PageId::Extension(manifest.id.to_string()))
+            .map(|entry| PageId::Extension(entry.id().to_string()))
             .collect()
     }
 
@@ -142,7 +143,7 @@ impl SettingsView {
             let title = nav_title(snapshot, &page);
             let description = match &page {
                 PageId::Extension(id) => extensions::find(id)
-                    .map_or("", |manifest| manifest.description)
+                    .map_or("", |entry| entry.manifest.description.as_str())
                     .to_string(),
                 page => page_description(snapshot, page),
             };

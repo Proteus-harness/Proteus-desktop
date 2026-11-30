@@ -15,51 +15,65 @@ use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::kit::Hint as _;
 
+use crate::declarative::manifest::{ContentSurface, Installed};
+
+fn contributors(
+    ordered: Vec<&'static Installed>,
+    mut enabled: impl FnMut(&str) -> bool,
+) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> {
+    ordered.into_iter().filter_map(move |extension| {
+        let id = extension.id();
+        enabled(id).then_some((id, extension.manifest.surfaces.content.as_ref()?))
+    })
+}
+
 /// Enabled contributors in the user's extension order; the first claimant
 /// wins a duplicate language registration deterministically.
-fn language_entries(cx: &App) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-    crate::ui::extensions::ordered(cx)
-        .into_iter()
-        .filter(move |manifest| crate::ui::extensions::is_enabled(manifest.id, cx))
-        .flat_map(|manifest| {
-            super::installed(manifest.id)
-                .into_iter()
-                .filter_map(|extension| extension.manifest.surfaces.content.as_ref())
-                .flat_map(move |content| {
-                    content
-                        .languages
-                        .iter()
-                        .map(move |language| (language.as_str(), manifest.id))
-                })
-        })
+fn language_entries(
+    contributors: impl Iterator<Item = (&'static str, &'static ContentSurface)>,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    contributors.flat_map(|(id, content)| {
+        content
+            .languages
+            .iter()
+            .map(move |language| (language.as_str(), id))
+    })
+}
+
+fn active_contributors(
+    cx: &App,
+) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> + '_ {
+    contributors(crate::ui::extensions::ordered(cx), |id| {
+        crate::ui::extensions::is_enabled(id, cx)
+    })
 }
 
 pub(in crate::ui) fn languages(cx: &App) -> Vec<(&'static str, &'static str)> {
-    language_entries(cx).collect()
+    language_entries(active_contributors(cx)).collect()
 }
 
 pub(in crate::ui) fn language_renderer(language: &str, cx: &App) -> Option<&'static str> {
-    language_entries(cx)
+    language_entries(active_contributors(cx))
         .find(|(name, _)| *name == language)
         .map(|(_, id)| id)
 }
 
+fn first_format(
+    media_type: &str,
+    mut contributors: impl Iterator<Item = (&'static str, &'static ContentSurface)>,
+) -> Option<&'static str> {
+    contributors.find_map(|(id, content)| {
+        content
+            .formats
+            .iter()
+            .any(|format| format == media_type)
+            .then_some(id)
+    })
+}
+
 /// Full-body contributors use an explicit media type rather than a package id.
 pub(in crate::ui) fn format(media_type: &str, cx: &App) -> Option<&'static str> {
-    crate::ui::extensions::ordered(cx)
-        .into_iter()
-        .filter(|manifest| crate::ui::extensions::is_enabled(manifest.id, cx))
-        .find_map(|manifest| {
-            super::installed(manifest.id)?
-                .manifest
-                .surfaces
-                .content
-                .as_ref()?
-                .formats
-                .iter()
-                .any(|format| format == media_type)
-                .then_some(manifest.id)
-        })
+    first_format(media_type, active_contributors(cx))
 }
 
 fn populate_context(value: &mut serde_json::Value, cx: &App) {

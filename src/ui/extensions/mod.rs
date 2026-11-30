@@ -1,6 +1,6 @@
 //! Client extensions: compact icons, panels and document tabs.
 //!
-//! Every extension is described by a [`Manifest`] and talks to the client
+//! Every extension is described by a [`Installed`] and talks to the client
 //! only through [`Host`], so built-in extensions follow the same contract a
 //! separately shipped one would. Users switch extensions on and off and
 //! arrange their icons; the choice is a client preference.
@@ -23,7 +23,7 @@ pub(super) use declarative::{
 pub(super) use host::{Host, HostEvent, OpenDocument};
 
 use super::prefs;
-use crate::declarative::manifest::Problem;
+use crate::declarative::manifest::{DocumentSurface, Installed, Problem};
 use crate::preferences::BadgePlace;
 
 /// Content-size estimates can outlive their native renderer views. Keep their
@@ -63,10 +63,8 @@ pub(in crate::ui) fn render_generation(cx: &App) -> u64 {
 pub(in crate::ui) fn scalar_layout_fingerprint(cx: &App) -> Vec<(&'static str, u64)> {
     ordered(cx)
         .into_iter()
-        .filter(|manifest| is_enabled(manifest.id, cx))
-        .filter_map(|manifest| {
-            declarative::installed(manifest.id).map(|installed| (manifest.id, installed.revision))
-        })
+        .filter(|entry| is_enabled(entry.id(), cx))
+        .map(|entry| (entry.id(), entry.revision))
         .collect()
 }
 
@@ -75,27 +73,6 @@ pub(in crate::ui) fn bump_render_generation(cx: &mut App) {
         .try_global::<RenderGeneration>()
         .map_or(1, |generation| generation.0.wrapping_add(1));
     cx.set_global(RenderGeneration(next));
-}
-
-/// Panel shown in the side panel beside the rail, like the session list.
-pub(super) struct PanelSurface {
-    pub title: &'static str,
-}
-
-/// Documents opened as tabs with ids `<extension>:<argument>`.
-pub(super) struct DocumentSurface {
-    /// Short tab title of an argument.
-    pub label: Option<&'static str>,
-    pub command: Option<&'static str>,
-}
-
-/// Compact icon and where it goes until the user moves it.
-pub(super) struct BadgeSurface {
-    /// Hide the icon until the package supplies a presentation.
-    pub initially_hidden: bool,
-    pub place: BadgePlace,
-    /// No wider than a plain icon, so it fits the rail.
-    pub narrow: bool,
 }
 
 /// A built view and the focus it takes when shown, so its own keyboard
@@ -119,40 +96,23 @@ impl SurfaceView {
     }
 }
 
-pub(super) struct Manifest {
-    /// Human-readable metadata; never used for permissions or dispatch.
-    pub tags: Vec<&'static str>,
-    pub id: &'static str,
-    pub title: &'static str,
-    pub author: &'static str,
-    pub description: &'static str,
-    pub icon: Lucide,
-    /// Read-only analytics page among the extension pages of the settings.
-    pub page: Option<&'static crate::declarative::manifest::PageSurface>,
-    pub page_embedded: bool,
-    /// User-triggered synthetic preview; never opened by catalog enumeration.
-    pub preview: Option<&'static crate::declarative::manifest::PreviewSurface>,
-    /// A fixed composer contribution, distinct from a movable widget.
-    pub activity: bool,
-    /// Local surfaces can run without a Core conversation or server.
-    pub requires_core: bool,
-    pub tool_dependencies: &'static [String],
-    /// Packaged instructions for people to connect separately to their agent.
-    pub agent_instructions: &'static [crate::declarative::manifest::AgentInstruction],
-    /// Source of both bundled and user-installed package resources.
-    pub package_dir: &'static Path,
-    pub panel: Option<PanelSurface>,
-    pub document: Option<DocumentSurface>,
-    /// Borrowed language/media registrations; settings display these without a runtime.
-    pub content: Option<&'static crate::declarative::manifest::ContentSurface>,
-    /// Compact widget under the composer or in a window bar.
-    pub badge: Option<BadgeSurface>,
+pub(super) fn icon(extension: &Installed) -> Lucide {
+    declarative::icon(extension.manifest.icon.as_deref())
+}
+
+pub(super) fn page_embedded(extension: &Installed) -> bool {
+    extension
+        .manifest
+        .surfaces
+        .page
+        .as_ref()
+        .is_some_and(|page| page.embedded)
 }
 
 /// Shipped packages, overridden by user installations with the same id. The extensions folder
 /// is read on first use and again after an install or removal.
-pub(super) fn catalog() -> Vec<&'static Manifest> {
-    declarative::manifests()
+pub(super) fn catalog() -> Vec<&'static Installed> {
+    declarative::catalog()
 }
 
 /// Installed extension folders that failed to load, and where they live.
@@ -174,11 +134,11 @@ pub(super) fn folder(id: &str) -> Option<&'static Path> {
 pub(super) fn install_files(archive: &Path) -> anyhow::Result<String> {
     let root = crate::declarative::manifest::root()
         .ok_or_else(|| anyhow::anyhow!("Не найдена папка настроек"))?;
-    let manifest = crate::declarative::package::install(&root, archive, &[])?;
+    let package = crate::declarative::package::install(&root, archive, &[])?;
     declarative::rescan();
-    find(&manifest.id)
-        .map(|manifest| manifest.title.to_string())
-        .ok_or_else(|| anyhow::anyhow!("Расширение `{}` не загрузилось", manifest.id))
+    find(&package.id)
+        .map(|entry| entry.manifest.title.clone())
+        .ok_or_else(|| anyhow::anyhow!("Расширение `{}` не загрузилось", package.id))
 }
 
 pub(super) struct RemovedExtension {
@@ -245,8 +205,8 @@ pub(super) fn packages_changed(cx: &mut App) {
     cx.refresh_windows();
 }
 
-pub(super) fn find(id: &str) -> Option<&'static Manifest> {
-    catalog().into_iter().find(|manifest| manifest.id == id)
+pub(super) fn find(id: &str) -> Option<&'static Installed> {
+    declarative::find(id)
 }
 
 pub(super) fn is_enabled(id: &str, cx: &App) -> bool {
@@ -254,90 +214,103 @@ pub(super) fn is_enabled(id: &str, cx: &App) -> bool {
 }
 
 /// Every extension in the user's order.
-pub(super) fn ordered(cx: &App) -> Vec<&'static Manifest> {
-    let all = catalog();
-    let extensions = &prefs::visual(cx).extensions;
+pub(super) fn ordered(cx: &App) -> Vec<&'static Installed> {
+    ordered_installations(catalog(), &prefs::visual(cx).extensions)
+}
+
+fn ordered_installations(
+    all: Vec<&'static Installed>,
+    extensions: &crate::preferences::ExtensionPreferences,
+) -> Vec<&'static Installed> {
     // A strictly ascending catalog already has the default first-id order.
-    if extensions.order.is_empty() && all.windows(2).all(|pair| pair[0].id < pair[1].id) {
+    if extensions.order.is_empty() && all.windows(2).all(|pair| pair[0].id() < pair[1].id()) {
         return all;
     }
-    let ids: Vec<&'static str> = all.iter().map(|manifest| manifest.id).collect();
+    let ids: Vec<&'static str> = all.iter().map(|entry| entry.id()).collect();
     extensions
         .ordered(&ids)
         .into_iter()
-        .filter_map(|id| all.iter().find(|manifest| manifest.id == id).copied())
+        .filter_map(|id| all.iter().find(|entry| entry.id() == id).copied())
         .collect()
 }
 
 /// Ids of every extension, in catalog order.
 pub(super) fn ids() -> Vec<&'static str> {
-    catalog().iter().map(|manifest| manifest.id).collect()
+    catalog().iter().map(|entry| entry.id()).collect()
 }
 
 /// Ids of extensions with an icon, in catalog order.
 pub(super) fn badge_ids() -> Vec<&'static str> {
     catalog()
         .iter()
-        .filter(|manifest| manifest.badge.is_some())
-        .map(|manifest| manifest.id)
+        .filter(|entry| entry.manifest.surfaces.badge.is_some())
+        .map(|entry| entry.id())
         .collect()
 }
 
-pub(super) fn badge_place(manifest: &Manifest, cx: &App) -> BadgePlace {
-    let default = manifest
+pub(super) fn badge_place(entry: &Installed, cx: &App) -> BadgePlace {
+    let default = entry
+        .manifest
+        .surfaces
         .badge
         .as_ref()
         .map_or(BadgePlace::Hidden, |badge| badge.place);
     prefs::visual(cx)
         .extensions
-        .badge_place(manifest.id, default)
+        .badge_place(entry.id(), default)
 }
 
 /// Whether the icon of `manifest` can be put into `place`.
-pub(super) fn fits(place: BadgePlace, manifest: &Manifest) -> bool {
-    !place.is_rail() || manifest.badge.as_ref().is_some_and(|badge| badge.narrow)
+pub(super) fn fits(place: BadgePlace, entry: &Installed) -> bool {
+    !place.is_rail()
+        || entry
+            .manifest
+            .surfaces
+            .badge
+            .as_ref()
+            .is_some_and(|badge| badge.narrow)
 }
 
 /// Enabled, non-hidden badge placements in saved order, from one catalog snapshot.
-pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Manifest)> {
+pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Installed)> {
     let catalog = catalog();
     let extensions = &prefs::visual(cx).extensions;
     let known: Vec<_> = catalog
         .iter()
-        .filter(|manifest| manifest.badge.is_some())
-        .map(|manifest| manifest.id)
+        .filter(|entry| entry.manifest.surfaces.badge.is_some())
+        .map(|entry| entry.id())
         .collect();
     extensions
         .badges_ordered(&known)
         .into_iter()
         .filter(|id| extensions.is_enabled(id))
         .filter_map(|id| {
-            let manifest = catalog.iter().copied().find(|manifest| manifest.id == id)?;
-            let place = badge_place(manifest, cx);
-            (place != BadgePlace::Hidden).then_some((place, manifest))
+            let entry = catalog.iter().copied().find(|entry| entry.id() == id)?;
+            let place = badge_place(entry, cx);
+            (place != BadgePlace::Hidden).then_some((place, entry))
         })
         .collect()
 }
 
 /// Enabled extensions with a panel, in catalog order.
-pub(super) fn visible_panels(cx: &App) -> Vec<&'static Manifest> {
+pub(super) fn visible_panels(cx: &App) -> Vec<&'static Installed> {
     catalog()
         .into_iter()
-        .filter(|manifest| manifest.panel.is_some() && is_enabled(manifest.id, cx))
+        .filter(|entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
         .collect()
 }
 
 /// Panel surface of an enabled extension.
-pub(super) fn panel(id: &str, cx: &App) -> Option<&'static Manifest> {
-    find(id).filter(|manifest| manifest.panel.is_some() && is_enabled(manifest.id, cx))
+pub(super) fn panel(id: &str, cx: &App) -> Option<&'static Installed> {
+    find(id).filter(|entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
 }
 
 /// Document surface of an enabled extension for a tab id.
-pub(super) fn document(tab: &str, cx: &App) -> Option<(&'static Manifest, String)> {
+pub(super) fn document(tab: &str, cx: &App) -> Option<(&'static Installed, String)> {
     let (extension, argument) = crate::tabs::split_document(tab)?;
-    let manifest = find(extension).filter(|manifest| is_enabled(manifest.id, cx))?;
-    manifest.document.as_ref()?;
-    Some((manifest, argument.to_string()))
+    let entry = find(extension).filter(|entry| is_enabled(entry.id(), cx))?;
+    entry.manifest.surfaces.document.as_ref()?;
+    Some((entry, argument.to_string()))
 }
 
 #[cfg(test)]
@@ -347,10 +320,10 @@ mod tests {
 
     #[test]
     fn documents_never_look_like_chats_and_panels_not_like_sessions() {
-        for manifest in super::catalog() {
-            let id = tabs::document(manifest.id, "x");
-            assert!(!tabs::is_chat(&id), "extension `{}`", manifest.id);
-            assert_ne!(manifest.id, SESSIONS_PANEL);
+        for entry in super::catalog() {
+            let id = tabs::document(entry.id(), "x");
+            assert!(!tabs::is_chat(&id), "extension `{}`", entry.id());
+            assert_ne!(entry.id(), SESSIONS_PANEL);
         }
     }
 }
@@ -360,28 +333,30 @@ pub(super) fn next_document(
     max_tab_suffix: impl FnOnce(&str) -> Option<u32>,
     cx: &App,
 ) -> Option<String> {
-    let manifest = ordered(cx).into_iter().find(|manifest| {
-        is_enabled(manifest.id, cx)
-            && manifest
+    let entry = ordered(cx).into_iter().find(|entry| {
+        is_enabled(entry.id(), cx)
+            && entry
+                .manifest
+                .surfaces
                 .document
                 .as_ref()
-                .is_some_and(|document| document.command == Some(command))
+                .is_some_and(|document| document.command.as_deref() == Some(command))
     })?;
-    let prefix = format!("{}:", manifest.id);
+    let prefix = format!("{}:", entry.id());
     let last = max_tab_suffix(&prefix).unwrap_or(0);
     Some(format!("{prefix}{}", last + 1))
 }
-impl DocumentSurface {
-    pub(super) fn title(&self, argument: &str) -> SharedString {
-        self.label
-            .unwrap_or("{argument}")
-            .replace("{argument}", argument)
-            .replace(
-                "{filename}",
-                argument.rsplit('/').next().unwrap_or(argument),
-            )
-            .into()
-    }
+pub(super) fn document_title(surface: &DocumentSurface, argument: &str) -> SharedString {
+    surface
+        .label
+        .as_deref()
+        .unwrap_or("{argument}")
+        .replace("{argument}", argument)
+        .replace(
+            "{filename}",
+            argument.rsplit('/').next().unwrap_or(argument),
+        )
+        .into()
 }
 
 #[cfg(test)]
