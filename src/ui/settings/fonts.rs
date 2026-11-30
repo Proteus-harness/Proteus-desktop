@@ -388,6 +388,7 @@ impl Render for FontControl {
             body,
             "font-popup-motion",
             frame
+                .floating()
                 .align_end()
                 .border_color(kit::settings_selector_border(cx)),
             cx,

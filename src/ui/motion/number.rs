@@ -28,10 +28,8 @@ impl Number {
             format,
         }
     }
-}
 
-impl RenderOnce for Number {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    pub(in crate::ui) fn sample(self, window: &mut Window, cx: &mut App) -> String {
         let shown = if moves(cx) {
             gpui_kit::base::transition(
                 self.id,
@@ -44,5 +42,11 @@ impl RenderOnce for Number {
             self.value
         };
         (self.format)(shown)
+    }
+}
+
+impl RenderOnce for Number {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.sample(window, cx)
     }
 }

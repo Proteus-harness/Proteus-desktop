@@ -1,6 +1,6 @@
 //! Popup presence shared by native menus, project pickers and process views.
 //! Logical dismissal restores focus immediately. Only the inert drawing is
-//! retained until its reversible fade reaches zero; no removal timer
+//! retained until its reversible transition reaches zero; no removal timer
 //! can race a freshly reopened popup.
 
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -9,7 +9,12 @@ use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosit
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{SLOW, appearance::Appearance, ease_enter};
+use super::{
+    SLOW,
+    appearance::Appearance,
+    ease_enter,
+    reveal::{PopupOrigin, Reveal},
+};
 
 const POPUP_MARGIN: Pixels = px(12.);
 
@@ -25,6 +30,7 @@ pub(in crate::ui) fn popup_inner_width(window: &Window) -> Pixels {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Effect {
+    Reveal,
     Float,
     Fade,
     None,
@@ -34,7 +40,7 @@ fn effect(moves: bool, plays: bool, reduced: bool) -> Effect {
     if !plays || reduced {
         Effect::None
     } else if moves {
-        Effect::Float
+        Effect::Reveal
     } else {
         Effect::Fade
     }
@@ -55,6 +61,14 @@ pub(in crate::ui) struct PopupFrame {
 }
 
 impl PopupFrame {
+    /// Widget and selector surfaces enter at their full size.
+    pub fn floating(mut self) -> Self {
+        if self.effect == Effect::Reveal {
+            self.effect = Effect::Float;
+        }
+        self
+    }
+
     /// Keep a settings list inside its content column by aligning its right
     /// edge with the trigger rather than extending outward from the left edge.
     pub fn align_end(mut self) -> Self {
@@ -325,11 +339,30 @@ pub(in crate::ui) fn popup(
                     .on_scroll(|_, _, cx| cx.stop_propagation()),
             )
         });
-    let surface = Appearance::new(id, Some(frame.progress), surface);
     let surface = match frame.effect {
-        Effect::Float => surface.from_popup(frame.position.clone(), resolved_placement),
-        Effect::Fade => surface.fade_only(),
-        Effect::None => surface,
+        Effect::Reveal => Reveal::popup(
+            id,
+            if frame.attachment.is_some() && resolved_placement.is_horizontal() {
+                PopupOrigin::Horizontal(frame.anchor)
+            } else if fixed.is_some_and(|position| position.placement == Some(Placement::Top)) {
+                PopupOrigin::Bottom
+            } else {
+                PopupOrigin::Anchor(frame.anchor)
+            },
+            surface.into_any_element(),
+        )
+        .with_progress(frame.progress)
+        .into_any_element(),
+        Effect::Float => Appearance::popup(
+            id,
+            frame.progress,
+            surface,
+            frame.position.clone(),
+            resolved_placement,
+        )
+        .into_any_element(),
+        Effect::Fade => surface.opacity(frame.progress).into_any_element(),
+        Effect::None => surface.into_any_element(),
     };
     let positioner = if let Some(position) = fixed {
         match position.placement.unwrap_or(frame.placement) {
@@ -381,6 +414,22 @@ mod tests {
     use std::time::Duration;
 
     #[::core::prelude::v1::test]
+    fn floating_popup_keeps_the_motion_preference() {
+        let now = Instant::now();
+        for (effect, floating) in [
+            (Effect::Reveal, Effect::Float),
+            (Effect::Fade, Effect::Fade),
+            (Effect::None, Effect::None),
+        ] {
+            let mut popup = Popup::default();
+            popup.show_at((), now);
+            let frame = popup.frame_at(now, effect).unwrap();
+            assert_eq!(frame.effect, effect);
+            assert_eq!(frame.floating().effect, floating);
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn close_retains_only_until_the_reverse_transition_finishes() {
         let now = Instant::now();
         let mut popup = Popup::default();
@@ -425,7 +474,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn reduced_fades_and_off_snaps_without_replaying_when_motion_returns() {
-        assert_eq!(effect(true, true, false), Effect::Float);
+        assert_eq!(effect(true, true, false), Effect::Reveal);
         assert_eq!(effect(false, true, false), Effect::Fade);
         assert_eq!(effect(false, false, true), Effect::None);
         let now = Instant::now();

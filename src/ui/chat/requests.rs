@@ -422,13 +422,12 @@ fn render_approval_preview(
                             .w(px(900. * prefs::scale(cx)))
                             .child(Editor::new(&editor).readonly(true).w_full())
                             .child(
-                                kit::button("approval-copy-full")
-                                    .faded_label("Скопировать полностью")
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy.to_string(),
-                                        ))
-                                    }),
+                                kit::copy_button(
+                                    "approval-copy-full",
+                                    "Скопировать полностью",
+                                    move |_| Some(copy.to_string()),
+                                )
+                                .label("Скопировать полностью"),
                             )
                     });
                 })

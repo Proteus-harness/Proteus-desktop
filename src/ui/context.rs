@@ -40,6 +40,7 @@ pub(crate) struct ContextMenu {
     style: StyleRefinement,
     at_pointer: bool,
     settings_selector: bool,
+    floating: bool,
     align_end: bool,
 }
 
@@ -63,6 +64,7 @@ pub(crate) fn menu_button(
         style: StyleRefinement::default(),
         at_pointer: false,
         settings_selector: false,
+        floating: false,
         align_end: false,
     }
 }
@@ -84,6 +86,7 @@ pub(crate) fn split_button(
         style: StyleRefinement::default(),
         at_pointer: false,
         settings_selector: false,
+        floating: false,
         align_end: false,
     }
 }
@@ -93,6 +96,11 @@ impl ContextMenu {
     pub(crate) fn settings_selector(mut self) -> Self {
         self.settings_selector = true;
         self.align_end = true;
+        self.floating()
+    }
+
+    pub(crate) fn floating(mut self) -> Self {
+        self.floating = true;
         self
     }
 
@@ -256,6 +264,11 @@ impl RenderOnce for ContextMenu {
         } else {
             frame
         };
+        let frame = if self.floating {
+            frame.floating()
+        } else {
+            frame
+        };
         root.child(motion::popup(
             div().relative().p(inset).child(menu),
             ElementId::Name(format!("{:?}:popup", self.id).into()),
@@ -346,6 +359,7 @@ pub(crate) trait RightClickMenu: InteractiveElement + IntoElement + Sized + 'sta
             style: StyleRefinement::default(),
             at_pointer: false,
             settings_selector: false,
+            floating: false,
             align_end: false,
         }
     }

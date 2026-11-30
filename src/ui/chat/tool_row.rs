@@ -283,21 +283,18 @@ impl Fold<'_> {
                                 }),
                         ),
                     )
-                    .child(
-                        kit::button(part.id("copy", key))
-                            .icon(IconName::Copy)
-                            .hint("Копировать весь текст", cx)
-                            .quiet(cx)
-                            .xsmall()
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                copy_chat
-                                    .update(cx, |chat, cx| {
-                                        chat.copy_tool_block(key, &copy_part, cx)
-                                    })
-                                    .ok();
-                            }),
-                    ),
+                    .child(kit::copy_button(
+                        part.id("copy", key),
+                        "Копировать весь текст",
+                        move |cx| {
+                            copy_chat
+                                .read_with(cx, |chat, _| {
+                                    chat.tool_block_source(key, &copy_part).map(str::to_owned)
+                                })
+                                .ok()
+                                .flatten()
+                        },
+                    )),
             )
             // Keep the trigger above the changing height. A bottom control
             // disappears above the viewport when a long output collapses,
@@ -337,19 +334,14 @@ pub(super) fn full_reveal_key(chat: EntityId, key: u64, part: &BlockPart) -> Sha
 impl Chat {
     /// Copy the source instead of the bounded preview; fetch it at click
     /// time, so large tool results are not cloned for a toolbar every frame.
-    fn copy_tool_block(&self, key: u64, part: &BlockPart, cx: &mut Context<Self>) {
-        let Some(tool) = self
+    fn tool_block_source(&self, key: u64, part: &BlockPart) -> Option<&str> {
+        let tool = self
             .display_transcript()
             .entries()
             .iter()
             .find(|entry| entry.key == key)
-            .and_then(|entry| entry.tool.as_ref())
-        else {
-            return;
-        };
-        if let Some(text) = part.source(tool) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-        }
+            .and_then(|entry| entry.tool.as_ref())?;
+        part.source(tool)
     }
 }
 

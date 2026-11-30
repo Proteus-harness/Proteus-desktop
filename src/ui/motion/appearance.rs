@@ -7,29 +7,23 @@ use gpui_kit::*;
 
 const TRAVEL: Pixels = px(6.);
 
-enum Direction {
-    Inline,
-    Popup {
-        position: Rc<Cell<Option<ResolvedPosition>>>,
-        fallback: Placement,
-    },
-    Stationary,
-}
-
 pub(super) struct Appearance {
     id: ElementId,
     progress: f32,
-    direction: Direction,
+    position: Rc<Cell<Option<ResolvedPosition>>>,
+    fallback: Placement,
     child: AnyElement,
 }
 
 impl Appearance {
-    pub(super) fn new(
+    pub(super) fn popup(
         id: impl Into<ElementId>,
-        progress: Option<f32>,
+        progress: f32,
         child: impl IntoElement + Styled,
+        position: Rc<Cell<Option<ResolvedPosition>>>,
+        fallback: Placement,
     ) -> Self {
-        let progress = progress.unwrap_or(1.).clamp(0., 1.);
+        let progress = progress.clamp(0., 1.);
         let child = if progress < 1. {
             child.opacity(progress)
         } else {
@@ -38,42 +32,24 @@ impl Appearance {
         Self {
             id: id.into(),
             progress,
-            direction: Direction::Inline,
+            position,
+            fallback,
             child: child.into_any_element(),
         }
     }
 
-    pub(super) fn fade_only(mut self) -> Self {
-        self.direction = Direction::Stationary;
-        self
-    }
-
-    pub(super) fn from_popup(
-        mut self,
-        position: Rc<Cell<Option<ResolvedPosition>>>,
-        fallback: Placement,
-    ) -> Self {
-        self.direction = Direction::Popup { position, fallback };
-        self
-    }
-
     fn offset(&self) -> Point<Pixels> {
         let travel = TRAVEL * (1. - self.progress);
-        match &self.direction {
-            Direction::Inline => point(px(0.), travel),
-            Direction::Popup { position, fallback } => {
-                let placement = position
-                    .get()
-                    .and_then(|resolved| resolved.placement)
-                    .unwrap_or(*fallback);
-                match placement {
-                    Placement::Top => point(px(0.), -travel),
-                    Placement::Bottom => point(px(0.), travel),
-                    Placement::Left => point(-travel, px(0.)),
-                    Placement::Right => point(travel, px(0.)),
-                }
-            }
-            Direction::Stationary => point(px(0.), px(0.)),
+        let placement = self
+            .position
+            .get()
+            .and_then(|resolved| resolved.placement)
+            .unwrap_or(self.fallback);
+        match placement {
+            Placement::Top => point(px(0.), -travel),
+            Placement::Bottom => point(px(0.), travel),
+            Placement::Left => point(-travel, px(0.)),
+            Placement::Right => point(travel, px(0.)),
         }
     }
 }
@@ -157,15 +133,17 @@ mod tests {
                 div()
                     .flex()
                     .flex_col()
-                    .child(Appearance::new(
+                    .child(Appearance::popup(
                         "appearance",
-                        Some(progress),
+                        progress,
                         div()
                             .w(px(200.))
                             .h(px(100.))
                             .on_prepaint(move |bounds, window, _| {
                                 hitboxes.set(Some((bounds, window.content_mask().bounds)));
                             }),
+                        Rc::default(),
+                        Placement::Bottom,
                     ))
                     .child(div().h(px(1.)).on_prepaint({
                         let bottom = bottom.clone();
@@ -188,10 +166,10 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn popup_motion_follows_the_resolved_side_and_can_be_reduced_to_a_fade() {
+    fn popup_motion_follows_the_resolved_side() {
         let position = Rc::new(Cell::new(None));
-        let appearance = Appearance::new("popup", Some(0.5), div())
-            .from_popup(position.clone(), Placement::Bottom);
+        let appearance =
+            Appearance::popup("popup", 0.5, div(), position.clone(), Placement::Bottom);
         assert_eq!(appearance.offset(), point(px(0.), px(3.)));
         for (placement, offset) in [
             (Placement::Top, point(px(0.), px(-3.))),
@@ -204,6 +182,5 @@ mod tests {
             }));
             assert_eq!(appearance.offset(), offset);
         }
-        assert_eq!(appearance.fade_only().offset(), point(px(0.), px(0.)));
     }
 }

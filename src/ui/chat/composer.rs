@@ -362,15 +362,12 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
             )
         })
         .child(
-            kit::button(SharedString::from(format!("copy-draft-{}", draft.id)))
-                .icon(IconName::Copy)
-                .hint("Копировать текст черновика", cx)
-                .quiet(cx)
-                .xsmall()
-                .disabled(copy.is_empty())
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.as_ref().clone()))
-                }),
+            kit::copy_button(
+                SharedString::from(format!("copy-draft-{}", draft.id)),
+                "Копировать текст черновика",
+                move |_| Some(copy.as_ref().clone()),
+            )
+            .disabled(draft.text.is_empty()),
         )
         .child(
             kit::button(SharedString::from(format!("restore-draft-{}", draft.id)))

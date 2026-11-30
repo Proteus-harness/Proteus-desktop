@@ -166,31 +166,40 @@ impl Workspace {
         } else {
             h_flex().h_7()
         };
+        let strip = strip
+            .id(SharedString::from(format!("badge-strip-{tag}")))
+            .relative()
+            .when(!controls, |strip| strip.flex_none())
+            .when(controls, |strip| {
+                strip.flex_shrink_1().min_w_0().max_w_full()
+            })
+            .items_center()
+            // An empty row offers room for exactly one icon.
+            .when(dragging && others.is_empty(), |strip| {
+                if vertical {
+                    strip.min_h(frame.gap_length)
+                } else {
+                    strip.min_w(frame.gap_length)
+                }
+            })
+            .children(zone);
+        // Scroll only the widget items. The shared drop surface and its reach
+        // extend beyond the row and must stay outside the viewport's mask.
+        let strip = if controls {
+            strip.child(
+                h_flex()
+                    .id("widget-strip-scroll")
+                    .h_full()
+                    .min_w_0()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .children(row),
+            )
+        } else {
+            strip.children(row)
+        };
         Some(
             strip
-                .id(SharedString::from(format!("badge-strip-{tag}")))
-                .relative()
-                .when(!controls, |strip| strip.flex_none())
-                // Keep the text field and send actions reachable even if the
-                // user places several wide widgets in the same position.
-                .when(controls, |strip| {
-                    strip
-                        .flex_shrink_1()
-                        .min_w_0()
-                        .max_w_full()
-                        .overflow_x_scroll()
-                })
-                .items_center()
-                // An empty row offers room for exactly one icon.
-                .when(dragging && others.is_empty(), |strip| {
-                    if vertical {
-                        strip.min_h(frame.gap_length)
-                    } else {
-                        strip.min_w(frame.gap_length)
-                    }
-                })
-                .children(zone)
-                .children(row)
                 .on_drag_move::<DraggedBadge>(move |event, window, _| {
                     arrange::hover(
                         &hover_arrangement,

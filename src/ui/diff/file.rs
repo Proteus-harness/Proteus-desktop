@@ -5,8 +5,7 @@
 use super::{DiffView, HEADER, LINE, lines, stat};
 use crate::diff::File;
 use crate::ui::fade::caption;
-use crate::ui::kit::ButtonLabel as _;
-use crate::ui::kit::{self, Hint as _, Pressable as _};
+use crate::ui::kit::{self, Pressable as _};
 use crate::ui::tip::{Tip as _, TooltipAnchor};
 use crate::ui::{motion, prefs};
 use gpui_kit::assets::IconName as Lucide;
@@ -88,21 +87,15 @@ impl DiffView {
                         |actions| actions.visible(),
                     )
                     .child(
-                        kit::button(("copy-patch", index))
-                            .quiet(cx)
-                            .xsmall()
-                            .icon(Lucide::Copy)
-                            .disabled(file.patch.is_empty())
-                            .hint("Копировать diff файла", cx)
-                            .on_click({
-                                let patch = file.patch.clone();
-                                move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        patch.as_str().to_owned(),
-                                    ));
-                                }
-                            }),
+                        kit::copy_button(
+                            ("copy-patch", index),
+                            "Копировать diff файла",
+                            {
+                                let file = file.clone();
+                                move |_| Some(file.patch.as_str().to_owned())
+                            },
+                        )
+                        .disabled(file.patch.is_empty()),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, !open, cx)));

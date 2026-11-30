@@ -246,20 +246,11 @@ impl SettingsView {
                                                     .gap_2()
                                                     .items_start()
                                                     .child(div().flex_1().min_w_0().child(command))
-                                                    .child(
-                                                        kit::button("catalog-copy-build")
-                                                            .icon(IconName::Copy)
-                                                            .quiet(cx)
-                                                            .xsmall()
-                                                            .hint("Копировать команду", cx)
-                                                            .on_click(move |_, _, cx| {
-                                                                cx.write_to_clipboard(
-                                                                    ClipboardItem::new_string(
-                                                                        copied.clone(),
-                                                                    ),
-                                                                )
-                                                            }),
-                                                    ),
+                                                    .child(kit::copy_button(
+                                                        "catalog-copy-build",
+                                                        "Копировать команду",
+                                                        move |_| Some(copied.clone()),
+                                                    )),
                                             ),
                                         )
                                         .into_any_element()

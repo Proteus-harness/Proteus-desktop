@@ -2,10 +2,8 @@
 //! process puts at the top of the badge tree.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,8 +15,10 @@ use crate::declarative::presentation::{Face, RingDisplay};
 use crate::declarative::widget::Tone;
 use crate::preferences::BadgePlace;
 use crate::ui::kit::MetricText as _;
-use crate::ui::{motion::Number, prefs};
+use crate::ui::prefs;
 use std::cell::Cell;
+
+mod metric;
 
 pub(super) struct DeclarativeBadge {
     pub(super) host: Host,
@@ -304,56 +304,9 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             } else {
                 crate::ui::theme::glyph_color(super::tone::icon_tone(*tone), cx.theme())
             };
-            Rc::new(move || metric_face(id.clone(), title.clone(), percent, color, display))
+            Rc::new(move || metric::face(id.clone(), title.clone(), percent, color, display))
         }
     }
-}
-
-fn metric_face(
-    id: ElementId,
-    label: SharedString,
-    percent: f32,
-    color: Hsla,
-    display: RingDisplay,
-) -> AnyElement {
-    let number = |format| {
-        div()
-            .line_height(relative(1.))
-            .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
-            .child(Number::new((id.clone(), "number"), percent, format))
-    };
-    if display == RingDisplay::Number {
-        return number(|value| format!("{value:.0}%"))
-            .text_color(color)
-            .into_any_element();
-    }
-    let diameter = prefs::scaled(20.);
-    div()
-        .relative()
-        .size(diameter)
-        .child(
-            ProgressCircle::new(id.clone())
-                .value(percent)
-                .color(color)
-                .accessibility_label(label)
-                .size(diameter),
-        )
-        .when(display == RingDisplay::RingNumber, |face| {
-            face.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        number(|value| format!("{value:.0}"))
-                            .text_size(prefs::scaled(8.))
-                            .font_semibold(),
-                    ),
-            )
-        })
-        .into_any_element()
 }
 
 /// Absence is hidden only by explicit manifest policy. Errors always remain

@@ -66,7 +66,8 @@ impl Chat {
                     )
                 })
             },
-        );
+        )
+        .floating();
         let binding = self.codex.as_ref().unwrap();
         let efforts = binding
             .models
@@ -122,7 +123,8 @@ impl Chat {
                     )
                 })
             },
-        );
+        )
+        .floating();
         let pending = self.render_codex_requests(window, cx);
         let error = self.session.link_error.clone();
         let plan = self

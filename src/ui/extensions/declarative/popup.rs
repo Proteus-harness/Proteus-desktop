@@ -127,7 +127,7 @@ impl DeclarativeBadge {
         Some(motion::popup(
             surface,
             SharedString::from(format!("badge-popup-{}", cx.entity_id())),
-            frame,
+            frame.floating(),
             cx,
         ))
     }

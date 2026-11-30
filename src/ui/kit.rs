@@ -24,6 +24,7 @@ use crate::preferences::Hints;
 use crate::shortcuts::{self, Command};
 
 mod controls;
+mod copy_button;
 mod disclosure;
 mod frame;
 mod icon_button;
@@ -34,6 +35,7 @@ mod surface;
 mod typography;
 mod workspace_surface;
 pub(crate) use controls::{Clipboard, Switch};
+pub(crate) use copy_button::copy_button;
 pub(crate) use disclosure::{DisclosureDensity, disclosure_header};
 pub(crate) use frame::{
     Frame, RowRule, composer_background, composer_dock_background, record_first_child,

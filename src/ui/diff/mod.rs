@@ -377,17 +377,18 @@ impl DiffView {
                     .on_click(cx.listener(|this, _, _, cx| this.fold_all(cx))),
             )
             .child(
-                kit::button("copy-diffs")
-                    .quiet(cx)
-                    .xsmall()
-                    .icon(Lucide::Copy)
-                    .disabled(self.patch.as_str().is_empty())
-                    .hint("Копировать весь diff", cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            this.patch.as_str().to_owned(),
-                        ));
-                    })),
+                kit::copy_button("copy-diffs", "Копировать весь diff", {
+                    let view = cx.weak_entity();
+                    move |cx| {
+                        view.read_with(cx, |view, _| {
+                            let patch = view.patch.as_str();
+                            (!patch.is_empty()).then(|| patch.to_owned())
+                        })
+                        .ok()
+                        .flatten()
+                    }
+                })
+                .disabled(self.patch.as_str().is_empty()),
             )
     }
 }
