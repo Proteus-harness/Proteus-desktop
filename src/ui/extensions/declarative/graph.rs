@@ -1,6 +1,6 @@
 //! Generic interactive graph: local pan, zoom and node dragging.
 
-use super::fields::WidgetAction;
+use super::widget_action::WidgetAction;
 use crate::declarative::graph::{Edge, Node};
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::{fade::faded, kit, kit::Pressable as _, prefs};
@@ -173,7 +173,7 @@ impl Render for Graph {
             .map(|node| {
                 let at = self.position(node);
                 let (select, drag) = (node.id.clone(), node.id.clone());
-                let accent = super::render::tone_color(node.tone, cx);
+                let accent = super::tone::tone_color(node.tone, cx);
                 h_flex()
                     .id(SharedString::from(format!("graph-node-{}", node.id)))
                     .absolute()

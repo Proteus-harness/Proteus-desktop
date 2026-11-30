@@ -16,6 +16,7 @@ use crate::preferences::BadgePlace;
 use crate::tabs::{self, ChatKey, PaneId, TabLayout};
 mod codex;
 mod pending;
+pub(in crate::ui) mod session_projection;
 mod subagent;
 
 /// A chat view and the subscription to its events.
@@ -527,10 +528,10 @@ impl Workspace {
                 let session = &chat.read(cx).session;
                 let update = match event {
                     ChatEvent::SessionEntriesChanged(change, _) => {
-                        super::extensions::session::changed(session, *change)
+                        session_projection::changed(session, *change)
                     }
                     _ => Some(crate::declarative::session::Update::State {
-                        state: Box::new(super::extensions::session::state(
+                        state: Box::new(session_projection::state(
                             session,
                             self.sessions
                                 .iter()
@@ -540,7 +541,7 @@ impl Workspace {
                     }),
                 };
                 if let Some(update) = update {
-                    cx.emit(super::extensions::session::SessionChanged {
+                    cx.emit(session_projection::SessionChanged {
                         event_id: *event_id,
                         session_dir: session.dir.clone(),
                         update,

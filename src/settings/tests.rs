@@ -8,9 +8,7 @@ use proteus_contracts::app_protocol::config_builder::{
 use proteus_contracts::domain::{ConfigField, ConfigValueSchema, ModuleConfigSchema};
 use serde_json::json;
 
-use super::addons::{
-    mcp_servers, normalized, package_contents, package_state, skills, tool_server,
-};
+use super::addons::{mcp_servers, package_contents, package_state, skills, tool_server};
 use super::catalog::{
     CLIENT_PAGES, CONNECTION_PAGES, CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT,
     PROFILE_PAGES, PackState, PageId, TOOL_SLOT, area_page, missing_tools, module_info,
@@ -323,27 +321,44 @@ fn addons_snapshot() -> AppAddonsSnapshot {
 
 #[test]
 fn addon_switches_stay_sets_and_mark_their_pages() {
-    let mut baseline = Draft::default();
-    baseline.addons = normalized(
-        serde_json::from_value(json!({
+    let baseline = Draft::from_snapshot(&ConfigBuilderSnapshot {
+        addon_settings: serde_json::from_value(json!({
             "addons": {
                 "disabled_skills": ["b", "a", "b"],
-                "disabled_mcp_servers": [],
+                "disabled_mcp_servers": ["z", "team:x", "a", "team:x"],
                 "plugins": [{ "path": "pkg", "enabled": true }],
             },
             "mcp_servers": [{ "name": "db", "command": "db-mcp", "enabled": false }],
         }))
         .expect("addon settings"),
-    );
+        ..Default::default()
+    });
     assert_eq!(baseline.addons.addons.disabled_skills, ["a", "b"]);
+    assert_eq!(
+        baseline.addons.addons.disabled_mcp_servers,
+        ["a", "team:x", "z"]
+    );
     let mut draft = baseline.clone();
     draft.set_skill("a", true);
     draft.set_skill("a", false);
     assert!(!draft.is_dirty(&baseline));
 
+    // The package server has no configured entry; only the disable list changes.
+    assert!(draft.configured_mcp("team:x").is_none());
+    draft.set_mcp("team:x", false);
+    assert!(!draft.mcp_enabled("team:x"));
+    draft.set_mcp("team:x", true);
+    assert!(draft.mcp_enabled("team:x"));
+    assert!(draft.changes(&baseline).addon_settings.is_some());
+    draft.set_mcp("team:x", false);
+    assert!(!draft.mcp_enabled("team:x"));
+    assert_eq!(draft, baseline);
+    assert!(!draft.is_dirty(&baseline));
+    assert!(draft.changes(&baseline).addon_settings.is_none());
+
     assert!(!draft.mcp_enabled("db"));
     draft.set_mcp("db", true);
-    draft.set_mcp("team:x", false);
+    assert!(draft.configured_mcp("db").unwrap().enabled);
     draft.set_skill("c", false);
     draft.set_package(Path::new("pkg"), false);
     assert!(draft.mcp_enabled("db") && !draft.mcp_enabled("team:x"));

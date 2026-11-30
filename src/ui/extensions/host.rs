@@ -8,6 +8,7 @@ use crate::api::Api;
 use crate::preferences::BadgePlace;
 use crate::tabs::ChatKey;
 use crate::ui::chat::{Chat, Session};
+use crate::ui::chats::session_projection::{self, SessionChanged};
 use crate::ui::motion::PopupPanel;
 use crate::ui::workspace::Workspace;
 
@@ -94,9 +95,9 @@ impl Host {
                 self.read(cx, |host| {
                     host.session().map(|session| {
                         (
-                            Box::new(super::session::state(session, host.activity().cloned())),
+                            Box::new(session_projection::state(session, host.activity().cloned())),
                             if include_entries {
-                                super::session::entries(
+                                session_projection::entries(
                                     session,
                                     0..session.transcript.entries().len(),
                                 )
@@ -123,7 +124,7 @@ impl Host {
     pub(in crate::ui) fn subscribe_session<T: 'static>(
         &self,
         cx: &mut Context<T>,
-        mut on_event: impl FnMut(&mut T, &super::session::SessionChanged, &mut Context<T>) + 'static,
+        mut on_event: impl FnMut(&mut T, &SessionChanged, &mut Context<T>) + 'static,
     ) -> Option<Subscription> {
         if !self.runtime_scope.lifetime.session() || !self.supports_core(cx) {
             return None;
@@ -131,7 +132,7 @@ impl Host {
         let host = self.clone();
         Some(cx.subscribe(
             &self.workspace.upgrade()?,
-            move |this, _, event: &super::session::SessionChanged, cx| {
+            move |this, _, event: &SessionChanged, cx| {
                 if host.session_dir(cx).as_ref() == Some(&event.session_dir) {
                     on_event(this, event, cx)
                 }

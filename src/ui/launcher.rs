@@ -19,8 +19,7 @@ use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::Pressable as _;
 
-pub(in crate::ui) mod config;
-pub(in crate::ui) mod visual;
+mod config;
 
 pub struct Launcher {
     tooltips: Entity<gpui_kit::base::TooltipOverlay>,

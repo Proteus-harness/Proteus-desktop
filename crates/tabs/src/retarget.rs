@@ -25,16 +25,14 @@ impl TabLayout {
                 self.activate(pane, to);
             }
         } else {
-            let panes = self.pane_ids();
-            for id in panes {
-                let pane = self.root.pane_mut(id).unwrap();
+            self.root.for_each_pane_mut(&mut |pane| {
                 for tab in pane.tabs.iter_mut().chain(pane.history.iter_mut()) {
                     replace(tab, from, to);
                 }
                 if let Some(active) = &mut pane.active {
                     replace(active, from, to);
                 }
-            }
+            });
             if let Some(preview) = &mut self.preview {
                 replace(preview, from, to);
             }
@@ -114,6 +112,37 @@ mod tests {
         let saved = serde_json::to_string(&layout).unwrap();
         let restored: TabLayout = serde_json::from_str(&saved).unwrap();
         assert!(restored.validate().is_ok());
+    }
+
+    #[test]
+    fn retarget_keeps_nested_pane_layout_and_visits_on_rename() {
+        let mut layout = TabLayout::default();
+        layout.open("chat:/session", |_| false);
+        layout.open("fixture:left", |_| false);
+        layout.split("fixture:left", PaneId(0), Edge::Left);
+        let left = layout.pane_of("fixture:left").unwrap();
+        layout.open("fixture:top", |_| false);
+        layout.split("fixture:top", left, Edge::Top);
+        let top = layout.pane_of("fixture:top").unwrap();
+        layout.set_pinned("fixture:top", true);
+        let ids = layout.pane_ids();
+        let focus = layout.focused;
+        layout.retarget_document("fixture:top", "fixture:renamed");
+        assert_eq!(layout.pane_ids(), ids);
+        assert_eq!(layout.focused, focus);
+        assert_eq!(layout.pane_of("fixture:renamed"), Some(top));
+        assert_eq!(layout.active(top), Some("fixture:renamed"));
+        assert!(layout.is_pinned("fixture:renamed"));
+        assert!(
+            layout
+                .pane(top)
+                .unwrap()
+                .history
+                .iter()
+                .any(|id| id == "fixture:renamed")
+        );
+        assert!(!layout.contains("fixture:top"));
+        assert!(layout.validate().is_ok());
     }
 
     #[test]

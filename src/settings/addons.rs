@@ -4,25 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use proteus_contracts::app_protocol::addons::{
-    AppAddonsSnapshot, AppAddonsUpdate, AppAgentPluginState, AppMcpServerState,
+    AppAddonsSnapshot, AppAgentPluginState, AppMcpServerState,
 };
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderTool;
 use proteus_contracts::domain::{AgentPluginConfig, ConfiguredMcpServerConfig, SkillDescriptor};
 
 use super::draft::Draft;
-
-/// Disabled lists are sets: kept sorted so switching an entry back and forth
-/// leaves the draft equal to its baseline.
-pub fn normalized(mut addons: AppAddonsUpdate) -> AppAddonsUpdate {
-    for list in [
-        &mut addons.addons.disabled_skills,
-        &mut addons.addons.disabled_mcp_servers,
-    ] {
-        list.sort();
-        list.dedup();
-    }
-    addons
-}
 
 pub(super) fn set_listed(list: &mut Vec<String>, item: &str, listed: bool) {
     match (
@@ -240,6 +227,7 @@ pub fn tool_origin<'a>(
 #[cfg(test)]
 mod tool_origin_tests {
     use super::*;
+    use proteus_contracts::app_protocol::addons::AppAddonsUpdate;
     use proteus_contracts::contracts::ProcessToolOwner;
 
     fn snapshot() -> AppAddonsSnapshot {

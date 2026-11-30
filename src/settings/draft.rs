@@ -97,7 +97,7 @@ impl Draft {
                 .map(|role| (role.name.clone(), role.model.clone()))
                 .collect(),
             mode: snapshot.permission_mode.clone(),
-            addons: super::addons::normalized(snapshot.addon_settings.clone()),
+            addons: normalized_addons(snapshot.addon_settings.clone()),
         }
     }
 
@@ -313,6 +313,19 @@ impl Draft {
             || request.permission_mode.is_some()
             || request.addon_settings.is_some()
     }
+}
+
+/// Disabled lists are sets: kept sorted so switching an entry back and forth
+/// leaves the draft equal to its baseline.
+fn normalized_addons(mut addons: AppAddonsUpdate) -> AppAddonsUpdate {
+    for list in [
+        &mut addons.addons.disabled_skills,
+        &mut addons.addons.disabled_mcp_servers,
+    ] {
+        list.sort();
+        list.dedup();
+    }
+    addons
 }
 
 fn is_empty_object(value: &Value) -> bool {

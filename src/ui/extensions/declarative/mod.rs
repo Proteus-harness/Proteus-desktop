@@ -33,9 +33,11 @@ mod runtime;
 mod steps;
 mod terminal;
 mod toggle;
+mod tone;
 mod tree;
 mod tree_row;
 mod view;
+mod widget_action;
 
 use std::collections::HashMap;
 use std::path::Path;

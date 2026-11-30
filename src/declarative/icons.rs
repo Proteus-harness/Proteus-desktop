@@ -1,6 +1,7 @@
 //! Icons named by extensions: every bundled Lucide icon by its file name,
 //! such as `file-code` or `git-branch`.
 
+use anyhow::{Result, bail};
 use gpui_kit::assets::IconName as Lucide;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -21,6 +22,15 @@ static ICONS: LazyLock<HashMap<String, Lucide>> = LazyLock::new(|| {
 
 pub fn lucide(name: &str) -> Option<Lucide> {
     ICONS.get(name).copied()
+}
+
+pub(super) fn known_icon(name: Option<&str>) -> Result<()> {
+    match name {
+        Some(name) if lucide(name).is_none() => {
+            bail!("unknown icon {name:?}; use a Lucide icon file name such as \"git-branch\"")
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use url::{Host, Url};
 pub mod pending;
 pub mod response;
 pub mod session_selection;
+mod stream_revision;
 pub mod sync;
 
 /// Parses and canonicalizes the local HTTP(S) origin accepted by the

@@ -4,7 +4,7 @@
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use super::render::tone_color;
+use super::tone::tone_color;
 use crate::declarative::widget::{Segment, hex_color};
 use crate::ui::fade::faded;
 use crate::ui::prefs;

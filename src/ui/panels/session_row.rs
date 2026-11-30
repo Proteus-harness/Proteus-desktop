@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use super::{
+    session_list::{OrderGroup, branch_key},
     session_menu,
-    sessions::{OrderGroup, branch_key},
 };
 use crate::conversations::ConversationSummary;
 use crate::sessions::SessionMark;

@@ -1,9 +1,11 @@
 //! Session stream ordering, independent of transport and UI framework.
 use proteus_contracts::{app_protocol::AppServerEvent, domain::SessionId};
 
+use super::stream_revision::StreamRevision;
+
 #[derive(Debug, Default)]
 pub struct SessionCursor {
-    revision: Option<(SessionId, String, u64)>,
+    revision: Option<StreamRevision<SessionId>>,
     awaiting_snapshot: bool,
 }
 
@@ -18,19 +20,15 @@ impl SessionCursor {
     pub fn accept(&mut self, event: &AppServerEvent) -> bool {
         match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
-                if let Some((session, stream, seq)) = &self.revision
-                    && (*session != snapshot.session_id
-                        || stream != &snapshot.stream_id
-                        || snapshot.seq < *seq
-                        || (snapshot.seq == *seq && !self.awaiting_snapshot))
-                {
+                if !StreamRevision::accept(
+                    &mut self.revision,
+                    &snapshot.session_id,
+                    &snapshot.stream_id,
+                    snapshot.seq,
+                    self.awaiting_snapshot,
+                ) {
                     return false;
                 }
-                self.revision = Some((
-                    snapshot.session_id,
-                    snapshot.stream_id.clone(),
-                    snapshot.seq,
-                ));
                 self.awaiting_snapshot = false;
                 true
             }
@@ -48,7 +46,7 @@ impl SessionCursor {
                     && self
                         .revision
                         .as_ref()
-                        .is_some_and(|(session, _, _)| *session == envelope.session_id)
+                        .is_some_and(|revision| revision.session == envelope.session_id)
             }
             _ => !self.awaiting_snapshot && self.revision.is_some(),
         }

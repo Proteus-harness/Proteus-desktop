@@ -65,63 +65,59 @@ fn action(sequence: u64, bytes: usize) -> Outgoing {
     }
 }
 
-/// Framing tests have no child or reader thread: arbitrary chunk boundaries
-/// come from a real BufReader, while the normal transport budget stays active.
-fn reader_state() -> State {
-    let (messages, queued_messages) = async_channel::bounded(QUEUE_COUNT);
-    let (writer, queued_writes) = async_channel::bounded(QUEUE_COUNT);
-    let (failure, _errors) = async_channel::bounded(1);
-    State {
-        child: Mutex::new(None),
-        closed: AtomicBool::new(false),
-        incoming: Budget::new(QUEUE_COUNT, INCOMING_BYTES),
-        outgoing: Budget::new(QUEUE_COUNT, OUTGOING_BYTES),
-        messages,
-        queued_messages,
-        writer,
-        queued_writes,
-        failure,
-    }
-}
-
 #[test]
 fn framing_reassembles_utf8_json_across_single_byte_chunks() {
     let source = "{\"type\":\"clipboard\",\"text\":\"кофе ☕😀\\nготово\"}\n";
-    let state = reader_state();
+    let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
+    let closed = AtomicBool::new(false);
     let mut reader = BufReader::with_capacity(1, source.as_bytes());
-    let (bytes, permit) = io::read_frame(&mut reader, &state).unwrap().unwrap();
-    assert_eq!(state.incoming.usage(), (1, source.len()));
+    let (bytes, permit) = io::read_frame(&mut reader, &incoming, &closed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(incoming.usage(), (1, source.len()));
     assert_eq!(bytes, source.as_bytes()[..source.len() - 1]);
     assert!(matches!(
         protocol::parse(std::str::from_utf8(&bytes).unwrap()).unwrap(),
         Incoming::Clipboard { text } if text == "кофе ☕😀\nготово"
     ));
     drop((bytes, permit));
-    assert_eq!(state.incoming.usage(), (0, 0));
-    assert!(io::read_frame(&mut reader, &state).unwrap().is_none());
-    assert_eq!(state.incoming.usage(), (0, 0));
+    assert_eq!(incoming.usage(), (0, 0));
+    assert!(
+        io::read_frame(&mut reader, &incoming, &closed)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(incoming.usage(), (0, 0));
 }
 
 #[test]
 fn framing_accepts_a_complete_final_json_message_without_line_feed() {
     let source = br#"{"type":"clipboard","text":"last message"}"#;
-    let state = reader_state();
+    let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
+    let closed = AtomicBool::new(false);
     let mut reader = BufReader::with_capacity(3, source.as_slice());
-    let (bytes, permit) = io::read_frame(&mut reader, &state).unwrap().unwrap();
-    assert_eq!(state.incoming.usage(), (1, source.len()));
+    let (bytes, permit) = io::read_frame(&mut reader, &incoming, &closed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(incoming.usage(), (1, source.len()));
     assert_eq!(bytes, source);
     assert!(matches!(
         protocol::parse(std::str::from_utf8(&bytes).unwrap()).unwrap(),
         Incoming::Clipboard { text } if text == "last message"
     ));
     drop((bytes, permit));
-    assert!(io::read_frame(&mut reader, &state).unwrap().is_none());
-    assert_eq!(state.incoming.usage(), (0, 0));
+    assert!(
+        io::read_frame(&mut reader, &incoming, &closed)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(incoming.usage(), (0, 0));
 }
 
 #[test]
 fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
-    let state = reader_state();
+    let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
+    let closed = AtomicBool::new(false);
     for extra in [0, 1] {
         let mut source = br#"{"type":"clipboard","text":""#.to_vec();
         source.resize(io::MAX_FRAME + extra - 2, b'x');
@@ -130,22 +126,46 @@ fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
         // Odd-sized chunks exercise the byte boundary independently from
         // both the frame limit and BufReader's ordinary power-of-two size.
         let mut reader = BufReader::with_capacity(8191, source.as_slice());
-        let result = io::read_frame(&mut reader, &state);
+        let result = io::read_frame(&mut reader, &incoming, &closed);
         if extra == 0 {
             let (bytes, permit) = result.unwrap().unwrap();
             assert_eq!(bytes.len(), io::MAX_FRAME);
-            assert_eq!(state.incoming.usage(), (1, io::MAX_FRAME + 1));
+            assert_eq!(incoming.usage(), (1, io::MAX_FRAME + 1));
             assert!(bytes.ends_with(b"\"}"));
             drop((bytes, permit));
-            assert!(io::read_frame(&mut reader, &state).unwrap().is_none());
+            assert!(
+                io::read_frame(&mut reader, &incoming, &closed)
+                    .unwrap()
+                    .is_none()
+            );
         } else {
             assert!(
                 result.is_err(),
                 "one excess content byte must fail before LF"
             );
         }
-        assert_eq!(state.incoming.usage(), (0, 0));
+        assert_eq!(incoming.usage(), (0, 0));
     }
+}
+
+#[test]
+fn framing_closed_transport_still_reports_empty_eof_before_reserving() {
+    let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
+    let closed = AtomicBool::new(true);
+    let mut empty = std::io::Cursor::new(b"");
+    assert!(
+        io::read_frame(&mut empty, &incoming, &closed)
+            .unwrap()
+            .is_none()
+    );
+
+    let mut frame = std::io::Cursor::new(b"{}\n");
+    let Err(error) = io::read_frame(&mut frame, &incoming, &closed) else {
+        panic!("closed transport must reject a nonempty frame");
+    };
+    assert_eq!(error.to_string(), "транспорт расширения закрыт");
+    assert_eq!(frame.position(), 0);
+    assert_eq!(incoming.usage(), (0, 0));
 }
 
 #[test]

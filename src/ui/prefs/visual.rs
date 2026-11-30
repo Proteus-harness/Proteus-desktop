@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{ClientPreferences, Effects, persistence};
+use crate::preferences::VisualConfigRegistry;
 use crate::visual_config::{self, SelectionOrigin, VisualConfig, WindowSelection};
 use gpui_kit::*;
 
@@ -161,7 +162,7 @@ pub(in crate::ui) fn inherit(mut snapshot: WindowVisualPreferences, cx: &mut App
     apply(cx);
 }
 
-fn registry(cx: &App) -> crate::visual_config::Registry {
+fn registry(cx: &App) -> VisualConfigRegistry {
     let mut registry = super::current(cx).visual_configs.clone();
     // Headless in-memory contexts must not inspect the user's default file.
     if !cx.global::<ClientPreferences>().persistent {

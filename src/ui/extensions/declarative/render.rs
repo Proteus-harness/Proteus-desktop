@@ -9,37 +9,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::button::Fit;
+use super::tone::{icon_tone, tone_color};
 use super::view::DeclarativeView;
 use crate::declarative::widget::{Direction, Gap, Node, TextSize, Tone};
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::prefs;
-
-pub(super) fn icon_tone(tone: Tone) -> IconTone {
-    match tone {
-        Tone::Default => IconTone::Normal,
-        Tone::Muted => IconTone::Muted,
-        Tone::Accent => IconTone::Accent,
-        Tone::Success => IconTone::Success,
-        Tone::Warning => IconTone::Warning,
-        Tone::Danger => IconTone::Danger,
-        Tone::Color(value) => IconTone::Custom(rgb(value).into()),
-    }
-}
-
-pub(super) fn tone_color(tone: Tone, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match tone {
-        Tone::Default => theme.foreground,
-        Tone::Muted => theme.muted_foreground,
-        Tone::Accent => theme.primary,
-        Tone::Success => theme.success,
-        Tone::Warning => theme.warning,
-        Tone::Danger => theme.danger,
-        Tone::Color(color) => rgb(color).into(),
-    }
-}
 
 impl DeclarativeView {
     /// `path` is the position in the tree; it keys element ids and the

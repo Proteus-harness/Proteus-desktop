@@ -91,7 +91,7 @@ impl LaneRows {
                     .gap_1()
                     .overflow_hidden()
                     .children(row.refs.iter().enumerate().map(|(i, chip)| {
-                        let color = super::render::tone_color(chip.tone, cx);
+                        let color = super::tone::tone_color(chip.tone, cx);
                         div()
                             .id(("lane-ref", i))
                             .min_w_0()

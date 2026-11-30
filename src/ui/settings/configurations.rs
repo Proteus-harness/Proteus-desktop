@@ -15,11 +15,16 @@ use crate::ui::chrome::WorkspaceRequest;
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
-use crate::ui::launcher::config::config_selector;
-use crate::ui::launcher::visual::{self, Action};
 use crate::ui::prefs::{self, WindowVisualPreferences};
 use crate::ui::tip::Tip as _;
 use crate::visual_config::SelectionOrigin;
+
+mod catalog;
+mod picker;
+mod visual;
+
+use picker::config_selector;
+use visual::Action;
 
 pub(in crate::ui) type OpenAgent = Rc<dyn Fn(Option<PathBuf>, &mut Window, &mut App)>;
 

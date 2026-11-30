@@ -1,10 +1,13 @@
 //! Bounded JSONL framing, adapted from crates/codex-client/src/process.rs.
 
-use std::io::{self, BufRead, Write};
+use std::{
+    io::{self, BufRead, Write},
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::{State, budget::Permit};
+use super::budget::{Budget, Permit};
 
 /// This is an encoded frame limit, not an estimate of a parsed widget tree's
 /// heap. One enormous view fails explicitly instead of bypassing the budget.
@@ -13,7 +16,8 @@ pub(super) const MAX_LOG_LINE: usize = 8 * 1024;
 
 pub(super) fn read_frame(
     reader: &mut impl BufRead,
-    state: &State,
+    incoming: &Arc<Budget>,
+    closed: &AtomicBool,
 ) -> Result<Option<(Vec<u8>, Permit)>> {
     // Waiting for an idle child's first bytes holds only BufReader's fixed 8KiB
     // buffer. Reserve room for a complete frame before growing the line: partial
@@ -21,7 +25,7 @@ pub(super) fn read_frame(
     if reader.fill_buf()?.is_empty() {
         return Ok(None);
     }
-    let mut permit = state.incoming.reserve(MAX_FRAME + 1, &state.closed)?;
+    let mut permit = incoming.reserve(MAX_FRAME + 1, closed)?;
     let mut output = Vec::new();
     loop {
         let available = reader.fill_buf()?;

@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -220,6 +222,129 @@ class RunTests(unittest.TestCase):
         self.runner.main(["--", "--build-extensions", "--base", "/other"])
         self.sources.resolve.assert_not_called()
         self.assertEqual(self.call.call_args.args[0][-3:], ["--build-extensions", "--base", "/other"])
+
+
+class RunCliTests(unittest.TestCase):
+    """Run the launcher and its real file checks, but never build or launch Core."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="proteus runner ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.base = self.root / "base"
+        self.trace = self.root / "cargo.txt"
+        self.commands = self.root / "commands"
+        self.native = self.root / "desktop"
+        scripts = self.native / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
+                     "terminal_toolchain"):
+            shutil.copyfile(HERE / f"{name}.py", scripts / f"{name}.py")
+        self.launcher = scripts / "run.py"
+        # Keep toolchain selection real, without a Ghostty download or build.
+        (self.native / "Cargo.toml").write_text('[package]\nname = "proteus-native"\n')
+        protocol = self.native / "src/declarative/protocol.rs"
+        protocol.parent.mkdir(parents=True)
+        shutil.copyfile(HERE.parent / "src/declarative/protocol.rs", protocol)
+        self.protocol = load("runtime_paths").desktop_compatibility(self.native)["desktop_protocol"]
+        extension = package(self.root, "extensions")
+        binary(extension / "bin/sample")
+        self.extension_manifest = extension / "extension.json"
+        self.extension_manifest.write_text(json.dumps({"protocol": self.protocol, "command": ["bin/sample"]}))
+        cargo = binary(self.commands / "cargo")
+        cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$PROTEUS_BIN" "$PROTEUS_EXTENSIONS_DIR" "$PATH" "$@" > "$TRACE"\n')
+
+    def invoke(self, override=None, args=()):
+        self.trace.unlink(missing_ok=True)
+        environment = {
+            "HOME": str(self.root),
+            "PATH": str(self.commands),
+            "TRACE": str(self.trace),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PROTEUS_EXTENSIONS_DIR": str(self.root / "extensions"),
+        }
+        if override is not None:
+            environment["PROTEUS_BIN"] = str(override)
+        return subprocess.run([sys.executable, self.launcher, "--base", self.base, *args],
+                              cwd=self.root, env=environment, capture_output=True,
+                              text=True, timeout=10)
+
+    def assert_reached_cargo(self, result, backend, *application):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.trace.read_text().splitlines(), [
+            str(backend), str(self.root / "extensions"),
+            os.pathsep.join(map(str, (self.base / "bin", self.commands))),
+            "run", "--locked", "-p", "proteus-native", "--", *application,
+        ])
+
+    def assert_blocked(self, result, message):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertFalse(self.trace.exists())
+
+    def test_explicit_backend_checks_only_its_own_packaged_modules(self):
+        package(self.base, "share/modules", "module.json", "bin/missing-base-module")
+        for layout in ("bin/proteus", "proteus"):
+            with self.subTest(layout=layout):
+                root = self.root / layout.replace("/", "-")
+                backend = binary(root / layout)
+                package(root, "share/modules", "module.json", "bin/selected-module")
+                binary(root / "bin/selected-module")
+                self.assert_reached_cargo(self.invoke(backend, ("/workspace", "--config", "profile")),
+                                     backend, "/workspace", "--config", "profile")
+
+    def test_broken_selected_inventory_is_not_replaced_by_a_healthy_base(self):
+        package(self.base, "share/modules", "module.json", "bin/base-module")
+        binary(self.base / "bin/base-module")
+        for case, expected in (("missing-binary", "missing executable bin/selected-module"),
+                               ("bad-manifest", "Module sample:"),
+                               ("empty", "No ready module metadata"),
+                               ("dangling", "No ready module metadata")):
+            with self.subTest(case=case):
+                root = self.root / case
+                backend = binary(root / "bin/proteus")
+                modules = root / "share/modules"
+                if case == "empty":
+                    modules.mkdir(parents=True)
+                elif case == "dangling":
+                    modules.parent.mkdir(parents=True)
+                    modules.symlink_to(root / "absent")
+                else:
+                    folder = package(root, "share/modules", "module.json", "bin/selected-module")
+                    if case == "bad-manifest":
+                        (folder / "module.json").write_text("{")
+                self.assert_blocked(self.invoke(backend), expected)
+
+    def test_independently_installed_wrapper_needs_no_base_metadata(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        self.assert_reached_cargo(self.invoke(backend), backend)
+
+    def test_base_symlink_and_its_canonical_alias_keep_the_base_module_check(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        alias = self.base / "bin/proteus"
+        alias.parent.mkdir(parents=True)
+        alias.symlink_to(backend)
+        package(self.base, "share/modules", "module.json", "bin/missing-base-module")
+        for override in (None, alias, backend, "proteus"):
+            with self.subTest(override=override):
+                self.assert_blocked(self.invoke(override), "missing executable bin/missing-base-module")
+        binary(self.base / "bin/missing-base-module")
+        self.assert_reached_cargo(self.invoke(), backend)
+
+    def test_attached_and_codex_paths_do_not_check_a_local_backend(self):
+        missing = self.root / "not-installed"
+        for arguments in (("--", "--origin", "http://127.0.0.1:1", "--token", "fixture"),
+                          ("--agent", "codex")):
+            with self.subTest(arguments=arguments):
+                native_args = arguments[1:] if arguments[0] == "--" else arguments
+                self.assert_reached_cargo(self.invoke(missing, arguments), missing, *native_args)
+
+    def test_external_backend_does_not_bypass_extension_compatibility(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        self.extension_manifest.write_text(json.dumps({
+            "protocol": self.protocol + 1, "command": ["bin/sample"],
+        }))
+        self.assert_blocked(self.invoke(backend), "protocol differs")
 
 
 if __name__ == "__main__":

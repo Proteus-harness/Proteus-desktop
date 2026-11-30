@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+pub use crate::declarative::badge_place::BadgePlace;
 use crate::recent::RecentWorkspaces;
 use crate::sessions::SessionMarks;
 use crate::shortcuts::Shortcuts;
@@ -140,7 +141,36 @@ pub struct Preferences {
     pub sessions: SessionMarks,
     pub recent: RecentWorkspaces,
     pub shortcuts: Shortcuts,
-    pub visual_configs: crate::visual_config::Registry,
+    pub visual_configs: VisualConfigRegistry,
+}
+
+/// Stored associations from agent profiles to visual documents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VisualConfigRegistry {
+    pub default_config: Option<PathBuf>,
+    pub bindings: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl VisualConfigRegistry {
+    /// Missing files are reported when selected. Persisted metadata is still
+    /// readable while a removable drive or an agent project is unavailable.
+    fn validate(&self) -> Result<()> {
+        for path in self
+            .default_config
+            .iter()
+            .chain(self.bindings.keys())
+            .chain(self.bindings.values())
+        {
+            if !path.is_absolute() {
+                anyhow::bail!(
+                    "visual config registry paths must be absolute: {}",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The server namespace a saved layout belongs to. Attached connections are
@@ -455,38 +485,6 @@ impl SidebarPreferences {
     }
 }
 
-/// Where the compact icon of an extension is shown: the left or the right
-/// end of the composer row and the top bar, or the top or the bottom of the
-/// rail along the left edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BadgePlace {
-    ComposerStart,
-    ComposerEnd,
-    HeaderStart,
-    HeaderEnd,
-    RailStart,
-    RailEnd,
-    Hidden,
-}
-
-impl BadgePlace {
-    /// Every place where icons are drawn.
-    pub const SHOWN: [BadgePlace; 6] = [
-        BadgePlace::ComposerStart,
-        BadgePlace::ComposerEnd,
-        BadgePlace::HeaderStart,
-        BadgePlace::HeaderEnd,
-        BadgePlace::RailStart,
-        BadgePlace::RailEnd,
-    ];
-
-    /// Icons here stand in a column, so only narrow ones fit.
-    pub fn is_rail(self) -> bool {
-        matches!(self, BadgePlace::RailStart | BadgePlace::RailEnd)
-    }
-}
-
 /// Which client extensions are on, and where their icons are.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -741,6 +739,33 @@ mod tests {
         BadgePlace, ExtensionPreferences, Preferences, SETTINGS_WIDTH, SURFACE_RADIUS,
         ViewPreferences,
     };
+
+    #[test]
+    fn saved_visual_registry_roundtrips_only_absolute_paths() {
+        use serde_json::json;
+
+        let root = if cfg!(windows) {
+            "C:/unavailable-proteus-visual-fixture"
+        } else {
+            "/unavailable-proteus-visual-fixture"
+        };
+        let default = format!("{root}/default.json");
+        let agent = format!("{root}/agent.toml");
+        let visual = format!("{root}/bound.json");
+        let registry = json!({"default_config": default, "bindings": {(&agent): visual}});
+        let saved = |registry| json!({"visual_configs": registry}).to_string();
+        let path = std::path::Path::new("fixture.json");
+        let prefs = super::parse(&saved(registry.clone()), path).unwrap();
+        assert_eq!(serde_json::to_value(prefs).unwrap()["visual_configs"], registry);
+
+        for invalid in [
+            json!({"default_config": "default.json"}),
+            json!({"bindings": {"agent.toml": visual}}),
+            json!({"bindings": {(&agent): "bound.json"}}),
+        ] {
+            assert!(super::parse(&saved(invalid), path).is_err());
+        }
+    }
 
     #[test]
     fn shortcut_reset_roundtrip_preserves_other_preferences() {

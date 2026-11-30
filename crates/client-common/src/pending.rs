@@ -1,9 +1,11 @@
 //! Ordering of complete pending snapshots, independent of a UI framework.
 
+use super::stream_revision::StreamRevision;
+
 #[derive(Debug, Default)]
 pub struct PendingCursor {
     connection: u64,
-    revision: Option<(String, String, u64)>,
+    revision: Option<StreamRevision<String>>,
 }
 
 impl PendingCursor {
@@ -24,13 +26,7 @@ impl PendingCursor {
     /// The initial stream snapshot establishes the live session incarnation.
     /// Subsequent complete snapshots may skip revisions, but never go back.
     pub fn accept_stream(&mut self, session: &str, stream: &str, seq: u64) -> bool {
-        if let Some((current_session, current_stream, current_seq)) = &self.revision {
-            if current_session != session || current_stream != stream || seq <= *current_seq {
-                return false;
-            }
-        }
-        self.revision = Some((session.to_owned(), stream.to_owned(), seq));
-        true
+        StreamRevision::accept(&mut self.revision, session, stream, seq, false)
     }
 
     pub fn accept_read(&mut self, ticket: u64, session: &str, stream: &str, seq: u64) -> bool {

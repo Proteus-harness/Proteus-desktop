@@ -4,6 +4,8 @@ use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::icons::known_icon;
+
 /// One entry of a dropdown or context menu; picking it sends `action`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +79,7 @@ pub struct Prompt {
 /// Rejects entries the menu cannot draw or send.
 pub fn check_items(items: &[MenuItem]) -> Result<()> {
     for item in items {
-        super::widget::known_icon(item.icon.as_deref())?;
+        known_icon(item.icon.as_deref())?;
         if !item.header && item.action.is_empty() {
             bail!("menu item {:?} needs an action", item.label);
         }

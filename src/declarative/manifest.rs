@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
-use crate::preferences::BadgePlace;
+use super::badge_place::BadgePlace;
 
 pub const MANIFEST: &str = "extension.json";
 const TAGS: &str = "org.proteus/tags";

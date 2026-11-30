@@ -173,7 +173,7 @@ impl Tree {
     fn item(&self, row: &Row, anchor: &TooltipAnchor, cx: &App) -> Div {
         let muted = cx.theme().muted_foreground;
         let color = tree_ink(row.tone, cx);
-        let icon_tone = super::render::icon_tone(row.icon_tone.unwrap_or(match row.expanded {
+        let icon_tone = super::tone::icon_tone(row.icon_tone.unwrap_or(match row.expanded {
             Some(false) => Tone::Muted,
             _ => row.tone,
         }));
@@ -255,6 +255,6 @@ fn tree_ink(tone: Tone, cx: &App) -> Hsla {
         Tone::Success => cx.theme().green,
         Tone::Warning => cx.theme().yellow,
         Tone::Danger => cx.theme().red,
-        _ => super::render::tone_color(tone, cx),
+        _ => super::tone::tone_color(tone, cx),
     }
 }

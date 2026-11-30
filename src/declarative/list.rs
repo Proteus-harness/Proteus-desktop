@@ -3,6 +3,7 @@
 //! small muted line of facts.
 
 use super::control::MenuItem;
+use super::icons::known_icon;
 use anyhow::Result;
 use serde::Deserialize;
 
@@ -38,7 +39,7 @@ pub struct Row {
 
 pub fn check(rows: &[Row]) -> Result<()> {
     for row in rows {
-        super::widget::known_icon(row.mark.as_deref())?;
+        known_icon(row.mark.as_deref())?;
         super::control::check_items(&row.menu)?;
     }
     Ok(())

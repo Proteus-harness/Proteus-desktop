@@ -4,13 +4,12 @@
 
 use proteus_tabs::ChatKey;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
-use super::sessions::ItemId;
 use crate::ui::kit;
 use crate::ui::workspace::Workspace;
 
@@ -45,6 +44,27 @@ pub(in crate::ui) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-f", FocusFilter, Some(PANEL_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(PANEL_CONTEXT)),
     ]);
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ItemId {
+    Heading(&'static str),
+    Project(Rc<Path>),
+    More(Rc<Path>),
+    Archive,
+    Session(Rc<ChatKey>),
+    Empty,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum OrderGroup {
+    Pinned,
+    Project(Rc<Path>),
+    Children(Rc<ChatKey>),
+}
+
+pub(super) fn branch_key(path: &ChatKey) -> SharedString {
+    format!("session-branch-{path}").into()
 }
 
 #[derive(PartialEq, Eq)]

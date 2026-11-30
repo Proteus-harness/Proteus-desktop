@@ -8,7 +8,6 @@
 mod badge;
 mod declarative;
 mod host;
-pub(in crate::ui) mod session;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;

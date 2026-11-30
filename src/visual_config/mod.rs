@@ -4,7 +4,6 @@ mod registry;
 mod selection;
 mod storage;
 
-pub use registry::Registry;
 pub use selection::{SelectionOrigin, WindowSelection};
 pub use storage::{load, save, select_path};
 

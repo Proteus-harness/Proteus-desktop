@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, select_path};
+use super::select_path;
+use crate::preferences::VisualConfigRegistry;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,7 +35,7 @@ impl WindowSelection {
     /// newly selected source, so ordinary model/session events do not reload it.
     pub fn apply_agent_binding(
         &mut self,
-        registry: &Registry,
+        registry: &VisualConfigRegistry,
         agent: Option<&Path>,
     ) -> Result<bool> {
         if self.origin == SelectionOrigin::Manual {
@@ -46,7 +47,11 @@ impl WindowSelection {
         Ok(changed)
     }
 
-    pub fn reset_to_auto(&mut self, registry: &Registry, agent: Option<&Path>) -> Result<()> {
+    pub fn reset_to_auto(
+        &mut self,
+        registry: &VisualConfigRegistry,
+        agent: Option<&Path>,
+    ) -> Result<()> {
         *self = registry.resolve(agent)?;
         Ok(())
     }

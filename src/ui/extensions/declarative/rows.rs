@@ -2,7 +2,7 @@
 //! cursor that survives new rows, the keyboard, focus, clicks and the row
 //! menu. Each kind draws its own rows and says what the keys and clicks send.
 
-use super::fields::WidgetAction;
+use super::widget_action::WidgetAction;
 use crate::declarative::control::MenuItem;
 use crate::ui::context::RightClickMenu as _;
 use gpui_kit::component::*;

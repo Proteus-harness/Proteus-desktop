@@ -239,7 +239,7 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
     let icon_size = icon_size(rail);
     match face {
         Face::Icon { tone, count } => {
-            let tone = super::render::icon_tone(*tone);
+            let tone = super::tone::icon_tone(*tone);
             let count = *count;
             Rc::new(move || {
                 div()
@@ -275,7 +275,7 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             // Default is ordinary readable text, as in Node::Text.
             // Only an explicitly muted face inherits the badge tint.
             let color =
-                (!matches!(tone, Tone::Muted)).then(|| super::render::tone_color(*tone, cx));
+                (!matches!(tone, Tone::Muted)).then(|| super::tone::tone_color(*tone, cx));
             let text = text.clone();
             let chevron_color = cx.theme().muted_foreground;
             let animate_chevron = crate::ui::motion::moves(cx);
@@ -303,9 +303,9 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
         } => {
             let (percent, display) = (*percent, *display);
             let color = if display == RingDisplay::Number {
-                super::render::tone_color(*tone, cx)
+                super::tone::tone_color(*tone, cx)
             } else {
-                crate::ui::theme::glyph_color(super::render::icon_tone(*tone), cx.theme())
+                crate::ui::theme::glyph_color(super::tone::icon_tone(*tone), cx.theme())
             };
             Rc::new(move || metric_face(id.clone(), title.clone(), percent, color, display))
         }

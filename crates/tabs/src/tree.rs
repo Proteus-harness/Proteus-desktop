@@ -113,6 +113,18 @@ impl Node {
         }
     }
 
+    /// Mutate every pane once in reading order without materializing IDs.
+    pub(super) fn for_each_pane_mut(&mut self, visit: &mut impl FnMut(&mut Pane)) {
+        match self {
+            Node::Pane(pane) => visit(pane),
+            Node::Split(split) => {
+                for child in &mut split.children {
+                    child.node.for_each_pane_mut(visit);
+                }
+            }
+        }
+    }
+
     /// Child indices from this node down to a pane.
     pub(super) fn path_to(&self, id: PaneId) -> Option<Vec<usize>> {
         match self {

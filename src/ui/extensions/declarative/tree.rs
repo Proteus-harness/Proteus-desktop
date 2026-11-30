@@ -2,8 +2,8 @@
 //! A branch that opens or closes draws its children as one block that grows
 //! or shrinks, like every other disclosure.
 
-use super::fields::WidgetAction;
 use super::tree_row::ROW_HEIGHT;
+use super::widget_action::WidgetAction;
 use crate::declarative::tree::Row;
 use crate::ui::{motion, prefs};
 use gpui_kit::component::v_flex;

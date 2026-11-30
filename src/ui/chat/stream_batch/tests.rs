@@ -349,7 +349,7 @@ fn cursor_gates_lag_and_reconnect_before_root_routing() {
 }
 
 fn projection(session: &Session, change: Change) -> Option<Value> {
-    crate::ui::extensions::session::changed(session, change)
+    crate::ui::chats::session_projection::changed(session, change)
         .map(|update| serde_json::to_value(update).unwrap())
 }
 

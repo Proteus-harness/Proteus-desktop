@@ -611,15 +611,6 @@ fn rich_html<'de, D: serde::Deserializer<'de>>(
     String::deserialize(d).map(std::sync::Arc::new)
 }
 
-pub(super) fn known_icon(name: Option<&str>) -> Result<()> {
-    match name {
-        Some(name) if super::icons::lucide(name).is_none() => {
-            bail!("unknown icon {name:?}; use a Lucide icon file name such as \"git-branch\"")
-        }
-        _ => Ok(()),
-    }
-}
-
 impl Node {
     pub fn visit(&self, each: &mut impl FnMut(&Node)) {
         each(self);
@@ -801,7 +792,7 @@ impl Node {
             | Node::Fill { children } => children,
             Node::Disclosure { children, .. } => children,
             Node::Icon { name, .. } => {
-                known_icon(Some(name))?;
+                super::icons::known_icon(Some(name))?;
                 &[]
             }
             Node::Split { children, widths } => {
@@ -862,13 +853,13 @@ impl Node {
                 menu,
                 ..
             } => {
-                known_icon(icon.as_deref())?;
+                super::icons::known_icon(icon.as_deref())?;
                 super::control::check_ask(confirm.as_ref(), prompt.as_ref())?;
                 super::control::check_items(menu)?;
                 &[]
             }
             Node::Menu { icon, items, .. } => {
-                known_icon(icon.as_deref())?;
+                super::icons::known_icon(icon.as_deref())?;
                 if items.is_empty() {
                     bail!("menu needs at least one item");
                 }
@@ -880,7 +871,7 @@ impl Node {
                     bail!("tree indent must be within 0..=64");
                 }
                 for row in rows.iter() {
-                    known_icon(row.icon.as_deref())?;
+                    super::icons::known_icon(row.icon.as_deref())?;
                     super::control::check_items(&row.menu)?;
                 }
                 &[]

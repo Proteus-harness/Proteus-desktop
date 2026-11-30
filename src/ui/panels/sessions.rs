@@ -12,7 +12,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::session_list::LayoutSlot;
+use super::session_list::{ItemId, LayoutSlot, OrderGroup, branch_key};
 use super::session_row::Look;
 use crate::sessions::{Row, View};
 use crate::ui::chrome::folder_name;
@@ -30,23 +30,6 @@ use project_rows::PROJECT_ROWS;
 const ENTRANCE: Duration = Duration::from_millis(600);
 /// Motion key of the archived chats.
 const ARCHIVE: &str = "sessions-archive";
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum ItemId {
-    Heading(&'static str),
-    Project(Rc<Path>),
-    More(Rc<Path>),
-    Archive,
-    Session(Rc<ChatKey>),
-    Empty,
-}
-
-#[derive(PartialEq, Eq)]
-pub(super) enum OrderGroup {
-    Pinned,
-    Project(Rc<Path>),
-    Children(Rc<ChatKey>),
-}
 
 struct Item {
     content: Content,
@@ -747,10 +730,6 @@ impl Workspace {
                 cx.notify();
             }))
     }
-}
-
-pub(super) fn branch_key(path: &ChatKey) -> SharedString {
-    format!("session-branch-{path}").into()
 }
 
 /// Motion keys of a project folder's chats and of its chats past the first.

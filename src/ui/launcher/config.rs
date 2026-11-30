@@ -6,10 +6,6 @@
 use super::*;
 use crate::conversations::AgentKind;
 
-mod catalog;
-mod picker;
-pub(in crate::ui) use picker::config_selector;
-
 impl Launcher {
     pub(super) fn open_configuration_settings(
         &mut self,

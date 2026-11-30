@@ -9,13 +9,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
 
-use super::catalog;
+use super::{OpenAgent, catalog};
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
 use crate::ui::prefs;
-use crate::ui::settings::configurations::OpenAgent;
 use crate::ui::tip::Tip as _;
 
 pub(in crate::ui) fn config_selector(
@@ -215,10 +214,16 @@ mod tests {
             entrypoint,
             duplicate_name: false,
         };
+        let nested = catalog::ConfigFile {
+            path: "profiles/demo/configs/main.toml".into(),
+            relative: "profiles/demo/configs/main.toml".into(),
+            title: Some("Demo profile".into()),
+            ..file("main.toml", true, false)
+        };
         let files = [
             file("child.toml", false, false),
             file("current-helper.toml", false, true),
-            file("main.toml", true, false),
+            nested,
         ];
         let primary = choices(&files);
         assert_eq!(
@@ -228,6 +233,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["main.toml", "child.toml", "current-helper.toml"]
         );
+        assert_eq!(
+            primary[0].label.as_ref(),
+            "Demo profile main.toml profiles/demo/configs/main.toml"
+        );
+        assert!(!primary[0].selected && !primary[1].selected);
         assert!(primary[2].selected);
     }
 }

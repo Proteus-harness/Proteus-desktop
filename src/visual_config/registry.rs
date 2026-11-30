@@ -1,21 +1,13 @@
-//! App-owned associations; neither side is written while binding files.
+//! Resolve saved visual associations without writing either document.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
-use serde::{Deserialize, Serialize};
+use anyhow::{Context as _, Result};
 
 use super::{SelectionOrigin, WindowSelection, select_path};
+use crate::preferences::VisualConfigRegistry;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Registry {
-    pub default_config: Option<PathBuf>,
-    pub bindings: BTreeMap<PathBuf, PathBuf>,
-}
-
-impl Registry {
+impl VisualConfigRegistry {
     pub fn bind(&mut self, agent: &Path, visual: &Path) -> Result<()> {
         let agent = canonical_agent(agent)?;
         let visual = select_path(visual, Some(&agent))?;
@@ -55,25 +47,6 @@ impl Registry {
                 .transpose()?,
             origin: SelectionOrigin::Default,
         })
-    }
-
-    /// Missing files are reported when selected. Persisted metadata is still
-    /// readable while a removable drive or an agent project is unavailable.
-    pub fn validate(&self) -> Result<()> {
-        for path in self
-            .default_config
-            .iter()
-            .chain(self.bindings.keys())
-            .chain(self.bindings.values())
-        {
-            if !path.is_absolute() {
-                bail!(
-                    "visual config registry paths must be absolute: {}",
-                    path.display()
-                );
-            }
-        }
-        Ok(())
     }
 }
 

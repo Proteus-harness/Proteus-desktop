@@ -261,7 +261,7 @@ impl Process {
             thread::spawn(move || {
                 let mut stdout = BufReader::new(stdout);
                 loop {
-                    match io::read_frame(&mut stdout, &state) {
+                    match io::read_frame(&mut stdout, &state.incoming, &state.closed) {
                         Ok(Some((bytes, reservation))) => {
                             let line = String::from_utf8_lossy(&bytes);
                             if line.trim().is_empty() {

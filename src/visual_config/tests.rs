@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::*;
-use crate::preferences::{Notifications, SendMode};
+use crate::preferences::{Notifications, SendMode, VisualConfigRegistry};
 
 struct Fixture(PathBuf);
 
@@ -111,7 +111,7 @@ fn bindings_use_canonical_paths_and_do_not_write_either_document() {
     let visual_before = fs::read(&visual).unwrap();
     symlink(&agent, fixture.path("agent-alias.toml")).unwrap();
     symlink(&visual, fixture.path("visual-alias.json")).unwrap();
-    let mut registry = Registry::default();
+    let mut registry = VisualConfigRegistry::default();
     registry
         .bind(
             &fixture.path("agent-alias.toml"),
@@ -134,7 +134,7 @@ fn manual_selection_survives_late_binding_and_two_windows_are_independent() {
     let manual = fixture.path("manual.toml");
     save(&bound, &VisualConfig::default(), Some(&agent)).unwrap();
     save(&manual, &VisualConfig::default(), Some(&agent)).unwrap();
-    let mut registry = Registry::default();
+    let mut registry = VisualConfigRegistry::default();
     registry.bind(&agent, &bound).unwrap();
     let mut first = registry.resolve(Some(&agent)).unwrap();
     let second = first.clone();
@@ -183,7 +183,7 @@ fn failed_load_and_validation_preserve_existing_visual_document() {
 fn missing_binding_or_default_is_reported_instead_of_silently_using_builtin() {
     let fixture = Fixture::new();
     let agent = fixture.agent();
-    let mut registry = Registry::default();
+    let mut registry = VisualConfigRegistry::default();
     registry
         .bindings
         .insert(agent.clone(), fixture.path("missing.json"));
@@ -217,7 +217,7 @@ fn invalid_bind_and_default_choices_leave_existing_registry_unchanged() {
     save(&visual, &VisualConfig::default(), Some(&agent)).unwrap();
     let invalid = fixture.path("invalid.toml");
     fs::write(&invalid, "model = 'another-agent'\n").unwrap();
-    let mut registry = Registry::default();
+    let mut registry = VisualConfigRegistry::default();
     registry.bind(&agent, &visual).unwrap();
     registry.set_default(Some(&visual)).unwrap();
     let before = registry.clone();

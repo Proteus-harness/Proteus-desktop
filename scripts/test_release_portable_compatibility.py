@@ -103,6 +103,37 @@ def snapshot(root):
 
 
 class PortableCompatibilityTests(unittest.TestCase):
+    def test_ready_record_checks_each_manifest_once_without_enforcing_compatibility(self):
+        base = self.portable.PORTABLE
+        second = base / "share/extensions/another"
+        put(second / "bin/tool", executable=True)
+        put(second / "extension.json", json.dumps({"command": ["bin/tool"], "protocol": 99}))
+        reads = []
+        original = Path.read_text
+
+        def observe(path, *args, **kwargs):
+            if path.name in ("extension.json", "module.json"):
+                reads.append(path.relative_to(base).as_posix())
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", observe):
+            saved = self.state.read_record(base)
+        self.assertEqual(saved["desktop_protocol"], 4)
+        self.assertCountEqual(reads, [
+            "share/extensions/another/extension.json",
+            "share/extensions/sample/extension.json",
+            "share/modules/sample/module.json",
+        ])
+        with self.assertRaisesRegex(SystemExit, "another protocol"):
+            self.state.verify_packaged_extensions(base, saved)
+
+        path = second / "extension.json"
+        for invalid in ({"command": ["bin/tool"]},
+                        {"command": ["bin/tool"], "protocol": []}):
+            path.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(SystemExit, "No complete ready portable"):
+                self.state.read_record(base)
+
     def test_module_refresh_keeps_installed_opencode_runtime_and_removes_old_bundled_files(self):
         stage = self.root / "installed"
         worker = stage / "share/opencode-runtime/workflow/opencode-runtime/worker.mjs"

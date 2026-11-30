@@ -38,13 +38,21 @@ def read_record(base):
         modules = list((base / "share/modules").glob("*/module.json"))
         if not manifests or not modules or not any((base / "share/configs").rglob("*")):
             raise ValueError("empty runtime assets")
+        extension_specs = []
         for path in manifests + modules:
             spec = json.loads(path.read_text())
             program = Path(spec["command"][0])
-            root = path.parent if path.name == "extension.json" else base
+            is_extension = path.name == "extension.json"
+            root = path.parent if is_extension else base
             if program.is_absolute() or ".." in program.parts or not (root / program).is_file() or not os.access(root / program, os.X_OK):
                 raise ValueError(f"missing executable for {path}")
-        extension_protocols(base)
+            if is_extension:
+                extension_specs.append(spec)
+        # Like the compatibility gate, require each protocol to be present
+        # and usable in a set. This completeness check does not compare it
+        # with the Desktop protocol or reject an older repairable base.
+        for spec in extension_specs:
+            hash(spec["protocol"])
         return record
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         raise SystemExit(

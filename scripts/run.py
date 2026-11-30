@@ -27,6 +27,33 @@ def options(args):
     return config, application + after if separator else application
 
 
+def check_backend_modules(backend, base, explicit):
+    if not explicit:
+        require_modules(base)
+        return
+    # An explicit alias of the base executable still selects the base runtime.
+    try:
+        base_backend = (base / "bin/proteus").resolve()
+    except (OSError, RuntimeError):
+        base_backend = None
+    if backend == base_backend:
+        require_modules(base)
+        return
+
+    # Match the Native module inventory's layout for an independent backend.
+    # A wrapper without adjacent metadata can select its own installation.
+    parent = backend.parent
+    root = parent.parent if parent.name == "bin" else parent
+    modules = root / "share/modules"
+    try:
+        modules.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise SystemExit(f"Cannot inspect module metadata in {modules}: {error}") from error
+    require_modules(root)
+
+
 def main(args):
     config, application = options(args)
     env = os.environ.copy()
@@ -36,11 +63,12 @@ def main(args):
     # An attached client does not launch a local backend or its modules.
     codex_only = any(application[index:index + 2] == ["--agent", "codex"] for index in range(len(application)))
     if "--origin" not in application and not codex_only:
-        backend = executable(env.get("PROTEUS_BIN", str(base / "bin/proteus")), path=env["PATH"])
+        override = env.get("PROTEUS_BIN")
+        backend = executable(str(base / "bin/proteus") if override is None else override, path=env["PATH"])
         if backend is None:
             raise SystemExit(f"Ready Proteus backend not found. {hint}")
         env["PROTEUS_BIN"] = str(backend)
-        require_modules(base)
+        check_backend_modules(backend, base, explicit=override is not None)
     if config.build_extensions:
         extensions = resolve("extensions")
         subprocess.run([sys.executable, str(extensions / "package.py"), "--dev"], check=True, env=env)

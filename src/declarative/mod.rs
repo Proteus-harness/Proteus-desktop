@@ -6,6 +6,7 @@
 //! sends and forwards user actions, so the client stays independent of what
 //! the extension does.
 
+pub mod badge_place;
 pub mod control;
 pub mod graph;
 pub mod icons;
