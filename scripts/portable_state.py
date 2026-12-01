@@ -14,7 +14,8 @@ from component_names import SOURCE_NAMES
 COMPONENTS = tuple(SOURCE_NAMES)
 
 
-def read_record(base):
+def read_record(base, *, verify_compatibility=False):
+    """Read a complete package; the final stage must also be compatible."""
     try:
         record = json.loads((base / "share/release-sources.json").read_text())
         required = ("bin/proteus", "bin/proteus-native", "proteus-native",
@@ -47,18 +48,21 @@ def read_record(base):
             if program.is_absolute() or ".." in program.parts or not (root / program).is_file() or not os.access(root / program, os.X_OK):
                 raise ValueError(f"missing executable for {path}")
             if is_extension:
-                extension_specs.append(spec)
+                extension_specs.append((path, spec))
         # Like the compatibility gate, require each protocol to be present
         # and usable in a set. This completeness check does not compare it
         # with the Desktop protocol or reject an older repairable base.
-        for spec in extension_specs:
+        for _, spec in extension_specs:
             hash(spec["protocol"])
-        return record
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         raise SystemExit(
             f"No complete ready portable at {base}: {error}. "
             "Use --base PATH with a prebuilt portable, or --full for an explicit bootstrap."
         ) from error
+
+    if verify_compatibility:
+        _verify_packaged_extensions(record, extension_specs)
+    return record
 
 
 def extension_protocols(base):
@@ -66,11 +70,15 @@ def extension_protocols(base):
             for path in (base / "share/extensions").glob("*/extension.json")}
 
 
-def _extension_compatibility(directory):
+def _extension_specs(directory):
+    for path in directory.glob("*/extension.json"):
+        yield path, json.loads(path.read_text())
+
+
+def _extension_compatibility(specs):
     protocols = set()
     requirements = []
-    for path in directory.glob("*/extension.json"):
-        manifest = json.loads(path.read_text())
+    for path, manifest in specs:
         protocols.add(manifest["protocol"])
         requirements.append((path, manifest.get("required_features", [])))
     return protocols, requirements
@@ -78,7 +86,7 @@ def _extension_compatibility(directory):
 
 def verify_protocol(base, native, selected, record):
     if "desktop" in selected and "extensions" not in selected:
-        protocols, requirements = _extension_compatibility(base / "share/extensions")
+        protocols, requirements = _extension_compatibility(_extension_specs(base / "share/extensions"))
         desktop = desktop_compatibility(native)
         if protocols != {desktop["desktop_protocol"]}:
             raise SystemExit("Ready extensions use another protocol; explicitly select "
@@ -88,12 +96,12 @@ def verify_protocol(base, native, selected, record):
     # not an unrelated, unselected Desktop checkout.
 
 
-def verify_packaged_extensions(base, record):
+def _verify_packaged_extensions(record, specs):
     """Validate the final package, without blocking repairs of the input base."""
     expected = record.get("desktop_protocol")
     if expected is None:
         raise SystemExit("Ready Desktop has no protocol provenance; explicitly rebuild Desktop first")
-    protocols, requirements = _extension_compatibility(base / "share/extensions")
+    protocols, requirements = _extension_compatibility(specs)
     if protocols != {expected}:
         raise SystemExit("Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions")
     verify_feature_requirements(requirements, record.get("desktop_features"))
@@ -104,7 +112,7 @@ def verify_extension_source(base, extensions, record):
     if expected is None:
         protocols = extension_protocols(base)
         expected = next(iter(protocols)) if len(protocols) == 1 else None
-    protocols, requirements = _extension_compatibility(extensions / "packages")
+    protocols, requirements = _extension_compatibility(_extension_specs(extensions / "packages"))
     if protocols != {expected}:
         raise SystemExit("Selected extensions use another protocol than the ready Desktop; "
                          "explicitly select --components desktop extensions")

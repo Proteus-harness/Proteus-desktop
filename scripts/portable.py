@@ -17,14 +17,13 @@ import sys
 import tarfile
 import tempfile
 
-from portable_state import (OPENCODE_LAUNCHER, OPENCODE_WORKER, bundled_module_program,
-                            verify_packaged_extensions)
 from sources import copy_tracked, resolve
 from limits import limit
 from cargo_binary import build_binary
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules
-from portable_state import (COMPONENTS, SOURCE_NAMES, binary_hashes, clear_modules,
+from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCODE_WORKER,
+                            binary_hashes, bundled_module_program, clear_modules,
                             publish, read_record, update_lock, verify_extension_source, verify_protocol)
 from runtime_paths import desktop_compatibility
 from release_metadata import install_component_notices, source_record, version, write_manifest
@@ -257,8 +256,7 @@ def _update(args, selected):
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
         # Reject incomplete selected packaging before replacing a working installation.
-        stage_record = read_record(stage)
-        verify_packaged_extensions(stage, stage_record)
+        read_record(stage, verify_compatibility=True)
         publish(stage, PORTABLE)
     finally:
         if stage.exists():

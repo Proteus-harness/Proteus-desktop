@@ -125,7 +125,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             "share/modules/sample/module.json",
         ])
         with self.assertRaisesRegex(SystemExit, "another protocol"):
-            self.state.verify_packaged_extensions(base, saved)
+            self.state.read_record(base, verify_compatibility=True)
 
         path = second / "extension.json"
         for invalid in ({"command": ["bin/tool"]},
@@ -334,6 +334,22 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.publish.assert_called_once()
         self.assertEqual(self.state.read_record(self.portable.PORTABLE)["desktop_protocol"], 4)
 
+    def test_reuse_checks_each_staged_extension_manifest_once(self):
+        original = Path.read_text
+        staged_reads = []
+
+        def observe(path, *args, **kwargs):
+            if path.name == "extension.json" and any(
+                part.startswith("Proteus.next-") for part in path.parts
+            ):
+                staged_reads.append(path)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", observe):
+            self.run_main(["--reuse-binaries"])
+        self.assertEqual([path.parent.name for path in staged_reads], ["sample"])
+        self.portable.publish.assert_called_once()
+
     def test_incompatible_reuse_is_rejected(self):
         extension_files(self.portable.PORTABLE / "share/extensions", 4, [FEATURE])
         self.assert_rejected_unchanged(["--reuse-binaries"], "unsupported.*" + FEATURE)
@@ -351,7 +367,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             extension_files(directory)
         calls = (
             (packaged_dir, lambda: self.state.verify_protocol(base, native, ("desktop",), {})),
-            (packaged_dir, lambda: self.state.verify_packaged_extensions(base, record(self.state))),
+            (packaged_dir, lambda: self.state.read_record(base, verify_compatibility=True)),
             (source_dir, lambda: self.state.verify_extension_source(base, source, record(self.state))),
         )
         read_text = Path.read_text
@@ -378,7 +394,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         spec.update(protocol=5, required_features=None)
         manifest.write_text(json.dumps(spec))
         with self.assertRaisesRegex(SystemExit, "another protocol"):
-            self.state.verify_packaged_extensions(base, record(self.state))
+            self.state.read_record(base, verify_compatibility=True)
 
     def test_extensions_output_is_checked_after_successful_preflight(self):
         self.shipped_required = [FEATURE]

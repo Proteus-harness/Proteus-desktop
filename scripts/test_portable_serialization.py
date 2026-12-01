@@ -60,7 +60,7 @@ def load_portable():
     return portable, state
 
 
-def read_fixture(base):
+def read_fixture(base, *, verify_compatibility=False):
     return json.loads((base / 'share/release-sources.json').read_text())
 
 
@@ -87,7 +87,6 @@ def configure(root):
     portable.resolve = lambda name: root / 'unused-source' / name
     portable.verify_protocol = lambda *args: None
     portable.verify_extension_source = lambda *args: None
-    portable.verify_packaged_extensions = lambda *args: None
     portable.limit = lambda: None
     portable.assemble = assemble_fixture
     return portable, state
@@ -129,9 +128,9 @@ class PortableSerializationTests(unittest.TestCase):
         first.assemble = hold_first
         original_read = second.read_record
 
-        def signal_read(base):
+        def signal_read(base, **kwargs):
             second_attempt.set()
-            return original_read(base)
+            return original_read(base, **kwargs)
 
         second.read_record = signal_read
         # Candidate announces its attempt before the real blocking lock;
@@ -170,17 +169,17 @@ class PortableSerializationTests(unittest.TestCase):
         portable, _ = configure(self.root)
         seed(portable.PORTABLE, 'old')
         calls = []
-        for name in ('read_record', 'assemble', 'verify_packaged_extensions', 'publish', 'archive'):
+        for name in ('read_record', 'assemble', 'publish', 'archive'):
             original = getattr(portable, name)
 
             def checked(*args, _name=name, _original=original, **kwargs):
                 self.assertTrue(is_locked(portable.PORTABLE), _name)
-                calls.append(_name)
+                calls.append('validate_stage' if kwargs.get('verify_compatibility') else _name)
                 return _original(*args, **kwargs)
 
             setattr(portable, name, checked)
         portable.main(['--components', 'core'])
-        self.assertEqual(calls, ['read_record', 'assemble', 'read_record', 'verify_packaged_extensions', 'publish', 'archive'])
+        self.assertEqual(calls, ['read_record', 'assemble', 'validate_stage', 'publish', 'archive'])
         archive = next(portable.BUILD.glob('*.tar.gz'))
         with tarfile.open(archive) as saved:
             self.assertEqual(saved.extractfile('Proteus/core.txt').read(), b'new')
