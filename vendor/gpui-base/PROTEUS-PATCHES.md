@@ -86,3 +86,13 @@ handle, including explicit shared handles. Drag updates invalidate cached text
 before mouse release; replacing or removing the element drops its listener.
 Its painted text hitbox declares the I-beam cursor, as the rich-text path does,
 without making retained paragraphs depend on every pointer movement.
+
+
+InlineFlow width queries retain the native first-qualifying-glyph semantics for
+reordered and duplicate cluster indices. A whole-span width is cached once;
+partial queries lazily build an index of prefix-maximum glyph byte indices,
+so wrapping a long span no longer rescans all preceding glyphs for every row.
+The index is temporary during hard-line wrapping, and single-line spans do
+not allocate it. Differential coverage compares all short cluster orders with
+`LineLayout::x_for_index`; native wrapping and layout-cache behavior remain
+covered by the existing InlineFlow tests.

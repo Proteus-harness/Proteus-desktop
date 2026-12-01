@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     ops::Range,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -1510,12 +1510,52 @@ enum ShapedSpan {
     Text {
         range: Range<usize>,
         line: Box<ShapedLine>,
+        positions: OnceCell<SpanPositions>,
+        width: Pixels,
         padding: Pixels,
     },
     Fixed {
         range: Range<usize>,
         width: Pixels,
     },
+}
+
+/// The same answers as `LineLayout::x_for_index`, without rescanning a hard
+/// line's glyphs for every soft line. Only a new maximum byte index can be the
+/// first glyph whose index reaches a query: earlier glyphs already answer all
+/// queries below that maximum. This also preserves the native lookup's order
+/// for RTL runs, reordered clusters, and repeated indices; sorting glyphs by
+/// their byte index would not.
+struct SpanPositions {
+    boundaries: Vec<(usize, Pixels)>,
+    width: Pixels,
+}
+
+impl SpanPositions {
+    fn new(line: &gpui::LineLayout) -> Self {
+        let mut boundaries = Vec::new();
+        for glyph in line.runs.iter().flat_map(|run| &run.glyphs) {
+            if boundaries
+                .last()
+                .is_none_or(|(index, _)| glyph.index > *index)
+            {
+                boundaries.push((glyph.index, glyph.position.x));
+            }
+        }
+        Self {
+            boundaries,
+            width: line.width,
+        }
+    }
+
+    fn x_for_index(&self, index: usize) -> Pixels {
+        let boundary = self
+            .boundaries
+            .partition_point(|(glyph_index, _)| *glyph_index < index);
+        self.boundaries
+            .get(boundary)
+            .map_or(self.width, |(_, position)| *position)
+    }
 }
 
 fn shaped_spans(
@@ -1556,11 +1596,17 @@ fn shaped_spans(
                             &runs,
                             window,
                         ));
+                        // Whole spans are queried again while checking whether
+                        // the remaining hard line fits. Cache that answer even
+                        // when the span never needs a partial-width index.
+                        let width = line.x_for_index(end - start) - line.x_for_index(0);
                         let insets = code_insets(&highlights, font_size * scale, window.rem_size());
                         let padding = insets.left + insets.right;
                         spans.push(ShapedSpan::Text {
                             range: item_start + start..item_start + end,
                             line,
+                            positions: OnceCell::new(),
+                            width,
                             padding,
                         });
                     }
@@ -1593,6 +1639,8 @@ fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
             ShapedSpan::Text {
                 range: span_range,
                 line,
+                positions,
+                width,
                 padding,
             } => {
                 let start = range.start.max(span_range.start);
@@ -1600,8 +1648,14 @@ fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
                 if start >= end {
                     return Pixels::ZERO;
                 }
-                line.x_for_index(end - span_range.start)
-                    - line.x_for_index(start - span_range.start)
+                if start == span_range.start && end == span_range.end {
+                    return *width + *padding;
+                }
+                // A span that fits on one visual line needs no index. Partial
+                // queries occur when it wraps; index its native positions once.
+                let positions = positions.get_or_init(|| SpanPositions::new(line));
+                positions.x_for_index(end - span_range.start)
+                    - positions.x_for_index(start - span_range.start)
                     + *padding
             }
             ShapedSpan::Fixed {
@@ -1831,6 +1885,53 @@ pub(super) fn slice_ranges<T, U>(
 mod tests {
     use super::*;
     use gpui::SharedUri;
+
+    #[test]
+    fn span_positions_preserve_native_lookup_for_reordered_clusters() {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+
+        // Exhaust all short cluster orders, including duplicate indices,
+        // descending RTL runs, gaps within UTF-8/ligature clusters, and orders
+        // that restart at a font-run boundary. X positions deliberately do not
+        // follow either byte order or paint order.
+        const INDICES: [usize; 4] = [0, 2, 5, 9];
+        for len in 0..=6 {
+            for mut encoding in 0..INDICES.len().pow(len) {
+                let mut glyphs = Vec::new();
+                for ordinal in 0..len {
+                    glyphs.push(ShapedGlyph {
+                        id: GlyphId(0),
+                        position: point(px(((ordinal * 13) % 17) as f32 - 4.), px(0.)),
+                        index: INDICES[encoding % INDICES.len()],
+                        is_emoji: false,
+                    });
+                    encoding /= INDICES.len();
+                }
+                let mut runs = vec![ShapedRun {
+                    font_id: FontId(0),
+                    glyphs: Vec::new(),
+                }];
+                runs.extend(glyphs.chunks(3).map(|glyphs| ShapedRun {
+                    font_id: FontId(0),
+                    glyphs: glyphs.to_vec(),
+                }));
+                let line = LineLayout {
+                    width: px(123.5),
+                    len: 12,
+                    runs,
+                    ..Default::default()
+                };
+                let positions = SpanPositions::new(&line);
+                for index in (0..=12).chain([usize::MAX]) {
+                    assert_eq!(
+                        positions.x_for_index(index),
+                        line.x_for_index(index),
+                        "query {index}, glyphs {glyphs:?}"
+                    );
+                }
+            }
+        }
+    }
 
     mod frames {
         use super::super::FLOW_LAYOUTS;
