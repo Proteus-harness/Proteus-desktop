@@ -650,7 +650,7 @@ impl SyntaxHighlighter {
         let mut old_tree = self
             .tree
             .take()
-            .unwrap_or(self.parser.parse("", None).unwrap());
+            .unwrap_or_else(|| self.parser.parse("", None).unwrap());
         for edit in edits {
             old_tree.edit(edit);
         }
@@ -678,6 +678,12 @@ impl SyntaxHighlighter {
         );
 
         if timed_out || new_tree.is_none() {
+            // A progress callback leaves the parser suspended. We retain the
+            // edited fallback tree, but never resume that parser state: the next
+            // edit can supply different text, and background work uses its own
+            // parser. Reset now so no later call resumes the old input, even
+            // after a background tree is applied or the source becomes large.
+            self.parser.reset();
             // Restore the old tree so highlighting continues with stale data.
             self.tree = Some(old_tree);
             self.text = text.clone();
@@ -1382,6 +1388,104 @@ mod tests {
         let mut style = HighlightStyle::default();
         style.color = Some(color);
         style
+    }
+
+    fn record_parser_starts(
+        highlighter: &mut SyntaxHighlighter,
+    ) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+        let starts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = starts.clone();
+        highlighter
+            .parser
+            .set_logger(Some(Box::new(move |kind, message| {
+                if kind == tree_sitter::LogType::Parse
+                    && matches!(message, "new_parse" | "resume_parsing" | "parse_after_edit")
+                {
+                    recorded.borrow_mut().push(message.to_owned());
+                }
+            })));
+        starts
+    }
+
+    fn full_replacement(old_len: usize, new_len: usize) -> InputEdit {
+        InputEdit {
+            start_byte: 0,
+            old_end_byte: old_len,
+            new_end_byte: new_len,
+            start_position: Point::new(0, 0),
+            old_end_position: Point::new(0, old_len),
+            new_end_position: Point::new(0, new_len),
+        }
+    }
+
+    #[test]
+    fn an_existing_tree_is_reparsed_without_an_unused_empty_parse() {
+        let mut highlighter = SyntaxHighlighter::new("json");
+        let old = Rope::from(r#"{"old":1}"#);
+        assert!(highlighter.update(None, &old, None));
+        let starts = record_parser_starts(&mut highlighter);
+        let latest = Rope::from(r#"{"fresh":"界🦀"}"#);
+        assert!(highlighter.update(
+            Some(full_replacement(old.len(), latest.len())),
+            &latest,
+            None,
+        ));
+        assert_eq!(*starts.borrow(), ["parse_after_edit"]);
+        assert_eq!(
+            highlighter.tree().unwrap().root_node().end_byte(),
+            latest.len()
+        );
+        assert!(!highlighter.tree().unwrap().root_node().has_error());
+    }
+
+    #[test]
+    fn canceled_foreground_parses_do_not_resume_on_a_replacement_source() {
+        for apply_background in [false, true] {
+            let mut highlighter = SyntaxHighlighter::new("json");
+            let initial = Rope::from(r#"{"old":1}"#);
+            assert!(highlighter.update(None, &initial, None));
+            let unfinished = Rope::from(format!("[{}0]", "12345,".repeat(10_000)));
+            assert!(
+                unfinished.len() < 256 * 1024,
+                "use the synchronous size path"
+            );
+            // Zero forces the existing progress callback to cancel at its
+            // first checkpoint; no machine-dependent timing assertion is used.
+            assert!(!highlighter.update(
+                Some(full_replacement(initial.len(), unfinished.len())),
+                &unfinished,
+                Some(Duration::ZERO),
+            ));
+            assert!(highlighter.background_pending);
+
+            if apply_background {
+                // The adapter parses on a separate parser. Accepting its tree
+                // clears background_pending without touching the foreground
+                // parser, which must already have discarded its resume state.
+                let (mut parser, grammar) = LanguageRegistry::singleton().parser("json").unwrap();
+                parser.set_language(&grammar).unwrap();
+                let tree = parser.parse(unfinished.to_string(), None).unwrap();
+                highlighter.apply_background_tree(tree, &unfinished, Vec::new());
+                assert!(!highlighter.background_pending);
+            }
+
+            let starts = record_parser_starts(&mut highlighter);
+            let latest = Rope::from(r#"{"fresh":"界🦀"}"#);
+            assert!(highlighter.update(
+                Some(full_replacement(unfinished.len(), latest.len())),
+                &latest,
+                None,
+            ));
+            let mut fresh = SyntaxHighlighter::new("json");
+            assert!(fresh.update(None, &latest, None));
+            let actual = highlighter.tree().unwrap().root_node();
+            let expected = fresh.tree().unwrap().root_node();
+            assert_eq!(actual.to_sexp(), expected.to_sexp());
+            assert_eq!(actual.end_byte(), latest.len());
+            assert!(!actual.has_error());
+            assert_eq!(*starts.borrow(), ["parse_after_edit"]);
+            assert!(!highlighter.background_pending);
+        }
     }
 
     #[test]
