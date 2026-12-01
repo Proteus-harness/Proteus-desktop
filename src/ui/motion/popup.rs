@@ -52,7 +52,6 @@ pub(in crate::ui) struct PopupFrame {
     placement: Placement,
     align: Align,
     gap: Pixels,
-    attachment: Option<PopupPanel>,
     border_color: Option<Hsla>,
     progress: f32,
     effect: Effect,
@@ -82,40 +81,14 @@ impl PopupFrame {
         self
     }
 
-    /// Join this popup to a panel edge without covering either frame.
-    pub fn attached(mut self, panel: PopupPanel) -> Self {
-        self.placement = panel.placement;
-        self.align = panel.align;
-        self.gap = px(0.);
-        self.attachment = Some(panel);
-        self
-    }
-}
-
-/// Geometry and presentation of a panel that can open an attached popup.
-#[derive(Clone, Copy)]
-pub(in crate::ui) struct PopupPanel {
-    pub bounds: Bounds<Pixels>,
-    pub placement: Placement,
-    pub align: Align,
-    pub background: Hsla,
-}
-
-impl PopupPanel {
-    /// Extend the trigger across the panel's normal axis while retaining its
-    /// alignment along the popup's other axis.
-    pub fn anchor(self, mut trigger: Bounds<Pixels>) -> Bounds<Pixels> {
-        match self.placement {
-            Placement::Top | Placement::Bottom => {
-                trigger.origin.y = self.bounds.origin.y;
-                trigger.size.height = self.bounds.size.height;
-            }
-            Placement::Left | Placement::Right => {
-                trigger.origin.x = self.bounds.origin.x;
-                trigger.size.width = self.bounds.size.width;
-            }
+    /// Put a widget panel next to its trigger with a stationary fade.
+    pub fn widget_panel(mut self, placement: Placement) -> Self {
+        self.placement = placement;
+        self.align = Align::Center;
+        if self.effect != Effect::None {
+            self.effect = Effect::Fade;
         }
-        trigger
+        self
     }
 }
 
@@ -272,7 +245,6 @@ impl<T> Popup<T> {
             placement: Placement::Bottom,
             align: Align::Start,
             gap: px(8.),
-            attachment: None,
             border_color: None,
             progress,
             effect,
@@ -298,23 +270,6 @@ pub(in crate::ui) fn popup(
     let surface = crate::ui::kit::popup_surface(cx)
         .when_some(frame.border_color, |surface, color| {
             surface.border_color(color)
-        })
-        .when_some(frame.attachment, |surface, panel| {
-            let surface = surface.bg(panel.background);
-            let limit = fixed.map_or(panel.bounds.size, |position| position.bounds.size);
-            let surface = if panel.placement.is_horizontal() {
-                surface.max_h(limit.height)
-            } else {
-                surface.max_w(limit.width)
-            };
-            // Join the flat surfaces without rounding their shared edge or
-            // adding an extra rule over any structural panel divider.
-            match resolved_placement {
-                Placement::Top => surface.border_b_0().rounded_bl(px(0.)).rounded_br(px(0.)),
-                Placement::Bottom => surface.border_t_0().rounded_tl(px(0.)).rounded_tr(px(0.)),
-                Placement::Left => surface.border_r_0().rounded_tr(px(0.)).rounded_br(px(0.)),
-                Placement::Right => surface.border_l_0().rounded_tl(px(0.)).rounded_bl(px(0.)),
-            }
         })
         .relative()
         .child(element)
@@ -342,9 +297,7 @@ pub(in crate::ui) fn popup(
     let surface = match frame.effect {
         Effect::Reveal => Reveal::popup(
             id,
-            if frame.attachment.is_some() && resolved_placement.is_horizontal() {
-                PopupOrigin::Horizontal(frame.anchor)
-            } else if fixed.is_some_and(|position| position.placement == Some(Placement::Top)) {
+            if fixed.is_some_and(|position| position.placement == Some(Placement::Top)) {
                 PopupOrigin::Bottom
             } else {
                 PopupOrigin::Anchor(frame.anchor)
@@ -380,17 +333,9 @@ pub(in crate::ui) fn popup(
             .offset(frame.gap)
             .on_position(move |resolved| position.set(Some(resolved)))
     };
-    deferred(
-        positioner
-            .margin(if frame.attachment.is_some() {
-                px(0.)
-            } else {
-                POPUP_MARGIN
-            })
-            .child(surface),
-    )
-    .with_priority(POPUP_PRIORITY)
-    .into_any_element()
+    deferred(positioner.margin(POPUP_MARGIN).child(surface))
+        .with_priority(POPUP_PRIORITY)
+        .into_any_element()
 }
 
 pub(in crate::ui) fn restore_focus(
@@ -534,33 +479,26 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn panel_anchor_replaces_only_the_normal_axis() {
-        let panel_bounds = Bounds::new(point(px(100.), px(40.)), size(px(300.), px(500.)));
+    fn widget_panel_keeps_the_button_anchor_and_fades_at_full_size() {
+        let now = Instant::now();
         let trigger = Bounds::new(point(px(160.), px(220.)), size(px(80.), px(32.)));
-        for placement in [Placement::Top, Placement::Bottom] {
-            assert_eq!(
-                PopupPanel {
-                    bounds: panel_bounds,
-                    placement,
-                    align: Align::Start,
-                    background: Hsla::default(),
-                }
-                .anchor(trigger),
-                Bounds::new(point(px(160.), px(40.)), size(px(80.), px(500.)))
-            );
+        let mut popup = Popup::default();
+        popup.show_at((), now);
+        popup.update_anchor(trigger);
+        let frame = popup.frame_at(now + SLOW / 2, Effect::Reveal).unwrap();
+        for placement in [Placement::Top, Placement::Bottom, Placement::Right] {
+            let panel = frame.clone().widget_panel(placement);
+            assert_eq!(panel.anchor, trigger);
+            assert_eq!(panel.placement, placement);
+            assert_eq!(panel.align, Align::Center);
+            assert_eq!(panel.gap, px(8.));
+            assert_eq!(panel.effect, Effect::Fade);
         }
-        for placement in [Placement::Left, Placement::Right] {
-            assert_eq!(
-                PopupPanel {
-                    bounds: panel_bounds,
-                    placement,
-                    align: Align::Start,
-                    background: Hsla::default(),
-                }
-                .anchor(trigger),
-                Bounds::new(point(px(100.), px(220.)), size(px(300.), px(32.)))
-            );
-        }
+        let panel = popup
+            .frame_at(now + SLOW, Effect::None)
+            .unwrap()
+            .widget_panel(Placement::Top);
+        assert_eq!(panel.effect, Effect::None);
     }
 
     #[::core::prelude::v1::test]

@@ -1,8 +1,23 @@
 // Адаптировано из Zed: crates/agent_ui/src/agent_model_selector.rs
 // (catalog-driven model selection in the conversation's input controls).
 use super::*;
+use crate::tool_display::{PlanStep, StepStatus};
 use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
+use crate::ui::{motion, prefs};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::Placement;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
+
+fn plan_steps(binding: &Binding) -> Option<&[Value]> {
+    binding
+        .plan
+        .as_ref()
+        .and_then(|plan| plan.get("plan"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .filter(|steps| !steps.is_empty())
+}
 
 impl Chat {
     pub(in crate::ui::chat) fn render_codex_dock(
@@ -127,29 +142,49 @@ impl Chat {
         .floating();
         let pending = self.render_codex_requests(window, cx);
         let error = self.session.link_error.clone();
-        let plan = self
-            .codex
-            .as_ref()
-            .and_then(|binding| binding.plan.as_ref())
-            .and_then(|value| value.get("plan"))
-            .and_then(Value::as_array)
-            .map(|steps| {
-                steps
-                    .iter()
-                    .map(|step| {
-                        let title = step.get("step").and_then(Value::as_str).unwrap_or("");
-                        let status = step.get("status").and_then(Value::as_str).unwrap_or("");
-                        let mark = if status == "completed" {
-                            "✓"
-                        } else if status == "inProgress" {
-                            "•"
-                        } else {
-                            "·"
-                        };
-                        format!("{mark} {title}")
-                    })
-                    .collect::<Vec<_>>()
-            });
+        let plan = self.codex.as_ref().and_then(plan_steps).map(|_| {
+            let chat = cx.weak_entity();
+            crate::ui::context::menu_button(
+                "codex-plan-menu",
+                kit::button("codex-plan")
+                    .icon(IconName::ListChecks)
+                    .faded_label("План")
+                    .quiet(cx)
+                    .small(),
+                false,
+                move |menu, _, _| {
+                    let chat = chat.clone();
+                    menu.item(
+                        PopupMenuItem::element(move |window, cx| {
+                            let width = prefs::scaled(264.)
+                                .to_pixels(window.rem_size())
+                                .min((motion::popup_inner_width(window) - px(24.)).max(px(0.)));
+                            let steps: Vec<_> = chat
+                                .upgrade()
+                                .and_then(|chat| chat.read(cx).codex.as_ref().and_then(plan_steps))
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|step| {
+                                    Some(PlanStep {
+                                        step: step.get("step")?.as_str()?.to_owned(),
+                                        status: match step.get("status").and_then(Value::as_str) {
+                                            Some("completed") => StepStatus::Completed,
+                                            Some("inProgress") => StepStatus::InProgress,
+                                            _ => StepStatus::Pending,
+                                        },
+                                    })
+                                })
+                                .collect();
+                            div()
+                                .w(width)
+                                .child(super::super::tool_row::plan_list(&steps, cx))
+                        })
+                        .disabled(true),
+                    )
+                },
+            )
+            .widget_panel(Placement::Top)
+        });
         Some(
             v_flex()
                 .w_full()
@@ -166,20 +201,14 @@ impl Chat {
                                 .child("Codex"),
                         )
                         .child(model_menu)
-                        .child(effort_menu),
+                        .child(effort_menu)
+                        .children(plan),
                 )
                 .children(error.map(|error| {
                     div()
                         .text_xs()
                         .text_color(crate::ui::theme::danger_text(cx.theme()))
                         .child(error)
-                }))
-                .children(plan.filter(|steps| !steps.is_empty()).map(|steps| {
-                    v_flex()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .children(steps)
                 }))
                 .children(pending)
                 .into_any_element(),

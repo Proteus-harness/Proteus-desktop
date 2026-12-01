@@ -4,8 +4,7 @@
 //! edge. Callers can tint that edge for a semantic state without resizing it.
 
 use gpui_kit::component::{ActiveTheme as _, ThemeColor};
-use gpui_kit::{App, Bounds, Hsla, ParentElement, Pixels, Styled, Window};
-use std::{cell::Cell, rc::Rc};
+use gpui_kit::{App, Hsla, ParentElement, Styled};
 
 pub(crate) trait Frame: Styled + Sized {
     fn frame(self, cx: &App) -> Self {
@@ -52,18 +51,6 @@ pub(crate) fn composer_background(theme: &ThemeColor) -> Hsla {
 /// Share the same theme colors across palettes without adding another token.
 pub(crate) fn composer_dock_background(theme: &ThemeColor) -> Hsla {
     theme.background.blend(theme.secondary.opacity(1. / 3.))
-}
-
-/// Record the first child's outer layout box from its containing Div.
-/// ElementExt::on_prepaint measures an added canvas inside the frame instead.
-pub(crate) fn record_first_child(
-    bounds: Rc<Cell<Bounds<Pixels>>>,
-) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) {
-    move |children, _, _| {
-        if let Some(rect) = children.first() {
-            bounds.set(*rect);
-        }
-    }
 }
 
 /// Preserve the existing hairline of layout space between settings rows,

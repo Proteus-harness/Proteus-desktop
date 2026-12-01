@@ -110,7 +110,6 @@ impl Render for Workspace {
         let workspace_insets = self.workspace_insets.clone();
         let workspace = cx.weak_entity();
         let root = v_flex()
-            .on_children_prepainted(kit::record_first_child(self.header_bounds.clone()))
             .size_full()
             .on_prepaint(move |bounds, window, cx| {
                 let insets = (window.viewport_size().width - bounds.size.width).max(px(0.));
@@ -288,7 +287,6 @@ impl Render for Workspace {
                 };
                 root.child(
                     h_flex()
-                        .on_children_prepainted(kit::record_first_child(self.rail_bounds.clone()))
                         .flex_1()
                         .min_h_0()
                         .w_full()

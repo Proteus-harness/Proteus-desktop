@@ -180,7 +180,6 @@ pub(super) struct Chat {
     transcript_entered_at: Option<std::time::Instant>,
     /// A separate view owns animation ticks so they never repaint the thread.
     thinking_caption: Entity<super::motion::Shimmer>,
-    composer_popup_bounds: Rc<Cell<Option<(Bounds<Pixels>, bool)>>>,
     attachments: Attachments,
     attachments_loading: bool,
     /// A delayed picker/read must not land in a newer composer draft.
@@ -436,7 +435,6 @@ impl Chat {
             send_button,
             transcript_entered_at: None,
             thinking_caption: cx.new(|_| super::motion::Shimmer::new("Думаю")),
-            composer_popup_bounds: Rc::default(),
             attachments: Attachments::default(),
             attachments_loading: false,
             attachment_generation: 0,

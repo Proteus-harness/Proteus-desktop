@@ -1,15 +1,12 @@
 use std::path::PathBuf;
 
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppSessionActivity;
 
 use crate::api::Api;
-use crate::preferences::BadgePlace;
 use crate::tabs::ChatKey;
 use crate::ui::chat::{Chat, Session};
 use crate::ui::chats::session_projection::{self, SessionChanged};
-use crate::ui::motion::PopupPanel;
 use crate::ui::workspace::Workspace;
 
 mod scope;
@@ -318,53 +315,6 @@ impl Host {
         let workspace = self.workspace.upgrade()?.read(cx);
         let chat = chat.as_ref().map(|chat| chat.read(cx));
         Some(read(&HostView { workspace, chat }))
-    }
-
-    /// The actual framed panel behind a badge, shared by every process popup.
-    pub(in crate::ui) fn badge_panel(&self, place: BadgePlace, cx: &App) -> Option<PopupPanel> {
-        use gpui_kit::base::{Align, Placement};
-        let theme = cx.theme();
-        self.read(cx, |host| {
-            let (bounds, placement, background) = match place {
-                BadgePlace::ComposerStart
-                | BadgePlace::ComposerEnd
-                | BadgePlace::ComposerControlsStart
-                | BadgePlace::ComposerControlsEnd => {
-                    let (bounds, dock) = host.chat?.composer_popup_bounds()?;
-                    let background = if dock {
-                        crate::ui::kit::composer_dock_background(theme)
-                    } else {
-                        crate::ui::kit::composer_background(theme)
-                    };
-                    (bounds, Placement::Top, background)
-                }
-                BadgePlace::HeaderStart | BadgePlace::HeaderEnd => (
-                    host.workspace.header_bounds.get(),
-                    Placement::Bottom,
-                    theme.title_bar,
-                ),
-                BadgePlace::RailStart | BadgePlace::RailEnd => (
-                    host.workspace.rail_bounds.get(),
-                    Placement::Right,
-                    theme.status_bar,
-                ),
-                BadgePlace::Hidden => return None,
-            };
-            let align = match place {
-                BadgePlace::ComposerEnd
-                | BadgePlace::ComposerControlsEnd
-                | BadgePlace::HeaderEnd
-                | BadgePlace::RailEnd => Align::End,
-                _ => Align::Start,
-            };
-            (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then_some(PopupPanel {
-                bounds,
-                placement,
-                align,
-                background,
-            })
-        })
-        .flatten()
     }
 
     /// The active chat, for extensions that change its session settings.

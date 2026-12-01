@@ -6,6 +6,7 @@
 //! element, flipped above it when there is no room, sliding in the same way.
 
 use super::{kit::ButtonLabel as _, motion, prefs};
+use gpui_kit::base::Placement;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::*;
@@ -42,6 +43,7 @@ pub(crate) struct ContextMenu {
     settings_selector: bool,
     floating: bool,
     align_end: bool,
+    widget_placement: Option<Placement>,
 }
 
 enum Trigger {
@@ -66,6 +68,7 @@ pub(crate) fn menu_button(
         settings_selector: false,
         floating: false,
         align_end: false,
+        widget_placement: None,
     }
 }
 
@@ -88,6 +91,7 @@ pub(crate) fn split_button(
         settings_selector: false,
         floating: false,
         align_end: false,
+        widget_placement: None,
     }
 }
 
@@ -101,6 +105,11 @@ impl ContextMenu {
 
     pub(crate) fn floating(mut self) -> Self {
         self.floating = true;
+        self
+    }
+
+    pub(crate) fn widget_panel(mut self, placement: Placement) -> Self {
+        self.widget_placement = Some(placement);
         self
     }
 
@@ -264,7 +273,9 @@ impl RenderOnce for ContextMenu {
         } else {
             frame
         };
-        let frame = if self.floating {
+        let frame = if let Some(placement) = self.widget_placement {
+            frame.widget_panel(placement)
+        } else if self.floating {
             frame.floating()
         } else {
             frame
@@ -361,6 +372,7 @@ pub(crate) trait RightClickMenu: InteractiveElement + IntoElement + Sized + 'sta
             settings_selector: false,
             floating: false,
             align_end: false,
+            widget_placement: None,
         }
     }
 }

@@ -24,13 +24,7 @@ mod gap;
 pub(super) use gap::INPUT_GAP;
 
 impl Chat {
-    /// Outer bounds of the top surface that a popup can join, including any
-    /// expanded activity details. The flag distinguishes dock and input fills.
-    pub(in crate::ui) fn composer_popup_bounds(&self) -> Option<(Bounds<Pixels>, bool)> {
-        self.composer_popup_bounds.get()
-    }
-
-    /// The composer with what the agent waits on and its plan right above.
+    /// The composer with pending activity and widgets above the input.
     pub(super) fn render_composer(
         &mut self,
         window: &mut Window,
@@ -38,27 +32,11 @@ impl Chat {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let dock = self.render_activity_dock(window, cx);
-        let dock_present = dock.is_some();
         let start = (self.extras)(cx.entity_id(), ComposerSlot::ControlsStart, cx);
         let end = (self.extras)(cx.entity_id(), ComposerSlot::ControlsEnd, cx);
-        let popup_anchor = dock_present || start.is_some() || end.is_some();
-        if !popup_anchor {
-            self.composer_popup_bounds.set(None);
-        }
         let banner = self.render_connection_banner(cx);
-        let surface_index = usize::from(banner.is_some());
         h_flex().w_full().justify_center().px_6().pb_4().child(
             v_flex()
-                .when(popup_anchor, |composer| {
-                    let anchor = self.composer_popup_bounds.clone();
-                    composer.on_children_prepainted(move |children, _, _| {
-                        anchor.set(
-                            children
-                                .get(surface_index)
-                                .map(|&bounds| (bounds, dock_present)),
-                        );
-                    })
-                })
                 .w_full()
                 .max_w(prefs::chat_width(cx))
                 .children(banner)

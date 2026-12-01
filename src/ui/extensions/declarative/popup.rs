@@ -3,7 +3,9 @@
 use super::SurfaceKind;
 use super::badge::DeclarativeBadge;
 use super::view::DeclarativeView;
+use crate::preferences::BadgePlace;
 use crate::ui::{motion, prefs};
+use gpui_kit::base::Placement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -42,31 +44,27 @@ impl DeclarativeBadge {
         &mut self,
         width: f32,
         height: f32,
+        place: BadgePlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let panel = super::super::find(self.host.extension()).and_then(|manifest| {
-            self.host
-                .badge_panel(super::super::badge_place(manifest, cx), cx)
-        });
-        let trigger = self.bounds.get();
-        let bounds = panel.map_or(trigger, |panel| panel.anchor(trigger));
-        let mut frame = self.popup.frame(bounds, window, cx)?;
-        if let Some(panel) = panel {
-            frame = frame.attached(panel);
-        }
-        let mut width = prefs::scaled(width).to_pixels(window.rem_size());
-        let mut height = prefs::scaled(height).to_pixels(window.rem_size());
-        if let Some(panel) = panel {
-            // These limits belong to the inner body; reserve the two
-            // cross-axis edges of the common outer frame.
-            let border = px(2.);
-            if panel.placement.is_horizontal() {
-                height = height.min((panel.bounds.size.height - border).max(px(0.)));
-            } else {
-                width = width.min((panel.bounds.size.width - border).max(px(0.)));
-            }
-        }
+        let placement = if place.is_composer() {
+            Placement::Top
+        } else if place.is_rail() {
+            Placement::Right
+        } else {
+            Placement::Bottom
+        };
+        let frame = self
+            .popup
+            .frame(self.bounds.get(), window, cx)?
+            .widget_panel(placement);
+        let width = prefs::scaled(width)
+            .to_pixels(window.rem_size())
+            .min(motion::popup_inner_width(window));
+        let height = prefs::scaled(height)
+            .to_pixels(window.rem_size())
+            .min(motion::popup_inner_height(window));
         let popup = self.popup.value()?.clone();
         let generation = self.popup.generation();
         let this = cx.entity().downgrade();
@@ -127,7 +125,7 @@ impl DeclarativeBadge {
         Some(motion::popup(
             surface,
             SharedString::from(format!("badge-popup-{}", cx.entity_id())),
-            frame.floating(),
+            frame,
             cx,
         ))
     }
