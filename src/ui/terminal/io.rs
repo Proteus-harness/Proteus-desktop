@@ -2,6 +2,7 @@
 use super::{Remote, pending::Pending};
 use crate::terminal::Signal;
 use gpui_kit::*;
+use std::time::Duration;
 
 impl Remote {
     pub(super) fn connect(
@@ -126,19 +127,31 @@ impl Remote {
                 if !view.current(cx.entity_id(), cx) {
                     return;
                 }
-                match result.and_then(|snapshot| Pending::new(snapshot, cursor)) {
+                let catch_up = match result.and_then(|snapshot| Pending::new(snapshot, cursor)) {
                     Ok(pending) => {
+                        let has_backlog = pending.has_backlog();
                         view.pending = Some(pending);
-                        view.apply_pending();
+                        // The display queue owns backpressure. Once it accepts
+                        // a progressing chunk, drain a known server backlog
+                        // without paying the idle retry delay for every 64 KiB.
+                        view.apply_pending() && has_backlog
                     }
                     Err(_) => {
                         view.error = Some(
                             "Терминал недоступен. Возможно, процесс или сервер уже завершён."
                                 .into(),
-                        )
+                        );
+                        false
                     }
-                }
-                view.schedule(cx);
+                };
+                view.schedule_after(
+                    if catch_up {
+                        Duration::ZERO
+                    } else {
+                        crate::ui::motion::TERMINAL_REFRESH
+                    },
+                    cx,
+                );
                 cx.notify();
             })
             .ok();
@@ -188,6 +201,10 @@ impl Remote {
     }
 
     pub(super) fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.schedule_after(crate::ui::motion::TERMINAL_REFRESH, cx);
+    }
+
+    fn schedule_after(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if self.scheduled
             || self.error.is_some()
             || self.finished
@@ -197,9 +214,7 @@ impl Remote {
         }
         self.scheduled = true;
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::ui::motion::TERMINAL_REFRESH)
-                .await;
+            cx.background_executor().timer(delay).await;
             this.update(cx, |view, cx| {
                 view.scheduled = false;
                 view.ensure_read(cx);

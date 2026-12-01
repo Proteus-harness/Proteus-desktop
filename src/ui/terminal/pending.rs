@@ -34,6 +34,14 @@ impl Pending {
         })
     }
 
+    /// A validated nonempty chunk made progress but did not reach the server's
+    /// current tail. Empty responses must still yield, even if a peer reports
+    /// a later end cursor, so a stalled reader cannot spin on the UI executor.
+    pub fn has_backlog(&self) -> bool {
+        self.snapshot.start_cursor < self.snapshot.next_cursor
+            && self.snapshot.next_cursor < self.snapshot.end_cursor
+    }
+
     /// Pipes have no PTY ONLCR. Keep their byte cursor raw while displaying
     /// ordinary log newlines from column zero; preserve CRLF across reads.
     pub fn pipe_newlines(&mut self, previous_cr: bool) {

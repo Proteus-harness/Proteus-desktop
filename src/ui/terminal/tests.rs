@@ -86,6 +86,32 @@ fn pipe_newlines_preserve_split_crlf_and_raw_cursor() {
 }
 
 #[::core::prelude::v1::test]
+fn read_catch_up_requires_progress_and_an_unread_server_tail() {
+    let mut full = snapshot(&vec![b'x'; 65_536]);
+    full.end_cursor += 65_536;
+    assert!(
+        pending::Pending::new(full.clone(), Some(4))
+            .unwrap()
+            .has_backlog()
+    );
+
+    // Process completion does not discard its still-unread final output.
+    full.finished = true;
+    assert!(pending::Pending::new(full, Some(4)).unwrap().has_backlog());
+    assert!(
+        !pending::Pending::new(snapshot(b"tail"), Some(4))
+            .unwrap()
+            .has_backlog()
+    );
+
+    // A peer may return early without bytes. Do not repeatedly retry such a
+    // response at zero delay just because its end cursor advertises more data.
+    let mut empty = snapshot(b"");
+    empty.end_cursor += 65_536;
+    assert!(!pending::Pending::new(empty, Some(4)).unwrap().has_backlog());
+}
+
+#[::core::prelude::v1::test]
 fn hidden_closed_replaced_and_foreign_connection_views_cannot_poll() {
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
