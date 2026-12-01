@@ -1,7 +1,7 @@
 //! Generic retained chat and document content. Registration belongs to
 //! packages; the native shell only owns source, copy, fallback and lifetime.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -76,26 +76,38 @@ pub(in crate::ui) fn format(media_type: &str, cx: &App) -> Option<&'static str> 
     first_format(media_type, active_contributors(cx))
 }
 
-fn populate_context(value: &mut serde_json::Value, cx: &App) {
-    let mut context = value.as_object().cloned().unwrap_or_default();
-    let languages = languages(cx);
+fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde_json::Value> {
+    context_with_languages(value, &languages(cx))
+}
+
+/// Keep arbitrary producer context borrowed while the current routing is the
+/// same. Source equality is checked before a new payload needs to own it.
+fn context_with_languages<'a>(
+    value: &'a serde_json::Value,
+    languages: &[(&str, &str)],
+) -> Cow<'a, serde_json::Value> {
     let mut contributors = serde_json::Map::new();
-    for (language, id) in &languages {
+    for (language, id) in languages {
         contributors
             .entry((*language).to_owned())
             .or_insert_with(|| serde_json::json!(id));
     }
-    context.insert(
-        "languages".into(),
-        serde_json::json!(
-            languages
-                .into_iter()
-                .map(|(language, _)| language)
-                .collect::<Vec<_>>()
-        ),
+    let languages = serde_json::json!(
+        languages
+            .iter()
+            .map(|(language, _)| language)
+            .collect::<Vec<_>>()
     );
-    context.insert("contributors".into(), contributors.into());
-    *value = context.into();
+    let contributors = serde_json::Value::Object(contributors);
+    if value.get("languages") == Some(&languages)
+        && value.get("contributors") == Some(&contributors)
+    {
+        return Cow::Borrowed(value);
+    }
+    let mut context = value.as_object().cloned().unwrap_or_default();
+    context.insert("languages".into(), languages);
+    context.insert("contributors".into(), contributors);
+    Cow::Owned(context.into())
 }
 
 /// Keep one immutable latest payload shared by the shell and runtime. Compare
@@ -104,18 +116,18 @@ fn updated_content(
     current: &Content,
     language: &str,
     source: impl AsRef<str> + Into<ContentSource>,
-    context: serde_json::Value,
+    context: Cow<'_, serde_json::Value>,
 ) -> Option<Arc<Content>> {
     if current.language == language
         && current.source.as_str() == source.as_ref()
-        && current.context == context
+        && (std::ptr::eq(&current.context, context.as_ref()) || current.context == *context)
     {
         return None;
     }
     Some(Arc::new(Content {
         language: language.into(),
         source: source.into(),
-        context,
+        context: context.into_owned(),
         source_revision: Some(current.source_revision.unwrap_or_default().wrapping_add(1)),
     }))
 }
@@ -187,7 +199,7 @@ impl ContentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        populate_context(&mut content.context, cx);
+        content.context = populate_context(&content.context, cx).into_owned();
         let content = Arc::new(content);
         let extension = host.extension();
         let lifetime = host.runtime_scope().lifetime;
@@ -339,8 +351,7 @@ impl ContentView {
         source: impl AsRef<str> + Into<ContentSource>,
         cx: &mut Context<Self>,
     ) {
-        let mut context = self.content.context.clone();
-        populate_context(&mut context, cx);
+        let context = populate_context(&self.content.context, cx);
         let Some(content) = updated_content(&self.content, language, source, context) else {
             return;
         };

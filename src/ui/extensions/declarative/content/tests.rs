@@ -2,6 +2,7 @@ use super::ContentView;
 use super::{Content, updated_content};
 use gpui_kit::{App, Entity, Window};
 use serde_json::json;
+use std::borrow::Cow;
 
 fn current(revision: Option<u64>) -> Content {
     Content {
@@ -21,7 +22,7 @@ fn unchanged_borrowed_source_keeps_the_current_snapshot_and_revision() {
             &current,
             &current.language,
             current.source.as_str(),
-            current.context.clone(),
+            Cow::Borrowed(&current.context),
         )
         .is_none()
     );
@@ -33,7 +34,13 @@ fn unchanged_borrowed_source_keeps_the_current_snapshot_and_revision() {
 fn changed_source_is_owned_once_then_shared_without_a_payload_clone() {
     let current = current(Some(7));
     let source = "αβ\n😀\0tail\r\n".repeat(4096);
-    let next = updated_content(&current, "fixture", &source, current.context.clone()).unwrap();
+    let next = updated_content(
+        &current,
+        "fixture",
+        &source,
+        Cow::Borrowed(&current.context),
+    )
+    .unwrap();
     let runtime = std::sync::Arc::clone(&next);
     assert!(std::sync::Arc::ptr_eq(&next, &runtime));
     assert_eq!(
@@ -62,7 +69,7 @@ fn language_and_context_changes_still_advance_the_revision() {
         &current,
         "other",
         current.source.as_str(),
-        current.context.clone(),
+        Cow::Borrowed(&current.context),
     )
     .unwrap();
     assert_eq!(language.source_revision, Some(8));
@@ -74,7 +81,7 @@ fn language_and_context_changes_still_advance_the_revision() {
         &current,
         "fixture",
         current.source.as_str(),
-        context.clone(),
+        Cow::Owned(context.clone()),
     )
     .unwrap();
     assert_eq!(next.source_revision, Some(8));
@@ -86,7 +93,8 @@ fn language_and_context_changes_still_advance_the_revision() {
 fn absent_and_wrapping_revisions_keep_existing_semantics() {
     for (before, after) in [(None, Some(1)), (Some(u64::MAX), Some(0))] {
         let current = current(before);
-        let next = updated_content(&current, "fixture", "", current.context.clone()).unwrap();
+        let next =
+            updated_content(&current, "fixture", "", Cow::Borrowed(&current.context)).unwrap();
         assert_eq!(next.source_revision, after);
         assert!(next.source.as_str().is_empty());
     }
@@ -96,7 +104,8 @@ fn absent_and_wrapping_revisions_keep_existing_semantics() {
 fn reply_source_shares_text_across_themed_payload_clones() {
     let current = current(Some(4));
     let text: std::sync::Arc<str> = std::sync::Arc::from("shared reply 🦀");
-    let next = updated_content(&current, "fixture", &text, current.context.clone()).unwrap();
+    let next =
+        updated_content(&current, "fixture", &text, Cow::Borrowed(&current.context)).unwrap();
     let mut themed = next.as_ref().clone();
     themed.context["theme"] = json!({"dark": true});
     assert_eq!(next.source.as_str().as_ptr(), text.as_ptr());
@@ -109,12 +118,176 @@ fn reply_source_shares_text_across_themed_payload_clones() {
     assert_eq!(themed.source_revision, Some(5));
     let equal = std::sync::Arc::<str>::from(text.as_ref());
     assert!(!std::sync::Arc::ptr_eq(&text, &equal));
-    assert!(updated_content(&next, "fixture", &equal, next.context.clone()).is_none());
-    let contextual = updated_content(&next, "fixture", &text, json!({"variant": 2})).unwrap();
+    assert!(updated_content(&next, "fixture", &equal, Cow::Borrowed(&next.context)).is_none());
+    let contextual =
+        updated_content(&next, "fixture", &text, Cow::Owned(json!({"variant": 2}))).unwrap();
     assert_eq!(contextual.source_revision, Some(6));
     assert_eq!(contextual.source.as_str().as_ptr(), text.as_ptr());
 
-    assert!(updated_content(&next, "fixture", text.as_ref(), next.context.clone()).is_none());
+    assert!(
+        updated_content(
+            &next,
+            "fixture",
+            text.as_ref(),
+            Cow::Borrowed(&next.context)
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn unchanged_routing_borrows_the_complete_context_until_source_changes() {
+    let routes = [("fixture", "first"), ("fixture", "second")];
+    let source: std::sync::Arc<str> = "immutable shared source 🦀".into();
+    let context = super::context_with_languages(
+        &json!({"custom": {"large": "я".repeat(32_768)}, "presentation": "inline"}),
+        &routes,
+    )
+    .into_owned();
+    let current = Content {
+        language: "fixture".into(),
+        source: (&source).into(),
+        context,
+        source_revision: Some(7),
+    };
+    let context = super::context_with_languages(&current.context, &routes);
+    assert!(matches!(context, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(context.as_ref(), &current.context));
+    assert_eq!(context["languages"], json!(["fixture", "fixture"]));
+    assert_eq!(context["contributors"], json!({"fixture": "first"}));
+    assert!(updated_content(&current, "fixture", &source, context).is_none());
+    let super::ContentSource::Shared(retained) = &current.source else {
+        panic!("keep the immutable transcript allocation");
+    };
+    assert!(std::sync::Arc::ptr_eq(retained, &source));
+
+    let changed: std::sync::Arc<str> = "new shared source 界".into();
+    let context = super::context_with_languages(&current.context, &routes);
+    let next = updated_content(&current, "fixture", &changed, context).unwrap();
+    assert_eq!(next.context, current.context);
+    assert_eq!(next.source_revision, Some(8));
+    let super::ContentSource::Shared(retained) = &next.source else {
+        panic!("the changed source must remain shared");
+    };
+    assert!(std::sync::Arc::ptr_eq(retained, &changed));
+}
+
+#[test]
+fn routing_changes_advance_same_source_and_preserve_custom_context() {
+    let routes = [("fixture", "first"), ("fixture", "second")];
+    let custom = json!({"custom": {"preserve": [null, "界", 3]}, "presentation": "inline"});
+    let current = Content {
+        context: super::context_with_languages(&custom, &routes).into_owned(),
+        ..current(Some(7))
+    };
+    for changed_routes in [
+        vec![("fixture", "second"), ("fixture", "first")],
+        vec![("fixture", "second")],
+        vec![],
+        vec![("new", "third"), ("fixture", "first")],
+    ] {
+        let context = super::context_with_languages(&current.context, &changed_routes);
+        assert!(matches!(context, Cow::Owned(_)));
+        let next = updated_content(&current, "fixture", current.source.as_str(), context)
+            .expect("configuration changes must reach the renderer");
+        assert_eq!(next.source, current.source);
+        assert_eq!(next.source_revision, Some(8));
+        assert_eq!(next.context["custom"], custom["custom"]);
+        assert_eq!(next.context["presentation"], custom["presentation"]);
+    }
+}
+
+#[test]
+fn borrowed_context_preserves_legacy_population_and_update_semantics() {
+    fn legacy_context(value: &serde_json::Value, routes: &[(&str, &str)]) -> serde_json::Value {
+        let mut context = value.as_object().cloned().unwrap_or_default();
+        let mut contributors = serde_json::Map::new();
+        for (language, id) in routes {
+            contributors
+                .entry((*language).to_owned())
+                .or_insert_with(|| json!(id));
+        }
+        context.insert(
+            "languages".into(),
+            json!(
+                routes
+                    .iter()
+                    .map(|(language, _)| language)
+                    .collect::<Vec<_>>()
+            ),
+        );
+        context.insert("contributors".into(), contributors.into());
+        context.into()
+    }
+
+    let contexts = [
+        serde_json::Value::Null,
+        json!(false),
+        json!(42),
+        json!(["legacy", {"nested": true}]),
+        json!({}),
+        json!({"custom": {"preserve": [1, null, "я🦀"]}, "presentation": "inline"}),
+        json!({"languages": false, "contributors": null, "custom": "keep"}),
+        json!({"languages": ["fixture"], "contributors": {"fixture": "first"}}),
+    ];
+    let routes = [
+        vec![],
+        vec![("fixture", "first")],
+        vec![("fixture", "first"), ("fixture", "second")],
+        vec![
+            ("fixture", "second"),
+            ("new", "third"),
+            ("fixture", "first"),
+        ],
+    ];
+    for value in contexts {
+        for routes in &routes {
+            let expected_context = legacy_context(&value, routes);
+            assert_eq!(
+                super::context_with_languages(&value, routes).as_ref(),
+                &expected_context
+            );
+            for revision in [None, Some(7), Some(u64::MAX)] {
+                let current = Content {
+                    context: value.clone(),
+                    ..current(revision)
+                };
+                for language in ["fixture", "other"] {
+                    for source in ["original source\n", "changed αβ\n🦀"] {
+                        let expected = if current.language == language
+                            && current.source.as_str() == source
+                            && current.context == expected_context
+                        {
+                            None
+                        } else {
+                            Some(Content {
+                                language: language.into(),
+                                source: source.into(),
+                                context: expected_context.clone(),
+                                source_revision: Some(revision.unwrap_or_default().wrapping_add(1)),
+                            })
+                        };
+                        let actual = updated_content(
+                            &current,
+                            language,
+                            source,
+                            super::context_with_languages(&current.context, routes),
+                        );
+                        assert_eq!(actual.as_deref(), expected.as_ref());
+                        assert_eq!(
+                            actual
+                                .as_ref()
+                                .map(|value| serde_json::to_vec(value.as_ref()).unwrap()),
+                            expected
+                                .as_ref()
+                                .map(|value| serde_json::to_vec(value).unwrap()),
+                            "retain exact serialized context key order as well as value equality"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn unstarted_content(
