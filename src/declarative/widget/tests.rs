@@ -8,6 +8,28 @@ fn parse(value: Value) -> Result<Node> {
 }
 
 #[test]
+fn table_filter_is_optional_and_boolean() {
+    let mut table = json!({"type":"table","columns":["Name"],"rows":[["example"]]});
+    assert!(matches!(
+        parse(table.clone()).unwrap(),
+        Node::Table {
+            filterable: false,
+            ..
+        }
+    ));
+    table["filterable"] = json!(true);
+    assert!(matches!(
+        parse(table.clone()).unwrap(),
+        Node::Table {
+            filterable: true,
+            ..
+        }
+    ));
+    table["filterable"] = json!("true");
+    assert!(parse(table).is_err());
+}
+
+#[test]
 fn badge_preview_uses_the_native_face_schema() {
     use crate::declarative::presentation::{Face, RingDisplay};
 

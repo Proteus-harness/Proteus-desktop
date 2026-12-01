@@ -351,7 +351,10 @@ pub enum Node {
     },
     Table {
         columns: Vec<String>,
-        rows: Vec<Vec<String>>,
+        #[serde(deserialize_with = "table_rows")]
+        rows: Arc<Vec<Vec<String>>>,
+        #[serde(default)]
+        filterable: bool,
     },
     BarChart {
         bars: Vec<Bar>,
@@ -611,6 +614,12 @@ fn rich_html<'de, D: serde::Deserializer<'de>>(
     String::deserialize(d).map(std::sync::Arc::new)
 }
 
+fn table_rows<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Arc<Vec<Vec<String>>>, D::Error> {
+    Vec::<Vec<String>>::deserialize(d).map(Arc::new)
+}
+
 impl Node {
     pub fn visit(&self, each: &mut impl FnMut(&Node)) {
         each(self);
@@ -820,7 +829,7 @@ impl Node {
                 }
                 &[]
             }
-            Node::Table { columns, rows } => {
+            Node::Table { columns, rows, .. } => {
                 if let Some(row) = rows.iter().find(|row| row.len() != columns.len()) {
                     bail!(
                         "table row has {} cells, expected {}",

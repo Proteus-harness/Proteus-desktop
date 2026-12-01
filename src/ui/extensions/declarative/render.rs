@@ -17,6 +17,8 @@ use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::prefs;
 
+mod table;
+
 impl DeclarativeView {
     /// `path` is the position in the tree; it keys element ids and the
     /// selected tab, so they survive a new tree of the same shape.
@@ -641,7 +643,23 @@ impl DeclarativeView {
                     )
                     .into_any_element()
             }
-            Node::Table { columns, rows } => table(columns, rows, cx).into_any_element(),
+            Node::Table {
+                columns,
+                rows,
+                filterable,
+            } => {
+                if *filterable {
+                    table::Filterable {
+                        id: format!("table-filter-{path}").into(),
+                        columns: columns.clone(),
+                        rows: rows.clone(),
+                        owner: cx.weak_entity(),
+                    }
+                    .into_any_element()
+                } else {
+                    table::render(columns, rows.iter().map(Vec::as_slice), cx).into_any_element()
+                }
+            }
             Node::BarChart { bars, unit } => {
                 let peak = bars.iter().map(|bar| bar.value).fold(0., f64::max);
                 let theme = cx.theme();
@@ -731,6 +749,10 @@ impl DeclarativeView {
                 | Node::Lanes { .. }
                 | Node::Graph { .. }
                 | Node::Steps { .. }
+                | Node::Table {
+                    filterable: true,
+                    ..
+                }
                 | Node::Tabs { .. }
                 | Node::Disclosure { .. }
                 | Node::Sortable { .. }
@@ -769,30 +791,6 @@ fn inline(node: &Node) -> bool {
             | Node::Icon { .. }
             | Node::Spacer {}
     )
-}
-
-fn table(columns: &[String], rows: &[Vec<String>], cx: &App) -> Div {
-    let theme = cx.theme();
-    let line = |cells: &[String], head: bool| {
-        h_flex()
-            .gap_3()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .when(head, |row| {
-                row.text_color(theme.muted_foreground).font_semibold()
-            })
-            .children(
-                cells
-                    .iter()
-                    .map(|cell| div().flex_1().min_w_0().child(faded(cell.clone()))),
-            )
-    };
-    v_flex()
-        .min_w_0()
-        .child(line(columns, true))
-        .children(rows.iter().map(|row| line(row, false)))
 }
 
 /// Compact bar labels; a positive value must not round all the way to a zero label.
