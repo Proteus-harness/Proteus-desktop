@@ -19,12 +19,6 @@ def desktop_compatibility(native):
     }
 
 
-def verify_features(manifests, supported):
-    requirements = ((path, json.loads(path.read_text()).get("required_features", []))
-                    for path in manifests)
-    verify_feature_requirements(requirements, supported)
-
-
 def verify_feature_requirements(requirements, supported):
     if supported is None:
         raise SystemExit("Ready Desktop has no supported-feature provenance; explicitly rebuild Desktop first")
@@ -58,10 +52,21 @@ def require_extensions(directory, *, hint, path=None, native=None):
     if not manifests:
         raise SystemExit(f"No ready extension packages in {directory}. {hint}")
     if native is not None:
-        verify_features(manifests, features)
+        specs = {}
+
+        def requirements():
+            for manifest in manifests:
+                spec = json.loads(manifest.read_text())
+                specs[manifest] = spec
+                yield manifest, spec.get("required_features", [])
+
+        # Check features for all packages before any command or protocol error.
+        verify_feature_requirements(requirements(), features)
+    else:
+        specs = None
     for manifest in manifests:
         try:
-            spec = json.loads(manifest.read_text())
+            spec = specs[manifest] if specs is not None else json.loads(manifest.read_text())
             command = spec["command"]
             if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
                 raise ValueError("command must be a nonempty string array")

@@ -93,6 +93,41 @@ class ReadyTests(unittest.TestCase):
         runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
 
 
+    def test_ready_preflight_reuses_each_manifest_and_keeps_feature_precedence(self):
+        native = self.root / "native"
+        source = native / "src/declarative/protocol.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        first = package(self.root)
+        second = first.with_name("z-last")
+        second.mkdir()
+        for folder in (first, second):
+            (folder / "extension.json").write_text(json.dumps({
+                "command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"],
+            }))
+            binary(folder / "bin/sample")
+        expected = [first / "extension.json", second / "extension.json"]
+        reads = []
+        read_text = Path.read_text
+
+        def observe(path, *args, **kwargs):
+            if path.name == "extension.json":
+                reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", observe):
+            self.assertEqual(runtime.require_extensions(first.parent, hint="fixture", native=native), first.parent)
+            self.assertEqual(reads, expected)
+            reads.clear()
+            runtime.require_extensions(first.parent, hint="fixture")
+            self.assertEqual(reads, expected)
+        (first / "bin/sample").unlink()
+        (second / "extension.json").write_text(json.dumps({
+            "command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"],
+        }))
+        with self.assertRaisesRegex(SystemExit, "z-last.*unsupported.*future.v1"):
+            runtime.require_extensions(first.parent, hint="fixture", native=native)
+
     def test_ready_preflight_does_not_import_the_portable_publisher(self):
         native = self.root / "native"
         source = native / "src/declarative/protocol.rs"
