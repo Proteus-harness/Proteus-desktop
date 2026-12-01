@@ -161,16 +161,16 @@ def assets():
     if embedded != expected or any(record["dirty"] for record in embedded["sources"].values()):
         raise SystemExit("Portable provenance does not match the clean pinned release sources")
     machine = os.uname().machine
-    name = f"Proteus-{version(ROOT)}-linux-{machine}"
+    stem = f"Proteus-{embedded['version']}"
     distribution = BUILD / "release"
     shutil.rmtree(distribution, ignore_errors=True)
     distribution.mkdir()
-    binary_archive = BUILD / f"{name}.tar.gz"
+    binary_archive = BUILD / f"{stem}-linux-{machine}.tar.gz"
     if not binary_archive.is_file():
         raise SystemExit("Build the release portable with scripts/portable.py --full first")
     staged_archive = distribution / binary_archive.name
     shutil.copy2(binary_archive, staged_archive)
-    sources = distribution / f"Proteus-{version(ROOT)}-sources.tar.gz"
+    sources = distribution / f"{stem}-sources.tar.gz"
     source_archive(source, sources)
     (distribution / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
     shutil.copy2(portable / "share/licenses/README.txt", distribution / "LICENSES.txt")

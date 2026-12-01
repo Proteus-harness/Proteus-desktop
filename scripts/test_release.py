@@ -163,6 +163,24 @@ class ReleaseSourcesTests(unittest.TestCase):
         }))
         return archive, record
 
+    def test_release_assets_use_the_validated_version_and_smoke_bytes(self):
+        archive, record = self.release_assets_fixture()
+        with patch.object(release, "manifest", return_value=record), \
+             patch.object(release, "version", wraps=release.version) as read_version:
+            release.assets()
+        read_version.assert_called_once_with(self.desktop)
+        distribution = archive.parent / "release"
+        source_archive = distribution / f"Proteus-{record['version']}-sources.tar.gz"
+        with tarfile.open(source_archive) as sources:
+            self.assertIn("sources/Proteus-core/LICENSE", sources.getnames())
+        self.assertEqual((distribution / archive.name).read_bytes(), archive.read_bytes())
+        self.assertEqual(json.loads((distribution / "release-sources.json").read_text()), record)
+        checksums = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in distribution.iterdir() if path.name != "SHA256SUMS"}
+        recorded = dict(line.split("  ", 1)[::-1]
+                        for line in (distribution / "SHA256SUMS").read_text().splitlines())
+        self.assertEqual(recorded, checksums)
+
     def test_stale_archive_cannot_reuse_smoke_evidence(self):
         archive, record = self.release_assets_fixture()
         archive.write_bytes(b"new archive")
