@@ -106,16 +106,7 @@ impl Bindings {
         sets: &[Vec<Clip>],
     ) -> (wgpu::BindGroup, u32) {
         let alignment = device.limits().min_uniform_buffer_offset_alignment.max(16);
-        let mut all = Vec::new();
-        let mut flags = vec![0u32; (alignment / 4) as usize];
-        for clips in sets {
-            let start = all.len() as u32;
-            all.extend_from_slice(clips);
-            let mut row = vec![0u32; (alignment / 4) as usize];
-            row[0] = clips.len() as u32;
-            row[1] = start;
-            flags.extend(row);
-        }
+        let (all, flags) = pack_clip_sets(sets, alignment);
         let texels = all.len() as u32 * 3;
         let width = texels.min(device.limits().max_texture_dimension_2d).max(1);
         let height = texels.div_ceil(width).max(1);
@@ -148,6 +139,26 @@ impl Bindings {
         )
     }
 }
+
+/// Append dynamic-offset rows directly to the shared flags buffer, without
+/// temporary row allocations. Count/start words and padding keep the GPU layout.
+fn pack_clip_sets(sets: &[Vec<Clip>], alignment: u32) -> (Vec<Clip>, Vec<u32>) {
+    let row_words = (alignment / 4) as usize;
+    let mut all = Vec::new();
+    let mut flags = vec![0u32; row_words];
+    for clips in sets {
+        let start = all.len() as u32;
+        all.extend_from_slice(clips);
+        let row = flags.len();
+        flags.resize(row + row_words, 0);
+        flags[row] = clips.len() as u32;
+        flags[row + 1] = start;
+    }
+    (all, flags)
+}
+
+#[cfg(test)]
+mod packing_tests;
 
 fn bind(
     device: &wgpu::Device,
