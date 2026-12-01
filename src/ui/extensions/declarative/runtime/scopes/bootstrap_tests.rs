@@ -14,6 +14,23 @@ impl Scratch {
         Self(path)
     }
 
+    fn extension(&self) -> &'static Installed {
+        Box::leak(Box::new(Installed {
+            dir: self.0.clone(),
+            revision: 0,
+            manifest: serde_json::from_value(json!({
+                "protocol": PROTOCOL,
+                "id": "navigation-fixture",
+                "title": "Navigation fixture",
+                "session_events": true,
+                "surfaces": {"document": {}},
+                "command": ["python3", "-u", "-c",
+                    "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
+            }))
+            .unwrap(),
+        }))
+    }
+
     fn received(&self, count: usize) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -41,20 +58,7 @@ impl Drop for Scratch {
 #[::core::prelude::v1::test]
 fn actual_scope_bootstrap_seeds_each_context_after_context_and_snapshot() {
     let scratch = Scratch::new();
-    let installed = Box::leak(Box::new(Installed {
-        dir: scratch.0.clone(),
-        revision: 0,
-        manifest: serde_json::from_value(json!({
-            "protocol": PROTOCOL,
-            "id": "navigation-fixture",
-            "title": "Navigation fixture",
-            "session_events": true,
-            "surfaces": {"document": {}},
-            "command": ["python3", "-u", "-c",
-                "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
-        }))
-        .unwrap(),
-    }));
+    let installed = scratch.extension();
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -114,4 +118,71 @@ fn actual_scope_bootstrap_seeds_each_context_after_context_and_snapshot() {
     }
     runtime.update(&mut cx, |runtime, _| runtime.process = None);
     drop(signals);
+}
+
+#[::core::prelude::v1::test]
+fn late_project_metadata_starts_the_extension_and_admits_its_first_render() {
+    let scratch = Scratch::new();
+    let installed = scratch.extension();
+    let mut cx = ::gpui::TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = cx.add_empty_window();
+    let (workspace, runtime, _view) = window.update(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+        workspace.update(cx, |workspace, _| {
+            workspace.test_set_api(crate::api::Api::new("http://127.0.0.1:1", "synthetic"));
+        });
+        let host = Host::new(workspace.downgrade(), "navigation-fixture")
+            .for_space(crate::tabs::ChatKey::Proteus("/sessions/fixture".into()));
+        let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+        let view = cx.new(|cx| {
+            DeclarativeView::with_content(
+                runtime.clone(),
+                host,
+                SurfaceKind::Content,
+                None,
+                Some(Arc::new(Content {
+                    language: "fixture".into(),
+                    source: "first render".into(),
+                    context: json!({}),
+                    source_revision: Some(1),
+                })),
+                window,
+                cx,
+            )
+        });
+        (workspace, runtime, view)
+    });
+    cx.run_until_parked();
+    runtime.read_with(&cx, |runtime, _| {
+        assert!(runtime.process.is_none());
+        assert!(!runtime.transport_running());
+    });
+
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace
+            .session_projects
+            .insert("/sessions/fixture".into(), "/project/ready".into());
+        cx.emit(HostEvent::ContextChanged);
+    });
+    runtime.update(&mut cx, |runtime, cx| {
+        assert!(runtime.transport_running());
+        assert!(runtime.process.is_none());
+        runtime.restart(cx);
+        let view = runtime.views.keys().next().unwrap().clone();
+        runtime.render(&view, cx);
+    });
+    cx.run_until_parked();
+    let rows = scratch.received(5);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["hello", "context", "session_snapshot", "event", "render"]
+    );
+    assert_eq!(rows[0]["workspace"], "/project/ready");
+    assert_eq!(rows[4]["content"]["source"], "first render");
 }

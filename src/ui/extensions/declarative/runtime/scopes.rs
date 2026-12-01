@@ -275,7 +275,11 @@ impl Runtime {
         if event == HostEvent::ContextChanged {
             // A late catalog changes folder metadata only. Do not announce
             // SessionOpened or resend a potentially large session snapshot.
-            if !scope.announced || self.process.is_none() {
+            if self.process.is_none() {
+                self.start(cx);
+                return;
+            }
+            if !scope.announced {
                 return;
             }
             let workspace = scope.host.workspace_path(cx).unwrap_or_default();
@@ -314,7 +318,7 @@ impl Runtime {
             HostEvent::NavigationChanged => HostEventKind::NavigationChanged,
             HostEvent::ContextChanged => unreachable!("metadata refresh handled above"),
         };
-        if self.process.is_none() && self.error.is_none() {
+        if self.process.is_none() {
             self.start(cx);
         }
         if event == HostEventKind::SessionOpened {

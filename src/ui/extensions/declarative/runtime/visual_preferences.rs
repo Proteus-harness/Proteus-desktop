@@ -36,15 +36,13 @@ impl Runtime {
 
     pub(super) fn visual_preferences_changed(&mut self, cx: &mut Context<Self>) {
         if !self.allowed_in_any_window(cx) {
-            if self.process.is_some() {
+            if self.process.is_some() || self.transport_running() {
                 self.stop(Reset::Stop, cx);
             }
             return;
         }
         if self.process.is_none() {
-            if self.error.is_none() {
-                self.start(cx);
-            }
+            self.start(cx);
             return;
         }
         let changed: Vec<_> = self

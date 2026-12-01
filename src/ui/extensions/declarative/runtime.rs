@@ -19,7 +19,7 @@ use gpui_kit::*;
 use super::view::{DeclarativeView, Reset};
 use crate::declarative::manifest::Installed;
 use crate::declarative::presentation::Presentation;
-use crate::declarative::process::{Process, Signal};
+use crate::declarative::process::{Process, Signal, Signals};
 use crate::declarative::protocol::{
     Content, HostEventKind, Incoming, Outgoing, PROTOCOL, Server, SurfaceKind,
 };
@@ -40,7 +40,7 @@ pub(super) struct Runtime {
     /// Why the process is not running, or its last protocol mistake.
     pub(super) error: Option<String>,
     pub(super) popup_closed: u64,
-    _pump: Option<Task<()>>,
+    transport: Option<Task<()>>,
     _preferences: Subscription,
 }
 
@@ -80,7 +80,7 @@ impl Runtime {
             views: HashMap::new(),
             error: None,
             popup_closed: 0,
-            _pump: None,
+            transport: None,
             _preferences: cx.observe_global::<crate::ui::prefs::WindowVisualPreferences>(
                 |this, cx| this.visual_preferences_changed(cx),
             ),
@@ -120,7 +120,7 @@ impl Runtime {
         );
         if self.process.is_some() {
             self.render(&view, cx);
-        } else if self.error.is_none() {
+        } else {
             self.start(cx);
         }
     }
@@ -131,8 +131,9 @@ impl Runtime {
             self.prune_scopes();
             if self.views.is_empty() && !self.lifetime.session() {
                 // Temporary observers must not retain a closed view's process.
+                self.generation += 1;
                 self.process = None;
-                self._pump = None;
+                self.transport = None;
             }
         }
     }
@@ -155,44 +156,81 @@ impl Runtime {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        if !self.allowed_in_any_window(cx) {
+        if self.transport_running() || !self.launch_allowed(cx) {
             return;
         }
-        // Read the host outside this update: it lives in the workspace.
+        let extension = self.extension;
+        let generation = self.generation;
+        self.transport = Some(cx.spawn(async move |this, cx| {
+            // The host lives in the workspace, which may be updating while
+            // the surface is attached. Read it after that update finishes.
+            let ready = this
+                .read_with(cx, |this, cx| {
+                    generation == this.generation
+                        && this.launch_allowed(cx)
+                        && this.launch_connection(cx).is_some()
+                })
+                .unwrap_or(false);
+            if !ready {
+                return;
+            }
+            // Linux keeps these executor threads for the app's lifetime.
+            // The child uses a parent-death signal tied to its spawning thread.
+            let opened = cx
+                .background_executor()
+                .spawn(async move { Process::spawn(extension) })
+                .await;
+            let Ok(Some(signals)) = this.update(cx, |this, cx| {
+                if generation != this.generation || !this.launch_allowed(cx) {
+                    return None;
+                }
+                this.finish_launch(opened, cx)
+            }) else {
+                return;
+            };
+            while let Ok(delivery) = signals.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        delivery.with_signal(|signal| this.handle(signal, cx))
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                // A ready stdout receiver can be refilled continuously.
+                // Yield after a complete delivery whose permit has been released.
+                crate::ui::chat::yield_after_batch().await;
+            }
+        }));
+    }
+
+    fn transport_running(&self) -> bool {
+        self.transport.as_ref().is_some_and(|task| !task.is_ready())
+    }
+
+    fn launch_allowed(&self, cx: &App) -> bool {
+        self.process.is_none()
+            && self.error.is_none()
+            && (self.lifetime.session() || !self.views.is_empty())
+            && self.allowed_in_any_window(cx)
+    }
+
+    fn launch_connection(&self, cx: &App) -> Option<(Server, PathBuf)> {
         let host = self
             .scopes
             .values()
             .next()
-            .map(|scope| scope.host.clone())
-            .unwrap_or_else(|| self.host.clone());
-        let this = cx.weak_entity();
-        let generation = self.generation;
-        cx.defer(move |cx| {
-            // Disable/removal/restart can retire a scheduled launch before
-            // this callback runs. Do not read the old host or revive its process.
-            let allowed = this
-                .update(cx, |this, _| {
-                    this.generation == generation && this.error.is_none()
+            .map_or(&self.host, |scope| &scope.host);
+        let (server, workspace) = host.runtime_scope().connection(
+            || {
+                host.api(cx).map(|api| Server {
+                    origin: api.origin().to_string(),
+                    token: api.token().to_string(),
                 })
-                .unwrap_or(false);
-            if !allowed {
-                return;
-            }
-            let (server, workspace) = host.runtime_scope().connection(
-                || {
-                    host.api(cx).map(|api| Server {
-                        origin: api.origin().to_string(),
-                        token: api.token().to_string(),
-                    })
-                },
-                || host.workspace_path(cx),
-            );
-            let _ = this.update(cx, |this, cx| {
-                if this.generation == generation && this.error.is_none() {
-                    this.launch(server, workspace, cx);
-                }
-            });
-        });
+            },
+            || host.workspace_path(cx),
+        );
+        Some((server?, workspace?))
     }
 
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
@@ -219,70 +257,51 @@ impl Runtime {
         cx.notify();
     }
 
-    fn launch(
+    fn finish_launch(
         &mut self,
-        server: Option<Server>,
-        workspace: Option<PathBuf>,
+        opened: anyhow::Result<(Process, Signals)>,
         cx: &mut Context<Self>,
-    ) {
-        if self.process.is_some()
-            || !self.allowed_in_any_window(cx)
-            || !self.lifetime.session() && self.views.is_empty()
-        {
-            return;
-        }
-        let (Some(server), Some(workspace)) = (server, workspace) else {
-            // Not connected yet; the next host event starts it.
-            return;
-        };
-        match Process::spawn(self.extension) {
-            Ok((process, signals)) => {
-                if let Err(error) = process.send(&Outgoing::Hello {
-                    protocol: PROTOCOL,
-                    features: crate::declarative::protocol::FEATURES
-                        .iter()
-                        .map(|feature| (*feature).into())
-                        .collect(),
-                    workspace,
-                    server,
-                }) {
-                    self.error = Some(format!("{error:#}"));
-                    cx.notify();
-                    return;
-                }
-                self.process = Some(process);
-                let contexts: Vec<_> = self.scopes.keys().cloned().collect();
-                for context in contexts {
-                    self.announce_scope(&context, cx);
-                }
-                self._pump = Some(cx.spawn(async move |this, cx| {
-                    while let Ok(delivery) = signals.recv().await {
-                        if this
-                            .update(cx, |this, cx| {
-                                delivery.with_signal(|signal| this.handle(signal, cx))
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                        // A ready stdout receiver can be refilled continuously.
-                        // Yield after each complete delivery: one View can adopt
-                        // a large tree, so a message-count batch is not a work
-                        // budget. The delivery has released its permit already.
-                        crate::ui::chat::yield_after_batch().await;
-                    }
-                }));
-                let views: Vec<String> = self.views.keys().cloned().collect();
-                for view in views {
-                    self.render(&view, cx);
-                }
+    ) -> Option<Signals> {
+        // Resolve live inputs again before providing credentials and exposing
+        // the process to views. A chat may have moved during process creation.
+        let (server, workspace) = self.launch_connection(cx)?;
+        let opened = opened.and_then(|(process, signals)| {
+            process.send(&Outgoing::Hello {
+                protocol: PROTOCOL,
+                features: crate::declarative::protocol::FEATURES
+                    .iter()
+                    .map(|feature| (*feature).into())
+                    .collect(),
+                workspace,
+                server,
+            })?;
+            Ok((process, signals))
+        });
+        let (process, signals) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.error = Some(format!("{error:#}"));
+                cx.notify();
+                return None;
             }
-            Err(error) => self.error = Some(format!("{error:#}")),
+        };
+        self.process = Some(process);
+        let contexts: Vec<_> = self.scopes.keys().cloned().collect();
+        for context in contexts {
+            self.announce_scope(&context, cx);
+        }
+        let views: Vec<_> = self.views.keys().cloned().collect();
+        for view in views {
+            self.render(&view, cx);
         }
         cx.notify();
+        Some(signals)
     }
 
     fn render(&mut self, view: &str, cx: &App) {
+        if self.process.is_none() {
+            return;
+        }
         let Some(window) = self.views.get(view).map(|attached| attached.window) else {
             return;
         };
@@ -368,7 +387,7 @@ impl Runtime {
         self.session_events = scopes::EventCursor::default();
         self.popup_closed += 1;
         self.process = None;
-        self._pump = None;
+        self.transport = None;
         self.reset_scopes();
         for attached in self.views.values() {
             if let Some(view) = attached.view.upgrade() {
