@@ -8,12 +8,9 @@ use gpui::{
 };
 
 use crate::text::cursor::text_cursor_bounds;
-use crate::{
-    TextSelection, TextSelectionEvent, TextSelectionHandle, TextSelectionRegistration,
-    TextSelectionRun,
-};
+use crate::{TextSelectionEvent, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
-/// Plain text that participates in the window-scoped [`TextSelection`].
+/// Plain text that participates in the window-scoped [`crate::TextSelection`].
 ///
 /// Use [`Self::new`] for an independent run, or [`Self::with_handle`] when
 /// several elements form one selectable document.
@@ -257,7 +254,10 @@ impl Element for SelectableText {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
         let layout = self.styled_text.layout().clone();
-        let selected_text_before = TextSelection::selected_text(window, cx);
+        // Publish only this participant's projection. Registering its geometry
+        // already schedules selection changes after the frame; resolving the
+        // whole window's copy text here would visit every participant twice
+        // for every painted run (and invoke rich-text copy serializers).
         let projection = handle.update_runs(
             &[
                 TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)
@@ -265,9 +265,6 @@ impl Element for SelectableText {
             ],
             cx,
         );
-        if selected_text_before != TextSelection::selected_text(window, cx) {
-            window.refresh();
-        }
         let color = self
             .selection_color
             .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.selection);
@@ -449,6 +446,46 @@ mod tests {
                 .child(TextSelectionLayer)
                 .child(div().w(px(320.)).h(px(32.)).child(element))
         }
+    }
+
+    #[gpui::test]
+    fn audit_paint_publishes_selection_without_resolving_window_copy(cx: &mut TestAppContext) {
+        let copies = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let handle = TextSelectionHandle::new("alpha beta gamma delta", cx);
+            let calls = copies.clone();
+            handle.copy_with(
+                move |_| {
+                    calls.set(calls.get() + 1);
+                    "participant copy".to_string()
+                },
+                cx,
+            );
+            LiveSelectionTestView {
+                handle: Some(handle),
+                renders: Rc::new(Cell::new(0)),
+            }
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let handle = view.read(cx).handle.as_ref().unwrap().clone();
+            handle.set_local_selection(true, cx);
+        });
+        for _ in 0..3 {
+            view.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        assert_eq!(copies.get(), 0, "painting must not request clipboard text");
+        cx.update(|window, cx| {
+            assert_eq!(TextSelection::selected_text(window, cx), "participant copy");
+        });
+        assert_eq!(
+            copies.get(),
+            1,
+            "explicit copy still resolves its participant"
+        );
     }
 
     #[gpui::test]
