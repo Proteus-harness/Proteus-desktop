@@ -100,26 +100,20 @@ impl Workspace {
         .absolute()
         .size_full();
         let content = match (compact, frames) {
-            (Some(_), _) => {
-                let pane = self.render_pane(
+            (Some(_), _) => self
+                .render_pane(
                     layout
                         .pane(layout.focused)
                         .expect("focused pane is in the layout"),
                     &layout,
+                    transition_width.map(|content_width| (width, content_width)),
                     window,
                     cx,
-                );
-                if let Some(width) = transition_width {
-                    div()
-                        .size_full()
-                        .overflow_hidden()
-                        .child(div().h_full().w(prefs::scaled(width)).child(pane))
-                        .into_any_element()
-                } else {
-                    pane.into_any_element()
-                }
+                )
+                .into_any_element(),
+            (None, Some(frames)) => {
+                self.render_moving_panes(&frames, &layout, transition_width.is_some(), window, cx)
             }
-            (None, Some(frames)) => self.render_moving_panes(&frames, &layout, window, cx),
             (None, None) => self.render_node(&layout.root, Vec::new(), &layout, window, cx),
         };
         div()
@@ -138,6 +132,7 @@ impl Workspace {
         &mut self,
         frames: &[Frame],
         layout: &TabLayout,
+        sidebar_sliding: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -149,7 +144,17 @@ impl Workspace {
                 continue;
             };
             let (rect, target) = (frame.rect, frame.target);
-            let content = self.render_pane(pane, layout, window, cx);
+            let clip_widths = sidebar_sliding.then_some((rect.w, target.w));
+            let content = self.render_pane(pane, layout, clip_widths, window, cx);
+            let content = if sidebar_sliding {
+                content.into_any_element()
+            } else {
+                div()
+                    .w(prefs::scaled(target.w))
+                    .h(prefs::scaled(target.h))
+                    .child(content)
+                    .into_any_element()
+            };
             area = area.child(
                 div()
                     .absolute()
@@ -159,12 +164,7 @@ impl Workspace {
                     .h(prefs::scaled(rect.h))
                     .overflow_hidden()
                     .opacity(frame.opacity)
-                    .child(
-                        div()
-                            .w(prefs::scaled(target.w))
-                            .h(prefs::scaled(target.h))
-                            .child(content),
-                    ),
+                    .child(content),
             );
             if rect.x > half {
                 area = area.child(
@@ -245,7 +245,7 @@ impl Workspace {
         let split = match node {
             Node::Pane(pane) => {
                 return self
-                    .render_pane(pane, layout, window, cx)
+                    .render_pane(pane, layout, None, window, cx)
                     .into_any_element();
             }
             Node::Split(split) => split,
@@ -291,6 +291,7 @@ impl Workspace {
         &mut self,
         pane: &Pane,
         layout: &TabLayout,
+        clip_widths: Option<(f32, f32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -335,6 +336,29 @@ impl Workspace {
                     .into_any_element(),
             },
             None => self.render_empty_pane(id, cx).into_any_element(),
+        };
+        let content = if let Some((visible, width)) = clip_widths {
+            let visible = prefs::scaled(visible).to_pixels(window.rem_size());
+            let width = prefs::scaled(width).to_pixels(window.rem_size());
+            let offset = if pane.active.as_deref().is_some_and(tabs::is_chat) {
+                // The chat column is centered inside the pane, with px_6 on
+                // each side. Keep that center on the moving viewport even
+                // when the elements behind the clip still use a wider layout.
+                let column = prefs::chat_width(cx) + rems(3.).to_pixels(window.rem_size());
+                centered_clip_offset(visible, width, column)
+            } else {
+                px(0.)
+            };
+            div()
+                .absolute()
+                .left(offset)
+                .top_0()
+                .bottom_0()
+                .w(width)
+                .child(content)
+                .into_any_element()
+        } else {
+            content
         };
         let body = div()
             .relative()
@@ -435,9 +459,26 @@ fn compact_chat_and_files(layout: &TabLayout, width: f32) -> Option<(PaneId, Pan
         .then_some(pair)
 }
 
+fn centered_clip_offset(visible: Pixels, layout: Pixels, column: Pixels) -> Pixels {
+    ((visible - column).max(px(0.)) - (layout - column).max(px(0.))) / 2.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn sidebar_clip_preserves_the_chat_center_without_cutting_its_leading_edge() {
+        assert_eq!(
+            centered_clip_offset(px(1000.), px(1200.), px(860.)),
+            px(-100.)
+        );
+        assert_eq!(
+            centered_clip_offset(px(700.), px(1200.), px(860.)),
+            px(-170.)
+        );
+        assert_eq!(centered_clip_offset(px(700.), px(800.), px(860.)), px(0.));
+    }
 
     #[::core::prelude::v1::test]
     fn a_cramped_horizontal_chat_and_file_pair_compacts_without_changing_the_tree() {
