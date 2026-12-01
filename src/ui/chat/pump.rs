@@ -71,15 +71,8 @@ impl Chat {
                 BatchItem::Barrier(item) => shown |= self.apply(item, cx),
                 BatchItem::Text(run) => {
                     let outcome = self.session.apply_text_run(run);
-                    if !self.history.archived() {
-                        for change in outcome.layout_changes() {
-                            self.apply_change(change, cx);
-                        }
-                    } else if outcome.layout_changes().next().is_some() {
-                        self.invalidate_archived_live_heights(cx);
-                    }
-                    if outcome.shown() {
-                        self.sync_history_range(cx);
+                    for change in outcome.layout_changes() {
+                        self.apply_live_change(change, cx);
                     }
                     for change in outcome.event_changes() {
                         cx.emit(ChatEvent::entries_changed(change));
@@ -293,15 +286,9 @@ impl Chat {
         }
         shown |= !matches!(change, Change::None);
         if let Some(changes) = display_changes {
-            self.apply_history_changes(changes, cx);
+            self.apply_history_baseline(changes, cx);
         } else {
-            // Snapshot display changes already synchronize the range and key.
-            if !self.history.archived() {
-                self.apply_change(change, cx);
-            } else if change != Change::None {
-                self.invalidate_archived_live_heights(cx);
-            }
-            self.sync_history_range(cx);
+            self.apply_live_change(change, cx);
         }
         if refresh_context {
             self.load_context(cx);
@@ -313,6 +300,20 @@ impl Chat {
             cx.emit(ChatEvent::state_changed());
         }
         shown
+    }
+
+    fn apply_live_change(&mut self, change: Change, cx: &mut Context<Self>) {
+        if change == Change::None {
+            return;
+        }
+        if self.history.archived() {
+            self.invalidate_archived_live_heights(cx);
+        } else {
+            self.apply_change(change, cx);
+        }
+        if matches!(change, Change::Pushed | Change::Spliced { .. }) {
+            self.sync_history_range(cx);
+        }
     }
 
     /// Hidden live rows can still have cached heights from an earlier visit.

@@ -499,7 +499,7 @@ impl Chat {
         let (_, changes) =
             self.history
                 .apply(&mut self.session.transcript, page.messages, Some(cursor));
-        self.apply_history_changes(changes, cx);
+        self.apply_history_baseline(changes, cx);
     }
 
     pub(super) fn display_transcript(&self) -> &Transcript {
@@ -548,17 +548,23 @@ impl Chat {
         cx.notify();
     }
 
-    pub(super) fn sync_history_range(&mut self, cx: &mut Context<Self>) {
-        self.sync_height_rebase(cx);
-        let range = self.history.range(&self.session.transcript);
+    pub(super) fn apply_history_baseline(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.apply_history_changes(changes, cx);
+        // Only a server snapshot or saved tail changes the persisted cursor or
+        // durable session identity. Paging and live deltas update the range.
         let height_key = self
             .history
             .cursor
             .as_ref()
             .and_then(|cursor| height_key::key(&self.session, cursor));
+        self.scroller
+            .update(cx, |state, cx| state.bind_height_cache(height_key, cx));
+    }
+
+    pub(super) fn sync_history_range(&self, cx: &mut Context<Self>) {
+        let range = self.history.range(&self.session.transcript);
         self.scroller.update(cx, |state, cx| {
             state.set_history_range(range, self.history.seek.is_some(), cx);
-            state.bind_height_cache(height_key, cx);
         });
     }
 
