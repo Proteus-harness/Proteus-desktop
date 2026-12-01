@@ -1938,6 +1938,7 @@ impl<M: InputModeKind> TextElement<M> {
             .as_ref()
             .expect("tokens measured before shaping");
         let mut run_offset = 0;
+        let mut run_cursor = RunCursor::new(runs);
         last_layout
             .visible_buffer_lines
             .iter()
@@ -1971,7 +1972,7 @@ impl<M: InputModeKind> TextElement<M> {
                             let shaped = window.text_system().shape_line(
                                 text[part.clone()].to_owned().into(),
                                 font_size,
-                                &runs_for_range(runs, run_offset, &part),
+                                &run_cursor.for_range(run_offset, &part),
                                 None,
                             );
                             let width = shaped.width;
@@ -1998,7 +1999,7 @@ impl<M: InputModeKind> TextElement<M> {
                         let shaped = window.text_system().shape_line(
                             text[part.clone()].to_owned().into(),
                             font_size,
-                            &runs_for_range(runs, run_offset, &part),
+                            &run_cursor.for_range(run_offset, &part),
                             None,
                         );
                         let width = shaped.width;
@@ -2234,6 +2235,7 @@ impl<M: InputModeKind> TextElement<M> {
         // This is separate from the visible_text offset because runs from highlight_lines
         // only cover visible (non-folded) lines.
         let mut run_offset = 0;
+        let mut run_cursor = RunCursor::new(runs);
 
         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
             let line_text: String = display_text.slice_line(buffer_line).into();
@@ -2248,7 +2250,7 @@ impl<M: InputModeKind> TextElement<M> {
             let mut line_has_background = false;
 
             for range in &line_item.wrapped_lines {
-                let line_runs = runs_for_range(runs, run_offset, &range);
+                let line_runs = run_cursor.for_range(run_offset, range);
                 let line_runs = if bg_segments.is_empty() {
                     line_runs
                 } else {
@@ -3667,9 +3669,10 @@ fn placeholder_line_runs<'a>(
 ) -> Vec<(&'a str, Vec<TextRun>)> {
     let mut result = Vec::new();
     let mut line_offset = 0;
+    let mut run_cursor = RunCursor::new(runs);
 
     for line in display_text.split('\n') {
-        let line_runs = runs_for_range(runs, line_offset, &(0..line.len()));
+        let line_runs = run_cursor.for_range(line_offset, &(0..line.len()));
         debug_assert_eq!(
             line_runs.iter().map(|run| run.len).sum::<usize>(),
             line.len()
@@ -3682,43 +3685,60 @@ fn placeholder_line_runs<'a>(
     result
 }
 
-/// Get the runs for the given range.
-///
-/// The range is the byte range of the wrapped line.
-pub(super) fn runs_for_range(
-    runs: &[TextRun],
-    line_offset: usize,
-    range: &Range<usize>,
-) -> Vec<TextRun> {
-    let mut result = vec![];
-    let range = (line_offset + range.start)..(line_offset + range.end);
-    let mut cursor = 0;
+/// Trim styled runs for successive visual lines without rescanning their
+/// preceding runs. Layout requests ranges in byte order, including gaps for
+/// newlines and inline tokens. A backwards request restarts the cursor so the
+/// helper remains correct for callers that revisit an earlier range.
+struct RunCursor<'a> {
+    runs: &'a [TextRun],
+    run_index: usize,
+    run_start: usize,
+}
 
-    for run in runs {
-        let run_start = cursor;
-        let run_end = cursor + run.len;
-
-        if run_end <= range.start {
-            cursor = run_end;
-            continue;
+impl<'a> RunCursor<'a> {
+    fn new(runs: &'a [TextRun]) -> Self {
+        Self {
+            runs,
+            run_index: 0,
+            run_start: 0,
         }
-
-        if run_start >= range.end {
-            break;
-        }
-
-        let start = range.start.max(run_start) - run_start;
-        let end = range.end.min(run_end) - run_start;
-        let len = end - start;
-
-        if len > 0 {
-            result.push(TextRun { len, ..run.clone() });
-        }
-
-        cursor = run_end;
     }
 
-    result
+    /// `range` is relative to the wrapped line at `line_offset`, in the
+    /// visible runs' byte space rather than the full buffer's byte space.
+    fn for_range(&mut self, line_offset: usize, range: &Range<usize>) -> Vec<TextRun> {
+        let mut result = Vec::new();
+        let range = (line_offset + range.start)..(line_offset + range.end);
+        if range.start == range.end {
+            return result;
+        }
+        if range.start < self.run_start {
+            self.run_index = 0;
+            self.run_start = 0;
+        }
+        while let Some(run) = self.runs.get(self.run_index) {
+            let run_end = self.run_start + run.len;
+            if run_end > range.start {
+                break;
+            }
+            self.run_start = run_end;
+            self.run_index += 1;
+        }
+
+        let mut run_start = self.run_start;
+        for run in &self.runs[self.run_index..] {
+            if run_start >= range.end {
+                break;
+            }
+            let run_end = run_start + run.len;
+            let len = range.end.min(run_end) - range.start.max(run_start);
+            if len > 0 {
+                result.push(TextRun { len, ..run.clone() });
+            }
+            run_start = run_end;
+        }
+        result
+    }
 }
 
 /// Clip sorted `styles` to the sorted, disjoint `ranges`, splitting styles
@@ -5778,7 +5798,7 @@ mod tests {
     }
 
     #[test]
-    fn test_runs_for_range() {
+    fn test_run_cursor_ranges() {
         let run = TextRun {
             len: 0,
             font: gpui::font(".SystemUIFont"),
@@ -5823,16 +5843,58 @@ mod tests {
             assert_eq!(left, expected);
         }
 
-        assert_runs(runs_for_range(&runs, 0, &(0..0)), &[]);
-        assert_runs(runs_for_range(&runs, 0, &(0..100)), &[3, 1, 5, 1, 12]);
+        let mut cursor = RunCursor::new(&runs);
+        assert_runs(cursor.for_range(0, &(0..0)), &[]);
+        assert_runs(cursor.for_range(0, &(0..100)), &[3, 1, 5, 1, 12]);
 
-        assert_runs(runs_for_range(&runs, 0, &(0..6)), &[3, 1, 2]);
-        assert_runs(runs_for_range(&runs, 0, &(1..6)), &[2, 1, 2]);
-        assert_runs(runs_for_range(&runs, 0, &(3..10)), &[1, 5, 1]);
-        assert_runs(runs_for_range(&runs, 0, &(5..8)), &[3]);
-        assert_runs(runs_for_range(&runs, 3, &(0..3)), &[1, 2]);
-        assert_runs(runs_for_range(&runs, 3, &(2..10)), &[4, 1, 3]);
-        assert_runs(runs_for_range(&runs, 9, &(0..8)), &[1, 7]);
+        assert_runs(cursor.for_range(0, &(0..6)), &[3, 1, 2]);
+        assert_runs(cursor.for_range(0, &(1..6)), &[2, 1, 2]);
+        assert_runs(cursor.for_range(0, &(3..10)), &[1, 5, 1]);
+        assert_runs(cursor.for_range(0, &(5..8)), &[3]);
+        assert_runs(cursor.for_range(3, &(0..3)), &[1, 2]);
+        assert_runs(cursor.for_range(3, &(2..10)), &[4, 1, 3]);
+        assert_runs(cursor.for_range(9, &(0..8)), &[1, 7]);
+    }
+
+    #[test]
+    fn run_cursor_preserves_styles_across_gaps_empty_runs_and_backward_queries() {
+        fn bytes(runs: &[TextRun]) -> Vec<TextRun> {
+            runs.iter()
+                .flat_map(|run| {
+                    std::iter::repeat_with(move || TextRun {
+                        len: 1,
+                        ..run.clone()
+                    })
+                    .take(run.len)
+                })
+                .collect()
+        }
+
+        let runs: Vec<_> = [0, 3, 0, 2, 4, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, len)| TextRun {
+                len,
+                font: gpui::font(format!("run-{ix}")),
+                color: gpui::hsla(ix as f32 / 6., 0.8, 0.5, 1.),
+                ..Default::default()
+            })
+            .collect();
+        let styled_bytes = bytes(&runs);
+        let mut cursor = RunCursor::new(&runs);
+        // The byte-level oracle is independent of run cursor state and covers
+        // newline/token gaps, exact run boundaries, and ranges beyond the end.
+        // Reversing the end and offset order also revisits earlier ranges.
+        for offset in [0, 2, 11, 0] {
+            for start in 0..=11 {
+                for end in (start..=11).rev() {
+                    let actual = cursor.for_range(offset, &(start..end));
+                    let expected = &styled_bytes[(offset + start).min(styled_bytes.len())
+                        ..(offset + end).min(styled_bytes.len())];
+                    assert_eq!(bytes(&actual), expected, "{offset} + {start}..{end}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -6000,7 +6062,7 @@ mod tests {
         assert_eq!(lens(&aligned), vec![3, 12]);
 
         // Undershooting runs keep the shortfall (the tail is left unshaped,
-        // matching `runs_for_range` clipping).
+        // matching `RunCursor::for_range` clipping).
         assert_eq!(align_runs_to_char_boundaries(text, &runs(&[3, 3])), None);
     }
 

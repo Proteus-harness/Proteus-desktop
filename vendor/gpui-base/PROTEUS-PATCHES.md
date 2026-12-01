@@ -96,3 +96,10 @@ The index is temporary during hard-line wrapping, and single-line spans do
 not allocate it. Differential coverage compares all short cluster orders with
 `LineLayout::x_for_index`; native wrapping and layout-cache behavior remain
 covered by the existing InlineFlow tests.
+
+Editor visual-line, inline-token, and placeholder shaping now retain a cursor
+into the current styled runs. Successive byte ranges advance through their
+skipped prefix once instead of walking from run zero for every line; backward
+queries restart safely. Visible-only byte offsets, newline/token gaps and
+individual run styles are preserved. The cursor needs no auxiliary index or
+per-frame allocation beyond the existing clipped run vectors.
