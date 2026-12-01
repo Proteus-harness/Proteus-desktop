@@ -77,7 +77,8 @@ pub(super) fn layer() -> impl IntoElement {
                 if event.touch_phase == TouchPhase::Ended && event.source == ScrollSource::Touchpad
                 {
                     fling::end(window);
-                    cx.stop_propagation();
+                    // Nested scroll areas use Ended to release their axis
+                    // lock. Starting our inertia must not hide that boundary.
                     return;
                 }
                 let fast = event.modifiers.control;
