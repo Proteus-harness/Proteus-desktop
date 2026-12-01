@@ -11,11 +11,15 @@ mod lines;
 mod row;
 mod syntax;
 
+#[cfg(test)]
+mod measurement_tests;
+
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::*;
@@ -70,6 +74,9 @@ pub(in crate::ui) struct DiffView {
     /// Widths are shaped once per font/size, never on every animation frame.
     measured: Option<(Font, Pixels, Vec<Pixels>)>,
     height: Option<Pixels>,
+    /// The last disclosure frame also needs its settled height measured.
+    /// Stable renders must not discard every file's cached list geometry.
+    remeasure_disclosures: bool,
 }
 
 /// Embedded content changed size. Its owning virtual chat row must be
@@ -125,6 +132,7 @@ impl DiffView {
             file_focus,
             measured: None,
             height: None,
+            remeasure_disclosures: false,
         }
     }
 
@@ -279,10 +287,11 @@ impl DiffView {
         } else {
             self.folded.insert(file.path.clone());
         }
-        motion::toggled(self.key(index, cx), open, cx);
+        motion::toggled_in(cx.entity_id(), self.key(index, cx), open, cx);
         // Do not reveal/scroll the whole file: the clicked header stays put.
         if let Some(list) = &self.list {
             list.remeasure_items(index..index + 1);
+            self.remeasure_disclosures = true;
         } else {
             cx.emit(DiffHeightChanged::UserChange { animated: true });
         }
@@ -295,6 +304,24 @@ impl DiffView {
             if self.folded.contains(&self.files[index].path) == open {
                 self.toggle(index, open, cx);
             }
+        }
+    }
+
+    fn remeasure_disclosures(&mut self, at: Instant, cx: &Context<Self>) {
+        // The flag survives the last moving frame so the settled endpoint is
+        // measured too, including when the motion preference was turned off.
+        if self.remeasure_disclosures
+            && let Some(list) = &self.list
+        {
+            list.remeasure_items(0..self.files.len());
+            self.remeasure_disclosures = self.files.iter().enumerate().any(|(index, file)| {
+                motion::moving_at(
+                    &self.key(index, cx),
+                    !self.folded.contains(&file.path),
+                    at,
+                    cx,
+                )
+            });
         }
     }
 
@@ -395,7 +422,7 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        motion::drive(window, cx);
+        motion::drive_owned(window, cx);
         let revision = SyntaxHighlighter::language_revision();
         if self.syntax_revision != revision
             || !std::sync::Arc::ptr_eq(&self.syntax_theme, &cx.theme().highlight_theme)
@@ -485,11 +512,9 @@ impl Render for DiffView {
         )
         .absolute()
         .size_full();
-        // A disclosure changes its item's height on every frame; preserve the
-        // absolute list anchor, including the final settled frame.
-        if let Some(list) = &self.list {
-            list.remeasure_items(0..self.files.len());
-        }
+        // A disclosure changes height on every frame, including its final
+        // settled frame. Other renders keep the list's measured geometry.
+        self.remeasure_disclosures(Instant::now(), cx);
         let content = if self.files.is_empty() {
             div()
                 .when(!embedded, |body| body.flex_1())
