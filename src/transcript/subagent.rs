@@ -5,10 +5,7 @@ use serde::Deserialize;
 /// The live overlay is the single visual entry while it exists. A conflicting
 /// durable reference is not silently deduplicated into some other child.
 pub fn progress_row(entries: &[super::Entry], tool: &AppTranscriptTool) -> Option<usize> {
-    if !is_task(tool) {
-        return None;
-    }
-    let child = tool.metadata.get("child_thread_id")?.as_str()?;
+    let child = task_child(tool)?;
     let mut candidates = entries.iter().enumerate().filter_map(|(row, entry)| {
         let agent = entry.subagent.as_ref()?;
         (agent.child_thread_id == child).then_some((row, &agent.session))
@@ -45,15 +42,18 @@ pub fn status(status: &str) -> &str {
 }
 
 pub fn is_task(tool: &AppTranscriptTool) -> bool {
-    tool.metadata
-        .get("tool")
-        .and_then(|value| value.as_str())
-        .is_some_and(|tool| matches!(tool, "task" | "spawn_agent" | "followup_task"))
-        && tool
+    task_child(tool).is_some()
+}
+
+pub(super) fn task_child(tool: &AppTranscriptTool) -> Option<&str> {
+    match tool.metadata.get("tool").and_then(|value| value.as_str()) {
+        Some("task" | "spawn_agent" | "followup_task") => tool
             .metadata
             .get("child_thread_id")
             .and_then(|value| value.as_str())
-            .is_some_and(|id| !id.is_empty())
+            .filter(|id| !id.is_empty()),
+        _ => None,
+    }
 }
 
 /// A background spawn/followup result acknowledges the call, not the child's

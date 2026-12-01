@@ -61,12 +61,12 @@ pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
         }
         let peer = if let Some(tool) = &entry.tool {
             super::subagent::progress_row(entries, tool)
-        } else if entry.subagent.is_some() {
+        } else if let Some(agent) = &entry.subagent {
             entries.iter().position(|entry| {
-                entry
-                    .tool
-                    .as_ref()
-                    .is_some_and(|tool| super::subagent::progress_row(entries, tool) == Some(ix))
+                entry.tool.as_ref().is_some_and(|tool| {
+                    super::subagent::task_child(tool) == Some(agent.child_thread_id.as_str())
+                        && super::subagent::progress_row(entries, tool) == Some(ix)
+                })
             })
         } else {
             None

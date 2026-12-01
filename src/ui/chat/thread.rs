@@ -67,20 +67,22 @@ impl Chat {
     pub(super) fn prepare_turn_stamp(&mut self, cx: &mut Context<Self>) {
         let entries = self.display_transcript().entries();
         let compact = prefs::visual(cx).view.compact_tools;
-        let row = entries
+        let tail_row = entries
             .iter()
             .rposition(|entry| !stamp::hidden(entries, entry))
             .map(|row| self.chain_at(row, compact).map_or(row, |chain| chain.start));
-        let tail = row.map(|row| (entries[row].key, self.complete_stamp_tail()));
+        let tail = tail_row.map(|row| (entries[row].key, self.complete_stamp_tail()));
         if self.stamp_tail == tail {
             return;
         }
-        for key in self.stamp_tail.into_iter().chain(tail).map(|(key, _)| key) {
-            if let Some(row) = entries.iter().position(|entry| entry.key == key) {
-                let rows = crate::transcript::affected_rows(entries, row);
-                self.scroller
-                    .update(cx, |scroller, cx| scroller.remeasure_items(rows, cx));
-            }
+        let previous = self
+            .stamp_tail
+            .and_then(|(key, _)| self.row_of(key))
+            .filter(|&row| Some(row) != tail_row);
+        for row in previous.into_iter().chain(tail_row) {
+            let rows = crate::transcript::affected_rows(entries, row);
+            self.scroller
+                .update(cx, |scroller, cx| scroller.remeasure_items(rows, cx));
         }
         self.stamp_tail = tail;
     }
@@ -375,12 +377,7 @@ impl Chat {
         moving_at: Option<Instant>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entries = self
-            .codex
-            .as_ref()
-            .and_then(|binding| binding.archive.as_ref())
-            .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
-            .entries();
+        let entries = self.display_transcript().entries();
         let count = run.len();
         #[cfg(debug_assertions)]
         let head = moving_at.map(|_| tool_chain_key(entries, &run));
@@ -435,12 +432,25 @@ impl Chat {
             .and_then(|binding| binding.archive.as_ref())
             .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
             .entries();
+        let mut patches: Vec<_> = self
+            .expanded
+            .iter()
+            .filter_map(|&key| {
+                let row = self.row_of(key)?;
+                let tool = entries[row].tool.as_deref()?;
+                if tool.name != crate::tool_display::APPLY_PATCH {
+                    return None;
+                }
+                let patch = crate::tool_display::patch_text(super::tool_row::tool_args(tool))?;
+                Some((row, key, patch))
+            })
+            .collect();
+        patches.sort_unstable_by_key(|&(row, _, _)| row);
         let mut group_end = 0;
         let mut group_visible = true;
-        for (row, entry) in entries.iter().enumerate() {
-            // Inspect each folded run once: asking chain_at for every member would
-            // repeatedly scan the same long run. Closing motion still draws
-            // the bodies through render_run, so only settled chains skip work.
+        for (row, key, patch) in patches {
+            // Inspect each relevant run once. Closing motion still draws
+            // the bodies through render_run.
             if row >= group_end {
                 let chain = self.chain_at(row, compact);
                 group_end = chain.as_ref().map_or(row + 1, |chain| chain.end);
@@ -451,23 +461,12 @@ impl Chat {
                         .is_some_and(|key| motion::moving(&key, open, cx))
                 });
             }
-            if !group_visible || !self.expanded.contains(&entry.key) {
+            if !group_visible {
                 continue;
             }
-            let Some(tool) = &entry.tool else {
-                continue;
-            };
-            if tool.name != crate::tool_display::APPLY_PATCH {
-                continue;
-            }
-            let Some(patch) = crate::tool_display::patch_text(super::tool_row::tool_args(tool))
-            else {
-                continue;
-            };
-            if let Some(diff) = self.tool_diffs.get(&entry.key) {
+            if let Some(diff) = self.tool_diffs.get(&key) {
                 diff.update(cx, |diff, cx| diff.set_patch(patch, &[], cx));
             } else {
-                let key = entry.key;
                 let diff = cx.new(|cx| {
                     crate::ui::diff::DiffView::embedded(patch.to_owned(), Vec::new(), cx)
                 });
@@ -489,7 +488,7 @@ impl Chat {
                     },
                 )
                 .detach();
-                self.tool_diffs.insert(entry.key, diff);
+                self.tool_diffs.insert(key, diff);
             }
         }
     }

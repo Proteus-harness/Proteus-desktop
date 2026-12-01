@@ -130,9 +130,8 @@ impl Chat {
     pub(super) fn turn_copy_plan(&self, end_key: u64) -> Result<Plan> {
         let transcript = self.display_transcript();
         let entries = transcript.entries();
-        let end = entries
-            .iter()
-            .position(|entry| entry.key == end_key)
+        let end = self
+            .row_of(end_key)
             .ok_or_else(|| anyhow!("Этот ход больше не находится в открытой истории"))?;
         ensure!(
             entries[end].role != Role::User,

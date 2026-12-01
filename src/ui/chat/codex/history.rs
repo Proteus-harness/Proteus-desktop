@@ -181,6 +181,7 @@ impl Chat {
                                 binding.cursor_chain.push(page.next_cursor);
                             }
                         }
+                        let mut visible = this.scroller.read(cx).visible_rows();
                         let archive = binding.archive.as_mut().unwrap();
                         let before = archive.entries().len();
                         let mut changes = Vec::new();
@@ -190,22 +191,40 @@ impl Chat {
                                 let inserted = archive.entries().len() - before;
                                 binding.page_rows.push_front(inserted);
                                 binding.oldest_page = index;
+                                visible = visible.start + inserted..visible.end + inserted;
                             }
                             Direction::Newer => {
                                 for item in page.data {
-                                    changes.push(archive.external_upsert(item));
+                                    if let Change::Updated(row) = archive.external_upsert(item)
+                                        && row < before
+                                    {
+                                        changes.push(Change::Updated(row));
+                                    }
                                 }
-                                binding
-                                    .page_rows
-                                    .push_back(archive.entries().len() - before);
+                                let inserted = archive.entries().len() - before;
+                                binding.page_rows.push_back(inserted);
                                 binding.newest_page = index;
+                                // The page inserts one range. A live push would index
+                                // only the final row on each replay of the batch.
+                                if inserted != 0 {
+                                    this.apply_change(
+                                        Change::Spliced {
+                                            start: before,
+                                            removed: 0,
+                                            inserted,
+                                        },
+                                        cx,
+                                    );
+                                }
+                                // Apply changes to existing rows before trimming shifts
+                                // their indices or drops them from the resident window.
+                                for change in changes.drain(..) {
+                                    this.apply_change(change, cx);
+                                }
                             }
                         }
-                        let mut visible = this.scroller.read(cx).visible_rows();
-                        if direction == Direction::Older {
-                            let inserted = archive.entries().len() - before;
-                            visible = visible.start + inserted..visible.end + inserted;
-                        }
+                        let binding = this.codex.as_mut().unwrap();
+                        let archive = binding.archive.as_mut().unwrap();
                         let mut retained = None;
                         while binding.page_rows.len() > 1 {
                             let entries = archive.entries();

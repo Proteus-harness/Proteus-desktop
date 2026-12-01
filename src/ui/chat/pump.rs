@@ -369,14 +369,17 @@ impl Chat {
             }
             self.scroller
                 .update(cx, |scroller, cx| match layout.primary {
-                    Change::Pushed => scroller.append(1, cx),
-                    Change::Updated(row) => scroller.remeasure_items(row..row + 1, cx),
+                    Change::Pushed => {
+                        scroller.append(1, cx);
+                        if let Some(rows) = layout.chain {
+                            scroller.remeasure_items(rows, cx);
+                        }
+                    }
+                    Change::Updated(row) => {
+                        scroller.remeasure_items(layout.chain.unwrap_or(row..row + 1), cx);
+                    }
                     _ => unreachable!("row layout contains a push or update"),
                 });
-            if let Some(rows) = layout.chain {
-                self.scroller
-                    .update(cx, |scroller, cx| scroller.remeasure_items(rows, cx));
-            }
         } else if let Change::Spliced {
             start,
             removed,

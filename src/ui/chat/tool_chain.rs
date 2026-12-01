@@ -27,7 +27,7 @@ impl Chat {
             self.open_chains.insert(head);
         }
         let entries = self.display_transcript().entries();
-        if let Some(row) = entries.iter().position(|entry| entry.key == head) {
+        if let Some(row) = self.row_of(head) {
             let rows = affected_rows(entries, row);
             let reveal = chain_reveal_key(cx.entity_id(), head, rows.len());
             let animated = reveal.is_some() && motion::moves(cx) && !cx.reduce_motion();
