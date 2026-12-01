@@ -8,6 +8,7 @@ mod process;
 mod protocol;
 
 use process::Lifecycle;
+use protocol::Outgoing;
 pub use protocol::{Error, Event, EventReceiver, RpcError};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -71,10 +72,10 @@ impl Client {
                 "capabilities": {"experimentalApi": true}
             }),
         )?;
-        client
-            .0
-            .state
-            .send_flushed(json!({"method": "initialized", "params": {}}))?;
+        client.0.state.send_flushed(Outgoing::Notification {
+            method: "initialized",
+            params: &json!({}),
+        })?;
         Ok(client)
     }
 
@@ -97,9 +98,10 @@ impl Client {
     }
 
     pub fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
-        self.0
-            .state
-            .send(json!({"method": method, "params": params}))
+        self.0.state.send(Outgoing::Notification {
+            method,
+            params: &params,
+        })
     }
 
     /// Preserves the server's id exactly, including string ids.
@@ -107,11 +109,10 @@ impl Client {
         if !id.is_string() && !id.is_i64() && !id.is_u64() {
             return Err(Error::Protocol("unsupported server request id".into()));
         }
-        let message = match result {
-            Ok(value) => json!({"id": id, "result": value}),
-            Err(error) => json!({"id": id, "error": error}),
-        };
-        self.0.state.send(message)
+        match &result {
+            Ok(result) => self.0.state.send(Outgoing::Result { id: &id, result }),
+            Err(error) => self.0.state.send(Outgoing::Error { id: &id, error }),
+        }
     }
 
     pub fn is_connected(&self) -> bool {

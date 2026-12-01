@@ -16,6 +16,29 @@ pub struct RpcError {
     pub data: Option<Value>,
 }
 
+/// Borrow request data until it is serialized into the bounded writer queue.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Outgoing<'a> {
+    Request {
+        id: u64,
+        method: &'a str,
+        params: &'a Value,
+    },
+    Notification {
+        method: &'a str,
+        params: &'a Value,
+    },
+    Result {
+        id: &'a Value,
+        result: &'a Value,
+    },
+    Error {
+        id: &'a Value,
+        error: &'a RpcError,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     Io(String),
@@ -104,5 +127,65 @@ impl EventReceiver {
     }
     pub fn is_closed(&self) -> bool {
         self.0.is_closed()
+    }
+}
+
+#[cfg(test)]
+mod outgoing_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn borrowed_frames_keep_original_json_values_and_byte_budgets() {
+        let params = json!({"z": ["русский", null, {"x":"x".repeat(32_768)}], "a": false});
+        let id = json!("opaque/β");
+        for error in [
+            RpcError {
+                code: -123,
+                message: "message".into(),
+                data: None,
+            },
+            RpcError {
+                code: -123,
+                message: "message".into(),
+                data: Some(params.clone()),
+            },
+        ] {
+            for (frame, old) in [
+                (
+                    Outgoing::Request {
+                        id: 9,
+                        method: "echo",
+                        params: &params,
+                    },
+                    json!({"id":9,"method":"echo","params":params}),
+                ),
+                (
+                    Outgoing::Notification {
+                        method: "notify",
+                        params: &params,
+                    },
+                    json!({"method":"notify","params":params}),
+                ),
+                (
+                    Outgoing::Result {
+                        id: &id,
+                        result: &params,
+                    },
+                    json!({"id":id,"result":params}),
+                ),
+                (
+                    Outgoing::Error {
+                        id: &id,
+                        error: &error,
+                    },
+                    json!({"id":id,"error":error}),
+                ),
+            ] {
+                let bytes = serde_json::to_vec(&frame).unwrap();
+                assert_eq!(bytes.len(), serde_json::to_vec(&old).unwrap().len());
+                assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), old);
+            }
+        }
     }
 }

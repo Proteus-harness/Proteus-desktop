@@ -1,6 +1,6 @@
-use crate::protocol::{Budget, Envelope, Permit};
+use crate::protocol::{Budget, Envelope, Outgoing, Permit};
 use crate::{Error, Event, EventReceiver, Launch, Limits, RpcError};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -150,7 +150,11 @@ impl State {
             }
             pending.insert(id, tx);
         }
-        if let Err(error) = self.send(json!({"id": id, "method": method, "params": params})) {
+        if let Err(error) = self.send(Outgoing::Request {
+            id,
+            method,
+            params: &params,
+        }) {
             self.pending.lock().unwrap().remove(&id);
             return Err(error);
         }
@@ -164,11 +168,11 @@ impl State {
         }
     }
 
-    pub fn send(&self, value: Value) -> Result<(), Error> {
+    pub fn send(&self, value: Outgoing<'_>) -> Result<(), Error> {
         self.enqueue(value, None)
     }
 
-    pub fn send_flushed(&self, value: Value) -> Result<(), Error> {
+    pub fn send_flushed(&self, value: Outgoing<'_>) -> Result<(), Error> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.enqueue(value, Some(tx))?;
         rx.recv_timeout(self.limits.request_timeout)
@@ -180,7 +184,7 @@ impl State {
 
     fn enqueue(
         &self,
-        value: Value,
+        value: Outgoing<'_>,
         flushed: Option<mpsc::SyncSender<Result<(), Error>>>,
     ) -> Result<(), Error> {
         if self.closed.load(Ordering::Acquire) {
