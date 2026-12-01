@@ -29,6 +29,7 @@ pub(crate) const HOVER_FREEZE: Duration = Duration::from_millis(100);
 /// When the window last got a wheel event, and where the pointer was.
 pub(crate) struct HoverFreeze {
     last_wheel: Option<(Instant, Point<Pixels>)>,
+    thaw_pending: bool,
     /// Off in the crate's own tests, which scroll under a still pointer to
     /// test what hover does as rows move; see [`set_enabled`].
     enabled: bool,
@@ -38,6 +39,7 @@ impl Default for HoverFreeze {
     fn default() -> Self {
         Self {
             last_wheel: None,
+            thaw_pending: false,
             enabled: !cfg!(test),
         }
     }
@@ -51,19 +53,46 @@ pub(crate) fn note_wheel(window: &mut Window, cx: &mut App) {
         return;
     }
     freeze.last_wheel = Some((Instant::now(), window.mouse_position));
+    if std::mem::replace(&mut freeze.thaw_pending, true) {
+        return;
+    }
     window
         .spawn(cx, async move |cx| {
-            cx.background_executor()
-                .timer(HOVER_FREEZE + Duration::from_millis(10))
-                .await;
-            cx.update(|window, _| {
-                if !frozen(window) {
-                    window.refresh();
-                }
-            })
-            .ok();
+            let mut delay = HOVER_FREEZE;
+            loop {
+                cx.background_executor().timer(delay).await;
+                let Ok(Some(remaining)) = cx.update(|window, _| {
+                    let freeze = &mut window.fast_layers.hover_freeze;
+                    if let Some((at, _)) = freeze.last_wheel {
+                        let remaining = HOVER_FREEZE.saturating_sub(at.elapsed());
+                        if !remaining.is_zero() {
+                            return Some(remaining);
+                        }
+                        freeze.last_wheel = None;
+                        window.invalidator.set_dirty(true);
+                    }
+                    freeze.thaw_pending = false;
+                    None
+                }) else {
+                    break;
+                };
+                delay = remaining;
+            }
         })
         .detach();
+}
+
+/// A real pointer move thaws immediately. Its next draw can reuse retained
+/// views whose hover dependencies didn't change.
+pub(crate) fn note_pointer_position(window: &mut Window) {
+    let freeze = &mut window.fast_layers.hover_freeze;
+    if freeze
+        .last_wheel
+        .is_some_and(|(_, origin)| origin != window.mouse_position)
+    {
+        freeze.last_wheel = None;
+        window.invalidator.set_dirty(true);
+    }
 }
 
 /// Whether hover is held still: a wheel event came less than

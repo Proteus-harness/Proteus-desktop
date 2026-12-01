@@ -359,7 +359,7 @@ impl Window {
         let stats = self.layout_stats();
         let ms = |time: Duration| time.as_secs_f64() * 1000.;
         eprintln!(
-            "PROTEUS_FRAME_STATS window={:?} interval_ms={:.0} frames={} draw_p50_ms={p50:.3} draw_p95_ms={p95:.3} views_built={} views_reused={} build_time_ms={:.3} prepaint_time_ms={:.3} paint_time_ms={:.3} lines_shaped={} layer_frames_composited={} layer_frames_repainted={} pump_notify_total={}",
+            "PROTEUS_FRAME_STATS window={:?} interval_ms={:.0} frames={} draw_p50_ms={p50:.3} draw_p95_ms={p95:.3} views_built={} views_reused={} build_time_ms={:.3} prepaint_time_ms={:.3} paint_time_ms={:.3} lines_shaped={} layer_frames_composited={} layer_frames_repainted={} layer_rebuilds_for_input={} pump_notify_total={}",
             self.window_handle().window_id(),
             ms(interval),
             count,
@@ -371,6 +371,7 @@ impl Window {
             stats.lines_shaped,
             stats.layer_frames_composited,
             stats.layer_frames_repainted,
+            stats.layer_rebuilds_for_input,
             PUMP_NOTIFICATIONS.load(Ordering::Relaxed),
         );
         self.reset_layout_stats();

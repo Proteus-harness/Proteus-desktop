@@ -165,6 +165,8 @@ pub(crate) fn decide(window: &mut Window, id: &GlobalElementId, decision: Decisi
 pub(crate) fn before_dispatch(window: &mut Window, cx: &mut App, event: &PlatformInput) {
     if matches!(event, PlatformInput::Scroll(_)) {
         crate::fast::layers::hover_freeze::note_wheel(window, cx);
+    } else {
+        crate::fast::layers::hover_freeze::note_pointer_position(window);
     }
     crate::fast::layers::wheel::begin_dispatch(window, cx, event);
     if !COMPILED || window.fast_layers.layers.is_empty() {
@@ -191,11 +193,11 @@ pub(crate) fn before_dispatch(window: &mut Window, cx: &mut App, event: &Platfor
         // content — are hit tested against the content's translated
         // hitboxes, which is all its hover handling needs, and must not
         // rebuild it on every frame of the drag.
-        PlatformInput::MouseMove(_) => &|_, layer| {
+        PlatformInput::MouseMove(event) => &|window, layer| {
             moved_onto.is_some_and(|id| {
                 layer.input.hitboxes.iter().any(|hitbox| hitbox.id == id)
                     || layer.rows.holds_hitbox(id)
-            })
+            }) && (event.pressed_button.is_some() || needs_hover_geometry(window, layer))
         },
         // Presses, releases and drops, wherever they land: a press starts
         // what later moves continue (a drag, a selection) with the bounds
@@ -253,6 +255,29 @@ pub(crate) fn before_dispatch(window: &mut Window, cx: &mut App, event: &Platfor
     if let Some(engine) = window.layout_engine.as_mut() {
         engine.retention.stats.layer_rebuilds_for_input += rebuilt as u64;
     }
+}
+
+/// Built-in hover handlers use the translated hitboxes. Raw move handlers
+/// may still use the geometry their closures captured at paint time.
+fn needs_hover_geometry(window: &Window, layer: &Layer) -> bool {
+    if layer.input.ranges_frame != Some(window.fast_layers.frame.wrapping_sub(1)) {
+        return true;
+    }
+    let Some(record) = &layer.record else {
+        return true;
+    };
+    let range = record.paint_range.start.mouse_listeners_index
+        ..record.paint_range.end.mouse_listeners_index;
+    window
+        .rendered_frame
+        .mouse_listeners
+        .get(range)
+        .is_none_or(|listeners| {
+            listeners
+                .iter()
+                .flatten()
+                .any(|listener| listener.needs_hover_geometry)
+        })
 }
 
 /// Whether the focused element is inside the content of `layer`, as the

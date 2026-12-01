@@ -743,8 +743,10 @@ pub struct DismissEvent;
 
 type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
-pub(crate) type AnyMouseListener =
-    Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
+pub(crate) struct AnyMouseListener {
+    callback: Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>,
+    pub(crate) needs_hover_geometry: bool,
+}
 
 #[derive(Clone)]
 pub(crate) struct CursorStyleRequest {
@@ -5576,17 +5578,37 @@ impl Window {
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn on_mouse_event<Event: MouseEvent>(
         &mut self,
+        listener: impl FnMut(&Event, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.add_mouse_listener(
+            TypeId::of::<Event>() == TypeId::of::<MouseMoveEvent>(),
+            listener,
+        );
+    }
+
+    /// This listener only tests hover by hitbox ID, which scroll layers translate.
+    pub(crate) fn on_hover_hitbox(
+        &mut self,
+        listener: impl FnMut(&MouseMoveEvent, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.add_mouse_listener(false, listener);
+    }
+
+    fn add_mouse_listener<Event: MouseEvent>(
+        &mut self,
+        needs_hover_geometry: bool,
         mut listener: impl FnMut(&Event, DispatchPhase, &mut Window, &mut App) + 'static,
     ) {
         self.invalidator.debug_assert_paint();
 
-        self.next_frame.mouse_listeners.push(Some(Box::new(
-            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+        self.next_frame.mouse_listeners.push(Some(AnyMouseListener {
+            needs_hover_geometry,
+            callback: Box::new(move |event, phase, window, cx| {
                 if let Some(event) = event.downcast_ref() {
                     listener(event, phase, window, cx)
                 }
-            },
-        )));
+            }),
+        }));
     }
 
     /// Register a key event listener on this node for the next frame. The type of event
@@ -6107,7 +6129,7 @@ impl Window {
         // special purposes, such as detecting events outside of a given Bounds.
         for listener in &mut mouse_listeners {
             let listener = listener.as_mut().unwrap();
-            listener(event, DispatchPhase::Capture, self, cx);
+            (listener.callback)(event, DispatchPhase::Capture, self, cx);
             if !cx.propagate_event {
                 break;
             }
@@ -6117,7 +6139,7 @@ impl Window {
         if crate::fast::composition::bubble_mouse(self, event, cx) {
             for listener in mouse_listeners.iter_mut().rev() {
                 let listener = listener.as_mut().unwrap();
-                listener(event, DispatchPhase::Bubble, self, cx);
+                (listener.callback)(event, DispatchPhase::Bubble, self, cx);
                 if !cx.propagate_event {
                     break;
                 }

@@ -3013,6 +3013,7 @@ mod rows {
             );
 
             with_window(cx, window, |window, cx| {
+                let rebuilds = window.layout_stats().layer_rebuilds_for_input;
                 window.dispatch_event(
                     crate::PlatformInput::MouseMove(crate::MouseMoveEvent {
                         position: crate::point(px(21.), px(21.)),
@@ -3021,6 +3022,7 @@ mod rows {
                     }),
                     cx,
                 );
+                assert_eq!(window.layout_stats().layer_rebuilds_for_input, rebuilds);
             });
             draw(cx, window);
             assert!(
