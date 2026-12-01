@@ -170,6 +170,30 @@ pub(super) fn combine_highlights(
     combined
 }
 
+/// Appends a paragraph child's marks to an already combined prefix.
+///
+/// The usual child has zero or one mark after all preceding children. Keep
+/// that prefix intact instead of sorting its endpoints again for every child.
+/// Overlapping or reordered marks still use the complete original sweep, so
+/// their style precedence (including equal endpoints) does not change.
+pub(super) fn append_highlights(
+    combined: &mut Vec<(Range<usize>, InlineHighlight)>,
+    mut next: Vec<(Range<usize>, InlineHighlight)>,
+) {
+    next.retain(|(range, _)| !range.is_empty());
+    let mut end = combined.last().map_or(0, |(range, _)| range.end);
+    let disjoint = next.iter().all(|(range, _)| {
+        let follows = range.start >= end;
+        end = range.end;
+        follows
+    });
+    if disjoint {
+        combined.extend(next);
+    } else {
+        *combined = combine_highlights(mem::take(combined), next);
+    }
+}
+
 /// Layers a streamed fade-in over `highlights`: text inside each fade range
 /// loses that share of its color, and a highlight background or decoration
 /// color fades with it so an inline code chip or a link underline does not
@@ -2601,8 +2625,8 @@ pub(super) mod test_fonts {
 #[cfg(test)]
 mod tests {
     use super::{
-        GlyphBox, InlineHighlight, aligned_row_left, combine_highlights, point_in_text_selection,
-        range_boxes, text_runs,
+        GlyphBox, InlineHighlight, aligned_row_left, append_highlights, combine_highlights,
+        point_in_text_selection, range_boxes, text_runs,
     };
     use gpui::{FontWeight, HighlightStyle, SharedString, TextAlign, TextStyle, point, px};
     use std::ops::Range;
@@ -2709,6 +2733,73 @@ mod tests {
         assert_eq!(combined[1].0, 6..10);
         assert_eq!(combined[1].1.style.font_weight, Some(FontWeight::BOLD));
         assert_eq!(combined[1].1.font_family.as_deref(), Some("Mono"));
+    }
+
+    #[test]
+    fn appended_highlights_preserve_the_original_sweep() {
+        let styles = [
+            InlineHighlight::from(HighlightStyle {
+                color: Some(gpui::hsla(0.1, 0.7, 0.5, 0.5)),
+                font_weight: Some(FontWeight::BOLD),
+                fade_out: Some(0.2),
+                ..Default::default()
+            }),
+            mono(HighlightStyle {
+                color: Some(gpui::hsla(0.6, 0.7, 0.5, 0.5)),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                fade_out: Some(0.4),
+                ..Default::default()
+            }),
+        ];
+        let prefixes = [
+            vec![],
+            vec![(0..2, styles[0].clone())],
+            vec![(0..1, styles[0].clone()), (2..3, styles[1].clone())],
+            combine_highlights(
+                vec![(0..3, styles[0].clone())],
+                vec![(1..2, styles[1].clone())],
+            ),
+        ];
+        // Include empty, reversed, adjacent, gapped and overlapping ranges.
+        // Distinct translucent colors and weights make layer order observable.
+        let ranges = (0..=5)
+            .flat_map(|start| (0..=5).map(move |end| start..end))
+            .collect::<Vec<_>>();
+        for prefix in prefixes {
+            for first in &ranges {
+                for second in &ranges {
+                    let next = vec![
+                        (first.clone(), styles[0].clone()),
+                        (second.clone(), styles[1].clone()),
+                    ];
+                    let expected = combine_highlights(prefix.clone(), next.clone());
+                    let mut actual = prefix.clone();
+                    append_highlights(&mut actual, next);
+                    assert_eq!(actual, expected, "{first:?}, {second:?}");
+                }
+            }
+        }
+
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        for child in 0..128 {
+            let offset = child * 4;
+            let next = match child % 4 {
+                0 => vec![],
+                1 => vec![(offset..offset + 4, styles[0].clone())],
+                2 => vec![
+                    (offset..offset + 4, styles[0].clone()),
+                    (offset + 1..offset + 3, styles[1].clone()),
+                ],
+                _ => vec![
+                    (offset + 1..offset + 2, styles[1].clone()),
+                    (offset + 3..offset + 4, styles[0].clone()),
+                ],
+            };
+            expected = combine_highlights(expected, next.clone());
+            append_highlights(&mut actual, next);
+            assert_eq!(actual, expected, "paragraph child {child}");
+        }
     }
 
     #[test]

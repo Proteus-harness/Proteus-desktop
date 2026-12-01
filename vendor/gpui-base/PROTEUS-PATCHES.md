@@ -103,3 +103,10 @@ skipped prefix once instead of walking from run zero for every line; backward
 queries restart safely. Visible-only byte offsets, newline/token gaps and
 individual run styles are preserved. The cursor needs no auxiliary index or
 per-frame allocation beyond the existing clipped run vectors.
+
+Paragraph construction appends already disjoint child highlights without
+sorting the full accumulated prefix again. Empty children leave it intact;
+overlapping, nested or reordered marks use the original full sweep to preserve
+style precedence even at equal endpoints. This covers both cached plain text
+construction and inline-flow/table paths. A differential regression compares
+the fast path and fallback against the original highlight sweep.
