@@ -265,6 +265,11 @@ impl Runtime {
                         {
                             break;
                         }
+                        // A ready stdout receiver can be refilled continuously.
+                        // Yield after each complete delivery: one View can adopt
+                        // a large tree, so a message-count batch is not a work
+                        // budget. The delivery has released its permit already.
+                        crate::ui::chat::yield_after_batch().await;
                     }
                 }));
                 let views: Vec<String> = self.views.keys().cloned().collect();
