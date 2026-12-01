@@ -177,7 +177,7 @@ struct ScrollAxisState {
     /// This gets set to `None` whenever it might be invalid - when devices change or when window focus changes.
     /// The logic errs on the side of invalidating this, since the consequence is just skipping the delta of one scroll event.
     /// The consequence of not invalidating it can be large invalid deltas, which are much more user visible.
-    scroll_value: Option<f32>,
+    scroll_value: Option<xinput::Fp3232>,
 }
 
 pub struct X11ClientState {
@@ -2287,6 +2287,15 @@ fn fp3232_to_f32(value: xinput::Fp3232) -> f32 {
     value.integral as f32 + value.frac as f32 / u32::MAX as f32
 }
 
+fn fp3232_difference(left: xinput::Fp3232, right: xinput::Fp3232) -> f32 {
+    // Scroll valuators accumulate across the device's lifetime. Rounding
+    // their absolute values to f32 before subtraction loses small movements
+    // at large positions. Subtract each fixed-point component first instead.
+    let integral = i64::from(left.integral) - i64::from(right.integral);
+    let fraction = i64::from(left.frac) - i64::from(right.frac);
+    (integral as f64 + fraction as f64 / 4_294_967_296.) as f32
+}
+
 fn detect_compositor_gpu(
     xcb_connection: &XCBConnection,
     screen: &xproto::Screen,
@@ -2595,10 +2604,10 @@ fn get_axis_scroll_delta_and_update_state(
 ) -> Option<f32> {
     let axis_index = get_valuator_axis_index(&event.valuator_mask, axis.valuator_number?)?;
     if let Some(axis_value) = event.axisvalues.get(axis_index) {
-        let new_scroll = fp3232_to_f32(*axis_value);
+        let new_scroll = *axis_value;
         let delta_scroll = axis
             .scroll_value
-            .map(|old_scroll| (old_scroll - new_scroll) * axis.multiplier);
+            .map(|old_scroll| fp3232_difference(old_scroll, new_scroll) * axis.multiplier);
         axis.scroll_value = Some(new_scroll);
         delta_scroll
     } else {
@@ -2938,6 +2947,89 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scroll_sample(integral: i32, frac: u32) -> xinput::MotionEvent {
+        xinput::MotionEvent {
+            valuator_mask: vec![1 << 3],
+            axisvalues: vec![xinput::Fp3232 { integral, frac }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fractional_xinput_scroll_survives_large_valuator_positions() {
+        for integral in [1 << 20, 1 << 24, 1 << 30, -(1 << 30)] {
+            let mut axis = ScrollAxisState {
+                valuator_number: Some(3),
+                multiplier: 3.,
+                ..Default::default()
+            };
+            assert_eq!(
+                get_axis_scroll_delta_and_update_state(&scroll_sample(integral, 0), &mut axis),
+                None
+            );
+            for fraction in [1 << 28, 2 << 28] {
+                assert_eq!(
+                    get_axis_scroll_delta_and_update_state(
+                        &scroll_sample(integral, fraction),
+                        &mut axis
+                    ),
+                    Some(-3. / 16.)
+                );
+            }
+            assert_eq!(
+                get_axis_scroll_delta_and_update_state(
+                    &scroll_sample(integral, 1 << 28),
+                    &mut axis
+                ),
+                Some(3. / 16.)
+            );
+        }
+    }
+
+    #[test]
+    fn xinput_scroll_crosses_integer_boundaries_without_a_jump() {
+        for integral in [0, 1 << 20, -1] {
+            let mut axis = ScrollAxisState {
+                valuator_number: Some(3),
+                multiplier: 3.,
+                ..Default::default()
+            };
+            get_axis_scroll_delta_and_update_state(&scroll_sample(integral, 15 << 28), &mut axis);
+            assert_eq!(
+                get_axis_scroll_delta_and_update_state(&scroll_sample(integral + 1, 0), &mut axis),
+                Some(-3. / 16.)
+            );
+        }
+    }
+
+    #[test]
+    fn resetting_xinput_scroll_skips_only_the_next_sample() {
+        let mut pointer = PointerDeviceState {
+            horizontal: ScrollAxisState {
+                valuator_number: Some(3),
+                multiplier: 3.,
+                ..Default::default()
+            },
+            vertical: ScrollAxisState::default(),
+        };
+        get_axis_scroll_delta_and_update_state(&scroll_sample(0, 0), &mut pointer.horizontal);
+        reset_pointer_device_scroll_positions(&mut pointer);
+        assert_eq!(
+            get_axis_scroll_delta_and_update_state(
+                &scroll_sample(1 << 24, 0),
+                &mut pointer.horizontal
+            ),
+            None
+        );
+        assert_eq!(
+            get_axis_scroll_delta_and_update_state(
+                &scroll_sample(1 << 24, 1 << 28),
+                &mut pointer.horizontal
+            ),
+            Some(-3. / 16.)
+        );
+    }
 
     fn test_keymap(layouts: &str) -> xkbc::Keymap {
         test_keymap_with_variant(layouts, "")
