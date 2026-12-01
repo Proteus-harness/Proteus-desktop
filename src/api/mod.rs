@@ -144,12 +144,7 @@ impl Api {
             id: Some(request_id("resume")),
             session_dir: session_dir.to_path_buf(),
         };
-        let agent = proxy::server_agent_with_timeout(
-            &self.origin,
-            self.agent.config().proxy().cloned(),
-            crate::backend::READY_TIMEOUT,
-        );
-        self.command_using(&agent, "/resume", None, &body)
+        self.command_with_timeout("/resume", None, &body, Some(crate::backend::READY_TIMEOUT))
     }
 
     /// Opens a session with the settings of `source` in `workspace`; each
@@ -410,17 +405,17 @@ impl Api {
         session_dir: Option<&Path>,
         body: &B,
     ) -> Result<T> {
-        self.command_using(&self.agent, path, session_dir, body)
+        self.command_with_timeout(path, session_dir, body, None)
     }
 
-    fn command_using<B: Serialize, T: DeserializeOwned>(
+    fn command_with_timeout<B: Serialize, T: DeserializeOwned>(
         &self,
-        agent: &ureq::Agent,
         path: &str,
         session_dir: Option<&Path>,
         body: &B,
+        timeout: Option<Duration>,
     ) -> Result<T> {
-        let response = self.command_response(agent, path, session_dir, body)?;
+        let response = self.command_response(path, session_dir, body, timeout)?;
         proteus_client_common::response::command_output(response)
             .map_err(|error| anyhow!("{path}: {error}"))
     }
@@ -431,7 +426,7 @@ impl Api {
         session_dir: Option<&Path>,
         body: &B,
     ) -> Result<()> {
-        let response = self.command_response(&self.agent, path, session_dir, body)?;
+        let response = self.command_response(path, session_dir, body, None)?;
         proteus_client_common::response::command_value(response)
             .map(|_| ())
             .map_err(|error| anyhow!("{path}: {error}"))
@@ -439,17 +434,21 @@ impl Api {
 
     fn command_response<B: Serialize>(
         &self,
-        agent: &ureq::Agent,
         path: &str,
         session_dir: Option<&Path>,
         body: &B,
+        timeout: Option<Duration>,
     ) -> Result<StdioOutput> {
         let _trace = crate::startup_trace::span(path);
-        let mut request = agent
+        let mut request = self
+            .agent
             .post(format!("{}{path}", self.origin))
             .header("Authorization", format!("Bearer {}", self.token));
         if let Some(dir) = session_dir {
             request = request.query("session_dir", dir.to_string_lossy());
+        }
+        if let Some(timeout) = timeout {
+            request = request.config().timeout_global(Some(timeout)).build();
         }
         let response = request.send_json(body)?;
         let status = response.status();

@@ -1,5 +1,5 @@
-//! Cap each blocking read, including long-lived SSE, without giving a healthy
-//! stream a total lifetime. Keep ureq's standard proxy, TCP and TLS chain.
+//! Bound otherwise indefinite reads on long-lived SSE connections. Ordinary
+//! requests keep their own deadlines and share ureq's connection pool.
 use std::time::Duration;
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
@@ -45,9 +45,8 @@ impl Transport for IdleTransport {
         self.inner.transmit_output(amount, timeout)
     }
     fn await_input(&mut self, mut timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        let idle = ureq::unversioned::transport::time::Duration::Exact(self.idle);
-        if timeout.after > idle {
-            timeout.after = idle;
+        if timeout.after.is_not_happening() {
+            timeout.after = ureq::unversioned::transport::time::Duration::Exact(self.idle);
             timeout.reason = ureq::Timeout::RecvBody;
         }
         self.inner.await_input(timeout)
