@@ -3,6 +3,7 @@
 
 use crate::tabs::ChatKey;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -22,9 +23,50 @@ pub(super) enum Part {
     Content(Entity<content::ContentView>),
 }
 
+const PLAIN: &str = "text/plain";
+const MARKDOWN: &str = "text/markdown";
+
+pub(super) struct ReplyRoutes {
+    generation: u64,
+    plain: Option<&'static str>,
+    markdown: Option<&'static str>,
+    languages: Rc<[content::LanguageBinding]>,
+}
+
+impl ReplyRoutes {
+    /// Reuse the registry while the virtual list draws or replays its rows.
+    /// A package or window preference change can invalidate a retained layout.
+    pub(super) fn for_layout<'a>(routes: &'a mut Option<Self>, cx: &App) -> &'a Self {
+        let generation = crate::ui::extensions::render_generation(cx);
+        if routes
+            .as_ref()
+            .is_some_and(|routes| routes.generation != generation)
+        {
+            *routes = None;
+        }
+        routes.get_or_insert_with(|| {
+            let ([plain, markdown], languages) = content::body_routes([PLAIN, MARKDOWN], cx);
+            Self {
+                generation,
+                plain,
+                markdown,
+                languages: languages.into(),
+            }
+        })
+    }
+
+    fn renderer(&self, media_type: &str) -> Option<&'static str> {
+        match media_type {
+            PLAIN => self.plain,
+            MARKDOWN => self.markdown,
+            _ => None,
+        }
+    }
+}
+
 struct Reply {
     text: Arc<str>,
-    languages: Vec<(&'static str, &'static str)>,
+    languages: Rc<[content::LanguageBinding]>,
     renderer: &'static str,
     media_type: &'static str,
     view: Entity<content::ContentView>,
@@ -34,8 +76,8 @@ struct Reply {
 
 fn media_type(role: Role) -> Option<&'static str> {
     match role {
-        Role::User => Some("text/plain"),
-        Role::Assistant => Some("text/markdown"),
+        Role::User => Some(PLAIN),
+        Role::Assistant => Some(MARKDOWN),
         Role::Reasoning | Role::System => None,
     }
 }
@@ -65,32 +107,32 @@ impl Reply {
 impl Replies {
     pub(super) fn part(
         &mut self,
-        key: u64,
-        role: Role,
-        text: &Arc<str>,
+        entry: &Entry,
+        routes: &ReplyRoutes,
         workspace: WeakEntity<Workspace>,
         session: ChatKey,
         readonly: bool,
         window: &mut Window,
         cx: &mut Context<Chat>,
     ) -> Part {
-        let Some(media_type) = media_type(role) else {
+        let key = entry.key;
+        let text = &entry.text;
+        let selected = media_type(entry.role).and_then(|media_type| {
+            routes
+                .renderer(media_type)
+                .map(|renderer| (media_type, renderer))
+        });
+        let Some((media_type, renderer)) = selected else {
             self.0.remove(&key);
             return Part::Plain(text.clone());
         };
-        let Some(renderer) = content::format(media_type, cx) else {
-            // Plain text is already shared by the transcript entry. Only
-            // renderer views carry state worth retaining between frames.
-            self.0.remove(&key);
-            return Part::Plain(text.clone());
-        };
-        let languages = content::languages(cx);
+        let languages = &routes.languages;
         if let Some(reply) = self.0.get_mut(&key)
             && reply.renderer == renderer
             && reply.media_type == media_type
         {
-            if reply.languages != languages {
-                reply.languages = languages;
+            if &reply.languages != languages {
+                reply.languages = languages.clone();
                 let view = reply.view.downgrade();
                 window.defer(cx, move |_, cx| {
                     let _ = view.update(cx, |view, cx| view.refresh_source_context(cx));
@@ -107,7 +149,7 @@ impl Replies {
         let host = Host::new(workspace, renderer).for_chat(cx.weak_entity(), session);
         let host = if readonly { host.content_only() } else { host };
         let view = cx.new(|cx| {
-            content::ContentView::body(host, key.to_string(), payload, window, cx)
+            content::ContentView::body(host, key.to_string(), payload, languages, window, cx)
                 .observe_body_layout()
         });
         let changes = cx.subscribe(&view, move |chat, _, _: &content::LayoutChanged, cx| {
@@ -123,7 +165,7 @@ impl Replies {
             key,
             Reply {
                 text: text.clone(),
-                languages,
+                languages: languages.clone(),
                 renderer,
                 media_type,
                 view: view.clone(),
@@ -182,6 +224,24 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn retained_layout_refreshes_routes_only_after_a_renderer_change() {
+        let app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+            let mut routes = None;
+            let first = ReplyRoutes::for_layout(&mut routes, cx).languages.clone();
+            for _ in 0..200 {
+                let current = ReplyRoutes::for_layout(&mut routes, cx);
+                assert!(Rc::ptr_eq(&first, &current.languages));
+            }
+            crate::ui::extensions::bump_render_generation(cx);
+            let updated = ReplyRoutes::for_layout(&mut routes, cx);
+            assert!(!Rc::ptr_eq(&first, &updated.languages));
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn plain_rows_draw_current_text_without_retaining_reply_surfaces() {
         let mut app = ::gpui::TestAppContext::single();
         app.update(|cx| {
@@ -218,12 +278,28 @@ mod tests {
                 |window, cx| {
                     chat.update(cx, |chat, cx| {
                         let mut rows = div().flex().flex_col();
+                        let mut route_cache = None;
+                        let routes = ReplyRoutes::for_layout(&mut route_cache, cx);
                         for key in 0..200 {
                             let current: Arc<str> = format!("{version} reply {key}").into();
-                            let part = chat.replies.part(
+                            let entry = Entry {
                                 key,
-                                if key % 2 == 0 { Role::Assistant } else { Role::User },
-                                &current,
+                                message_id: None,
+                                role: if key % 2 == 0 {
+                                    Role::Assistant
+                                } else {
+                                    Role::User
+                                },
+                                text: current.clone(),
+                                images: Vec::new(),
+                                tool: None,
+                                subagent: None,
+                                streaming: false,
+                                time: None,
+                            };
+                            let part = chat.replies.part(
+                                &entry,
+                                routes,
                                 chat.workspace.clone(),
                                 chat.session.key.clone(),
                                 false,
@@ -298,7 +374,7 @@ mod tests {
                         key,
                         Reply {
                             text,
-                            languages: Vec::new(),
+                            languages: Rc::from([]),
                             renderer: "readiness-fixture",
                             media_type: format,
                             view: renderer.clone(),

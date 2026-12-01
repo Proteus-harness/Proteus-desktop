@@ -10,6 +10,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptSubagent;
 
 use super::images::{SentImages, render_sent_images};
+use super::replies::ReplyRoutes;
 use super::stamp;
 use super::tool_chain::{chain_reveal_key, render_chain_header};
 use super::tool_row::{render_tool, status_icon};
@@ -42,12 +43,13 @@ pub(super) fn thread_renderer(
     frame_at: Instant,
 ) -> impl FnMut(usize, &mut Window, &mut App) -> AnyElement {
     let mut chain: Option<ChainRender> = None;
+    let mut reply_routes = None;
     move |index, window, cx| {
         if chain.as_ref().is_some_and(|chain| chain.hides(index)) {
             return Empty.into_any_element();
         }
         chat.update(cx, |chat, cx| {
-            chat.render_row(index, &mut chain, frame_at, window, cx)
+            chat.render_row(index, &mut chain, &mut reply_routes, frame_at, window, cx)
         })
     }
 }
@@ -150,6 +152,7 @@ impl Chat {
         &mut self,
         ix: usize,
         last_chain: &mut Option<ChainRender>,
+        reply_routes: &mut Option<ReplyRoutes>,
         frame_at: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -247,20 +250,24 @@ impl Chat {
                 };
                 v_flex().child(header).children(members).into_any_element()
             }
-            (_, Role::User, _, _) => {
+            (_, Role::User | Role::Assistant, _, _) => {
                 // A plain-text contributor adds links while preserving authored
                 // Markdown syntax. The client owns no parsing policy.
+                let routes = ReplyRoutes::for_layout(reply_routes, cx);
                 let reply = self.replies.part(
-                    entry.key,
-                    entry.role,
-                    &entry.text,
+                    entry,
+                    routes,
                     self.workspace.clone(),
                     self.session.key.clone(),
                     self.readonly.is_some(),
                     window,
                     cx,
                 );
-                render_user(entry, &self.sent_images, reply, cx)
+                if entry.role == Role::User {
+                    render_user(entry, &self.sent_images, reply, cx)
+                } else {
+                    render_assistant(entry, reply, cx)
+                }
             }
             (_, Role::Reasoning, _, _) => super::reasoning::render(
                 entry,
@@ -268,19 +275,6 @@ impl Chat {
                 self.session.connected && self.session.running(),
                 cx,
             ),
-            (_, Role::Assistant, _, _) => {
-                let reply = self.replies.part(
-                    entry.key,
-                    entry.role,
-                    &entry.text,
-                    self.workspace.clone(),
-                    self.session.key.clone(),
-                    self.readonly.is_some(),
-                    window,
-                    cx,
-                );
-                render_assistant(entry, reply, cx)
-            }
             (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
                 let (role, description) = crate::transcript::subagent::task_caption(tool);
                 let agent = AppTranscriptSubagent {

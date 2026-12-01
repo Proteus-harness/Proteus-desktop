@@ -48,7 +48,9 @@ fn active_contributors(
     })
 }
 
-pub(in crate::ui) fn languages(cx: &App) -> Vec<(&'static str, &'static str)> {
+pub(in crate::ui) type LanguageBinding = (&'static str, &'static str);
+
+pub(in crate::ui) fn languages(cx: &App) -> Vec<LanguageBinding> {
     language_entries(active_contributors(cx)).collect()
 }
 
@@ -76,6 +78,20 @@ pub(in crate::ui) fn format(media_type: &str, cx: &App) -> Option<&'static str> 
     first_format(media_type, active_contributors(cx))
 }
 
+/// Select multiple body formats and their nested languages from one catalog order.
+pub(in crate::ui) fn body_routes<const N: usize>(
+    formats: [&str; N],
+    cx: &App,
+) -> ([Option<&'static str>; N], Vec<LanguageBinding>) {
+    let contributors: Vec<_> = active_contributors(cx).collect();
+    let renderers =
+        formats.map(|media_type| first_format(media_type, contributors.iter().copied()));
+    (
+        renderers,
+        language_entries(contributors.into_iter()).collect(),
+    )
+}
+
 fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde_json::Value> {
     context_with_languages(value, &languages(cx))
 }
@@ -89,7 +105,7 @@ fn context_with_languages<'a>(
     let mut contributors = serde_json::Map::new();
     for (language, id) in languages {
         contributors
-            .entry((*language).to_owned())
+            .entry(language.to_owned())
             .or_insert_with(|| serde_json::json!(id));
     }
     let languages = serde_json::json!(
@@ -191,15 +207,13 @@ pub(in crate::ui) struct ContentView {
 }
 
 impl ContentView {
-    pub(in crate::ui) fn new(
+    fn new(
         host: Host,
         id: String,
-        mut content: Content,
-        _fence: Arc<str>,
+        content: Content,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        content.context = populate_context(&content.context, cx).into_owned();
         let content = Arc::new(content);
         let extension = host.extension();
         let lifetime = host.runtime_scope().lifetime;
@@ -245,11 +259,13 @@ impl ContentView {
     pub(in crate::ui) fn body(
         host: Host,
         id: String,
-        content: Content,
+        mut content: Content,
+        languages: &[LanguageBinding],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::new(host, id, content, Arc::from(""), window, cx);
+        content.context = context_with_languages(&content.context, languages).into_owned();
+        let mut view = Self::new(host, id, content, window, cx);
         view.body = true;
         view
     }
@@ -311,13 +327,14 @@ impl ContentView {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let content = Content {
+        let mut content = Content {
             language: language.into(),
             source: source.into(),
             context,
             source_revision: Some(0),
         };
-        cx.new(|cx| Self::new(host, id, content, Arc::from(""), window, cx))
+        content.context = populate_context(&content.context, cx).into_owned();
+        cx.new(|cx| Self::new(host, id, content, window, cx))
     }
 
     /// Inline content consumes the accepted atomic SVG directly, without the
@@ -540,6 +557,7 @@ impl Render for FormattedText {
                         Host::new(self.workspace.clone(), id),
                         "text".into(),
                         content,
+                        &languages(cx),
                         window,
                         cx,
                     )
