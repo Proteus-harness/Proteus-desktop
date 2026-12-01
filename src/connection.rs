@@ -24,10 +24,14 @@ pub struct BackendGuard {
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
     /// Says why the server exited on its own; closes when it was stopped.
-    pub exited: async_channel::Receiver<String>,
+    exited: Option<async_channel::Receiver<String>>,
 }
 
 impl BackendGuard {
+    pub(crate) fn take_exit_events(&mut self) -> Option<async_channel::Receiver<String>> {
+        self.exited.take()
+    }
+
     /// Stops the server and waits until it is gone, as the app quits.
     pub fn shutdown(mut self) {
         drop(self.stop.take());
@@ -80,7 +84,7 @@ fn spawn_backend(
     let guard = BackendGuard {
         stop: Some(stop_tx),
         thread: Some(thread),
-        exited,
+        exited: Some(exited),
     };
     let api = ready_rx
         .recv()

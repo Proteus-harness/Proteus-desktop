@@ -2,7 +2,7 @@
 //! crates/gpui/examples/move_entity_between_windows.rs (entity transfer).
 //! Windows share one server lease, but own independent layouts and focus.
 
-use super::drivers::CoreConnection;
+use super::drivers::CoreSlot;
 use crate::agents::codex::{CatalogEvent, CodexService};
 use crate::api::Api;
 use std::cell::RefCell;
@@ -71,7 +71,7 @@ pub(in crate::ui) struct WindowGroup(Rc<RefCell<Group>>);
 struct Group {
     owner: Option<TabWorkspace>,
     open_detached_window: Option<OpenDetachedWindow>,
-    core: Arc<Mutex<Option<CoreConnection>>>,
+    core: Arc<CoreSlot>,
     codex: Arc<Mutex<Option<CodexService>>>,
     windows: Vec<(WeakEntity<Workspace>, ChatSpaces)>,
     restarting_core: bool,
@@ -100,17 +100,14 @@ impl WindowGroup {
     }
 
     pub(super) fn set_core(&self, api: Api, backend: Option<BackendGuard>) {
-        *self.0.borrow().core.lock().unwrap() = Some(CoreConnection { api, backend });
+        self.0.borrow().core.install(api, backend);
     }
 
     pub(super) fn has_core_connection(&self, connection: u64) -> bool {
-        self.0.borrow().core.try_lock().ok().is_some_and(|core| {
-            core.as_ref()
-                .is_some_and(|core| core.api.connection_id() == connection)
-        })
+        self.0.borrow().core.has(connection)
     }
 
-    pub(super) fn core_slot(&self) -> Arc<Mutex<Option<CoreConnection>>> {
+    pub(super) fn core_slot(&self) -> Arc<CoreSlot> {
         self.0.borrow().core.clone()
     }
 
@@ -178,12 +175,7 @@ impl WindowGroup {
     pub(super) fn take_backend(&self) -> Option<BackendGuard> {
         let mut group = self.0.borrow_mut();
         group.quitting = true;
-        group
-            .core
-            .lock()
-            .unwrap()
-            .take()
-            .and_then(|core| core.backend)
+        group.core.close()
     }
 
     /// A successful Core delete addresses the same retained root in every
@@ -226,12 +218,10 @@ impl WindowGroup {
             .max()
     }
 
-    pub(super) fn watch_backend(
-        &self,
-        connection: u64,
-        exited: async_channel::Receiver<String>,
-        cx: &mut Context<Workspace>,
-    ) {
+    pub(super) fn watch_backend(&self, connection: u64, cx: &mut Context<Workspace>) {
+        let Some(exited) = self.0.borrow().core.take_exit_events(connection) else {
+            return;
+        };
         // The waiting task must not retain the server it is waiting for:
         // the last window dropping its lease still stops the backend.
         let weak = Rc::downgrade(&self.0);
@@ -274,18 +264,8 @@ impl WindowGroup {
     // Only the owned process watcher may retire an app-wide Core lease.
     // Session stream shutdown is local to its chat.
     fn server_stopped(&self, connection: u64, report: &str, cx: &mut App) {
-        let core = self.0.borrow().core.clone();
-        {
-            let Ok(mut current) = core.try_lock() else {
-                return;
-            };
-            if current
-                .as_ref()
-                .is_none_or(|core| core.api.connection_id() != connection)
-            {
-                return;
-            }
-            current.take();
+        if !self.0.borrow().core.retire(connection) {
+            return;
         }
         let views: Vec<_> = self
             .0
@@ -308,6 +288,9 @@ impl WindowGroup {
                     return;
                 }
                 this.api = None;
+                this.sessions_loading = false;
+                this.sessions_stale = false;
+                this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
                 this.notice = Some("Нет связи с агентом".into());
                 // A Core failure cannot hide another driver's running turn or Stop.
                 this.status = Status::Ready;
@@ -356,7 +339,7 @@ impl WindowGroup {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let (api, exited) = super::drivers::core(&core, &options)?;
+                    let api = core.connect(&options)?;
                     let resumed: std::collections::HashMap<_, _> = dirs
                         .into_iter()
                         .map(|dir| {
@@ -367,12 +350,19 @@ impl WindowGroup {
                             (dir, result)
                         })
                         .collect();
-                    Ok::<_, anyhow::Error>((api, exited, resumed))
+                    Ok::<_, anyhow::Error>((api, resumed))
                 })
                 .await;
             group.0.borrow_mut().restarting_core = false;
+            let result = result.and_then(|(api, resumed)| {
+                anyhow::ensure!(
+                    group.has_core_connection(api.connection_id()),
+                    "Core connection closed during restart"
+                );
+                Ok((api, resumed))
+            });
             cx.update(|cx| match result {
-                Ok((api, exited, resumed)) => {
+                Ok((api, resumed)) => {
                     let views: Vec<_> = group
                         .0
                         .borrow()
@@ -380,12 +370,9 @@ impl WindowGroup {
                         .iter()
                         .map(|(view, _)| view.clone())
                         .collect();
-                    let mut exited = exited;
                     for view in views {
                         view.update(cx, |view, cx| {
-                            if let Some(exited) = exited.take() {
-                                group.watch_backend(api.connection_id(), exited, cx);
-                            }
+                            group.watch_backend(api.connection_id(), cx);
                             view.api = Some(api.clone());
                             view.notice = None;
                             cx.notify();
@@ -437,6 +424,9 @@ impl WindowGroup {
         let saved = {
             let mut group = self.0.borrow_mut();
             group.windows.retain(|(view, _)| view.entity_id() != id);
+            if group.windows.is_empty() {
+                drop(group.core.close());
+            }
             if group.quitting {
                 None
             } else {

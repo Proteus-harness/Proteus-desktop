@@ -382,15 +382,10 @@ impl Workspace {
         match result {
             Ok(boot) => {
                 self.api = boot.api.clone();
-                if let Some(exited) = boot.backend.as_ref().map(|guard| guard.exited.clone()) {
-                    self.windows.watch_backend(
-                        self.api.as_ref().unwrap().connection_id(),
-                        exited,
-                        cx,
-                    );
-                }
                 if let Some(api) = boot.api {
+                    let connection = api.connection_id();
                     self.windows.set_core(api, boot.backend);
+                    self.windows.watch_backend(connection, cx);
                 }
                 if let Some(service) = boot.codex {
                     self.windows.set_codex(service, cx);
@@ -445,6 +440,47 @@ impl Workspace {
             .count()
     }
 
+    fn core_job<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Api) -> Result<R> + Send + 'static,
+        cx: &App,
+    ) -> Task<Result<(Api, Result<R>)>> {
+        let core = self.windows.core_slot();
+        let options = self.core_options();
+        cx.background_executor().spawn(async move {
+            let api = core.connect(&options)?;
+            let value = job(&api);
+            Ok((api, value))
+        })
+    }
+
+    fn finish_core_job<R>(
+        &mut self,
+        result: Result<(Api, Result<R>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<R> {
+        let result = match result {
+            Ok((api, value)) => {
+                if !self.has_core_connection(api.connection_id()) {
+                    return None;
+                }
+                self.windows.watch_backend(api.connection_id(), cx);
+                self.api = Some(api);
+                value
+            }
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.fail_openings(crate::conversations::AgentKind::Proteus, cx);
+                self.report(format!("{error:#}"), cx);
+                cx.notify();
+                None
+            }
+        }
+    }
+
     /// Runs a blocking server call off the UI thread.
     pub(super) fn call<R: Send + 'static>(
         &mut self,
@@ -452,44 +488,14 @@ impl Workspace {
         job: impl FnOnce(&Api) -> Result<R> + Send + 'static,
         done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
     ) {
-        let core = self.windows.core_slot();
-        let options = self.core_options();
+        let task = self.core_job(job, cx);
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let (api, exited) = drivers::core(&core, &options)?;
-                    Ok::<_, anyhow::Error>((api.clone(), exited, job(&api)))
-                })
-                .await;
+            let result = task.await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok((api, exited, value)) => {
-                        if !this.has_core_connection(api.connection_id()) {
-                            return;
-                        }
-                        this.api = Some(api);
-                        if let Some(exited) = exited {
-                            this.windows.watch_backend(
-                                this.api.as_ref().unwrap().connection_id(),
-                                exited,
-                                cx,
-                            );
-                        }
-                        match value {
-                            Ok(value) => done(this, value, cx),
-                            Err(error) => {
-                                this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
-                                this.report(format!("{error:#}"), cx);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
-                        this.report(format!("{error:#}"), cx);
-                    }
+                if let Some(value) = this.finish_core_job(result, cx) {
+                    done(this, value, cx);
+                    cx.notify();
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -504,44 +510,14 @@ impl Workspace {
         job: impl FnOnce(&Api) -> Result<R> + Send + 'static,
         done: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let core = self.windows.core_slot();
-        let options = self.core_options();
+        let task = self.core_job(job, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let (api, exited) = drivers::core(&core, &options)?;
-                    Ok::<_, anyhow::Error>((api.clone(), exited, job(&api)))
-                })
-                .await;
+            let result = task.await;
             this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((api, exited, value)) => {
-                        if !this.has_core_connection(api.connection_id()) {
-                            return;
-                        }
-                        this.api = Some(api);
-                        if let Some(exited) = exited {
-                            this.windows.watch_backend(
-                                this.api.as_ref().unwrap().connection_id(),
-                                exited,
-                                cx,
-                            );
-                        }
-                        match value {
-                            Ok(value) => done(this, value, window, cx),
-                            Err(error) => {
-                                this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
-                                this.report(format!("{error:#}"), cx);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
-                        this.report(format!("{error:#}"), cx);
-                    }
+                if let Some(value) = this.finish_core_job(result, cx) {
+                    done(this, value, window, cx);
+                    cx.notify();
                 }
-                cx.notify();
             })
             .ok();
         })

@@ -12,7 +12,6 @@ fn actual_backend_exit_only_releases_the_matching_shared_connection() {
     assert!(windows.has_core_connection(current.connection_id()));
     cx.update(|cx| windows.server_stopped(current.connection_id(), "actual process exited", cx));
     assert!(!windows.has_core_connection(current.connection_id()));
-    assert!(windows.core_slot().lock().unwrap().is_none());
 }
 
 #[::core::prelude::v1::test]

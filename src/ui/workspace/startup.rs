@@ -79,6 +79,7 @@ impl Preparation {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Boot {
     pub api: Option<Api>,
     pub backend: Option<BackendGuard>,
@@ -208,22 +209,12 @@ fn boot_with_owner(
         }
     } else {
         Boot {
-            api: None,
-            backend: None,
-            sessions: Vec::new(),
-            projects: HashMap::new(),
             restored: saved
                 .chats()
                 .filter_map(tabs::chat_dir)
                 .map(Path::to_path_buf)
                 .collect(),
-            resumed: Vec::new(),
-            startup: None,
-            streams: HashMap::new(),
-            codex: None,
-            codex_opened: Vec::new(),
-            codex_models: Default::default(),
-            codex_failed: Vec::new(),
+            ..Boot::default()
         }
     };
     // Subscribe while graphics is still being created. A ready snapshot can
@@ -280,16 +271,9 @@ fn fresh_core(api: Api, backend: Option<BackendGuard>, workspace: &Path) -> Resu
     Ok(Boot {
         api: Some(api),
         backend,
-        sessions: Vec::new(),
         projects,
-        restored: Vec::new(),
-        resumed: Vec::new(),
         startup: Some(opened.session_dir),
-        streams: HashMap::new(),
-        codex: None,
-        codex_opened: Vec::new(),
-        codex_models: Default::default(),
-        codex_failed: Vec::new(),
+        ..Boot::default()
     })
 }
 
@@ -360,10 +344,6 @@ fn restore_core(
         restored,
         resumed,
         startup,
-        streams: HashMap::new(),
-        codex: None,
-        codex_opened: Vec::new(),
-        codex_models: Default::default(),
-        codex_failed: Vec::new(),
+        ..Boot::default()
     })
 }

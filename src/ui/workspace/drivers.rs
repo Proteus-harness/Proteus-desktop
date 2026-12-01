@@ -1,7 +1,7 @@
 //! Blocking driver creation runs outside GPUI. Detached windows share leases.
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use gpui_kit::*;
 
 use super::Workspace;
@@ -11,26 +11,154 @@ use crate::connection::{self, BackendGuard};
 use crate::conversations::AgentKind;
 use crate::launch::LaunchOptions;
 
-pub(super) struct CoreConnection {
-    pub api: Api,
-    pub backend: Option<BackendGuard>,
+struct CoreConnection {
+    api: Api,
+    backend: Option<BackendGuard>,
 }
 
-pub(super) fn core(
-    slot: &Arc<Mutex<Option<CoreConnection>>>,
-    options: &LaunchOptions,
-) -> Result<(Api, Option<async_channel::Receiver<String>>)> {
-    let mut slot = slot.lock().unwrap();
-    if let Some(core) = slot.as_ref() {
-        return Ok((core.api.clone(), None));
+#[derive(Default)]
+pub(super) struct CoreSlot {
+    state: Mutex<CoreState>,
+    // Only background launchers acquire this lock. Window callbacks can still
+    // read, retire or close the slot while Core waits for its readiness probe.
+    launching: Mutex<()>,
+}
+
+#[derive(Default)]
+enum CoreState {
+    #[default]
+    Vacant,
+    Ready(CoreConnection),
+    Closed,
+}
+
+impl CoreState {
+    fn api(&self) -> Result<Option<Api>> {
+        match self {
+            Self::Vacant => Ok(None),
+            Self::Ready(core) => Ok(Some(core.api.clone())),
+            Self::Closed => bail!("Core connection is closed"),
+        }
     }
-    let (api, backend) = connection::connect(options)?;
-    let exited = backend.as_ref().map(|guard| guard.exited.clone());
-    *slot = Some(CoreConnection {
-        api: api.clone(),
-        backend,
-    });
-    Ok((api, exited))
+}
+
+impl CoreSlot {
+    pub(super) fn connect(&self, options: &LaunchOptions) -> Result<Api> {
+        self.connect_with(|| connection::connect(options))
+    }
+
+    fn connect_with(
+        &self,
+        launch: impl FnOnce() -> Result<(Api, Option<BackendGuard>)>,
+    ) -> Result<Api> {
+        if let Some(api) = self.state.lock().unwrap().api()? {
+            return Ok(api);
+        }
+        let _launching = self.launching.lock().unwrap();
+        if let Some(api) = self.state.lock().unwrap().api()? {
+            return Ok(api);
+        }
+        let opened = launch();
+        let mut state = self.state.lock().unwrap();
+        // Startup may have installed a connection or the window may have
+        // closed while this launch was in progress. Drop the unused backend.
+        if let Some(current) = state.api()? {
+            return Ok(current);
+        }
+        let (api, backend) = opened?;
+        *state = CoreState::Ready(CoreConnection {
+            api: api.clone(),
+            backend,
+        });
+        Ok(api)
+    }
+
+    pub(super) fn install(&self, api: Api, backend: Option<BackendGuard>) {
+        let mut state = self.state.lock().unwrap();
+        if !matches!(*state, CoreState::Closed) {
+            *state = CoreState::Ready(CoreConnection { api, backend });
+        }
+    }
+
+    pub(super) fn has(&self, connection: u64) -> bool {
+        matches!(&*self.state.lock().unwrap(), CoreState::Ready(core)
+            if core.api.connection_id() == connection)
+    }
+
+    pub(super) fn take_exit_events(
+        &self,
+        connection: u64,
+    ) -> Option<async_channel::Receiver<String>> {
+        match &mut *self.state.lock().unwrap() {
+            CoreState::Ready(core) if core.api.connection_id() == connection => {
+                core.backend.as_mut()?.take_exit_events()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn retire(&self, connection: u64) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if matches!(&*state, CoreState::Ready(core) if core.api.connection_id() == connection) {
+            *state = CoreState::Vacant;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn close(&self) -> Option<BackendGuard> {
+        match std::mem::replace(&mut *self.state.lock().unwrap(), CoreState::Closed) {
+            CoreState::Ready(core) => core.backend,
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+
+    #[::core::prelude::v1::test]
+    fn closing_the_core_slot_does_not_wait_for_or_publish_a_pending_launch() {
+        let slot = Arc::new(CoreSlot::default());
+        let opening = slot.clone();
+        let (starting, started) = mpsc::channel();
+        let (ready, wait) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            opening.connect_with(|| {
+                starting.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok((Api::new("http://127.0.0.1:1", "synthetic"), None))
+            })
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(slot.close().is_none());
+        ready.send(()).unwrap();
+        assert!(worker.join().unwrap().is_err());
+        assert!(
+            slot.connect_with(|| panic!("closed slot relaunched"))
+                .is_err()
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn startup_connection_takes_precedence_over_a_competing_launch_error() {
+        let slot = CoreSlot::default();
+        let api = Api::new("http://127.0.0.1:1", "synthetic-startup");
+        let connected = slot
+            .connect_with(|| {
+                slot.install(api.clone(), None);
+                bail!("competing launch failed");
+            })
+            .unwrap();
+        assert_eq!(connected.connection_id(), api.connection_id());
+    }
 }
 
 impl Workspace {
