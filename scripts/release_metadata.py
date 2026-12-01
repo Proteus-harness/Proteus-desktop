@@ -5,7 +5,6 @@ import re
 import shutil
 import subprocess
 import tomllib
-from pathlib import Path
 
 from component_names import SOURCE_NAMES
 
@@ -63,57 +62,51 @@ def manifest(desktop, core, modules, extensions):
 
 LICENSE_FILES = ("LICENSE", "LICENSE-GPL", "LICENSE-APACHE")
 
+# Source-relative notice paths are also their paths inside the component's
+# packaged license directory. Keep the inventory independent of copy policy.
+EXTRA_NOTICES = {
+    "Proteus-modules": (
+        "tool/codex-patch/LICENSE",
+        "tool/codex-patch/NOTICE",
+        "hook/codex-context-preparation/src/upstream/LICENSE",
+        "hook/codex-context-preparation/src/upstream/NOTICE",
+    ),
+    "Proteus-desktop": (
+        "vendor/gpui-fast-linux/LICENSE.upstream",
+        "vendor/gpui-fast-linux/README.proteus.md",
+        "vendor/gpui-fast-wgpu/LICENSE.upstream",
+        "vendor/gpui-fast-wgpu/README.proteus.md",
+        "vendor/gpui-component/LICENSE.upstream",
+        "vendor/gpui-component/README.proteus.md",
+        "vendor/ghostty-vt/LICENSE",
+        "vendor/ghostty-vt/LICENSE-APACHE",
+        "vendor/ghostty-vt/LICENSE-GHOSTTY",
+        "vendor/ghostty-vt/PROTEUS.md",
+        "vendor/ghostty-vt-sys/LICENSE",
+        "vendor/ghostty-vt-sys/LICENSE-APACHE",
+        "vendor/ghostty-vt-sys/LICENSE-GHOSTTY",
+        "vendor/ghostty-vt-sys/PROTEUS.md",
+        "vendor/ghostty-vt-sys/GHOSTTY.lock",
+        "vendor/ghostty-vt-sys/THIRD_PARTY_NOTICES",
+        "assets/fonts/noto-color-emoji/OFL.txt",
+        "assets/fonts/noto-color-emoji/UPSTREAM.md",
+        "src/ui/theme/palettes/LICENSE-APACHE.upstream",
+        "src/ui/theme/palettes/SOURCES.json",
+    ),
+}
+
 
 def install_component_notices(portable, name, root):
-    target = portable / "share/licenses"
-    destination = target / name
+    destination = portable / "share/licenses" / name
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(parents=True)
-    texts = [path for path in map(root.joinpath, LICENSE_FILES) if path.is_file()]
-    if not texts:
+    primary = [relative for relative in LICENSE_FILES if (root / relative).is_file()]
+    if not primary:
         raise SystemExit(f"{root} has no license file")
-    for path in texts:
-        shutil.copy2(path, destination / path.name)
-    if name == "Proteus-modules":
-        install_module_notices(target, root)
-    elif name == "Proteus-desktop":
-        install_desktop_notices(target, root)
-
-
-def install_module_notices(target, modules):
-    for relative in ("tool/codex-patch", "hook/codex-context-preparation/src/upstream"):
-        for name in ("LICENSE", "NOTICE"):
-            source = modules / relative / name
-            destination = target / "Proteus-modules" / relative / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-
-
-def install_desktop_notices(target, desktop):
-    for vendored in ("vendor/gpui-fast-linux", "vendor/gpui-fast-wgpu", "vendor/gpui-component"):
-        for name in ("LICENSE.upstream", "README.proteus.md"):
-            destination = target / "Proteus-desktop" / vendored / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(desktop / vendored / name, destination)
-    for vendored in ("ghostty-vt", "ghostty-vt-sys"):
-        names = ["LICENSE", "LICENSE-APACHE", "LICENSE-GHOSTTY", "PROTEUS.md"]
-        if vendored == "ghostty-vt-sys":
-            names.extend(["GHOSTTY.lock", "THIRD_PARTY_NOTICES"])
-        for name in names:
-            relative = Path("vendor") / vendored / name
-            destination = target / "Proteus-desktop" / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(desktop / relative, destination)
-    font = "assets/fonts/noto-color-emoji"
-    for name in ("OFL.txt", "UPSTREAM.md"):
-        destination = target / "Proteus-desktop" / font / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(desktop / font / name, destination)
-    palettes = "src/ui/theme/palettes"
-    for name in ("LICENSE-APACHE.upstream", "SOURCES.json"):
-        destination = target / "Proteus-desktop" / palettes / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(desktop / palettes / name, destination)
+    for relative in (*primary, *EXTRA_NOTICES.get(name, ())):
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / relative, target)
 
 
 NOTICE_README = (
