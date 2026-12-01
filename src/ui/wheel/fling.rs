@@ -101,17 +101,21 @@ pub(super) fn track(
 }
 
 pub(super) fn end(window: &mut Window) {
+    let now = Instant::now();
     let generation = FLING.with_borrow_mut(|fling| {
         if fling.window != Some(window.window_handle().window_id())
             || fling.state != (State::Tracking { explicit_end: true })
         {
             return None;
         }
-        if fling.last_report.is_some_and(|at| at.elapsed() >= PAUSE) {
+        if fling
+            .last_report
+            .is_some_and(|at| now.duration_since(at) >= PAUSE)
+        {
             fling.state = State::Idle;
             return None;
         }
-        if start_glide(fling) && !std::mem::replace(&mut fling.looping, true) {
+        if start_glide(fling, now) && !std::mem::replace(&mut fling.looping, true) {
             Some(fling.generation)
         } else {
             None
@@ -122,7 +126,7 @@ pub(super) fn end(window: &mut Window) {
     }
 }
 
-fn start_glide(fling: &mut Fling) -> bool {
+fn start_glide(fling: &mut Fling, started_at: Instant) -> bool {
     let velocity = fling.velocity;
     let size = velocity.x.hypot(velocity.y);
     if fling.reports < 2 || size < MIN_SPEED {
@@ -131,7 +135,9 @@ fn start_glide(fling: &mut Fling) -> bool {
     }
     let scale = size.min(MAX_SPEED) / size;
     fling.velocity = point(velocity.x * scale, velocity.y * scale);
-    fling.last_frame = None;
+    // The first frame must integrate from release too. A synthetic 1/60 s
+    // interval otherwise gives high-refresh displays a large initial jump.
+    fling.last_frame = Some(started_at);
     fling.state = State::Gliding;
     true
 }
@@ -147,18 +153,10 @@ fn tick(window: &mut Window, cx: &mut App, generation: u64) {
         return;
     }
     let now = Instant::now();
-    let step = FLING.with_borrow_mut(|fling| match fling.state {
-        State::Idle => None,
-        State::Tracking { explicit_end: true } => None,
-        State::Tracking {
-            explicit_end: false,
-        } => {
-            let last = fling.last_report?;
-            (now.duration_since(last) >= PAUSE && start_glide(fling)).then(|| advance(fling, now))
-        }
-        State::Gliding => Some(advance(fling, now)),
-    });
-    if let Some(delta) = step {
+    let step = FLING.with_borrow_mut(|fling| next_step(fling, now));
+    if let Some(delta) = step
+        && (delta.x != px(0.) || delta.y != px(0.))
+    {
         let (position, modifiers) = FLING.with_borrow(|fling| (fling.position, fling.modifiers));
         super::replay(
             ScrollEvent {
@@ -187,11 +185,27 @@ fn tick(window: &mut Window, cx: &mut App, generation: u64) {
     }
 }
 
+/// Advances the gesture without introducing time when a glide first starts.
+fn next_step(fling: &mut Fling, now: Instant) -> Option<Point<Pixels>> {
+    match fling.state {
+        State::Idle | State::Tracking { explicit_end: true } => None,
+        State::Tracking {
+            explicit_end: false,
+        } => {
+            // The pause is the inferred release boundary, not a movement
+            // interval. A late callback only integrates time after it.
+            let started_at = fling.last_report? + PAUSE;
+            (now >= started_at && start_glide(fling, started_at)).then(|| advance(fling, now))
+        }
+        State::Gliding => Some(advance(fling, now)),
+    }
+}
+
 /// Moves the glide to `now`, slowing it down; the glide ends once slow.
 fn advance(fling: &mut Fling, now: Instant) -> Point<Pixels> {
     let dt = fling
         .last_frame
-        .map_or(1. / 60., |at| now.duration_since(at).as_secs_f32().min(0.1));
+        .map_or(0., |at| now.duration_since(at).as_secs_f32().min(0.1));
     fling.last_frame = Some(now);
     let decay = (-dt / FRICTION_SECONDS).exp();
     let travel = FRICTION_SECONDS * (1. - decay);
@@ -201,4 +215,84 @@ fn advance(fling: &mut Fling, now: Instant) -> Point<Pixels> {
         fling.state = State::Idle;
     }
     delta
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracking(last_report: Instant, explicit_end: bool) -> Fling {
+        Fling {
+            state: State::Tracking { explicit_end },
+            last_report: Some(last_report),
+            reports: 3,
+            velocity: point(2000., 0.),
+            ..Default::default()
+        }
+    }
+
+    fn expected_distance(seconds: f64) -> f64 {
+        let friction = f64::from(FRICTION_SECONDS);
+        2000. * friction * (1. - (-seconds / friction).exp())
+    }
+
+    #[::core::prelude::v1::test]
+    fn first_glide_step_uses_elapsed_time_since_release() {
+        let released_at = Instant::now();
+        for hz in [60., 144., 240.] {
+            let mut fling = tracking(released_at, true);
+            assert!(start_glide(&mut fling, released_at));
+            let elapsed = Duration::from_secs_f64(1. / hz);
+            let delta = next_step(&mut fling, released_at + elapsed).unwrap();
+            assert!(
+                (f64::from(f32::from(delta.x)) - expected_distance(elapsed.as_secs_f64())).abs()
+                    < 0.001,
+                "first step at {hz} Hz: {delta:?}"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn elapsed_glide_distance_is_independent_of_frame_cadence() {
+        let released_at = Instant::now();
+        for hz in [60, 144, 240] {
+            let mut fling = tracking(released_at, true);
+            assert!(start_glide(&mut fling, released_at));
+            let mut distance = 0.;
+            for frame in 1..=hz / 2 {
+                let at = released_at + Duration::from_secs_f64(f64::from(frame) / f64::from(hz));
+                distance += f64::from(f32::from(next_step(&mut fling, at).unwrap().x));
+            }
+            assert!(
+                (distance - expected_distance(0.5)).abs() < 0.01,
+                "distance after 500 ms at {hz} Hz: {distance}"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn implicit_release_integrates_only_time_after_the_pause() {
+        let last_report = Instant::now();
+        let mut fling = tracking(last_report, false);
+        assert!(next_step(&mut fling, last_report + PAUSE - Duration::from_millis(1)).is_none());
+        let delta = next_step(&mut fling, last_report + PAUSE).unwrap();
+        assert_eq!(delta, point(px(0.), px(0.)));
+        let delta = next_step(&mut fling, last_report + PAUSE + Duration::from_millis(7)).unwrap();
+        assert!((f64::from(f32::from(delta.x)) - expected_distance(0.007)).abs() < 0.001);
+
+        // A late first callback uses the same release boundary, not a fixed
+        // display interval or the whole preceding silence.
+        let mut late = tracking(last_report, false);
+        let delta = next_step(&mut late, last_report + PAUSE + Duration::from_millis(7)).unwrap();
+        assert!((f64::from(f32::from(delta.x)) - expected_distance(0.007)).abs() < 0.001);
+    }
+
+    #[::core::prelude::v1::test]
+    fn delayed_frame_keeps_the_existing_hitch_limit() {
+        let released_at = Instant::now();
+        let mut fling = tracking(released_at, true);
+        assert!(start_glide(&mut fling, released_at));
+        let delta = next_step(&mut fling, released_at + Duration::from_millis(250)).unwrap();
+        assert!((f64::from(f32::from(delta.x)) - expected_distance(0.1)).abs() < 0.001);
+    }
 }
