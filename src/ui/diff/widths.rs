@@ -1,0 +1,243 @@
+//! File widths are independent of syntax colors and disclosure/list geometry.
+//! A patch update can retain an exact file's width while its neighbors change.
+
+use crate::diff::File;
+use gpui_kit::{Font, Pixels, px};
+use std::rc::Rc;
+
+/// Filter the same first-path matches already used by scroll/focus handles.
+/// In particular, a later duplicate old path must not supply an earlier match.
+pub(super) fn retain_unchanged_files(
+    previous: &[Rc<File>],
+    files: &[Rc<File>],
+    indices: &mut [Option<usize>],
+) {
+    debug_assert_eq!(files.len(), indices.len());
+    for (file, index) in files.iter().zip(indices) {
+        *index = index.filter(|&index| &previous[index] == file);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Measurements {
+    style: Option<(Font, Pixels)>,
+    widths: Vec<Option<Pixels>>,
+    /// Preserve the constant-time warm render path instead of scanning every
+    /// file's optional slot on each animation frame.
+    pending: bool,
+}
+
+impl Measurements {
+    pub(super) fn reuse(&mut self, unchanged: &[Option<usize>]) {
+        if self.style.is_none() {
+            return;
+        }
+        self.widths = unchanged
+            .iter()
+            .map(|index| index.and_then(|index| self.widths[index]))
+            .collect();
+        self.pending = self.widths.iter().any(Option::is_none);
+    }
+
+    /// Return whether measurement ran, so the owning list still invalidates
+    /// geometry after the initial pass, a font change or a missing file width.
+    pub(super) fn measure(
+        &mut self,
+        font: &Font,
+        size: Pixels,
+        files: &[Rc<File>],
+        mut measure: impl FnMut(&File) -> Pixels,
+    ) -> bool {
+        if self
+            .style
+            .as_ref()
+            .is_none_or(|(cached_font, cached_size)| cached_font != font || *cached_size != size)
+        {
+            self.style = Some((font.clone(), size));
+            self.widths.clear();
+            self.widths.resize(files.len(), None);
+            self.pending = true;
+        }
+        debug_assert_eq!(self.widths.len(), files.len());
+        if !self.pending {
+            return false;
+        }
+        for (width, file) in self.widths.iter_mut().zip(files) {
+            if width.is_none() {
+                *width = Some(measure(file));
+            }
+        }
+        self.pending = false;
+        true
+    }
+
+    pub(super) fn get(&self, index: usize) -> Pixels {
+        self.widths.get(index).copied().flatten().unwrap_or(px(0.))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::{self, FileInfo};
+
+    fn parsed(path: &str, added: &str, no_newline: bool) -> Rc<File> {
+        let note = if no_newline {
+            "\\ No newline at end of file\n"
+        } else {
+            ""
+        };
+        let patch = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+{added}\n{note}"
+        );
+        Rc::new(diff::parse(&patch, &[]).remove(0))
+    }
+
+    fn matches(previous: &[Rc<File>], files: &[Rc<File>]) -> Vec<Option<usize>> {
+        // Reference the established first-path rule independently of the
+        // indexed production lookup. File equality is checked by production.
+        let mut paths: Vec<_> = files
+            .iter()
+            .map(|file| previous.iter().position(|old| old.path == file.path))
+            .collect();
+        retain_unchanged_files(previous, files, &mut paths);
+        paths
+    }
+
+    /// A deterministic metric, not a native font benchmark. The production
+    /// File parser supplies tabs, UTF-8, hunk visibility and newline notices.
+    fn width(file: &File, font: &Font, size: Pixels) -> Pixels {
+        let unit = f32::from(size) + font.family.len() as f32 + font.weight.0;
+        let columns = file
+            .unified
+            .iter()
+            .map(|&index| {
+                let line = &file.lines[index];
+                let mut text = line.text.replace('\t', "    ");
+                if line.no_newline {
+                    text.push_str("  Нет перевода строки");
+                }
+                text.chars().count()
+            })
+            .max()
+            .unwrap_or(0);
+        px(columns as f32 * unit)
+    }
+
+    #[test]
+    fn diff_width_cache_matches_full_measurement_across_file_and_font_changes() {
+        let a = parsed("a.txt", "short", false);
+        let changed_a = parsed("a.txt", "длинная\tстрока", true);
+        let b = parsed("b.txt", "another file", false);
+        let changed_b = parsed("b.txt", "changed", false);
+        let note = Rc::new(
+            diff::parse(
+                "",
+                &[FileInfo {
+                    path: "binary.dat".into(),
+                    message: Some("Двоичный файл".into()),
+                    ..Default::default()
+                }],
+            )
+            .remove(0),
+        );
+        let states = vec![
+            vec![],
+            vec![a.clone()],
+            vec![b.clone()],
+            vec![a.clone(), b.clone()],
+            vec![b.clone(), a.clone()],
+            vec![changed_a.clone(), b.clone()],
+            vec![a.clone(), changed_b],
+            vec![a.clone(), changed_a.clone()],
+            vec![changed_a, a.clone()],
+            vec![a.clone(), a.clone()],
+            vec![note.clone()],
+            vec![a, note, b],
+        ];
+        let font = Font {
+            family: "fixture-a".into(),
+            ..Font::default()
+        };
+        let size = px(12.);
+        let styles = [
+            (font.clone(), size),
+            (
+                Font {
+                    family: "fixture-b".into(),
+                    ..font.clone()
+                },
+                size,
+            ),
+            (font.clone().bold(), size),
+            (font.clone(), px(14.)),
+        ];
+        let mut cases = 0;
+        for previous in &states {
+            for next in &states {
+                // Do not rely on Rc identity: parsed updates own fresh Files.
+                let next: Vec<_> = next.iter().map(|file| Rc::new((**file).clone())).collect();
+                for (new_font, new_size) in &styles {
+                    let mut cache = Measurements::default();
+                    let mut cold_calls = 0;
+                    assert!(cache.measure(&font, size, previous, |file| {
+                        cold_calls += 1;
+                        width(file, &font, size)
+                    }));
+                    assert_eq!(cold_calls, previous.len());
+                    let unchanged = matches(previous, &next);
+                    let changed_style = &font != new_font || size != *new_size;
+                    let expected_calls = if changed_style {
+                        next.len()
+                    } else {
+                        unchanged.iter().filter(|index| index.is_none()).count()
+                    };
+                    cache.reuse(&unchanged);
+                    let mut calls = 0;
+                    let measured = cache.measure(new_font, *new_size, &next, |file| {
+                        calls += 1;
+                        width(file, new_font, *new_size)
+                    });
+                    assert_eq!(calls, expected_calls);
+                    assert_eq!(measured, changed_style || expected_calls != 0);
+                    for (index, file) in next.iter().enumerate() {
+                        assert_eq!(cache.get(index), width(file, new_font, *new_size));
+                    }
+                    assert!(!cache.measure(new_font, *new_size, &next, |_| {
+                        panic!("warm renders must not reshape files")
+                    }));
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 576);
+    }
+
+    #[test]
+    fn diff_width_cache_preserves_missing_slots_through_unmeasured_updates() {
+        let a = parsed("a.txt", "one", false);
+        let b = parsed("b.txt", "second", false);
+        let changed_a = parsed("a.txt", "changed before rendering", false);
+        let new_file = parsed("new.txt", "new", false);
+        let font = Font::default();
+        let size = px(12.);
+        let previous = vec![a, b.clone()];
+        let mut cache = Measurements::default();
+        cache.measure(&font, size, &previous, |file| width(file, &font, size));
+
+        let intermediate = vec![changed_a.clone(), b.clone()];
+        cache.reuse(&matches(&previous, &intermediate));
+        assert_eq!(cache.get(0), px(0.));
+        let next = vec![b, changed_a, new_file];
+        cache.reuse(&matches(&intermediate, &next));
+        let mut calls = Vec::new();
+        cache.measure(&font, size, &next, |file| {
+            calls.push(file.path.clone());
+            width(file, &font, size)
+        });
+        assert_eq!(calls, ["a.txt", "new.txt"]);
+        for (index, file) in next.iter().enumerate() {
+            assert_eq!(cache.get(index), width(file, &font, size));
+        }
+    }
+}

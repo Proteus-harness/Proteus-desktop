@@ -102,11 +102,7 @@ impl DiffView {
         let header = header.when_some(file.old_path.as_ref(), |header, old| {
             header.tip_text(format!("{old} → {}", file.path))
         });
-        let width = self
-            .measured
-            .as_ref()
-            .map(|(_, _, widths)| widths[index])
-            .unwrap_or(px(0.));
+        let width = self.measured.get(index);
         let split = self.split()
             && file.lines.iter().any(|line| {
                 matches!(

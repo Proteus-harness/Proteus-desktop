@@ -10,6 +10,10 @@ mod file;
 mod lines;
 mod row;
 mod syntax;
+mod widths;
+
+#[cfg(test)]
+mod width_tests;
 
 #[cfg(test)]
 mod measurement_tests;
@@ -71,8 +75,8 @@ pub(in crate::ui) struct DiffView {
     compact: bool,
     focus: FocusHandle,
     file_focus: Vec<FocusHandle>,
-    /// Widths are shaped once per font/size, never on every animation frame.
-    measured: Option<(Font, Pixels, Vec<Pixels>)>,
+    /// Keep widths of unchanged files across patches and ordinary frames.
+    measured: widths::Measurements,
     height: Option<Pixels>,
     /// The last disclosure frame also needs its settled height measured.
     /// Stable renders must not discard every file's cached list geometry.
@@ -130,7 +134,7 @@ impl DiffView {
             compact: false,
             focus: cx.focus_handle(),
             file_focus,
-            measured: None,
+            measured: widths::Measurements::default(),
             height: None,
             remeasure_disclosures: false,
         }
@@ -201,7 +205,7 @@ impl DiffView {
         for (index, file) in self.files.iter().enumerate() {
             previous.entry(file.path.as_str()).or_insert(index);
         }
-        let indices: Vec<_> = files
+        let mut indices: Vec<_> = files
             .iter()
             .map(|file| previous.get(file.path.as_str()).copied())
             .collect();
@@ -221,13 +225,14 @@ impl DiffView {
         let same_style = revision.is_some()
             && self.syntax_revision == revision
             && std::sync::Arc::ptr_eq(&self.syntax_theme, &theme);
+        widths::retain_unchanged_files(&self.files, &files, &mut indices);
+        self.measured.reuse(&indices);
         self.syntax = files
             .iter()
             .zip(indices)
             .map(|(file, i)| {
                 if let Some(i) = i
                     && same_style
-                    && &self.files[i] == file
                 {
                     self.syntax[i].clone()
                 } else {
@@ -240,7 +245,6 @@ impl DiffView {
         self.files = files;
         self.folded
             .retain(|path| self.files.iter().any(|file| &file.path == path));
-        self.measured = None;
         self.resized(cx);
         cx.notify();
     }
@@ -442,40 +446,33 @@ impl Render for DiffView {
         let font_size = prefs::scaled(12.).to_pixels(window.rem_size());
         if self
             .measured
-            .as_ref()
-            .is_none_or(|(f, s, _)| f != &font || *s != font_size)
+            .measure(&font, font_size, &self.files, |file| {
+                let run = |len| TextRun {
+                    len,
+                    font: font.clone(),
+                    color: cx.theme().foreground.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                // Hunk headers are metadata in both display modes.
+                file.unified
+                    .iter()
+                    .map(|&index| {
+                        let line = &file.lines[index];
+                        let mut text = line.text.replace('\t', "    ");
+                        if line.no_newline {
+                            text.push_str("  Нет перевода строки");
+                        }
+                        let text: SharedString = text.into();
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), font_size, &[run(text.len())], None)
+                            .width()
+                    })
+                    .fold(px(0.), |a, b| a.max(b))
+            })
         {
-            let run = |len| TextRun {
-                len,
-                font: font.clone(),
-                color: cx.theme().foreground.into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let widths = self
-                .files
-                .iter()
-                .map(|file| {
-                    // Hunk headers are metadata in both display modes.
-                    file.unified
-                        .iter()
-                        .map(|&index| {
-                            let line = &file.lines[index];
-                            let mut text = line.text.replace('\t', "    ");
-                            if line.no_newline {
-                                text.push_str("  Нет перевода строки");
-                            }
-                            let text: SharedString = text.into();
-                            window
-                                .text_system()
-                                .shape_line(text.clone(), font_size, &[run(text.len())], None)
-                                .width()
-                        })
-                        .fold(px(0.), |a, b| a.max(b))
-                })
-                .collect();
-            self.measured = Some((font.clone(), font_size, widths));
             self.resized(cx);
         }
         // Like Zed, use actual monospace glyph advances, not a window-size guess.
