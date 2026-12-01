@@ -14,7 +14,8 @@ use std::{
 };
 use sum_tree::Bias;
 use tree_sitter::{
-    InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree,
+    InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions,
+    StreamingIterator, Tree,
 };
 
 const MAX_INJECTION_RANGES: usize = 4096;
@@ -737,6 +738,32 @@ impl SyntaxHighlighter {
         tree: &Tree,
         text: &Rope,
     ) -> Vec<InjectionLayer> {
+        Self::compute_injection_layers_inner(data, tree, text, None).unwrap_or_default()
+    }
+
+    /// Compute a background job's injection layers until its owner cancels it.
+    /// Cancellation discards all partial layers. The check must remain true
+    /// after it first returns true, as the editor's cancellation token does.
+    pub(crate) fn compute_injection_layers_cancellable(
+        data: InjectionParseData,
+        tree: &Tree,
+        text: &Rope,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<InjectionLayer>> {
+        Self::compute_injection_layers_inner(data, tree, text, Some(cancelled))
+    }
+
+    fn compute_injection_layers_inner(
+        data: InjectionParseData,
+        tree: &Tree,
+        text: &Rope,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Option<Vec<InjectionLayer>> {
+        let is_cancelled = || cancelled.is_some_and(|check| check());
+        if is_cancelled() {
+            return None;
+        }
+
         struct CombinedRanges {
             ranges: Vec<tree_sitter::Range>,
             byte_count: usize,
@@ -801,7 +828,25 @@ impl SyntaxHighlighter {
 
         let root_node = tree.root_node();
         let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&data.query, root_node, TextProvider(text));
+        let mut query_progress = |_: &tree_sitter::QueryCursorState| {
+            if is_cancelled() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let mut matches = if cancelled.is_some() {
+            // A query can traverse a large host tree without yielding a match,
+            // so checking only inside the match loop cannot cancel that work.
+            cursor.matches_with_options(
+                &data.query,
+                root_node,
+                TextProvider(text),
+                QueryCursorOptions::new().progress_callback(&mut query_progress),
+            )
+        } else {
+            cursor.matches(&data.query, root_node, TextProvider(text))
+        };
 
         let mut combined_ranges: HashMap<SharedString, CombinedRanges> = HashMap::new();
         // Old layers were edited along with the text, so a non-combined layer
@@ -809,6 +854,7 @@ impl SyntaxHighlighter {
         let old_layer_trees: HashMap<_, _> = data
             .old_layers
             .iter()
+            .take_while(|_| !is_cancelled())
             .filter(|layer| !layer.combined)
             .map(|layer| {
                 (
@@ -823,6 +869,7 @@ impl SyntaxHighlighter {
         let old_combined_trees: HashMap<SharedString, &Tree> = data
             .old_layers
             .iter()
+            .take_while(|_| !is_cancelled())
             .filter(|layer| layer.combined)
             .map(|layer| (layer.language_name.clone(), &layer.tree))
             .collect();
@@ -832,8 +879,12 @@ impl SyntaxHighlighter {
         let mut highlight_queries: HashMap<SharedString, Arc<Query>> = data
             .old_layers
             .iter()
+            .take_while(|_| !is_cancelled())
             .map(|layer| (layer.language_name.clone(), layer.highlight_query.clone()))
             .collect();
+        if is_cancelled() {
+            return None;
+        }
         // Cache raw names as well as canonical queries. Otherwise every fence with the
         // same info string would lock the registry and clone its language configuration.
         let mut resolved_languages: HashMap<SharedString, Option<(SharedString, Arc<Query>)>> =
@@ -841,6 +892,9 @@ impl SyntaxHighlighter {
         let mut new_layers = Vec::new();
         let mut non_combined_parses = 0usize;
         while let Some(query_match) = matches.next() {
+            if is_cancelled() {
+                return None;
+            }
             let mut language_name: Option<SharedString> = None;
             let mut combined = false;
             for prop in data.query.property_settings(query_match.pattern_index) {
@@ -885,6 +939,9 @@ impl SyntaxHighlighter {
             let Some((language_name, highlight_query)) = resolved_language else {
                 continue;
             };
+            if is_cancelled() {
+                return None;
+            }
 
             let mut ranges = query_match
                 .captures
@@ -926,13 +983,20 @@ impl SyntaxHighlighter {
                     old_tree,
                     false,
                     text,
+                    cancelled,
                 ) {
                     new_layers.push(layer);
+                }
+                if is_cancelled() {
+                    return None;
                 }
             }
         }
 
         for (language_name, combined) in combined_ranges {
+            if is_cancelled() {
+                return None;
+            }
             let mut ranges = combined.ranges;
             if ranges.is_empty() {
                 continue;
@@ -953,12 +1017,16 @@ impl SyntaxHighlighter {
                 old_tree,
                 true,
                 text,
+                cancelled,
             ) {
                 new_layers.push(layer);
             }
         }
+        if is_cancelled() {
+            return None;
+        }
         new_layers.sort_by_key(|layer| layer.byte_range.start);
-        new_layers
+        (!is_cancelled()).then_some(new_layers)
     }
 
     /// Parse one injection layer over the given included ranges.
@@ -970,13 +1038,24 @@ impl SyntaxHighlighter {
         old_tree: Option<&Tree>,
         combined: bool,
         text: &Rope,
+        cancelled: Option<&dyn Fn() -> bool>,
     ) -> Option<InjectionLayer> {
+        let is_cancelled = || cancelled.is_some_and(|check| check());
+        if is_cancelled() {
+            return None;
+        }
         let (mut parser, grammar) = LanguageRegistry::singleton().parser(language_name).ok()?;
         parser.set_language(&grammar).ok()?;
         parser.set_included_ranges(&ranges).ok()?;
+        if is_cancelled() {
+            return None;
+        }
         let parse_start = Instant::now();
         let mut timed_out = false;
         let mut progress = |_: &tree_sitter::ParseState| -> ControlFlow<()> {
+            if is_cancelled() {
+                return ControlFlow::Break(());
+            }
             if parse_start.elapsed() > INJECTION_PARSE_TIMEOUT {
                 timed_out = true;
                 ControlFlow::Break(())
@@ -991,7 +1070,7 @@ impl SyntaxHighlighter {
             old_tree,
             Some(options),
         )?;
-        if timed_out {
+        if timed_out || is_cancelled() {
             return None;
         }
 
@@ -2101,6 +2180,214 @@ $x = 1;
             vec![(2..2, red), (4..6, green)],
             vec![(0..4, clean), (4..6, green), (6..10, clean)],
         );
+    }
+}
+
+#[cfg(test)]
+mod background_cancellation_tests {
+    use super::*;
+    use crate::highlighter::GrammarConfig;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn json_tree(source: &str) -> Tree {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_json::LANGUAGE.into())
+            .unwrap();
+        parser.parse(source, None).unwrap()
+    }
+
+    fn injection_data(query: &str) -> InjectionParseData {
+        let query = Arc::new(Query::new(&tree_sitter_json::LANGUAGE.into(), query).unwrap());
+        InjectionParseData {
+            content_capture_index: query.capture_index_for_name("injection.content"),
+            language_capture_index: None,
+            query,
+            old_layers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn background_injection_cancellation_preserves_complete_results() {
+        let source = "[0, 1, 2, 3]";
+        let tree = json_tree(source);
+        let text = Rope::from(source);
+        for query in [
+            "((number) @injection.content (#set! injection.language \"json\"))",
+            "((number) @injection.content (#set! injection.language \"json\") (#set! injection.combined))",
+        ] {
+            let expected =
+                SyntaxHighlighter::compute_injection_layers(injection_data(query), &tree, &text);
+            let actual = SyntaxHighlighter::compute_injection_layers_cancellable(
+                injection_data(query),
+                &tree,
+                &text,
+                &|| false,
+            )
+            .unwrap();
+            let summarize = |layers: &[InjectionLayer]| {
+                layers
+                    .iter()
+                    .map(|layer| {
+                        (
+                            layer.language_name.clone(),
+                            layer.ranges.clone(),
+                            layer.byte_range.clone(),
+                            layer.tree.root_node().to_sexp(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(!expected.is_empty());
+            assert_eq!(summarize(&actual), summarize(&expected));
+            assert!(
+                SyntaxHighlighter::compute_injection_layers_cancellable(
+                    injection_data(query),
+                    &tree,
+                    &text,
+                    &|| true,
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn background_injection_cancellation_interrupts_an_unmatched_query() {
+        let source = format!("[{}0]", "0,".repeat(20_000));
+        let tree = json_tree(&source);
+        let text = Rope::from(source);
+        let query = "((number) @injection.content (#eq? @injection.content \"never\") (#set! injection.language \"json\"))";
+        let checks = Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 32
+        };
+        // The predicate rejects every match, so per-match checks cannot make
+        // progress. The query's own progress callback must observe cancellation.
+        assert!(
+            SyntaxHighlighter::compute_injection_layers_cancellable(
+                injection_data(query),
+                &tree,
+                &text,
+                &cancelled,
+            )
+            .is_none()
+        );
+        assert!(checks.get() >= 32);
+    }
+
+    #[test]
+    fn background_injection_cancellation_interrupts_a_layer_parse() {
+        let language = "__audit_cancel_layer_json__";
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let registry = LanguageRegistry::singleton();
+        registry.register(
+            language,
+            &GrammarConfig::new(
+                language,
+                tree_sitter_json::LANGUAGE.into(),
+                vec![],
+                "",
+                "",
+                "",
+            ),
+        );
+        registry.register_parser_factory(language, {
+            let accepted = accepted.clone();
+            Arc::new(move || {
+                let accepted = accepted.clone();
+                let mut parser = Parser::new();
+                parser.set_logger(Some(Box::new(move |kind, message| {
+                    if kind == tree_sitter::LogType::Parse && message == "accept" {
+                        accepted.fetch_add(1, Ordering::Relaxed);
+                    }
+                })));
+                Ok((parser, tree_sitter_json::LANGUAGE.into()))
+            })
+        });
+        let source = format!("[{}0]", "0,".repeat(10_000));
+        let tree = json_tree(&source);
+        let text = Rope::from(source);
+        let query = Arc::new(Query::new(&tree_sitter_json::LANGUAGE.into(), "").unwrap());
+        let checks = Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            // Two checks guard parser construction; the first parse progress
+            // callback then cancels before the parser can accept the document.
+            checks.get() >= 3
+        };
+        assert!(
+            SyntaxHighlighter::parse_injection_layer(
+                &language.into(),
+                query,
+                vec![tree.root_node().range()],
+                None,
+                false,
+                &text,
+                Some(&cancelled),
+            )
+            .is_none()
+        );
+        assert!(checks.get() >= 3);
+        assert_eq!(accepted.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn background_injection_cancellation_stops_before_more_layers() {
+        let language = "__audit_cancel_layers_json__";
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let factories = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let registry = LanguageRegistry::singleton();
+        registry.register(
+            language,
+            &GrammarConfig::new(
+                language,
+                tree_sitter_json::LANGUAGE.into(),
+                vec![],
+                "",
+                "",
+                "",
+            ),
+        );
+        registry.register_parser_factory(language, {
+            let cancelled = cancelled.clone();
+            let factories = factories.clone();
+            let accepted = accepted.clone();
+            Arc::new(move || {
+                factories.fetch_add(1, Ordering::Relaxed);
+                let cancelled = cancelled.clone();
+                let accepted = accepted.clone();
+                let mut parser = Parser::new();
+                parser.set_logger(Some(Box::new(move |kind, message| {
+                    if kind == tree_sitter::LogType::Parse && message == "accept" {
+                        accepted.fetch_add(1, Ordering::Relaxed);
+                        cancelled.store(true, Ordering::Relaxed);
+                    }
+                })));
+                Ok((parser, tree_sitter_json::LANGUAGE.into()))
+            })
+        });
+        let source = format!("[{}0]", "0,".repeat(64));
+        let tree = json_tree(&source);
+        let text = Rope::from(source);
+        let query =
+            format!("((number) @injection.content (#set! injection.language \"{language}\"))");
+        assert!(
+            SyntaxHighlighter::compute_injection_layers_cancellable(
+                injection_data(&query),
+                &tree,
+                &text,
+                &|| cancelled.load(Ordering::Relaxed),
+            )
+            .is_none()
+        );
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+        // One factory resolves the grammar for its query, one parses the
+        // first layer. Cancellation prevents the remaining 64 layer parsers.
+        assert_eq!(factories.load(Ordering::Relaxed), 2);
     }
 }
 

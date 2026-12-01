@@ -101,14 +101,28 @@ impl TreeSitterInputHighlighter {
                     if parse_cancel.load(Ordering::Relaxed) {
                         return None;
                     }
-                    let injections = injection_data.map_or_else(Default::default, |data| {
-                        SyntaxHighlighter::compute_injection_layers(data, &tree, &text)
-                    });
+                    let is_cancelled = || parse_cancel.load(Ordering::Relaxed);
+                    let injections = match injection_data {
+                        Some(data) => SyntaxHighlighter::compute_injection_layers_cancellable(
+                            data,
+                            &tree,
+                            &text,
+                            &is_cancelled,
+                        )?,
+                        None => Vec::new(),
+                    };
                     let folds = if folding {
-                        extract_fold_ranges(&tree)
+                        extract_fold_ranges_in_range_cancellable(
+                            &tree,
+                            0..usize::MAX,
+                            Some(&is_cancelled),
+                        )?
                     } else {
                         Vec::new()
                     };
+                    if is_cancelled() {
+                        return None;
+                    }
                     Some((tree, injections, folds))
                 })
                 .await;
@@ -234,31 +248,57 @@ fn extract_fold_ranges_in_range(
     tree: &tree_sitter::Tree,
     byte_range: Range<usize>,
 ) -> Vec<FoldRange> {
-    fn collect(node: tree_sitter::Node, bytes: &Range<usize>, ranges: &mut Vec<FoldRange>) {
+    extract_fold_ranges_in_range_cancellable(tree, byte_range, None).unwrap_or_default()
+}
+
+fn extract_fold_ranges_in_range_cancellable(
+    tree: &tree_sitter::Tree,
+    byte_range: Range<usize>,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Option<Vec<FoldRange>> {
+    fn collect(
+        node: tree_sitter::Node,
+        bytes: &Range<usize>,
+        ranges: &mut Vec<FoldRange>,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> std::ops::ControlFlow<()> {
+        if cancelled.is_some_and(|check| check()) {
+            return std::ops::ControlFlow::Break(());
+        }
         if node.end_byte() <= bytes.start || node.start_byte() >= bytes.end {
-            return;
+            return std::ops::ControlFlow::Continue(());
         }
         let start = node.start_position().row;
         let end = node.end_position().row;
         if end.saturating_sub(start) < 2 {
-            return;
+            return std::ops::ControlFlow::Continue(());
         }
         ranges.push(FoldRange::new(start, end));
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            collect(child, bytes, ranges);
+            collect(child, bytes, ranges, cancelled)?;
         }
+        std::ops::ControlFlow::Continue(())
     }
 
+    let is_cancelled = || cancelled.is_some_and(|check| check());
+    if is_cancelled() {
+        return None;
+    }
     let root = tree.root_node();
     let mut ranges = Vec::new();
     let mut cursor = root.walk();
     for child in root.named_children(&mut cursor) {
-        collect(child, &byte_range, &mut ranges);
+        if collect(child, &byte_range, &mut ranges, cancelled).is_break() {
+            return None;
+        }
+    }
+    if is_cancelled() {
+        return None;
     }
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
-    ranges
+    (!is_cancelled()).then_some(ranges)
 }
 
 #[cfg(test)]
@@ -266,6 +306,32 @@ mod tests {
     use super::*;
     use crate::highlighter::HighlightTheme;
     use gpui_base::input::RopeExt as _;
+
+    #[test]
+    fn background_fold_cancellation_stops_during_tree_walk() {
+        let source = format!("[\n{}[]\n]", "[\n0,\n1\n],\n".repeat(128));
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_json::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(&source, None).unwrap();
+        let expected = extract_fold_ranges(&tree);
+        assert!(expected.len() > 128);
+        assert_eq!(
+            extract_fold_ranges_in_range_cancellable(&tree, 0..usize::MAX, Some(&|| false)),
+            Some(expected)
+        );
+        let checks = std::cell::Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 8
+        };
+        assert!(
+            extract_fold_ranges_in_range_cancellable(&tree, 0..usize::MAX, Some(&cancelled))
+                .is_none()
+        );
+        assert_eq!(checks.get(), 8, "stop at a tree-walk checkpoint");
+    }
 
     #[test]
     fn fresh_highlighter_full_replacements_match_a_clean_parse() {

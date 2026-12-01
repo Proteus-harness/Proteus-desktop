@@ -90,3 +90,16 @@ Local raw logs and baseline-source identity evidence are under the ignored
 `build/verification/audit-20261107/component-*.log` and
 `component-baseline-evidence.json`. They are verification artifacts rather than
 tracked source or release evidence.
+
+## Background parsing cancellation
+
+The editor's existing cancellation token now continues through injection
+query traversal, injection-layer parsers and fold collection after the host
+tree is parsed. Superseded jobs stop at cooperative checkpoints and discard
+all partial layers/folds; the synchronous no-cancel API and its query fast
+path keep their behavior. Per-layer timeout and range/byte/attempt limits
+are unchanged. Query compilation, registry factories, individual capture and
+range operations, sorting and destruction remain synchronous units, so this
+is not a hard wall-time limit. Regressions use the real JSON grammar to cover
+complete-result equivalence, already-cancelled work, a query with no matches,
+cancellation inside a layer parser and during fold traversal.
