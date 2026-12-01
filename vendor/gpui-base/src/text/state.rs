@@ -1,9 +1,7 @@
-use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::{
     ops::{Range, RangeInclusive},
-    pin::Pin,
     sync::{Arc, Mutex, OnceLock},
     task::Poll,
     time::Duration,
@@ -19,7 +17,7 @@ use gpui::{
 
 use crate::{
     AutoScroll, ElementExt, TextSelection,
-    async_util::{Receiver, Sender, unbounded},
+    async_util::{Receiver, Sender, bounded},
     input::{self, SelectAll},
     text::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, LinkClickHandlerFn, MarkdownExtensions,
@@ -38,8 +36,6 @@ use crate::{
 };
 
 const CONTEXT: &'static str = "TextView";
-// Keep coalescing bounded so sustained streams still render intermediate updates.
-const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // Preserve exact first-layout height for small documents while bounding the
 // amount of source parsed synchronously on the UI thread.
 const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
@@ -166,7 +162,7 @@ pub struct TextViewState {
     compatible_layout_update: bool,
     layout_text_style: Option<(gpui::TextStyle, Pixels)>,
     parsed_error: Option<SharedString>,
-    tx: Sender<UpdateOptions>,
+    tx: UpdateSender,
     _parse_task: Task<()>,
     _receive_task: Task<()>,
 }
@@ -187,8 +183,10 @@ impl TextViewState {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
 
-        let (tx, rx) = unbounded::<UpdateOptions>();
-        let (tx_result, rx_result) = unbounded::<ParsedUpdate>();
+        let (tx, rx) = update_channel();
+        // A delayed UI consumer must not retain an unbounded history of parsed
+        // trees. Awaiting capacity also keeps full/append/error results ordered.
+        let (tx_result, rx_result) = bounded::<ParsedUpdate>(1);
         let _receive_task = cx.spawn({
             async move |weak_self, cx| {
                 while let Ok(parsed_update) = rx_result.recv().await {
@@ -211,7 +209,7 @@ impl TextViewState {
             }
         });
 
-        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
+        let _parse_task = cx.background_spawn(parse_updates(format, rx, tx_result));
 
         let mut this = Self {
             entity_id: cx.entity_id(),
@@ -581,12 +579,12 @@ impl TextViewState {
             // Keep the background parser's accumulated document in sync so a
             // later append extends this baseline instead of parsing the delta
             // as a standalone document.
-            _ = self.tx.try_send(update_options);
+            self.tx.send(update_options);
             cx.notify();
             return;
         }
 
-        _ = self.tx.try_send(update_options);
+        self.tx.send(update_options);
     }
 
     /// Whether [`Self::commit_parsed_update`] commits `parsed_update`: it is
@@ -1238,59 +1236,99 @@ pub(crate) struct ParsedContent {
     pub(crate) node_cx: node::NodeContext,
 }
 
-struct UpdateFuture {
-    format: TextViewFormat,
-    content: ParsedContent,
-    rx: Pin<Box<Receiver<UpdateOptions>>>,
-    tx_result: Sender<ParsedUpdate>,
+/// One unparsed source revision, merged before it can become a queue of full
+/// document copies. Its bytes grow only with the latest replacement and its
+/// subsequent appends (or the unparsed suffix when no replacement is pending).
+struct UpdateSender {
+    pending: Arc<Mutex<Option<UpdateOptions>>>,
+    wake: Sender<()>,
 }
 
-impl UpdateFuture {
-    fn new(
-        format: TextViewFormat,
-        rx: Receiver<UpdateOptions>,
-        tx_result: Sender<ParsedUpdate>,
-    ) -> Self {
-        Self {
-            format,
-            content: Default::default(),
-            rx: Box::pin(rx),
-            tx_result,
-        }
+struct UpdateReceiver {
+    pending: Arc<Mutex<Option<UpdateOptions>>>,
+    wake: Receiver<()>,
+}
+
+fn update_channel() -> (UpdateSender, UpdateReceiver) {
+    let pending = Arc::new(Mutex::new(None));
+    let (tx, rx) = bounded(1);
+    (
+        UpdateSender {
+            pending: pending.clone(),
+            wake: tx,
+        },
+        UpdateReceiver { pending, wake: rx },
+    )
+}
+
+impl UpdateSender {
+    fn send(&self, update: UpdateOptions) {
+        let superseded = {
+            let mut slot = self.pending.lock().unwrap();
+            match slot.as_mut() {
+                Some(pending) if update.append => {
+                    pending.merge(update);
+                    None
+                }
+                _ => slot.replace(update),
+            }
+        };
+        // Free an obsolete full source outside the mailbox's critical section.
+        drop(superseded);
+        // The signal carries no document. A full signal queue already wakes
+        // the parser, which takes the latest merged source under the mutex.
+        _ = self.wake.try_send(());
     }
 }
 
-impl Future for UpdateFuture {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        loop {
-            match self.rx.as_mut().poll_next(cx) {
-                Poll::Ready(Some(mut options)) => {
-                    let hit_coalesce_budget =
-                        merge_pending_options(&mut options, self.rx.as_ref().get_ref());
-
-                    let res = parse_content(self.format, self.content.clone(), &options);
-                    if let Ok(content) = &res {
-                        self.content = content.clone();
-                    }
-                    _ = self.tx_result.try_send(ParsedUpdate {
-                        revision: options.revision,
-                        full_parse: !options.append,
-                        selection_compatible: options.mode == ParseMode::Compatible,
-                        baseline_ack: options.mode == ParseMode::BaselineAck,
-                        result: res,
-                    });
-                    if hit_coalesce_budget {
-                        cx.waker().wake_by_ref();
-                        return Poll::Pending;
-                    }
-                    continue;
-                }
-                Poll::Ready(None) => return Poll::Ready(()),
-                Poll::Pending => return Poll::Pending,
+impl UpdateReceiver {
+    async fn recv(&self) -> Option<UpdateOptions> {
+        while self.wake.recv().await.is_ok() {
+            if let Some(pending) = self.pending.lock().unwrap().take() {
+                return Some(pending);
             }
         }
+        None
+    }
+}
+
+async fn parse_updates(
+    format: TextViewFormat,
+    rx: UpdateReceiver,
+    tx_result: Sender<ParsedUpdate>,
+) {
+    let mut content = ParsedContent::default();
+    while let Some(options) = rx.recv().await {
+        let result = parse_content(format, content.clone(), &options);
+        if let Ok(parsed) = &result {
+            content = parsed.clone();
+        }
+        let parsed = ParsedUpdate {
+            revision: options.revision,
+            full_parse: !options.append,
+            selection_compatible: options.mode == ParseMode::Compatible,
+            baseline_ack: options.mode == ParseMode::BaselineAck,
+            result,
+        };
+        // The parsed document now owns its source. Do not retain this input copy
+        // while waiting for a busy UI to accept the result.
+        drop(options);
+        if tx_result.send(parsed).await.is_err() {
+            break;
+        }
+
+        // Even if input and output remain ready on different threads, do only
+        // one parse per executor poll so other background work gets a turn.
+        let mut yielded = false;
+        futures::future::poll_fn(|cx| {
+            if std::mem::replace(&mut yielded, true) {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
     }
 }
 
@@ -1330,22 +1368,6 @@ enum ParseMode {
     BaselineAck,
     Replace,
     Compatible,
-}
-
-fn merge_pending_options(options: &mut UpdateOptions, rx: &Receiver<UpdateOptions>) -> bool {
-    let mut update_count = 1;
-
-    while update_count < MAX_COALESCED_UPDATES_PER_PARSE {
-        match rx.try_recv() {
-            Ok(next_options) => {
-                options.merge(next_options);
-                update_count += 1;
-            }
-            Err(_) => return false,
-        }
-    }
-
-    true
 }
 
 fn parse_content(
@@ -2269,15 +2291,18 @@ mod tests {
     }
 
     #[test]
-    fn update_future_yields_before_coalescing_all_queued_updates() {
-        let (tx, rx) = unbounded::<UpdateOptions>();
-        let (tx_result, rx_result) = unbounded::<ParsedUpdate>();
+    fn pending_updates_coalesce_without_losing_appends() {
+        let (tx, rx) = update_channel();
+        let (tx_result, rx_result) = bounded::<ParsedUpdate>(1);
         let total_updates = 128;
+        let mut expected = String::new();
 
         for revision in 1..=total_updates {
-            tx.try_send(UpdateOptions {
+            let text = format!("{revision} é\n");
+            expected.push_str(&text);
+            tx.send(UpdateOptions {
                 revision,
-                pending_text: format!("{revision}\n"),
+                pending_text: text,
                 append: revision != 1,
                 mode: if revision == 1 {
                     ParseMode::BaselineAck
@@ -2285,11 +2310,11 @@ mod tests {
                     ParseMode::Compatible
                 },
                 markdown_extensions: Arc::default(),
-            })
-            .unwrap();
+            });
         }
 
-        let mut future = Box::pin(UpdateFuture::new(TextViewFormat::Markdown, rx, tx_result));
+        assert_eq!(tx.wake.len(), 1, "source updates need only one wake signal");
+        let mut future = Box::pin(parse_updates(TextViewFormat::Markdown, rx, tx_result));
         let waker = futures::task::noop_waker();
         let mut task_cx = std::task::Context::from_waker(&waker);
 
@@ -2298,19 +2323,159 @@ mod tests {
             Poll::Pending
         ));
         let parsed_update = rx_result.try_recv().expect("parse result");
-
-        assert!(
-            parsed_update.revision < total_updates,
-            "single poll coalesced every queued update through revision {}",
-            parsed_update.revision
+        assert_eq!(parsed_update.revision, total_updates);
+        assert!(parsed_update.full_parse);
+        assert!(parsed_update.selection_compatible);
+        assert!(!parsed_update.baseline_ack);
+        assert_eq!(
+            parsed_update.result.unwrap().document.source.as_str(),
+            expected
         );
 
         assert!(matches!(
             std::future::Future::poll(future.as_mut(), &mut task_cx),
             Poll::Pending
         ));
-        let parsed_update = rx_result.try_recv().expect("next parse result");
-        assert_eq!(parsed_update.revision, total_updates);
+        assert!(rx_result.is_empty());
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn coalesced_updates_wake_a_concurrent_receiver_until_the_sender_closes() {
+        let (tx, rx) = update_channel();
+        let producer = std::thread::spawn(move || {
+            let mut expected = String::new();
+            for revision in 1..=1000 {
+                let text = format!("{revision} é\n");
+                expected.push_str(&text);
+                tx.send(UpdateOptions {
+                    revision,
+                    pending_text: text,
+                    append: revision != 1,
+                    mode: ParseMode::Compatible,
+                    markdown_extensions: Arc::default(),
+                });
+                std::thread::yield_now();
+            }
+            expected
+        });
+        let received = futures::executor::block_on(async {
+            let mut received = String::new();
+            let mut revision = 0;
+            while let Some(options) = rx.recv().await {
+                assert!(options.revision > revision);
+                revision = options.revision;
+                if !options.append {
+                    received.clear();
+                }
+                received.push_str(&options.pending_text);
+            }
+            assert_eq!(revision, 1000);
+            received
+        });
+        assert_eq!(received, producer.join().unwrap());
+    }
+
+    #[test]
+    fn delayed_result_consumer_bounds_parses_and_preserves_transition_order() {
+        let (tx, rx) = update_channel();
+        let (tx_result, rx_result) = bounded::<ParsedUpdate>(1);
+        let mut future = Box::pin(parse_updates(TextViewFormat::Markdown, rx, tx_result));
+        let waker = futures::task::noop_waker();
+        let mut task_cx = std::task::Context::from_waker(&waker);
+        let update = |revision, text: &str, append| UpdateOptions {
+            revision,
+            pending_text: text.to_string(),
+            append,
+            mode: if append {
+                ParseMode::Compatible
+            } else {
+                ParseMode::Replace
+            },
+            markdown_extensions: Arc::default(),
+        };
+
+        tx.send(update(1, "first", false));
+        assert!(future.as_mut().poll(&mut task_cx).is_pending());
+        tx.send(update(2, " append", true));
+        assert!(future.as_mut().poll(&mut task_cx).is_pending());
+        assert_eq!(rx_result.len(), 1);
+
+        // The second result is waiting for capacity. Further source versions
+        // collapse before the parser receives them, including across a reset.
+        for revision in 3..=100 {
+            tx.send(update(revision, " superseded", true));
+        }
+        tx.send(update(101, "replacement", false));
+        tx.send(update(102, " tail", true));
+        assert!(future.as_mut().poll(&mut task_cx).is_pending());
+        {
+            let pending = tx.pending.lock().unwrap();
+            let pending = pending.as_ref().unwrap();
+            assert_eq!(pending.revision, 102);
+            assert_eq!(pending.pending_text, "replacement tail");
+            assert!(!pending.append);
+        }
+
+        let first = rx_result.try_recv().unwrap();
+        assert_eq!(first.revision, 1);
+        assert!(first.full_parse);
+        assert!(!first.selection_compatible);
+        assert_eq!(first.result.unwrap().document.source.as_str(), "first");
+
+        assert!(future.as_mut().poll(&mut task_cx).is_pending());
+        let second = rx_result.try_recv().unwrap();
+        assert_eq!(second.revision, 2);
+        assert!(!second.full_parse);
+        assert!(second.selection_compatible);
+        assert_eq!(
+            second.result.unwrap().document.source.as_str(),
+            "first append"
+        );
+
+        assert!(future.as_mut().poll(&mut task_cx).is_pending());
+        let latest = rx_result.try_recv().unwrap();
+        assert_eq!(latest.revision, 102);
+        assert!(latest.full_parse);
+        assert!(!latest.selection_compatible);
+        assert_eq!(
+            latest.result.unwrap().document.source.as_str(),
+            "replacement tail"
+        );
+
+        drop(tx);
+        assert!(future.as_mut().poll(&mut task_cx).is_ready());
+    }
+
+    #[gpui::test]
+    fn delayed_html_parser_retains_only_the_latest_pending_replacement(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::html("<p>old</p>", cx)));
+        let mut expected = String::new();
+        state.update(cx, |state, cx| {
+            // Do not run the background executor until all replacements have
+            // arrived through the production TextViewState admission path.
+            for revision in 1..=128 {
+                expected = format!(
+                    "<p>{revision} {}</p>",
+                    "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1)
+                );
+                state.set_text(&expected, cx);
+            }
+            let pending = state.tx.pending.lock().unwrap();
+            let pending = pending.as_ref().unwrap();
+            assert_eq!(pending.revision, state.revision);
+            assert_eq!(pending.pending_text, expected);
+            assert_eq!(state.tx.wake.len(), 1);
+            assert_eq!(state.source().as_str(), "<p>old</p>");
+        });
+
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), expected);
+            assert_eq!(state.committed_revision, state.revision);
+            assert!(state.tx.pending.lock().unwrap().is_none());
+        });
     }
 
     #[gpui::test]
