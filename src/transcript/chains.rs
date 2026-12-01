@@ -6,33 +6,33 @@ use super::{Entry, Role};
 
 fn is_tool(entry: &Entry) -> bool {
     entry.role == Role::System
-        && entry
-            .tool
-            .as_ref()
-            .is_some_and(|tool| tool.terminal.is_none() && !super::subagent::is_task(tool))
+        && entry.tool.as_ref().is_some_and(|tool| {
+            !super::subagent::is_task(tool)
+                && (tool.terminal.is_none()
+                    || matches!(
+                        tool.status.as_str(),
+                        "done" | "failed" | "denied" | "interrupted"
+                    ))
+        })
 }
 
 fn can_join_run(entry: &Entry) -> bool {
     is_tool(entry) || entry.role == Role::Reasoning
 }
 
-/// At least two calls can fold together with their reasoning. Keep the live
+/// A call and its reasoning, or several calls, can fold together. Keep the live
 /// reasoning tail visible until it completes or the next call arrives.
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
     let span = tool_run(entries, ix)?;
     let members = &entries[span.clone()];
-    let first = members.iter().position(is_tool)?;
     let last = members.iter().rposition(is_tool)?;
-    if first == last {
-        return None;
-    }
     let after_last_tool = span.start + last + 1;
     let end = entries[after_last_tool..span.end]
         .iter()
         .position(|entry| entry.streaming)
         .map_or(span.end, |offset| after_last_tool + offset);
     let run = span.start..end;
-    run.contains(&ix).then_some(run)
+    (run.len() > 1 && run.contains(&ix)).then_some(run)
 }
 
 /// Opening a chain is tied to its first call, even if an older page adds
@@ -41,7 +41,7 @@ pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
     entries[rows.clone()]
         .iter()
         .find(|entry| is_tool(entry))
-        .expect("a tool chain contains at least two calls")
+        .expect("a tool chain contains a call")
         .key
 }
 
@@ -50,11 +50,7 @@ pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
 pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
     let mut rows = tool_chain(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
     if let Some(entry) = entries.get(ix) {
-        if entry
-            .tool
-            .as_ref()
-            .is_some_and(|tool| tool.terminal.is_some() || super::subagent::is_task(tool))
-        {
+        if entry.tool.is_some() && !is_tool(entry) {
             // A newly bound call may have split a former generic tool chain.
             if let Some(previous) = ix.checked_sub(1).and_then(|row| tool_run(entries, row)) {
                 rows.start = previous.start;
@@ -180,8 +176,26 @@ mod tests {
     }
 
     #[test]
-    fn early_terminal_binding_keeps_button_visible_and_invalidates_old_chain() {
+    fn a_single_call_folds_with_reasoning_but_keeps_the_streaming_tail_visible() {
+        let mut rows = [entry(0, true), entry(1, false), entry(2, false)];
+        rows[1].role = Role::Reasoning;
+        rows[1].streaming = true;
+        assert_eq!(tool_chain(&rows, 0), None);
+        assert_eq!(tool_chain(&rows, 1), None);
+        rows[1].streaming = false;
+        assert_eq!(tool_chain(&rows, 0), Some(0..2));
+        assert_eq!(affected_rows(&rows, 1), 0..2);
+        assert_eq!(tool_chain(&rows, 2), None);
+
+        rows.swap(0, 1);
+        assert_eq!(tool_chain(&rows, 0), Some(0..2));
+        assert_eq!(tool_chain_key(&rows, &(0..2)), rows[1].key);
+    }
+
+    #[test]
+    fn a_bound_terminal_splits_the_chain_while_active_and_rejoins_when_done() {
         let mut rows: Vec<_> = (0..5).map(|key| entry(key, true)).collect();
+        Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = "running".into();
         assert_eq!(tool_chain(&rows, 2), Some(0..5));
         Arc::make_mut(rows[2].tool.as_mut().unwrap()).terminal =
             Some(proteus_contracts::contracts::ToolTerminalRef {
@@ -190,6 +204,14 @@ mod tests {
                 tty: true,
             });
         assert_eq!(tool_chain(&rows, 2), None);
+        assert_eq!(affected_rows(&rows, 2), 0..5);
+        assert_eq!(tool_chain(&rows, 0), Some(0..2));
+        assert_eq!(tool_chain(&rows, 4), Some(3..5));
+
+        Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = "waiting_approval".into();
+        assert_eq!(tool_chain(&rows, 2), None);
+        Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = "done".into();
+        assert_eq!(tool_chain(&rows, 2), Some(0..5));
         assert_eq!(affected_rows(&rows, 2), 0..5);
     }
 
@@ -281,6 +303,7 @@ mod tests {
     fn forward_groups_visit_a_long_chain_once_and_recompute_after_growth() {
         let mut rows = vec![entry(0, true), entry(1, false)];
         rows[1].role = Role::Reasoning;
+        rows[1].streaming = true;
         assert_eq!(preparation_groups(&rows, true), vec![0..1, 1..2]);
         rows.push(entry(2, true));
         assert_eq!(preparation_groups(&rows, true), vec![0..3]);

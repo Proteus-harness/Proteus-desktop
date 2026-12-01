@@ -179,7 +179,7 @@ const SETTINGS_WIDTH: RowText = text(Preference::SettingsWidth, "Ширина н
 const COMPACT_TOOLS: RowText = text(
     Preference::CompactTools,
     "Компактные цепочки инструментов",
-    Some("Три и больше вызова подряд сворачиваются в одну строку."),
+    Some("Соседние вызовы и их рассуждения сворачиваются в одну строку."),
 );
 const AUTOSCROLL: RowText = text(
     Preference::Autoscroll,
