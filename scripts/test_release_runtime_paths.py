@@ -374,6 +374,24 @@ class RunCliTests(unittest.TestCase):
                 native_args = arguments[1:] if arguments[0] == "--" else arguments
                 self.assert_reached_cargo(self.invoke(missing, arguments), missing, *native_args)
 
+    def test_backend_check_uses_the_last_agent_and_consumes_option_values(self):
+        missing = self.root / "not-installed"
+        for arguments in (("--agent", "codex", "--agent", "proteus"),
+                          ("--config", "--origin")):
+            with self.subTest(arguments=arguments):
+                self.assert_blocked(self.invoke(missing, arguments), "Ready Proteus backend not found")
+        arguments = ("--agent", "proteus", "--agent", "codex")
+        self.assert_reached_cargo(self.invoke(missing, arguments), missing, *arguments)
+
+    def test_malformed_extension_is_reported_before_cargo_with_package_name(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        for contents in ("{", "[]", '{"required_features":[[]]}'):
+            with self.subTest(contents=contents):
+                self.extension_manifest.write_text(contents)
+                result = self.invoke(backend)
+                self.assert_blocked(result, "Extension sample:")
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_external_backend_does_not_bypass_extension_compatibility(self):
         backend = binary(self.root / "installed/bin/proteus")
         self.extension_manifest.write_text(json.dumps({

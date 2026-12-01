@@ -54,15 +54,27 @@ def check_backend_modules(backend, base, explicit):
     require_modules(root)
 
 
+def uses_local_backend(application):
+    # Match the value-taking options in src/launch.rs without rewriting them.
+    agent = origin = None
+    arguments = iter(application)
+    for arg in arguments:
+        if arg == "--agent":
+            agent = next(arguments, None)
+        elif arg == "--origin":
+            origin = next(arguments, None)
+        elif arg in ("--config", "--token"):
+            next(arguments, None)
+    return origin is None and agent != "codex"
+
+
 def main(args):
     config, application = options(args)
     env = os.environ.copy()
     base = config.base.expanduser().resolve()
     env["PATH"] = str(base / "bin") + os.pathsep + env.get("PATH", "")
     hint = "Provide an existing portable with --base PATH or set PROTEUS_BIN to a ready backend."
-    # An attached client does not launch a local backend or its modules.
-    codex_only = any(application[index:index + 2] == ["--agent", "codex"] for index in range(len(application)))
-    if "--origin" not in application and not codex_only:
+    if uses_local_backend(application):
         override = env.get("PROTEUS_BIN")
         backend = executable(str(base / "bin/proteus") if override is None else override, path=env["PATH"])
         if backend is None:

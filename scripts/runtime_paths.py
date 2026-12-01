@@ -22,8 +22,11 @@ def desktop_compatibility(native):
 def verify_feature_requirements(requirements, supported):
     if supported is None:
         raise SystemExit("Ready Desktop has no supported-feature provenance; explicitly rebuild Desktop first")
+    supported = set(supported)
     for path, required in requirements:
-        missing = sorted(set(required) - set(supported))
+        if not isinstance(required, list) or not all(isinstance(feature, str) for feature in required):
+            raise SystemExit(f"Extension {path.parent.name}: required_features must be a string array. Reinstall a valid extension package.")
+        missing = sorted(set(required) - supported)
         if missing:
             raise SystemExit(f"Extension {path.parent.name} requires unsupported Desktop features: {', '.join(missing)}; select compatible packages or rebuild Desktop")
 
@@ -42,36 +45,34 @@ def executable(command, *, cwd=None, path=None):
 def require_extensions(directory, *, hint, path=None, native=None):
     """Check every declared package command before starting Cargo or a UI."""
     directory = Path(directory)
-    if native is not None:
-        desktop = desktop_compatibility(native)
-        protocol = desktop["desktop_protocol"]
-        features = desktop["desktop_features"]
-    else:
-        protocol = None
+    desktop = desktop_compatibility(native) if native is not None else None
     manifests = sorted(directory.glob("*/extension.json"))
     if not manifests:
         raise SystemExit(f"No ready extension packages in {directory}. {hint}")
-    if native is not None:
-        specs = {}
 
-        def requirements():
-            for manifest in manifests:
+    def read_manifests():
+        for manifest in manifests:
+            try:
                 spec = json.loads(manifest.read_text())
-                specs[manifest] = spec
-                yield manifest, spec.get("required_features", [])
+                if not isinstance(spec, dict):
+                    raise ValueError("manifest must be a JSON object")
+            except (OSError, ValueError) as error:
+                raise SystemExit(f"Extension {manifest.parent.name}: {error}. {hint}") from error
+            yield manifest, spec
 
+    specs = read_manifests()
+    if desktop is not None:
         # Check features for all packages before any command or protocol error.
-        verify_feature_requirements(requirements(), features)
-    else:
-        specs = None
-    for manifest in manifests:
+        specs = list(specs)
+        requirements = ((manifest, spec.get("required_features", [])) for manifest, spec in specs)
+        verify_feature_requirements(requirements, desktop["desktop_features"])
+    for manifest, spec in specs:
         try:
-            spec = specs[manifest] if specs is not None else json.loads(manifest.read_text())
             command = spec["command"]
             if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
                 raise ValueError("command must be a nonempty string array")
-            if protocol is not None and spec.get("protocol") != protocol:
-                raise ValueError(f"protocol differs from Desktop {protocol}; select compatible ready extensions or --build-extensions explicitly")
+            if desktop is not None and spec.get("protocol") != desktop["desktop_protocol"]:
+                raise ValueError(f"protocol differs from Desktop {desktop['desktop_protocol']}. Select compatible ready extensions or --build-extensions explicitly")
             if not executable(command[0], cwd=manifest.parent, path=path):
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:
