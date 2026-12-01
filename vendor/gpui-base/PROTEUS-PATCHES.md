@@ -110,3 +110,8 @@ overlapping, nested or reordered marks use the original full sweep to preserve
 style precedence even at equal endpoints. This covers both cached plain text
 construction and inline-flow/table paths. A differential regression compares
 the fast path and fallback against the original highlight sweep.
+
+Full input replacements reset the syntax provider before applying their edit.
+That edit already updates the fresh provider, whose result now survives the
+next render; previously it was discarded and parsed again. Explicit language
+and factory resets keep their behavior, as do selection, undo and LSP resets.

@@ -1410,8 +1410,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.with_edits_allowed(|this| {
             this.undo_manager.set_pending_intent(EditIntent::Atomic);
             let range = 0..this.text.chars().map(|c| c.len_utf16()).sum();
-            this.replace_text_in_range_silent(Some(range), &text, window, cx);
+            // A full replacement starts with a fresh provider, but the edit
+            // already updates it. Reset before that update so the next render
+            // retains its parsed result instead of constructing/parsing twice.
             this.reset_highlighter(cx);
+            this.replace_text_in_range_silent(Some(range), &text, window, cx);
         });
     }
 
@@ -8784,6 +8787,125 @@ mod tests {
             *updates.borrow(),
             vec![vec!["aaa bbb Y".to_string(), "X bbb Y".to_string()]]
         );
+    }
+
+    #[gpui::test]
+    fn full_replacements_keep_the_newly_updated_highlighter(cx: &mut TestAppContext) {
+        use crate::input::{FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter};
+        use gpui::HighlightStyle;
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Recorded {
+            languages: Vec<String>,
+            updates: Vec<(usize, InputEdit, String)>,
+        }
+        struct RecordingHighlighter {
+            instance: usize,
+            language: SharedString,
+            recorded: Rc<RefCell<Recorded>>,
+        }
+        impl InputHighlighter for RecordingHighlighter {
+            fn language(&self) -> SharedString {
+                self.language.clone()
+            }
+            fn update(
+                &mut self,
+                edit: Option<InputEdit>,
+                text: &Rope,
+                _: bool,
+                _: &mut Window,
+                _: &mut Context<EditorState>,
+            ) {
+                self.recorded.borrow_mut().updates.push((
+                    self.instance,
+                    edit.expect("editor supplies a replacement edit"),
+                    text.to_string(),
+                ));
+            }
+            fn styles(
+                &self,
+                range: &Range<usize>,
+                _: &dyn HighlightStyleResolver,
+            ) -> Vec<(Range<usize>, HighlightStyle)> {
+                vec![(range.clone(), HighlightStyle::default())]
+            }
+            fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+                Vec::new()
+            }
+        }
+
+        let view = InputView::build_editor(cx, |state| state.language("alpha"));
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                let recorded = Rc::new(RefCell::new(Recorded::default()));
+                let factory: crate::input::InputHighlighterFactory = {
+                    let recorded = recorded.clone();
+                    Rc::new(move |language| {
+                        let instance = recorded.borrow().languages.len();
+                        recorded.borrow_mut().languages.push(language.to_owned());
+                        Some(Box::new(RecordingHighlighter {
+                            instance,
+                            language: language.to_owned().into(),
+                            recorded: recorded.clone(),
+                        }))
+                    })
+                };
+                state.set_highlighter_factory(factory.clone(), cx);
+                state.set_readonly(true, cx);
+                let mut old_len = 0;
+                for (instance, source) in ["я🦀\nfirst", "second\n界"].into_iter().enumerate() {
+                    state.set_value(source, window, cx);
+                    assert_eq!(state.text().to_string(), source);
+                    assert_eq!(state.selected_range(), 0..0);
+                    assert_eq!(state.undo_manager.undo_count(), 0);
+                    assert!(state.readonly);
+                    assert!(state._pending_update, "LSP reset still awaits render");
+                    state.render(window, cx);
+                    assert!(!state._pending_update);
+                    let log = recorded.borrow();
+                    assert_eq!(log.languages.len(), instance + 1);
+                    assert_eq!(log.updates.len(), instance + 1);
+                    let (provider, edit, updated_text) = &log.updates[instance];
+                    assert_eq!(*provider, instance);
+                    assert_eq!((edit.start_byte, edit.old_end_byte), (0, old_len));
+                    assert_eq!(edit.new_end_byte, source.len());
+                    assert_eq!(updated_text, source);
+                    old_len = source.len();
+                }
+
+                // Explicit language and factory resets still create a fresh
+                // provider, including reselecting the same language.
+                for language in ["beta", "beta"] {
+                    let before = recorded.borrow().languages.len();
+                    state.set_highlighter(language, cx);
+                    state.render(window, cx);
+                    let log = recorded.borrow();
+                    assert_eq!(log.languages.len(), before + 1);
+                    assert_eq!(log.languages.last().unwrap(), language);
+                    assert_eq!(log.updates.len(), before + 1);
+                }
+                let before = recorded.borrow().languages.len();
+                state.set_highlighter_factory(factory, cx);
+                state.set_value("replacement factory", window, cx);
+                state.render(window, cx);
+                assert_eq!(recorded.borrow().languages.len(), before + 1);
+                assert_eq!(recorded.borrow().updates.len(), before + 1);
+
+                let previous = state.text().to_string();
+                let before = recorded.borrow().languages.len();
+                state.replace_all("rewritten🦀", window, cx);
+                state.render(window, cx);
+                assert_eq!(recorded.borrow().languages.len(), before + 1);
+                assert_eq!(recorded.borrow().updates.len(), before + 1);
+                assert_eq!(state.selected_range(), 0..0);
+                assert_eq!(state.undo_manager.undo_count(), 1);
+                state.set_readonly(false, cx);
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.text().to_string(), previous);
+            });
+        });
     }
 
     /// An IME composition (marking then commit) undoes as a single unit.

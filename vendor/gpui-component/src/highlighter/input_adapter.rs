@@ -260,3 +260,63 @@ fn extract_fold_ranges_in_range(
     ranges.dedup_by_key(|range| range.start_line);
     ranges
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::highlighter::HighlightTheme;
+    use gpui_base::input::RopeExt as _;
+
+    #[test]
+    fn fresh_highlighter_full_replacements_match_a_clean_parse() {
+        // Full replacement creates a provider before driving its edit. The
+        // edit still describes the previous document's EOF, while this fresh
+        // provider has no tree. This also happens after a language/factory reset.
+        let sources = [
+            "",
+            "{}",
+            "{\n  \"ключ\": \"я🦀\",\n  \"values\": [1, true, null]\n}\n",
+            "{\"new\": {\"界\": false}, \"number\": 42}",
+        ];
+        let theme = HighlightTheme::default_dark();
+        for previous in sources {
+            let old = Rope::from(previous);
+            for source in sources {
+                let text = Rope::from(source);
+                let edit = BaseInputEdit {
+                    start_byte: 0,
+                    old_end_byte: old.len(),
+                    new_end_byte: text.len(),
+                    start_position: old.offset_to_point(0),
+                    old_end_position: old.offset_to_point(old.len()),
+                    new_end_position: text.offset_to_point(text.len()),
+                };
+                let mut actual = SyntaxHighlighter::new("json");
+                assert!(actual.update_input(Some(edit), &text, None));
+                let mut expected = SyntaxHighlighter::new("json");
+                assert!(expected.update(None, &text, None));
+
+                let tree = |highlighter: &SyntaxHighlighter| {
+                    highlighter.tree().map(|tree| {
+                        let root = tree.root_node();
+                        (root.to_sexp(), root.range(), root.has_error())
+                    })
+                };
+                assert_eq!(tree(&actual), tree(&expected), "{previous:?} -> {source:?}");
+                if !source.is_empty() {
+                    let root = actual
+                        .tree()
+                        .expect("JSON grammar must be active")
+                        .root_node();
+                    assert!(!root.has_error(), "{source:?}");
+                }
+                assert_eq!(actual.text().to_string(), source);
+                assert_eq!(
+                    actual.styles(&(0..text.len()), theme.as_ref()),
+                    expected.styles(&(0..text.len()), theme.as_ref()),
+                    "{previous:?} -> {source:?}",
+                );
+            }
+        }
+    }
+}
