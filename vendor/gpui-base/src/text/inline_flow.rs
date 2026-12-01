@@ -229,6 +229,44 @@ enum MeasureItem {
     },
 }
 
+/// Font-size segments for one layout's immutable typography and item marks.
+/// Paragraph highlights are combined before measurement, so these segments
+/// are ordered and non-overlapping. Both hard-line wrapping and the final
+/// visual fragments can seek straight to the segments that intersect them.
+struct PreparedTextSegments(Vec<Vec<(Range<usize>, f32)>>);
+
+impl PreparedTextSegments {
+    fn new(items: &[MeasureItem], font_size: Pixels, rem_size: Pixels) -> Self {
+        Self(
+            items
+                .iter()
+                .map(|item| match item {
+                    MeasureItem::Text {
+                        text, highlights, ..
+                    } => text_size_ranges(text.len(), highlights, font_size, rem_size),
+                    _ => Vec::new(),
+                })
+                .collect(),
+        )
+    }
+
+    fn for_range(
+        &self,
+        item: usize,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, f32)> + '_ {
+        let segments = &self.0[item];
+        let first = segments.partition_point(|(segment, _)| segment.end <= range.start);
+        segments[first..]
+            .iter()
+            .take_while(move |(segment, _)| segment.start < range.end)
+            .filter_map(move |(segment, scale)| {
+                let clipped = segment.start.max(range.start)..segment.end.min(range.end);
+                (!clipped.is_empty()).then_some((clipped, *scale))
+            })
+    }
+}
+
 struct LineFragmentLayout {
     item_ix: usize,
     kind: LineFragmentKind,
@@ -1027,8 +1065,17 @@ fn layout_measured_flow(
         .iter()
         .map(|object| object.clone().map(|object| object.fit_text(wrap_width)))
         .collect::<Vec<_>>();
-    let line_ranges = line_ranges(items, image_sizes, &objects, text_style, wrap_width, window);
     let font_size = text_style.font_size.to_pixels(rem_size);
+    let text_segments = PreparedTextSegments::new(items, font_size, rem_size);
+    let line_ranges = line_ranges(
+        items,
+        image_sizes,
+        &objects,
+        &text_segments,
+        text_style,
+        wrap_width,
+        window,
+    );
     let mut fragments = Vec::new();
     let mut empty_lines = Vec::new();
     let mut max_width = Pixels::ZERO;
@@ -1073,14 +1120,10 @@ fn layout_measured_flow(
                 } => {
                     let local_start = line_range.start.max(item_start) - item_start;
                     let local_end = line_range.end.min(item_end) - item_start;
-                    for (segment, scale) in
-                        text_size_ranges(text.len(), highlights, font_size, window.rem_size())
+                    for (segment, scale) in text_segments.for_range(item_ix, local_start..local_end)
                     {
-                        let start = local_start.max(segment.start);
-                        let end = local_end.min(segment.end);
-                        if start >= end {
-                            continue;
-                        }
+                        let start = segment.start;
+                        let end = segment.end;
                         let subtext = SharedString::from(text[start..end].to_string());
                         let mut highlights =
                             slice_ranges(highlights, start, end, |range, style| {
@@ -1332,6 +1375,7 @@ fn line_ranges(
     items: &[MeasureItem],
     image_sizes: &[Option<Size<Pixels>>],
     objects: &[Option<MeasuredInlineObject>],
+    text_segments: &PreparedTextSegments,
     text_style: &TextStyle,
     wrap_width: Option<Pixels>,
     window: &mut Window,
@@ -1416,7 +1460,15 @@ fn line_ranges(
         // shaped run (CoreText sets an isolated full-width `，` at half width).
         // Check each line against the shaped spans and re-wrap it tighter when
         // it overflows, so the painted line never exceeds `wrap_width`.
-        let spans = shaped_spans(items, image_sizes, objects, text_style, &hard_line, window);
+        let spans = shaped_spans(
+            items,
+            image_sizes,
+            objects,
+            text_segments,
+            text_style,
+            &hard_line,
+            window,
+        );
         let mut start = hard_line.start;
         while start < hard_line.end {
             let rest = fragments_from(&wrap_fragments, start - hard_line.start);
@@ -1562,6 +1614,7 @@ fn shaped_spans(
     items: &[MeasureItem],
     image_sizes: &[Option<Size<Pixels>>],
     objects: &[Option<MeasuredInlineObject>],
+    text_segments: &PreparedTextSegments,
     text_style: &TextStyle,
     hard_line: &Range<usize>,
     window: &mut Window,
@@ -1578,14 +1631,9 @@ fn shaped_spans(
                 } => {
                     let local_start = hard_line.start.max(item_start) - item_start;
                     let local_end = hard_line.end.min(item_end) - item_start;
-                    for (segment, scale) in
-                        text_size_ranges(text.len(), highlights, font_size, window.rem_size())
-                    {
-                        let start = local_start.max(segment.start);
-                        let end = local_end.min(segment.end);
-                        if start >= end {
-                            continue;
-                        }
+                    for (segment, scale) in text_segments.for_range(ix, local_start..local_end) {
+                        let start = segment.start;
+                        let end = segment.end;
                         let highlights = slice_ranges(highlights, start, end, |range, style| {
                             (range, style.clone())
                         });
@@ -1885,6 +1933,76 @@ pub(super) fn slice_ranges<T, U>(
 mod tests {
     use super::*;
     use gpui::SharedUri;
+
+    #[test]
+    fn prepared_text_segments_preserve_combined_style_clipping() {
+        use crate::text::inline::combine_highlights;
+        use gpui::{FontWeight, HighlightStyle, rems};
+
+        let text = "plain code\nnext";
+        let bold = InlineHighlight::from(HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        });
+        let code = InlineHighlight {
+            font_family: Some("Mono".into()),
+            font_size_scale: Some(0.875),
+            ..Default::default()
+        };
+        let explicit_code = InlineHighlight {
+            code_style: Some(StyleRefinement::default().text_size(rems(1.))),
+            ..code.clone()
+        };
+        let combined = combine_highlights(
+            vec![(0..text.len(), bold.clone()), (2..8, code)],
+            vec![(5..7, bold.clone()), (10..14, explicit_code)],
+        );
+        let items = vec![
+            MeasureItem::Text {
+                text: text.into(),
+                links: vec![],
+                highlights: combined,
+            },
+            MeasureItem::Image {
+                source: SharedUri::from("https://example.com/badge.png").into(),
+                width: None,
+                height: None,
+            },
+            MeasureItem::Text {
+                text: "tail".into(),
+                links: vec![],
+                highlights: vec![(0..4, bold)],
+            },
+        ];
+        for (font_size, rem_size) in [(16., 16.), (20., 16.), (16., 24.)] {
+            let prepared = PreparedTextSegments::new(&items, px(font_size), px(rem_size));
+            assert!(prepared.for_range(1, 0..IMAGE_LEN).next().is_none());
+            for (ix, item) in items.iter().enumerate() {
+                let MeasureItem::Text {
+                    text, highlights, ..
+                } = item
+                else {
+                    continue;
+                };
+                // Compare with the former per-line computation, including
+                // empty, backward and out-of-text queries and hard newlines.
+                for start in 0..=text.len() + 1 {
+                    for end in 0..=text.len() + 1 {
+                        let expected =
+                            text_size_ranges(text.len(), highlights, px(font_size), px(rem_size))
+                                .into_iter()
+                                .filter_map(|(segment, scale)| {
+                                    let clipped = start.max(segment.start)..end.min(segment.end);
+                                    (clipped.start < clipped.end).then_some((clipped, scale))
+                                })
+                                .collect::<Vec<_>>();
+                        let actual = prepared.for_range(ix, start..end).collect::<Vec<_>>();
+                        assert_eq!(actual, expected, "item {ix}, {start}..{end}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn span_positions_preserve_native_lookup_for_reordered_clusters() {

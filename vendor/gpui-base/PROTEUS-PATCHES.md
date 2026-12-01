@@ -115,3 +115,9 @@ Full input replacements reset the syntax provider before applying their edit.
 That edit already updates the fresh provider, whose result now survives the
 next render; previously it was discarded and parsed again. Explicit language
 and factory resets keep their behavior, as do selection, undo and LSP resets.
+
+InlineFlow derives font-size segments once per layout from its captured
+typography and combined highlights. Hard-line wrapping and final visual rows
+reuse those segments, seeking to intersecting ranges instead of rebuilding
+the same full-item list per row. The prepared vectors live only for the layout;
+existing width-cache keys and font/code boundary behavior are unchanged.
