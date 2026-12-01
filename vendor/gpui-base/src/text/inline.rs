@@ -425,11 +425,6 @@ thread_local! {
     static SWEPT_AT_DROPS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Dead entries (states that were dropped without a final paint, e.g. a
-/// replaced document) are swept once the table grows past this many, or by
-/// the UI cleanup task after an [`InlineState`] was dropped.
-const RETAINED_SWEEP_AT: usize = 4096;
-
 /// How many [`InlineState`]s have been dropped. States drop on whichever
 /// thread lets go of them last (the background parse included), so this is a
 /// global count; each thread's table remembers the count it last swept at
@@ -496,16 +491,28 @@ fn has_retained_layout(state: &Arc<Mutex<InlineState>>) -> bool {
 }
 
 fn sweep_retained_layouts() {
+    // Read before sweeping: a state dropped during the sweep wakes another
+    // cleanup and must not be acknowledged by this pass.
+    sweep_retained_layouts_at(DROPPED_STATES.load(Ordering::Acquire));
+}
+
+/// Sweep only after a state was dropped. A live state cannot become a dead
+/// weak entry without advancing this count; the table's size says nothing
+/// about whether there is anything to release. Sweeping a large live table
+/// on every hand-over repeatedly scanned all cached fragments in each frame.
+///
+/// Returns the number of entries inspected, for deterministic work-count tests.
+fn sweep_retained_layouts_at(dropped: usize) -> usize {
+    if dropped == SWEPT_AT_DROPS.get() {
+        return 0;
+    }
     RETAINED_LAYOUTS.with(|layouts| {
         let mut layouts = layouts.borrow_mut();
-        // Read before sweeping: a state dropped during the sweep wakes another
-        // cleanup and must not be acknowledged by this pass.
-        let dropped = DROPPED_STATES.load(Ordering::Acquire);
-        if dropped != SWEPT_AT_DROPS.get() || layouts.len() >= RETAINED_SWEEP_AT {
-            layouts.retain(|_, retained| retained.state.strong_count() > 0);
-            SWEPT_AT_DROPS.set(dropped);
-        }
-    });
+        let inspected = layouts.len();
+        layouts.retain(|_, retained| retained.state.strong_count() > 0);
+        SWEPT_AT_DROPS.set(dropped);
+        inspected
+    })
 }
 
 fn retain_layout(
@@ -3176,6 +3183,45 @@ mod retained_layout_tests {
             cleanup,
         );
         state
+    }
+
+    /// A long live document can retain more than the former 4096-entry sweep
+    /// trigger. Repeated hand-overs must not scan every live weak reference
+    /// merely because the table is large; an actual drop must still sweep it.
+    #[test]
+    fn live_layouts_past_the_old_threshold_do_not_repeat_sweeps() {
+        const LIVE_LAYOUTS: usize = 4096 + 8;
+        let mut states = (0..LIVE_LAYOUTS)
+            .map(|_| hand_over("live paragraph", None))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            RETAINED_LAYOUTS.with(|layouts| layouts.borrow().len()),
+            LIVE_LAYOUTS
+        );
+
+        // Hold the observed generation fixed to test the steady state even
+        // when unrelated tests drop states on other threads in parallel.
+        // Production reads the same global counter at each sweep boundary.
+        let unchanged = super::SWEPT_AT_DROPS.get();
+        let inspected = (0..64)
+            .map(|_| super::sweep_retained_layouts_at(unchanged))
+            .sum::<usize>();
+        assert_eq!(inspected, 0, "live layouts need no repeated full scan");
+
+        drop(states.pop());
+        let dropped = super::DROPPED_STATES.load(std::sync::atomic::Ordering::Acquire);
+        assert_ne!(dropped, unchanged);
+        assert_eq!(super::sweep_retained_layouts_at(dropped), LIVE_LAYOUTS);
+        RETAINED_LAYOUTS.with(|layouts| {
+            let layouts = layouts.borrow();
+            assert_eq!(layouts.len(), LIVE_LAYOUTS - 1);
+            assert!(
+                layouts
+                    .values()
+                    .all(|retained| retained.state.strong_count() > 0)
+            );
+        });
+        assert_eq!(super::sweep_retained_layouts_at(dropped), 0);
     }
 
     /// Tables are per thread and the drop count is global: a hand-over on

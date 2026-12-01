@@ -121,3 +121,11 @@ typography and combined highlights. Hard-line wrapping and final visual rows
 reuse those segments, seeking to intersecting ranges instead of rebuilding
 the same full-item list per row. The prepared vectors live only for the layout;
 existing width-cache keys and font/code boundary behavior are unchanged.
+
+Retained inline layouts sweep dead weak entries only when an InlineState drop
+advances the observed generation. The previous 4096-entry trigger rescanned
+every live layout at every hand-over once a document crossed that size; it
+was not an eviction cap. The existing per-thread generations and background
+drop notifications still release dead entries, including closed documents
+that never draw again. A regression holds more than 4096 actual live states,
+checks that steady-state sweeps inspect nothing, and checks cleanup after a drop.
