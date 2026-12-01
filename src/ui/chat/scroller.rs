@@ -94,6 +94,7 @@ pub(super) struct ChatScroller {
     footer_height: Pixels,
     reading_gap: Pixels,
     footer_viewport: Bounds<Pixels>,
+    show_jump: bool,
     jump: Option<Entity<jump::JumpButton>>,
 }
 
@@ -175,6 +176,7 @@ impl ChatScroller {
             footer_height: px(0.),
             reading_gap: px(0.),
             footer_viewport: Bounds::default(),
+            show_jump: false,
             jump: None,
         }
     }
@@ -925,7 +927,7 @@ impl RenderOnce for ChatList {
             (
                 state.list.clone(),
                 state.scrollbar.clone(),
-                state.scrolled_up(),
+                state.archived || state.show_jump,
                 state.row_count(),
                 state.wheel.painted.clone(),
                 state.middle.origin(),
@@ -975,7 +977,7 @@ impl RenderOnce for ChatList {
         let press = self.state.clone();
         let laid_out = list_state.clone();
         let laid_out_scrollbar = scrollbar.clone();
-        let seek_scroller = self.state.downgrade();
+        let laid_out_scroller = self.state.downgrade();
         let viewport_origin = list_state.viewport_bounds().origin;
         let jump = self.state.update(cx, |state, cx| {
             let status = jump::JumpStatus::new(self.running, state.footer.thinking, scrolled_up);
@@ -1049,12 +1051,28 @@ impl RenderOnce for ChatList {
                         canvas(
                             move |_, window, cx| {
                                 painted.set(Some(laid_out.logical_scroll_top()));
-                                if laid_out_scrollbar.did_layout() {
+                                let settle_seek = laid_out_scrollbar.did_layout();
+                                // Read row bounds after layout so the list owner can
+                                // reuse its rows for scroll-only frames.
+                                let jump_visibility = laid_out_scroller
+                                    .read_with(cx, |state, _| {
+                                        let visible = state.scrolled_up();
+                                        (visible != state.show_jump).then_some(visible)
+                                    })
+                                    .ok()
+                                    .flatten();
+                                if settle_seek || jump_visibility.is_some() {
+                                    let scroller = laid_out_scroller.clone();
                                     // The current rows have already been positioned. Apply
                                     // the measured fraction after this draw has finished.
                                     window.defer(cx, move |_, cx| {
-                                        let _ = seek_scroller.update(cx, |state, cx| {
-                                            if state.scrollbar.settle() {
+                                        let _ = scroller.update(cx, |state, cx| {
+                                            let repositioned =
+                                                settle_seek && state.scrollbar.settle();
+                                            if let Some(visible) = jump_visibility {
+                                                state.show_jump = visible;
+                                            }
+                                            if repositioned || jump_visibility.is_some() {
                                                 cx.notify();
                                             }
                                         });
