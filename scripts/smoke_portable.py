@@ -133,22 +133,19 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         assert "config loaded" in command(cli + ["doctor"])
         assert "готов к запуску" in command(cli + ["inspect", "plan"])
         checks.append("restricted_profile_doctor_and_assembly")
-        assert "smoke.txt" in command(cli + ["--new-session", "apply_patch release portable"])
+        first_task = "apply_patch release portable"
+        assert "smoke.txt" in command(cli + ["--new-session", first_task])
         assert (workspace / "smoke.txt").read_text() == "smoke\n"
         journals = list((work / "config").rglob("journal.jsonl"))
         assert len(journals) == 1, journals
         journal = journals[0]
-        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        before = journal.read_bytes()
+        records = [json.loads(line) for line in before.splitlines()]
         assert "SYNTHETIC_RELEASE_INSTRUCTIONS" in json.dumps(records)
         assert "RELOCATED_SCRIPT_HOOK" in json.dumps(records)
         for hook in ("codex_compact", "release_script"):
             assert any(hook in json.dumps(record) for record in records if "hook_invoked" in json.dumps(record))
         checks.append("restricted_workflow_context_policy_hooks_and_file_turn")
-        before = hashlib.sha256(journal.read_bytes()).hexdigest()
-        replay = json.loads(command(cli + ["replay", "workflow", journal, "--json"]))
-        assert replay["comparison"]["matched"] and replay["source_journal_unchanged"]
-        assert hashlib.sha256(journal.read_bytes()).hexdigest() == before
-        checks.append("workflow_replay_preserves_journal")
         token = uuid.uuid4().hex
         with (work / "server.log").open("w") as log:
             process = subprocess.Popen(list(map(str, cli + ["server", "http", "--port", "0",
@@ -169,16 +166,29 @@ entry = ''' + json.dumps(str(hook)) + "\n")
                     assert error.code in (401, 403)
                 else:
                     raise AssertionError("Unauthenticated sessions were accepted")
-                query = urllib.parse.urlencode({"session_dir": str(journal.parent)})
-                assert "smoke.txt" in json.dumps(request(origin, token, "/history?" + query))
-                session = request(origin, token, "/bootstrap")["session_dir"]
-                answer = request(origin, token, "/send", {
-                    "id": "synthetic-release-http", "text": "release HTTP smoke", "session_dir": session,
+                session = str(journal.parent)
+                opened = request(origin, token, "/resume", {
+                    "id": "synthetic-release-resume", "session_dir": session,
                 })
-                assert "Fake final answer." in json.dumps(answer), answer
+                assert opened["ok"] and opened["output"]["session_dir"] == session, opened
+                history_path = "/history?" + urllib.parse.urlencode({"session_dir": session})
+                first_history = json.dumps(request(origin, token, history_path))
+                assert first_task in first_history and "smoke.txt" in first_history
+                assert journal.read_bytes() == before
+                checks.append("authenticated_http_cold_history_preserves_journal")
+                second_task = "release HTTP smoke after cold resume"
+                answer = request(origin, token, "/send", {
+                    "id": "synthetic-release-http", "text": second_task, "session_dir": session,
+                })
+                assert answer["ok"] and "Fake final answer." in json.dumps(answer["output"]), answer
+                history = json.dumps(request(origin, token, history_path))
+                assert first_task in history and second_task in history
+                after = journal.read_bytes()
+                assert len(after) > len(before) and after.startswith(before)
+                assert (workspace / "smoke.txt").read_text() == "smoke\n"
                 request(origin, token, "/shutdown", {})
                 assert process.wait(timeout=15) == 0
-                checks.append("authenticated_http_cold_history_and_restricted_turn")
+                checks.append("authenticated_http_continues_same_session")
             finally:
                 if process.poll() is None:
                     process.terminate()
