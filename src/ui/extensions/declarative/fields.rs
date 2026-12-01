@@ -93,6 +93,7 @@ pub(super) enum Code {
         state: Entity<EditorState>,
         embedded: bool,
         horizontal_overflow: bool,
+        syntax_revision: Option<u64>,
     },
     Plain(super::plain_code::Plain),
 }
@@ -489,12 +490,22 @@ impl DeclarativeView {
                     return;
                 }
                 let line_numbers = super::code_block::line_numbers(language, *wrap);
-                let editor = match self.fields.codes.get(id) {
+                // Capture before creating/resetting a provider. A concurrent
+                // grammar registration must still be noticed on the next root.
+                let syntax_revision =
+                    gpui_kit::component::highlighter::SyntaxHighlighter::language_revision();
+                let (editor, refresh_highlighter) = match self.fields.codes.get_mut(id) {
                     Some(Code::Editor {
                         state,
                         embedded: mode,
+                        syntax_revision: previous_revision,
                         ..
-                    }) if mode == embedded => state.clone(),
+                    }) if mode == embedded => {
+                        let refresh =
+                            syntax_revision.is_none() || *previous_revision != syntax_revision;
+                        *previous_revision = syntax_revision;
+                        (state.clone(), refresh)
+                    }
                     _ => {
                         let editor = cx.new(|cx| {
                             let mut editor = EditorState::new(window, cx)
@@ -515,9 +526,10 @@ impl DeclarativeView {
                                 state: editor.clone(),
                                 embedded: *embedded,
                                 horizontal_overflow: false,
+                                syntax_revision,
                             },
                         );
-                        editor
+                        (editor, false)
                     }
                 };
                 let scrollbar_renderer = embedded.then(|| {
@@ -529,7 +541,13 @@ impl DeclarativeView {
                 });
                 editor.update(cx, |editor, cx| {
                     editor.set_scrollbar_renderer(scrollbar_renderer);
-                    editor.set_highlighter(language.clone(), cx);
+                    // Accepted roots also repeat unchanged code blocks. The
+                    // setter resets the parser, so retain it for the same
+                    // declared language/registry snapshot and let text edits
+                    // update it normally. Unknown generations remain conservative.
+                    if refresh_highlighter || editor.language_name().as_ref() != language.as_str() {
+                        editor.set_highlighter(language.clone(), cx);
+                    }
                     editor.set_line_number(line_numbers, window, cx);
                     editor.set_min_line_number_digits(if *embedded { 1 } else { 3 }, cx);
                     editor.set_show_trailing_empty_line(!*embedded, cx);

@@ -100,3 +100,122 @@ fn retained_widget_actions_send_the_current_binding() {
         ]
     );
 }
+
+#[::core::prelude::v1::test]
+fn unchanged_code_declarations_retain_the_native_highlighter() {
+    use gpui_kit::component::input::{
+        FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
+    };
+    use std::{cell::RefCell, ops::Range, rc::Rc};
+
+    struct Highlighter(SharedString);
+    impl InputHighlighter for Highlighter {
+        fn language(&self) -> SharedString {
+            self.0.clone()
+        }
+        fn update(
+            &mut self,
+            _: Option<InputEdit>,
+            _: &Rope,
+            _: bool,
+            _: &mut Window,
+            _: &mut Context<EditorState>,
+        ) {
+        }
+        fn styles(
+            &self,
+            range: &Range<usize>,
+            _: &dyn HighlightStyleResolver,
+        ) -> Vec<(Range<usize>, HighlightStyle)> {
+            vec![(range.clone(), HighlightStyle::default())]
+        }
+        fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+            Vec::new()
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    window.update(|window, cx| {
+        let installed = Box::leak(Box::new(Installed {
+            dir: "/synthetic-retained-code".into(),
+            revision: 0,
+            manifest: serde_json::from_value(json!({
+                "protocol":4, "id":"code-fixture", "title":"Fixture",
+                "command":["never-start"], "surfaces":{"page":{}}
+            }))
+            .unwrap(),
+        }));
+        let host = Host::new(WeakEntity::new_invalid(), "code-fixture").isolated(Lifetime::Preview);
+        let runtime =
+            cx.new(|cx| super::super::runtime::Runtime::new(installed, host.clone(), window, cx));
+        runtime.update(cx, |runtime, _| runtime.error = Some("hold startup".into()));
+        let view =
+            cx.new(|cx| DeclarativeView::new(runtime, host, SurfaceKind::Page, None, window, cx));
+        let code = |language: &str| {
+            serde_json::from_value::<Node>(json!({
+                "type":"code", "id":"source", "language":language,
+                "text":"let answer = 42;", "embedded":true
+            }))
+            .unwrap()
+        };
+        let created = Rc::new(RefCell::new(Vec::<String>::new()));
+        view.update(cx, |view, cx| {
+            view.prepare_fields(&code("rust"), window, cx);
+            let editor = view.fields.codes["source"].editor().unwrap().clone();
+            editor.update(cx, |state, cx| {
+                let created = created.clone();
+                state.set_highlighter_factory(
+                    Rc::new(move |language| {
+                        created.borrow_mut().push(language.to_owned());
+                        Some(Box::new(Highlighter(language.to_owned().into())))
+                    }),
+                    cx,
+                );
+                drop(state.render(window, cx));
+            });
+            assert_eq!(*created.borrow(), ["rust"]);
+
+            // Repeat an accepted declaration as a streaming parent would.
+            // No new parser should be created while source/language are equal.
+            for _ in 0..4 {
+                view.prepare_fields(&code("rust"), window, cx);
+                editor.update(cx, |state, cx| drop(state.render(window, cx)));
+            }
+            assert_eq!(*created.borrow(), ["rust"]);
+
+            // A changed grammar/provider registry must refresh even when the
+            // declaration's language and text are unchanged. Record a new
+            // alias rather than replacing another test's built-in grammar.
+            let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
+            let config = registry.language("rust").unwrap();
+            registry.register("__audit_declarative_revision_rust__", &config);
+            view.prepare_fields(&code("rust"), window, cx);
+            editor.update(cx, |state, cx| drop(state.render(window, cx)));
+            assert_eq!(*created.borrow(), ["rust", "rust"]);
+            view.prepare_fields(&code("rust"), window, cx);
+            editor.update(cx, |state, cx| drop(state.render(window, cx)));
+            assert_eq!(*created.borrow(), ["rust", "rust"]);
+
+            // Compare declared names, not display aliases: changed names still
+            // reach the factory, including a differently cased declaration.
+            for language in ["RUST", "unknown-language"] {
+                view.prepare_fields(&code(language), window, cx);
+                editor.update(cx, |state, cx| drop(state.render(window, cx)));
+                assert_eq!(editor.read(cx).language_name().as_ref(), language);
+            }
+            assert_eq!(
+                *created.borrow(),
+                ["rust", "rust", "RUST", "unknown-language"]
+            );
+            assert_eq!(
+                view.fields.codes["source"].editor().unwrap().entity_id(),
+                editor.entity_id()
+            );
+        });
+    });
+}
