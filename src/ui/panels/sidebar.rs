@@ -16,7 +16,7 @@ impl Workspace {
         max_width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Rems)> {
+    ) -> Option<(AnyElement, Rems, bool)> {
         let shown = self.shown_panel(cx);
         let open = shown.is_some();
         let slides = motion::moves(cx);
@@ -92,6 +92,10 @@ impl Workspace {
                 (open && progress == 1.)
                     .then(|| seam.render(grip, cx).absolute().right_0().top_0()),
             );
-        Some((slot.into_any_element(), extent))
+        Some((
+            slot.into_any_element(),
+            extent,
+            slides && (!open || progress < 1.),
+        ))
     }
 }

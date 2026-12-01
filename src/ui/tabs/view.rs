@@ -18,6 +18,7 @@ impl Workspace {
     pub(in crate::ui) fn render_tabs(
         &mut self,
         width: f32,
+        transition_width: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -57,17 +58,38 @@ impl Workspace {
             // The layout is measured at 100% scale.
             let size = (width, prefs::unscaled(area.height, window));
             let target = layout.rects_spaced(size.0, size.1, split::DIVIDER);
+            let sliding = transition_width
+                .filter(|_| compact.is_none())
+                .map(|content_width| {
+                    // The dividers follow the sidebar seam. Each pane lays out
+                    // its contents at a fixed width behind its moving clip.
+                    let bounds = layout.rects_spaced(content_width, size.1, split::DIVIDER);
+                    target
+                        .iter()
+                        .copied()
+                        .zip(bounds)
+                        .map(|((id, rect), (_, target))| Frame {
+                            id,
+                            rect,
+                            target,
+                            opacity: 1.,
+                        })
+                        .collect()
+                });
             let panes = self.tab_motion.panes();
             panes.retarget(
                 size,
                 target,
-                self.split_drag.is_some() || compact_changed || compact.is_some(),
+                transition_width.is_some()
+                    || self.split_drag.is_some()
+                    || compact_changed
+                    || compact.is_some(),
                 now,
                 crate::ui::motion::moves(cx),
             );
-            panes.sample(now)
+            sliding.or_else(|| panes.sample(now))
         });
-        if running || frames.is_some() {
+        if running || (transition_width.is_none() && frames.is_some()) {
             window.request_animation_frame();
         }
         let area = self.tab_area.clone();
@@ -78,16 +100,25 @@ impl Workspace {
         .absolute()
         .size_full();
         let content = match (compact, frames) {
-            (Some(_), _) => self
-                .render_pane(
+            (Some(_), _) => {
+                let pane = self.render_pane(
                     layout
                         .pane(layout.focused)
                         .expect("focused pane is in the layout"),
                     &layout,
                     window,
                     cx,
-                )
-                .into_any_element(),
+                );
+                if let Some(width) = transition_width {
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(div().h_full().w(prefs::scaled(width)).child(pane))
+                        .into_any_element()
+                } else {
+                    pane.into_any_element()
+                }
+            }
             (None, Some(frames)) => self.render_moving_panes(&frames, &layout, window, cx),
             (None, None) => self.render_node(&layout.root, Vec::new(), &layout, window, cx),
         };

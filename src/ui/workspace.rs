@@ -191,8 +191,11 @@ impl Workspace {
 
     pub(in crate::ui) fn move_sidebar_resize(&mut self, offset: Pixels, cx: &mut Context<Self>) {
         let width = offset.as_f32() / prefs::scale(cx);
-        self.sidebar_drag = Some(width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
-        cx.notify();
+        let width = Some(width.clamp(*SIDEBAR_WIDTH.start(), *SIDEBAR_WIDTH.end()));
+        if self.sidebar_drag != width {
+            self.sidebar_drag = width;
+            cx.notify();
+        }
     }
 
     pub(in crate::ui) fn reset_sidebar_resize(&mut self, cx: &mut Context<Self>) {
@@ -577,7 +580,8 @@ mod tests {
                 assert_eq!(workspace.sidebar_width(cx), prefs::scaled(350.));
                 assert_eq!(prefs::visual(cx).sidebar.width, 350.);
 
-                for (offset, limit) in [(0., *SIDEBAR_WIDTH.start()), (2000., *SIDEBAR_WIDTH.end())] {
+                for (offset, limit) in [(0., *SIDEBAR_WIDTH.start()), (2000., *SIDEBAR_WIDTH.end())]
+                {
                     workspace.move_sidebar_resize(px(offset * scale), cx);
                     assert_eq!(workspace.sidebar_drag, Some(limit));
                     workspace.finish_sidebar_resize(cx);

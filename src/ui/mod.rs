@@ -263,14 +263,19 @@ impl Render for Workspace {
                         let width = window.viewport_size().width - self.workspace_insets.get();
                         let available = prefs::unscaled(width, window) - chrome::RAIL_WIDTH;
                         let max_sidebar = prefs::scaled((available - tabs::MIN_WIDTH).max(0.));
-                        let (sidebar, extent) = self
+                        let (sidebar, extent, sliding) = self
                             .render_sidebar(max_sidebar, window, cx)
-                            .map_or((None, Rems::ZERO), |(sidebar, extent)| {
-                                (Some(sidebar), extent)
+                            .map_or((None, Rems::ZERO, false), |(sidebar, extent, sliding)| {
+                                (Some(sidebar), extent, sliding)
                             });
                         let remaining = available
                             - prefs::unscaled(extent.to_pixels(window.rem_size()), window);
-                        let tabs = self.render_tabs(remaining.max(0.), window, cx);
+                        let tabs = self.render_tabs(
+                            remaining.max(0.),
+                            sliding.then_some(available.max(0.)),
+                            window,
+                            cx,
+                        );
                         motion::switch_in(
                             h_flex()
                                 .flex_1()
