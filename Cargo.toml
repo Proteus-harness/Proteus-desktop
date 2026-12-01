@@ -4,6 +4,9 @@ members = ["crates/client-common", "crates/diff", "crates/tabs", "crates/codex-c
 default-members = [".", "crates/diff", "crates/tabs"]
 exclude = ["vendor/gpui-fast", "vendor/gpui-fast-linux", "vendor/gpui-fast-wgpu", "vendor/gpui-component", "vendor/gpui-base"]
 
+[workspace.dependencies]
+proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "7cbc7206f03fac130d05bed2844de275476fedc8" }
+
 [patch.crates-io]
 gpui-fast = { path = "vendor/gpui-fast" }
 gpui-fast-linux = { path = "vendor/gpui-fast-linux" }
@@ -49,7 +52,7 @@ gpui-kit = { version = "=0.8.1", features = [
 proteus-client-common = { path = "crates/client-common" }
 proteus-diff = { path = "crates/diff" }
 proteus-tabs = { path = "crates/tabs" }
-proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "7cbc7206f03fac130d05bed2844de275476fedc8" }
+proteus-contracts = { workspace = true }
 anyhow = "1"
 base64 = "0.22"
 async-channel = "2"
