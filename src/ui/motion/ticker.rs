@@ -3,7 +3,8 @@
 //! nearly every display frame; on a shared tick they all advance in the same
 //! frame, at a rate that still reads as motion.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,9 @@ const ACTIVE_FPS: f32 = 30.;
 const IDLE_FPS: f32 = 8.;
 
 thread_local! {
-    static PENDING: Cell<bool> = const { Cell::new(false) };
-    static WAITING: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
+    // A window owns its timer and waiting views. An inactive window must not
+    // choose the cadence of an active one or drain its pending notifications.
+    static WAITING: RefCell<HashMap<WindowId, Vec<EntityId>>> = RefCell::default();
 }
 
 /// Where a loop of `period` is now, from 0 to 1; loops started at different
@@ -35,12 +37,16 @@ fn phase_at(elapsed: Duration, period: Duration) -> f32 {
 /// Redraws the view being drawn on the next tick.
 pub(in crate::ui) fn next_tick(window: &mut Window, cx: &mut App) {
     let view = window.current_view();
-    WAITING.with_borrow_mut(|waiting| {
+    let window_id = window.window_handle().window_id();
+    let start = WAITING.with_borrow_mut(|windows| {
+        let waiting = windows.entry(window_id).or_default();
+        let start = waiting.is_empty();
         if !waiting.contains(&view) {
             waiting.push(view);
         }
+        start
     });
-    if PENDING.replace(true) {
+    if !start {
         return;
     }
     let fps = if window.is_window_active() {
@@ -53,8 +59,9 @@ pub(in crate::ui) fn next_tick(window: &mut Window, cx: &mut App) {
             cx.background_executor()
                 .timer(Duration::from_secs_f32(1. / fps))
                 .await;
-            PENDING.set(false);
-            let views = WAITING.take();
+            let views = WAITING
+                .with_borrow_mut(|waiting| waiting.remove(&window_id))
+                .unwrap_or_default();
             cx.update(|_, cx| {
                 for view in views {
                     cx.notify(view);
@@ -66,20 +73,4 @@ pub(in crate::ui) fn next_tick(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Duration, phase_at};
-
-    #[::core::prelude::v1::test]
-    fn a_long_running_ticker_still_resolves_quarters_of_a_turn() {
-        let period = Duration::from_millis(1_200);
-        for days in [0, 7, 30, 120] {
-            let start = Duration::from_secs(days * 86_400);
-            for quarter in 0..4 {
-                let t = start + Duration::from_millis(quarter * 300);
-                assert!((phase_at(t, period) - quarter as f32 / 4.).abs() < 1e-6);
-            }
-        }
-        let almost = period - Duration::from_nanos(1);
-        assert!((0.0..1.0).contains(&phase_at(almost, period)));
-    }
-}
+mod tests;
