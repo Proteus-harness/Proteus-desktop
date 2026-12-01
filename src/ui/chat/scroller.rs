@@ -19,6 +19,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::history::Direction;
 use super::row_layout::RowContext;
 use crate::ui::floor::TailFloor;
 use crate::ui::motion;
@@ -65,8 +66,8 @@ pub(super) struct ChatScroller {
     list: ListState,
     scrollbar: HistoryScrollbar,
     following: bool,
-    /// Upward wheel input pauses following even when a folded page fits.
-    wheel_up: bool,
+    /// Wheel or middle-button direction. Explicit seeks load their own pages.
+    scroll_direction: Option<Direction>,
     autoscroll: bool,
     /// Offset seen on the previous frame, to tell the user's scrolling apart.
     last_offset: Option<Pixels>,
@@ -101,7 +102,7 @@ pub(super) struct ChatScroller {
     jump: Option<Entity<jump::JumpButton>>,
 }
 
-pub(super) struct HistoryEdge(pub super::history::Direction);
+pub(super) struct HistoryEdge(pub Direction);
 impl EventEmitter<HistoryEdge> for ChatScroller {}
 pub(super) struct LatestRequested;
 impl EventEmitter<LatestRequested> for ChatScroller {}
@@ -155,7 +156,7 @@ impl ChatScroller {
             list,
             scrollbar,
             following: true,
-            wheel_up: false,
+            scroll_direction: None,
             autoscroll,
             last_offset: None,
             last_logical_offset: None,
@@ -291,7 +292,7 @@ impl ChatScroller {
             return;
         }
         self.autoscroll = autoscroll;
-        self.wheel_up = false;
+        self.scroll_direction = None;
         self.following = autoscroll && self.tail.height() <= SETTLED && self.gap(None) <= SETTLED;
         cx.notify();
     }
@@ -302,7 +303,12 @@ impl ChatScroller {
         if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
             return None;
         }
-        self.wheel_up = delta.y > px(0.);
+        let older = delta.y > px(0.);
+        self.scroll_direction = Some(if older {
+            Direction::Older
+        } else {
+            Direction::Newer
+        });
         #[cfg(debug_assertions)]
         scroll_trace::record(
             || serde_json::json!({"phase":"wheel", "delta":f32::from(delta.y), "top":format!("{:?}",self.list.logical_scroll_top())}),
@@ -312,13 +318,12 @@ impl ChatScroller {
         // An explicit gesture takes over from a disclosure's stationary
         // anchor. Scrolling down ends at content, not retained empty room.
         self.hold = None;
-        if !self.wheel_up {
-            self.clear_tail();
-        }
-        if self.wheel_up {
+        // A fresh gesture can retry a page that failed at the same edge.
+        self.history_edges = (false, false);
+        if older {
             self.following = false;
-            // Retry an older page even if a previous edge request failed.
-            self.history_edges = (false, false);
+        } else {
+            self.clear_tail();
         }
         Some(self.scrollbar.cancel_target())
     }
@@ -396,14 +401,22 @@ impl ChatScroller {
 
     fn page_edges(&self) -> (bool, bool) {
         const PREFETCH_ROWS: usize = 8;
-        let check_newer = self.archived && !self.wheel_up;
+        // Folded rows can put both document edges in one viewport. Only
+        // browse in the chosen direction, so a trim cannot reload itself.
+        // A resident-only scrollbar still delegates directly to ListState.
+        let document = self.scrollbar.has_document_range();
+        let check_newer = self.archived
+            && (self.scroll_direction == Some(Direction::Newer)
+                || !document && self.scroll_direction.is_none());
         if self.following && !check_newer {
             return (false, false);
         }
 
         let count = self.row_count();
         let start = self.list.logical_scroll_top().item_ix.min(count);
-        let older = !self.following && start < PREFETCH_ROWS;
+        let older = !self.following
+            && (!document || self.scroll_direction == Some(Direction::Older))
+            && start < PREFETCH_ROWS;
         let threshold = count.saturating_sub(PREFETCH_ROWS);
         let newer = check_newer && {
             let bottom = self.list.viewport_bounds().bottom();
@@ -442,7 +455,7 @@ impl ChatScroller {
     pub(super) fn scroll_to_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         self.stop_middle(cx);
         self.following = false;
-        self.wheel_up = false;
+        self.scroll_direction = None;
         self.hold = None;
         self.clear_tail();
         self.last_offset = None;
@@ -522,7 +535,7 @@ impl ChatScroller {
         self.hold = None;
         self.clear_tail();
         self.following = true;
-        self.wheel_up = false;
+        self.scroll_direction = None;
         self.dirty = true;
         cx.notify();
     }
@@ -663,9 +676,9 @@ impl ChatScroller {
         let step = self.step(now, motion::plays(cx));
         let edges = self.page_edges();
         if edges.0 && !self.history_edges.0 {
-            cx.emit(HistoryEdge(super::history::Direction::Older));
+            cx.emit(HistoryEdge(Direction::Older));
         } else if edges.1 && !self.history_edges.1 {
-            cx.emit(HistoryEdge(super::history::Direction::Newer));
+            cx.emit(HistoryEdge(Direction::Newer));
         }
         self.history_edges = edges;
         step
@@ -682,7 +695,8 @@ impl ChatScroller {
         };
         let wheeling = self.wheel.step(&self.list, OVERDRAW, forward_room);
         let offset = self.scroll_offset();
-        let may_resume = self.autoscroll && !self.archived && !self.wheel_up;
+        let may_resume =
+            self.autoscroll && !self.archived && self.scroll_direction != Some(Direction::Older);
         let gap = (self.following || may_resume).then(|| self.gap(Some(offset)));
         let dt = self
             .last_frame

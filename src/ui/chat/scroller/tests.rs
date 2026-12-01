@@ -1,4 +1,4 @@
-use super::{ChatScroller, FooterState, HistoryRange, Hold};
+use super::{ChatScroller, Direction, FooterState, HistoryRange, Hold, ScrollTarget};
 use gpui_kit::component::scroll::ScrollbarHandle as _;
 use gpui_kit::{AppContext as _, ListOffset, point, px, size};
 use gpui_kit::{Context, Entity, IntoElement, Render, Styled, Window, div};
@@ -113,7 +113,7 @@ fn repeated_known_row_remeasurement_does_not_starve_queued_wheel() {
             let mut state = ChatScroller::new(false);
             state.list.splice(0..0, 20);
             state.following = false;
-            state.wheel_up = true;
+            state.scroll_direction = Some(Direction::Older);
             state.list.scroll_to(ListOffset {
                 item_ix: 3,
                 offset_in_item: px(0.),
@@ -191,7 +191,7 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
                 false,
             );
             state.following = false;
-            state.wheel_up = true;
+            state.scroll_direction = Some(Direction::Older);
             state.list.scroll_to(ListOffset {
                 item_ix: 3,
                 offset_in_item: px(0.),
@@ -292,7 +292,7 @@ fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
                 false,
             );
             state.following = false;
-            state.wheel_up = true;
+            state.scroll_direction = Some(Direction::Older);
             state
         })
     });
@@ -388,16 +388,16 @@ fn page_edges_match_measured_rows_before_and_after_the_archive_boundary() {
         let visible = state.visible_rows();
         for archived in [false, true] {
             for following in [false, true] {
-                for wheel_up in [false, true] {
+                for direction in [None, Some(Direction::Older), Some(Direction::Newer)] {
                     state.archived = archived;
                     state.following = following;
-                    state.wheel_up = wheel_up;
+                    state.scroll_direction = direction;
                     assert_eq!(
                         state.page_edges(),
                         (
-                            !following && visible.start < 8,
+                            !following && direction == Some(Direction::Older) && visible.start < 8,
                             archived
-                                && !wheel_up
+                                && direction == Some(Direction::Newer)
                                 && visible.end.saturating_add(8) >= state.row_count()
                         )
                     );
@@ -444,6 +444,7 @@ fn newer_page_edge_matches_normal_visibility_for_folded_and_unmeasured_rows() {
     let cx = app.add_empty_window();
     let mut state = folded_tail(false);
     state.archived = true;
+    state.scroll_direction = Some(Direction::Newer);
     state.list = state.list.measure_all();
     let view = cx.update(|_, cx| cx.new(|_| Rows(state.list.clone())));
     let draw = |cx: &mut ::gpui::VisualTestContext, height| {
@@ -751,12 +752,40 @@ fn explicit_latest_cancels_pending_seek_and_releases_its_held_extent() {
 }
 
 #[test]
-fn another_upward_wheel_can_retry_an_older_page_at_the_same_edge() {
+fn wheel_can_retry_a_failed_page_at_the_same_edge() {
     let mut state = folded_tail(true);
     state.history_edges = (true, false);
     state.user_scroll(point(px(0.), px(3.)));
     assert!(!state.history_edges.0);
     assert!(!state.following);
+    state.history_edges = (false, true);
+    state.user_scroll(point(px(0.), px(-3.)));
+    assert!(!state.history_edges.1);
+}
+
+#[test]
+fn an_absolute_seek_leaves_neighbor_paging_idle_until_the_next_wheel_gesture() {
+    let app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        cx.new(|cx| {
+            let mut state = folded_tail(false);
+            state.archived = true;
+            state.user_scroll(point(px(0.), px(3.)));
+            assert!(state.page_edges().0);
+            state.scroll_to_history(
+                ScrollTarget {
+                    row: 166,
+                    fraction: 0.,
+                },
+                cx,
+            );
+            state.splice(50..50, 1, cx);
+            assert_eq!(state.page_edges(), (false, false));
+            state.user_scroll(point(px(0.), px(3.)));
+            assert!(state.page_edges().0);
+            state
+        });
+    });
 }
 
 #[test]
@@ -799,7 +828,7 @@ fn feedback_updates_only_the_final_row_and_preserves_browsing_and_disclosure_sta
     assert_eq!(state.list.item_count(), rows + 1);
     assert_eq!(state.tail.height(), px(600.));
     assert!(!state.following);
-    assert!(state.wheel_up);
+    assert_eq!(state.scroll_direction, Some(Direction::Older));
     // Animation redraws do not dirty list measurements again.
     state.dirty = false;
     assert!(!state.update_footer(thinking));
@@ -843,7 +872,7 @@ fn natural_footer_consumes_disclosure_floor() {
     assert!(state.measure_footer(px(32.)));
     state.tail.hold(px(32.));
     state.following = false;
-    state.wheel_up = false;
+    state.scroll_direction = None;
     let rows = state.row_count();
     // A layout with the same 32px footer fully covers the retained minimum.
     // No content disappears and no extra empty room remains at the bottom.
@@ -939,7 +968,7 @@ fn reading_space_shares_the_tail_floor_and_does_not_count_as_status() {
     assert_eq!(state.trailing_blank(), px(24.));
     state.tail.hold(px(24.));
     state.following = false;
-    state.wheel_up = false;
+    state.scroll_direction = None;
     // Natural reading space consumes this whole reservation: it must not
     // create a second 24px empty tail or keep following paused.
     assert!(state.measure_footer(px(0.)));
@@ -975,7 +1004,7 @@ fn visible_footer_and_reading_space_consume_one_minimum_without_hiding_status() 
 fn a_growing_viewport_reserves_room_before_layout_without_moving_a_paused_reader() {
     let mut state = folded_tail(true);
     state.following = false;
-    state.wheel_up = true;
+    state.scroll_direction = Some(Direction::Older);
     state.list.scroll_to(ListOffset {
         item_ix: 20,
         offset_in_item: px(7.),
@@ -987,7 +1016,7 @@ fn a_growing_viewport_reserves_room_before_layout_without_moving_a_paused_reader
     assert_eq!(state.tail.height(), px(480.));
     assert_eq!(state.list.logical_scroll_top(), top);
     assert!(!state.following);
-    assert!(state.wheel_up);
+    assert_eq!(state.scroll_direction, Some(Direction::Older));
     assert!(state.dirty);
     // Layout cannot grow the floor again; explicit downward input releases it.
     assert!(!state.keep_end(size(px(800.), px(480.))));
