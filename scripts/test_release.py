@@ -106,7 +106,12 @@ class ReleaseSourcesTests(unittest.TestCase):
         protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["fixture"];\n')
         for name, root in expected_roots.items():
             (root / "LICENSE").write_text(name + " synthetic license")
+            content = root / "fixture.bin"
+            content.write_bytes(bytes(range(256)) * 1024)
+            content.chmod(0o755)
+            (root / "fixture-link").symlink_to("fixture.bin")
             self.commit(root)
+            content.write_bytes(b"uncommitted bytes")
 
         command = release_metadata.command
         with patch.object(release_metadata, "command",
@@ -123,7 +128,25 @@ class ReleaseSourcesTests(unittest.TestCase):
                 self.assertEqual(record["sources"][name]["commit"], release.git(root, "rev-parse", "HEAD"))
                 self.assertEqual(archive.extractfile(f"sources/{name}/LICENSE").read(),
                                  (name + " synthetic license").encode())
+                prefix = f"sources/{name}"
+                content = archive.getmember(f"{prefix}/fixture.bin")
+                self.assertTrue(content.mode & 0o111)
+                self.assertEqual(archive.extractfile(content).read(), bytes(range(256)) * 1024)
+                link = archive.getmember(f"{prefix}/fixture-link")
+                self.assertTrue(link.issym())
+                self.assertEqual(link.linkname, "fixture.bin")
             self.assertFalse(any("ignored-secret" in name or "/.git/" in name for name in names))
+
+    def test_source_archive_failure_does_not_replace_previous_archive(self):
+        missing_head = self.desktop / "unborn"
+        missing_head.mkdir()
+        subprocess.run(["git", "init", "-q", missing_head], check=True)
+        target = self.desktop / "build/sources.tar.gz"
+        target.parent.mkdir()
+        target.write_bytes(b"existing archive")
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.source_archive({**self.source, "extensions": missing_head}, target)
+        self.assertEqual(target.read_bytes(), b"existing archive")
 
     def release_assets_fixture(self):
         build = self.desktop / "build"

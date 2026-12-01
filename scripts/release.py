@@ -132,11 +132,23 @@ def source_archive(source, destination):
         roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
         for component, path in roots.items():
             name = SOURCE_NAMES[component]
-            snapshot = Path(temporary) / (name + ".tar")
-            run(["git", "archive", "--format=tar", f"--prefix={name}/", "-o", snapshot, "HEAD"], path)
-            with tarfile.open(snapshot) as archive:
-                archive.extractall(exported, filter="data")
-            snapshot.unlink()
+            args = ["git", "archive", "--format=tar", f"--prefix={name}/", "HEAD"]
+            print("+", " ".join(args), flush=True)
+            with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
+                read_error = None
+                try:
+                    with tarfile.open(fileobj=snapshot.stdout, mode="r|") as archive:
+                        archive.extractall(exported, filter="data")
+                except tarfile.ReadError as error:
+                    # A failing git process may have emitted an empty or partial tar.
+                    read_error = error
+                # Git may still be writing padding after tarfile sees the end marker.
+                while snapshot.stdout.read(64 * 1024):
+                    pass
+                if snapshot.wait():
+                    raise subprocess.CalledProcessError(snapshot.returncode, args)
+                if read_error is not None:
+                    raise read_error
         with tarfile.open(destination, "w:gz") as archive:
             archive.add(exported, arcname="sources")
 
