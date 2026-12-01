@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
+    time::Instant,
 };
 
 use gpui_kit::{component::*, prelude::FluentBuilder as _, *};
@@ -57,6 +58,7 @@ struct Geometry {
     footer: Cell<Option<Bounds<Pixels>>>,
     layouts: Cell<u64>,
     frames: RefCell<Vec<serde_json::Value>>,
+    touchpad_ends: Cell<u64>,
 }
 
 struct Fixture {
@@ -65,6 +67,7 @@ struct Fixture {
     heights: Rc<Vec<f32>>,
     thinking: bool,
     renders: u64,
+    started_at: Instant,
     scroller_notifications: Rc<Cell<u64>>,
     _observe: Subscription,
 }
@@ -105,6 +108,7 @@ impl Fixture {
             heights: Rc::new((0..ROWS).map(row_height).collect()),
             thinking: false,
             renders: 0,
+            started_at: Instant::now(),
             scroller_notifications,
             _observe: observe,
         }
@@ -156,6 +160,7 @@ impl Fixture {
             .checked_sub(1)
             .and_then(|last| bounds.get(&last));
         Ok(serde_json::json!({
+            "observed_elapsed_us": self.started_at.elapsed().as_micros(),
             "physical_offset": physical,
             "first_visible_row": visible.start, "visible_end": visible.end,
             "first_row_y": row.map(|row| f32::from(row.top())),
@@ -166,6 +171,7 @@ impl Fixture {
             "viewport_height": f32::from(viewport.size.height),
             "parent_renders": self.renders, "layouts": self.geometry.layouts.get(),
             "scroller_notifications": self.scroller_notifications.get(),
+            "touchpad_end_events": self.geometry.touchpad_ends.get(),
         }))
     }
 }
@@ -181,16 +187,22 @@ impl Render for Fixture {
         let trace_heights = self.heights.clone();
         let footer = self.geometry.clone();
         let thinking = self.thinking;
+        let started_at = self.started_at;
+        let phases = self.geometry.clone();
         v_flex()
             .size_full()
+            .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // Match the production order: the root capture layer is painted
+            // before content; nested scroll listeners are installed after it.
+            .child(super::wheel::layer())
             .child(
                 div()
                     .h(px(60.))
                     .flex_shrink_0()
                     .p_3()
-                    .child("Production ChatList · pixel wheel and held middle button"),
+                    .child("Production root wheel/fling + ChatList · input/geometry probe"),
             )
             .child(
                 div()
@@ -244,10 +256,21 @@ impl Render for Fixture {
                                 trace.push(serde_json::json!({
                                     "layout":frames.layouts.get(), "first_visible_row":visible.start,
                                     "physical_offset":physical,
+                                    "observed_elapsed_us":started_at.elapsed().as_micros(),
                                 }));
                             }
                         }
-                    }, |_, _, _, _| {}).absolute().top_0().left_0().size_full()),
+                    }, move |_, _, window, _| {
+                        let phases = phases.clone();
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, _| {
+                            if phase.capture()
+                                && event.source == ScrollSource::Touchpad
+                                && event.touch_phase == TouchPhase::Ended
+                            {
+                                phases.touchpad_ends.set(phases.touchpad_ends.get() + 1);
+                            }
+                        });
+                    }).absolute().top_0().left_0().size_full()),
             )
             // The release test targets this sibling, outside the chat hitbox.
             .child(

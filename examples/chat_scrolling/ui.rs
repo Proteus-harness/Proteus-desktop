@@ -1,10 +1,14 @@
 //! Keep production visibility boundaries while replacing unrelated chrome.
-//! The list, wheel queue, middle gesture, scrollbar and tail floor are real.
+//! The root wheel/fling, list queue, middle gesture, scrollbar and tail floor
+//! are real. Tooltip and input-modality chrome remain inert.
 #[path = "../../src/ui/floor.rs"]
 mod floor;
 
 #[path = "../../src/ui/layout_readiness.rs"]
 mod layout_readiness;
+
+#[path = "../../src/ui/wheel.rs"]
+mod wheel;
 
 pub(super) mod chat;
 
@@ -18,6 +22,16 @@ mod extensions {
 mod prefs {
     pub fn scaled(value: f32) -> gpui_kit::Rems {
         gpui_kit::rems(value / 16.)
+    }
+}
+
+mod tip {
+    pub(super) fn dismiss(_: &mut gpui_kit::Window, _: &mut gpui_kit::App) {}
+    pub(super) fn moved(
+        _: gpui_kit::Point<gpui_kit::Pixels>,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::App,
+    ) {
     }
 }
 
@@ -52,6 +66,11 @@ mod kit {
         include!("../../src/ui/kit/icon_button.rs");
     }
     pub(crate) use icon_button::icon_button;
+
+    // Modality only changes focus/tooltip chrome in the real application.
+    pub(super) fn keyboard_input(_: bool) -> bool {
+        false
+    }
 
     use gpui_kit::{App, ElementId, component::button::Button};
     pub fn button(id: impl Into<ElementId>) -> Button {

@@ -5,6 +5,7 @@
 //! passes through, then keeps gliding after a flick (`fling`). Nothing is
 //! smoothed when motion is off. Holding Ctrl scrolls several times faster.
 
+#[path = "wheel/fling.rs"]
 mod fling;
 
 use std::cell::{Cell, RefCell};

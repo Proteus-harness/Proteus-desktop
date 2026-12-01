@@ -110,6 +110,156 @@ async fn verify_burst(
     Ok(())
 }
 
+async fn root_input_cases(
+    this: &WeakEntity<Fixture>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    origin: Point<Pixels>,
+    samples: &mut Vec<serde_json::Value>,
+) -> anyhow::Result<()> {
+    // End must reach scroll consumers even when smoothing is disabled. The
+    // root used to consume this zero-delta packet before their axis locks.
+    let before = sample(this, cx)?;
+    send(
+        window,
+        cx,
+        ScrollEvent {
+            position: origin,
+            delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+            touch_phase: TouchPhase::Ended,
+            source: ScrollSource::Touchpad,
+            ..Default::default()
+        },
+    )?;
+    pause(cx, 100).await;
+    let after = sample(this, cx)?;
+    anyhow::ensure!(
+        after["touchpad_end_events"].as_u64().unwrap()
+            == before["touchpad_end_events"].as_u64().unwrap() + 1,
+        "root wheel capture hid the touchpad end phase"
+    );
+    anyhow::ensure!(
+        (offset(&after) - offset(&before)).abs() < 0.5,
+        "a zero-delta touchpad end moved the list"
+    );
+    samples.push(
+        serde_json::json!({"stage":"root-touchpad-end-motion-off", "before":before, "after":after}),
+    );
+
+    crate::ui::motion::set_plays(true);
+    let result = async {
+        send(
+            window,
+            cx,
+            MouseMoveEvent {
+                position: origin,
+                ..Default::default()
+            },
+        )?;
+        let line_height = window.update(cx, |_, window, _| f32::from(window.line_height()))?;
+        let before = sample(this, cx)?;
+        let first_frame = this.read_with(cx, |this, _| this.geometry.frames.borrow().len())?;
+        let requested = f64::from(line_height * 3.);
+        send(
+            window,
+            cx,
+            ScrollEvent {
+                position: origin,
+                delta: ScrollDelta::Lines(point(0., -3.)),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+                ..Default::default()
+            },
+        )?;
+        let mut after = sample(this, cx)?;
+        for _ in 0..100 {
+            pause(cx, 20).await;
+            after = sample(this, cx)?;
+            if (offset(&after) - offset(&before) - requested).abs() < 1. {
+                break;
+            }
+        }
+        // Wait for the root's remaining distance and the list's own frame
+        // queue to finish before starting the next input source.
+        pause(cx, 300).await;
+        after = sample(this, cx)?;
+        let frames = this.read_with(cx, |this, _| {
+            this.geometry.frames.borrow()[first_frame..].to_vec()
+        })?;
+        samples.push(serde_json::json!({"stage":"root-lines-through-chat-queue",
+            "requested_pixels":requested, "before":before, "after":after, "frames":frames}));
+        anyhow::ensure!(
+            (offset(&after) - offset(&before) - requested).abs() < 1.,
+            "root line glide and chat queue lost requested distance"
+        );
+
+        let before = sample(this, cx)?;
+        let first_frame = this.read_with(cx, |this, _| this.geometry.frames.borrow().len())?;
+        let started_at = this.read_with(cx, |this, _| this.started_at)?;
+        // Exercise a coalesced input burst. Keep End in the same dispatch turn
+        // so test-executor latency cannot be mistaken for a held-finger pause.
+        let release = window.update(cx, |_, window, cx| {
+            for _ in 0..3 {
+                window.dispatch_event(
+                    ScrollEvent {
+                        position: origin,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Touchpad,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            let observed_elapsed_us = started_at.elapsed().as_micros();
+            window.dispatch_event(
+                ScrollEvent {
+                    position: origin,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+                    touch_phase: TouchPhase::Ended,
+                    source: ScrollSource::Touchpad,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            observed_elapsed_us
+        })?;
+        pause(cx, 2200).await;
+        let after = sample(this, cx)?;
+        let frames = this.read_with(cx, |this, _| {
+            this.geometry.frames.borrow()[first_frame..].to_vec()
+        })?;
+        samples.push(serde_json::json!({"stage":"root-touchpad-release",
+            "linux_inertia":cfg!(target_os="linux"), "before":before,
+            "observed_release_elapsed_us":release,
+            "input_samples":3, "input_delivery":"one dispatch turn",
+            "after":after, "frames":frames}));
+        anyhow::ensure!(
+            after["touchpad_end_events"].as_u64().unwrap()
+                == before["touchpad_end_events"].as_u64().unwrap() + 1,
+            "motion-enabled root hid the touchpad end phase"
+        );
+        let distance = offset(&after) - offset(&before);
+        if cfg!(target_os = "linux") {
+            anyhow::ensure!(
+                distance > 72. + 10.,
+                "explicit release did not coast: {distance}px"
+            );
+        } else {
+            anyhow::ensure!(
+                (distance - 72.).abs() < 2.,
+                "unexpected synthesized native-platform inertia: {distance}px"
+            );
+        }
+        stopped("root-input-settled", this, cx, samples).await
+    }
+    .await;
+    crate::ui::motion::set_plays(false);
+    result
+}
+
 async fn stopped(
     name: &str,
     this: &WeakEntity<Fixture>,
@@ -396,6 +546,7 @@ async fn verify(
         (offset(&after) - offset(&before) + 180.).abs() < 2.,
         "wheel was captured after Escape"
     );
+    root_input_cases(this, window, cx, origin, samples).await?;
     tail_cases(this, window, cx, samples).await
 }
 
@@ -405,7 +556,7 @@ pub(super) fn start(report: PathBuf, window: AnyWindowHandle, cx: &mut Context<F
         let result = verify(&this, window, cx, &mut samples).await;
         let output = serde_json::json!({
             "status":if result.is_ok() { "passed" } else { "failed" },
-            "scope":"native production ChatScroller/ChatList platform input and physical geometry",
+            "scope":"production root wheel/fling and ChatScroller/ChatList platform input; observed CPU prepaint geometry, not display presentation",
             "fixture_rows":ROWS, "samples":samples,
             "error":result.as_ref().err().map(|error| format!("{error:#}")),
         });
