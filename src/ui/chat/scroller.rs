@@ -70,6 +70,9 @@ pub(super) struct ChatScroller {
     autoscroll: bool,
     /// Offset seen on the previous frame, to tell the user's scrolling apart.
     last_offset: Option<Pixels>,
+    /// The corresponding item anchor. Heights above it can change the pixel
+    /// offset without the reader scrolling; valid while `last_offset` is set.
+    last_logical_offset: Option<ListOffset>,
     last_frame: Option<Instant>,
     frame_step_window: Option<WindowId>,
     /// Content changed since the last frame; the new size is known only after
@@ -155,6 +158,7 @@ impl ChatScroller {
             wheel_up: false,
             autoscroll,
             last_offset: None,
+            last_logical_offset: None,
             last_frame: None,
             frame_step_window: None,
             dirty: false,
@@ -685,12 +689,20 @@ impl ChatScroller {
             .map_or(1. / 60., |at| now.duration_since(at).as_secs_f32().min(0.1));
         self.last_frame = Some(now);
 
-        // Content growth leaves the offset alone and an item collapsing above
-        // lowers both; only the user moves up while room stays below.
+        // Remeasuring rows above the anchor can lower the absolute offset
+        // while room remains below. Require the anchor itself to move upward
+        // before treating that decrease as native focus/selection scrolling.
+        // Wheel and scrollbar input already pause following explicitly.
         if self.following
             && let Some(last) = self.last_offset
             && offset < last - px(1.)
             && gap.is_some_and(|gap| gap > SETTLED)
+            && self.last_logical_offset.is_some_and(|last| {
+                let current = self.list.logical_scroll_top();
+                current.item_ix < last.item_ix
+                    || (current.item_ix == last.item_ix
+                        && current.offset_in_item < last.offset_in_item)
+            })
         {
             self.following = false;
         }
@@ -735,6 +747,7 @@ impl ChatScroller {
         } else {
             offset
         });
+        self.last_logical_offset = Some(self.list.logical_scroll_top());
         if dirty || had_hold || tail_changed || positioning {
             FrameStep::Layout
         } else if moved || before != self.list.logical_scroll_top() {
@@ -821,6 +834,7 @@ impl ChatScroller {
             return true;
         }
         self.last_offset = Some(offset);
+        self.last_logical_offset = Some(self.list.logical_scroll_top());
         true
     }
 }

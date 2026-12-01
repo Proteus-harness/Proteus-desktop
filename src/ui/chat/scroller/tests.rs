@@ -505,6 +505,171 @@ fn downward_wheel_at_the_end_resumes_following_after_manual_browsing() {
     assert!(state.following);
 }
 
+fn following_from_measured_anchor() -> ChatScroller {
+    let mut state = ChatScroller::new(true);
+    state.list.reset_with_uniform_height(20, px(100.));
+    state.list.scroll_to(ListOffset {
+        item_ix: 10,
+        offset_in_item: px(20.),
+    });
+    state.last_offset = Some(state.scroll_offset());
+    state.last_logical_offset = Some(state.list.logical_scroll_top());
+    state
+}
+
+#[test]
+fn a_smaller_prefix_with_the_same_anchor_keeps_following() {
+    let mut state = following_from_measured_anchor();
+    let anchor = state.list.logical_scroll_top();
+    let previous = state.scroll_offset();
+    // Replace one native height hint with an unmeasured item. This models
+    // the prefix summary decreasing; production ChatScroller splices reset
+    // their history separately. The native remeasurement path is tested below.
+    state.list.splice(3..4, 1);
+    assert_eq!(state.list.logical_scroll_top(), anchor);
+    assert_eq!(state.scroll_offset(), previous - px(100.));
+    assert!(state.gap(None) > super::SETTLED);
+
+    state.step(Instant::now(), false);
+    assert!(state.following);
+    assert_eq!(state.list.logical_scroll_top().item_ix, 20);
+}
+
+#[test]
+fn native_movement_to_an_earlier_item_still_pauses_following() {
+    let mut state = following_from_measured_anchor();
+    state.list.scroll_by(px(-25.));
+    let anchor = state.list.logical_scroll_top();
+    assert_eq!(anchor.item_ix, 9);
+    state.step(Instant::now(), false);
+    assert!(!state.following);
+    assert_eq!(state.list.logical_scroll_top(), anchor);
+}
+
+#[test]
+fn fractional_native_movement_within_an_item_still_pauses_following() {
+    for (smaller_prefix, distance) in [(false, px(1.25)), (true, px(0.25))] {
+        let mut state = following_from_measured_anchor();
+        if smaller_prefix {
+            state.list.splice(3..4, 1);
+        }
+        state.list.scroll_by(-distance);
+        let anchor = state.list.logical_scroll_top();
+        assert_eq!(anchor.item_ix, 10);
+        assert_eq!(anchor.offset_in_item, px(20.) - distance);
+        // Keep the existing >1px absolute threshold. The logical guard must
+        // not add another 1px threshold that hides movement plus remeasurement.
+        assert!(state.scroll_offset() < state.last_offset.unwrap() - px(1.));
+        state.step(Instant::now(), false);
+        assert!(!state.following);
+        assert_eq!(state.list.logical_scroll_top(), anchor);
+    }
+}
+
+#[test]
+fn prefix_remeasurement_between_follow_frames_does_not_pause_the_glide() {
+    struct Rows {
+        list: gpui_kit::ListState,
+        height: std::rc::Rc<std::cell::Cell<gpui_kit::Pixels>>,
+    }
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = self.height.clone();
+            gpui_kit::list(self.list.clone(), move |ix, _, _| {
+                div()
+                    .w_full()
+                    .h(if ix == 3 { height.get() } else { px(100.) })
+                    .into_any_element()
+            })
+            .size_full()
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    let cx = app.add_empty_window();
+    let scroller = cx.update(|_, cx| {
+        cx.new(|_| {
+            let state = ChatScroller::new(true);
+            state.list.reset_with_uniform_height(20, px(100.));
+            state.list.scroll_to(ListOffset {
+                item_ix: 4,
+                offset_in_item: px(20.),
+            });
+            state
+        })
+    });
+    let height = std::rc::Rc::new(std::cell::Cell::new(px(100.)));
+    let view = cx.update(|_, cx| {
+        cx.new(|cx| Rows {
+            list: scroller.read(cx).list.clone(),
+            height: height.clone(),
+        })
+    });
+    // Lay out real ListState geometry without letting ChatList choose frame
+    // times. The test drives the production step at explicit 240Hz intervals.
+    let draw = |cx: &mut ::gpui::VisualTestContext| {
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(600.)), |_, _| {
+            view.clone().into_any_element()
+        });
+    };
+    draw(cx);
+    let start = Instant::now();
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            state.last_offset = Some(state.scroll_offset());
+            state.last_logical_offset = Some(state.list.logical_scroll_top());
+            state.last_frame = Some(start);
+        });
+    });
+
+    for (frame, next_height) in [50., 25.].into_iter().enumerate() {
+        let (before, anchor) = cx.update(|_, cx| {
+            let state = scroller.read(cx);
+            (state.scroll_offset(), state.list.logical_scroll_top())
+        });
+        let shrink = height.replace(px(next_height)) - px(next_height);
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, cx| state.remeasure_items(3..4, cx));
+            view.update(cx, |_, cx| cx.notify());
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, _| {
+                assert_eq!(state.list.logical_scroll_top(), anchor);
+                assert_eq!(state.scroll_offset(), before - shrink);
+                let after_measurement = state.scroll_offset();
+                let gap = state.gap(None);
+                assert!(gap > super::SETTLED);
+                assert!(gap < state.list.viewport_bounds().size.height * super::JUMP_VIEWPORTS);
+                state.step(
+                    start + Duration::from_secs_f64((frame + 1) as f64 / 240.),
+                    true,
+                );
+                assert!(state.following, "geometry must not cancel follow");
+                assert!(state.scroll_offset() > after_measurement);
+                assert_eq!(
+                    state.last_logical_offset,
+                    Some(state.list.logical_scroll_top()),
+                    "record the anchor after the automatic step"
+                );
+            });
+        });
+        draw(cx);
+    }
+
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            let target = state.scroll_offset() - px(1.25);
+            state.list.scrollbar_drag_started();
+            state.list.set_offset_from_scrollbar(point(px(0.), -target));
+            let anchor = state.list.logical_scroll_top();
+            state.step(start + Duration::from_secs_f64(3. / 240.), true);
+            assert!(!state.following, "native drag must still take over");
+            assert_eq!(state.list.logical_scroll_top(), anchor);
+        });
+    });
+}
+
 #[test]
 fn archived_wheel_movement_stays_paused_and_an_explicit_jump_still_works() {
     let app = ::gpui::TestAppContext::single();
