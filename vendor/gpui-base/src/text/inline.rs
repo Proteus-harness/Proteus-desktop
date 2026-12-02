@@ -346,6 +346,8 @@ pub(super) struct Inline {
     /// The resolved style from a parent deferred layout, when there is one.
     text_style: Option<TextStyle>,
     paint_origin: Option<Point<Pixels>>,
+    #[cfg(feature = "gpui-fast")]
+    pub(super) flow_snapshot: Option<Rc<std::cell::OnceCell<Option<FlowLineSnapshot>>>>,
     selection_bounds: Option<Bounds<Pixels>>,
     selection_source: Option<(Arc<Mutex<InlineState>>, Range<usize>)>,
     /// Range highlight backgrounds, painted behind the text.
@@ -371,6 +373,12 @@ pub(super) struct InlinePrepaint {
     // feedback has its own hitboxes and must not narrow the draggable document.
     selection_hitbox: Hitbox,
     text_hitboxes: smallvec::SmallVec<[Hitbox; 1]>,
+}
+
+#[cfg(feature = "gpui-fast")]
+pub(super) struct FlowLineSnapshot {
+    pub(super) layout: TextLayout,
+    pub(super) extent: Range<Pixels>,
 }
 
 /// The inline text state, used RefCell to keep the selection state.
@@ -646,6 +654,41 @@ impl InlineSelectionProjection {
 }
 
 impl Inline {
+    /// A vertically clipped fragment still supplies native word geometry
+    /// and synchronous Copy projections, even before the next paint.
+    #[cfg(feature = "gpui-fast")]
+    pub(super) fn register_clipped_flow_line(
+        layout: &TextLayout,
+        text: &SharedString,
+        source: &Arc<Mutex<InlineState>>,
+        range: Range<usize>,
+        row: Bounds<Pixels>,
+        cx: &App,
+    ) {
+        let Some(view) = GlobalState::global(cx).text_view_state() else {
+            return;
+        };
+        let state = view.read(cx);
+        if !state.is_selectable() {
+            return;
+        }
+        let adapter = &state.selection_adapter;
+        adapter.register_text_run(
+            crate::TextSelectionRun::new(text.clone(), layout.clone(), layout.bounds())
+                .with_paragraph(Some(row)),
+        );
+        adapter.register_copy_projection(
+            super::selection_adapter::CopyProjection::Text(InlineSelectionProjection {
+                source: Arc::downgrade(source),
+                range,
+                text: text.clone(),
+                layout: PaintedSelectionLayout::new(layout),
+                selection_bounds: Some(row),
+            }),
+            cx,
+        );
+    }
+
     /// Editor seam (design D3): report this leaf's layout and take the
     /// editor's backgrounds. Inert unless the state carries an editor key
     /// and an editor sink is installed.
@@ -741,6 +784,8 @@ impl Inline {
             styled_text: StyledText::new(text),
             text_style: None,
             paint_origin: None,
+            #[cfg(feature = "gpui-fast")]
+            flow_snapshot: None,
             selection_bounds: None,
             selection_source: None,
             range_backgrounds: Vec::new(),
@@ -1220,6 +1265,16 @@ impl Element for Inline {
         let bounds = Bounds::new(self.paint_origin.unwrap_or(bounds.origin), bounds.size);
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
+        #[cfg(feature = "gpui-fast")]
+        if let Some(slot) = &self.flow_snapshot {
+            slot.get_or_init(|| {
+                let layout = self.styled_text.layout();
+                Some(FlowLineSnapshot {
+                    extent: layout.single_line_paint_extent(window)?,
+                    layout: layout.at_origin(Point::default())?,
+                })
+            });
+        }
         self.report_to_editor();
 
         // Report this element's laid-out extent so an ancestor TextView with
@@ -1490,7 +1545,7 @@ impl Element for Inline {
             });
         }
 
-        if !is_selection {
+        if !is_selection && !self.links.is_empty() {
             // click to open link
             window.on_mouse_event({
                 let links = self.links.clone();

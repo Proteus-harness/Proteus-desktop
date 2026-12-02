@@ -13,6 +13,7 @@ struct Spec {
     text: SharedString,
     state: Arc<Mutex<InlineState>>,
     width: Pixels,
+    offset: Pixels,
     font_size: Pixels,
     nowrap: bool,
     image: Option<ImageSource>,
@@ -25,6 +26,7 @@ impl Spec {
             text: text.to_owned().into(),
             state: Arc::default(),
             width: px(width),
+            offset: Pixels::ZERO,
             font_size: px(16.),
             nowrap: false,
             image: None,
@@ -116,6 +118,7 @@ struct Record {
     frame_owner: usize,
     sink: usize,
     carried: bool,
+    clipped: Vec<Range<usize>>,
 }
 
 struct Observed {
@@ -225,6 +228,13 @@ impl Element for Observed {
             frame_owner: Rc::as_ptr(&state.frame_state) as usize,
             sink: Rc::as_ptr(&state.current) as usize,
             carried: state.carried.is_some(),
+            clipped: painted
+                .iter()
+                .filter_map(|item| match &item.element {
+                    FlowLeaf::ClippedText { range, .. } => Some(range.clone()),
+                    _ => None,
+                })
+                .collect(),
         });
         painted
     }
@@ -258,6 +268,8 @@ impl Render for Probe {
             .enumerate()
             .map(|(ix, spec)| {
                 let mut parent = div()
+                    .relative()
+                    .top(spec.offset)
                     .w(spec.width)
                     .font_family(BODY)
                     .text_size(spec.font_size)
@@ -318,6 +330,39 @@ fn layouts() -> usize {
 }
 
 const PARAGRAPH: &str = "body code Привет e\u{301} words spread across a paragraph. ";
+
+#[test]
+fn clipped_flow_fragments_leave_and_reenter_a_warm_viewport() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let specs = [Spec::new(&PARAGRAPH.repeat(150), 130.)];
+    let mut window = open(&mut app, &specs, false);
+    draw(&mut window);
+    let before = draw(&mut window);
+    let clipped = window.read(|probe, _| probe.records.borrow()[0].clipped.clone());
+    assert!(clipped.len() > before[0].pieces.len() / 2);
+    assert!(!clipped.iter().any(|range| range.contains(&0)));
+    let first_hidden = clipped[0].clone();
+
+    // Move that exact row into the viewport without changing its wrap width.
+    let row = before[0]
+        .pieces
+        .iter()
+        .find(|piece| piece.range == first_hidden)
+        .unwrap();
+    window.update(|probe, _, cx| {
+        probe.specs[0].offset = -row.bounds.top() + px(30.);
+        cx.notify();
+    });
+    draw(&mut window);
+    draw(&mut window);
+    window.read(|probe, _| {
+        let records = probe.records.borrow();
+        assert!(records[0].clipped.iter().any(|range| range.contains(&0)));
+        assert!(!records[0].clipped.contains(&first_hidden));
+        assert_eq!(records[0].geometry.pieces, before[0].pieces);
+    });
+}
 
 #[test]
 fn four_width_history_and_resize_back_keep_unchanged_flow_work_zero() {

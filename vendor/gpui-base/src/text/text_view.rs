@@ -4452,6 +4452,44 @@ mod tests {
         }
 
         #[gpui::test]
+        fn clipped_inline_flow_projects_offscreen_unicode_for_immediate_copy(
+            cx: &mut TestAppContext,
+        ) {
+            let source = (0..100).map(|i| format!("`код{i:03}`")).collect::<Vec<_>>();
+            let (root, cx) = document(&source.join(" "), SelectionFormat::Plain, true, cx);
+            root.update(cx, |root, cx| {
+                root.width = px(180.);
+                cx.notify();
+            });
+            let state = root.read_with(cx, |root, _| root.state.clone());
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+            let (start, end) = state.read_with(cx, |state, _| {
+                let adapter = &state.selection_adapter;
+                let start = adapter.text_position("код000", 0);
+                let end = adapter.text_position("код075", "ко".len());
+                let visible_bottom = adapter
+                    .text_bounds()
+                    .iter()
+                    .map(|b| b.bottom())
+                    .max()
+                    .unwrap();
+                assert!(end.y > visible_bottom + px(30.));
+                (start, end)
+            });
+            let expected = (0..75).map(|i| format!("код{i:03} ")).collect::<String>() + "ко";
+            cx.update(|window, cx| {
+                press(start, window, cx);
+                extend(end, window, cx);
+                assert_copy(&expected, window, cx);
+            });
+        }
+
+        #[gpui::test]
         fn scrolling_before_paint_keeps_the_completed_frame_coordinates(cx: &mut TestAppContext) {
             let markdown = format!(
                 "{}\n\nlast",

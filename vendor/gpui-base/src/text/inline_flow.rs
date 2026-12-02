@@ -225,6 +225,10 @@ enum PositionedFragment {
         links: Vec<(Range<usize>, LinkMark)>,
         highlights: Vec<(Range<usize>, InlineHighlight)>,
         selection_bounds: Bounds<Pixels>,
+        /// Filled on the first native prepaint at this width. Layouts at other
+        /// widths and after typography or font changes own different slots.
+        #[cfg(feature = "gpui-fast")]
+        clipped: OnceCell<Rc<OnceCell<Option<super::inline::FlowLineSnapshot>>>>,
         /// The rounded box behind a code span, relative to the flow.
         code_background: Option<CodeBox>,
     },
@@ -411,9 +415,21 @@ impl CodeBox {
 
 /// Atom decorations are overlays so they remain visible over opaque content.
 pub(super) struct FlowPaintItem {
-    element: AnyElement,
+    element: FlowLeaf,
     background: Option<CodeBox>,
     overlays: Vec<(Bounds<Pixels>, Hsla)>,
+}
+
+enum FlowLeaf {
+    Element(AnyElement),
+    #[cfg(feature = "gpui-fast")]
+    ClippedText {
+        layout: gpui::TextLayout,
+        row: Bounds<Pixels>,
+        item_ix: usize,
+        range: Range<usize>,
+        text: SharedString,
+    },
 }
 
 impl InlineFlow {
@@ -816,6 +832,19 @@ impl Element for InlineFlow {
             overlays
         };
 
+        #[cfg(feature = "gpui-fast")]
+        let can_clip = editor.is_none()
+            && crate::GlobalState::global(cx)
+                .text_view_state()
+                .is_none_or(|view| {
+                    let view = view.read(cx);
+                    view.max_lines.is_none()
+                        && !view.preserve_inline_selection
+                        && !view.is_selecting()
+                        && !view.has_selection(cx)
+                });
+        #[cfg(feature = "gpui-fast")]
+        let mask = window.content_mask().bounds;
         let mut text_fragment_count = 0;
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
             match fragment {
@@ -866,7 +895,7 @@ impl Element for InlineFlow {
                         cx,
                     );
                     elements.push(FlowPaintItem {
-                        element,
+                        element: FlowLeaf::Element(element),
                         background: None,
                         overlays,
                     });
@@ -882,6 +911,8 @@ impl Element for InlineFlow {
                     highlights,
                     selection_bounds,
                     code_background,
+                    #[cfg(feature = "gpui-fast")]
+                    clipped,
                 } => {
                     let InlineFlowItem::Text {
                         state: source_state,
@@ -893,16 +924,60 @@ impl Element for InlineFlow {
                         continue;
                     };
                     let (origin, fragment_size, font_size) = (*origin, *fragment_size, *font_size);
-                    let state = frame_state.borrow_mut().fragment_state(text_fragment_count);
+                    let state_index = text_fragment_count;
                     text_fragment_count += 1;
+                    let insets = code_insets(highlights, font_size, window.rem_size());
+                    let paint_origin = bounds.origin + origin + point(insets.left, insets.top);
+                    let row = Bounds::new(
+                        point(bounds.left(), bounds.top() + selection_bounds.top()),
+                        size(bounds.size.width, selection_bounds.size.height),
+                    );
+                    let background = code_background
+                        .as_ref()
+                        .map(|code| code.clone().offset(bounds.origin));
+                    #[cfg(feature = "gpui-fast")]
+                    let outside = can_clip
+                        && reveal_fragment != Some(fragment_ix)
+                        && (row.bottom() < mask.top() || row.top() > mask.bottom());
+                    #[cfg(feature = "gpui-fast")]
+                    if outside
+                        && let Some(Some(snapshot)) = clipped.get().and_then(|slot| slot.get())
+                    {
+                        // A retained scroll layer exposes its full capture region
+                        // as the mask here, including the overscan for later frames.
+                        let low = (paint_origin.y + snapshot.extent.start).min(row.top());
+                        let high = (paint_origin.y + snapshot.extent.end).max(row.bottom());
+                        if (high < mask.top() || low > mask.bottom())
+                            && let Some(layout) = snapshot.layout.at_origin(paint_origin)
+                        {
+                            // A styled code box can cast a shadow beyond its row.
+                            let background = background.filter(|code| {
+                                code.style
+                                    .box_shadow
+                                    .as_ref()
+                                    .is_some_and(|shadows| !shadows.is_empty())
+                                    || code.bounds.bottom() >= mask.top()
+                                        && code.bounds.top() <= mask.bottom()
+                            });
+                            elements.push(FlowPaintItem {
+                                element: FlowLeaf::ClippedText {
+                                    item_ix: *item_ix,
+                                    layout,
+                                    row,
+                                    range: source_range.clone(),
+                                    text: text.clone(),
+                                },
+                                background,
+                                overlays: Vec::new(),
+                            });
+                            continue;
+                        }
+                    }
+                    let state = frame_state.borrow_mut().fragment_state(state_index);
                     if let Ok(mut state) = state.lock() {
                         state.set_text(text.clone());
                     }
 
-                    let insets = code_insets(highlights, font_size, window.rem_size());
-                    let background = code_background
-                        .as_ref()
-                        .map(|code| code.clone().offset(bounds.origin));
                     // The fragment's typography: the flow's style at the
                     // fragment's size, on one line. Fragments are already
                     // wrapped, so this leaf must not wrap independently.
@@ -936,13 +1011,17 @@ impl Element for InlineFlow {
                             .as_ref()
                             .map(|(key, _)| (*key, item_starts[*item_ix] + source_range.start)),
                     );
-                    let mut element = element
-                        .selection_bounds(Bounds::new(
-                            point(bounds.left(), bounds.top() + selection_bounds.top()),
-                            size(bounds.size.width, selection_bounds.size.height),
-                        ))
-                        .paint_origin(bounds.origin + origin + point(insets.left, insets.top))
-                        .into_any_element();
+                    let element = element.selection_bounds(row).paint_origin(paint_origin);
+                    #[cfg(feature = "gpui-fast")]
+                    let element = {
+                        let mut element = element;
+                        if outside {
+                            element.flow_snapshot =
+                                Some(clipped.get_or_init(Default::default).clone());
+                        }
+                        element
+                    };
+                    let mut element = element.into_any_element();
                     // The `Inline` is its own layout root, with no box around
                     // it: its text measures with the window's text style, so
                     // the fragment's style is pushed for the layout.
@@ -951,7 +1030,7 @@ impl Element for InlineFlow {
                             Some(fragment_style.subtract(&Default::default())),
                             |window| {
                                 element.prepaint_as_root(
-                                    bounds.origin + origin + point(insets.left, insets.top),
+                                    paint_origin,
                                     size(
                                         AvailableSpace::Definite(
                                             fragment_size.width - insets.left - insets.right,
@@ -967,7 +1046,7 @@ impl Element for InlineFlow {
                         );
                     });
                     elements.push(FlowPaintItem {
-                        element,
+                        element: FlowLeaf::Element(element),
                         background,
                         overlays: Vec::new(),
                     });
@@ -1007,7 +1086,7 @@ impl Element for InlineFlow {
                         cx,
                     );
                     elements.push(FlowPaintItem {
-                        element,
+                        element: FlowLeaf::Element(element),
                         background: None,
                         overlays,
                     });
@@ -1062,7 +1141,28 @@ impl Element for InlineFlow {
                 style.refine(&code.style);
                 style.paint(code.bounds, window, cx, |_, _| {});
             }
-            element.paint(window, cx);
+            match element {
+                FlowLeaf::Element(element) => element.paint(window, cx),
+                #[cfg(feature = "gpui-fast")]
+                FlowLeaf::ClippedText {
+                    layout,
+                    row,
+                    item_ix,
+                    range,
+                    text,
+                } => {
+                    if let InlineFlowItem::Text { state, .. } = &self.items[*item_ix] {
+                        Inline::register_clipped_flow_line(
+                            layout,
+                            text,
+                            state,
+                            range.clone(),
+                            *row,
+                            cx,
+                        );
+                    }
+                }
+            }
             for (bounds, color) in overlays {
                 window.paint_quad(gpui::fill(*bounds, *color));
             }
@@ -1457,6 +1557,8 @@ fn layout_measured_flow(
                     size: fragment.size,
                     source_range: fragment.source_range,
                     selection_bounds,
+                    #[cfg(feature = "gpui-fast")]
+                    clipped: Default::default(),
                     font_size,
                     text,
                     links,

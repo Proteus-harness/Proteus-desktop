@@ -624,6 +624,7 @@ enum TextPaintPass {
     Foreground,
 }
 
+#[derive(Clone)]
 pub(crate) struct TextLayoutInner {
     pub(crate) font_generation: usize,
     pub(crate) len: usize,
@@ -636,6 +637,53 @@ pub(crate) struct TextLayoutInner {
 }
 
 impl TextLayout {
+    /// Takes an independent snapshot of placed text at a new window origin.
+    /// Shaped glyph geometry stays shared. Updating a subsequent frame's
+    /// layout cannot move selection endpoints registered against this one.
+    pub fn at_origin(&self, origin: Point<Pixels>) -> Option<Self> {
+        let mut inner = self.measured.borrow().as_ref()?.clone();
+        inner.bounds.as_mut()?.origin = origin;
+        Some(Self {
+            measured: Rc::new(RefCell::new(Some(inner))),
+            node: None,
+        })
+    }
+
+    /// Vertical reach relative to the origin of an unwrapped, undecorated
+    /// row. Includes the same font-box margin and glyph offsets as the GPU
+    /// painter. Callers keep the ordinary path for unsupported decorations.
+    pub fn single_line_paint_extent(&self, window: &Window) -> Option<Range<Pixels>> {
+        let measured = self.measured.borrow();
+        let inner = measured.as_ref()?;
+        let [line] = inner.lines.as_slice() else {
+            return None;
+        };
+        if !line.wrap_boundaries.is_empty()
+            || line
+                .decoration_runs
+                .iter()
+                .any(|run| run.underline.is_some() || run.strikethrough.is_some())
+        {
+            return None;
+        }
+        let baseline = (inner.line_height - line.ascent() - line.descent()) / 2. + line.ascent();
+        let mut extent = Pixels::ZERO..inner.bounds?.size.height.max(inner.line_height);
+        for run in line.runs() {
+            let reach = window
+                .text_system()
+                .bounding_box(run.font_id, line.font_size())
+                .size
+                .height
+                + crate::px(2.);
+            for glyph in &run.glyphs {
+                let y = baseline + glyph.position.y;
+                extent.start = extent.start.min(y - reach);
+                extent.end = extent.end.max(y + reach);
+            }
+        }
+        Some(extent)
+    }
+
     fn layout(
         &mut self,
         text: SharedString,
