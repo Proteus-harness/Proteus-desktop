@@ -18,6 +18,7 @@ use gpui::{
 use crate::text::text_view::{LinkClickHandlerFn, handle_link_click};
 
 use super::{
+    glyph_positions::GlyphPositions as SpanPositions,
     inline::{Inline, InlineHighlight, InlineState, code_insets, text_runs, text_size_ranges},
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
@@ -1585,44 +1586,6 @@ enum ShapedSpan {
         range: Range<usize>,
         width: Pixels,
     },
-}
-
-/// The same answers as `LineLayout::x_for_index`, without rescanning a hard
-/// line's glyphs for every soft line. Only a new maximum byte index can be the
-/// first glyph whose index reaches a query: earlier glyphs already answer all
-/// queries below that maximum. This also preserves the native lookup's order
-/// for RTL runs, reordered clusters, and repeated indices; sorting glyphs by
-/// their byte index would not.
-struct SpanPositions {
-    boundaries: Vec<(usize, Pixels)>,
-    width: Pixels,
-}
-
-impl SpanPositions {
-    fn new(line: &gpui::LineLayout) -> Self {
-        let mut boundaries = Vec::new();
-        for glyph in line.runs.iter().flat_map(|run| &run.glyphs) {
-            if boundaries
-                .last()
-                .is_none_or(|(index, _)| glyph.index > *index)
-            {
-                boundaries.push((glyph.index, glyph.position.x));
-            }
-        }
-        Self {
-            boundaries,
-            width: line.width,
-        }
-    }
-
-    fn x_for_index(&self, index: usize) -> Pixels {
-        let boundary = self
-            .boundaries
-            .partition_point(|(glyph_index, _)| *glyph_index < index);
-        self.boundaries
-            .get(boundary)
-            .map_or(self.width, |(_, position)| *position)
-    }
 }
 
 fn shaped_spans(
