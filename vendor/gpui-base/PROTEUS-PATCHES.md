@@ -141,12 +141,11 @@ UTF-8 copies that the old helper never performed. Overflow retries keep the
 same suffix, and zero-length fragments, whole inline elements, byte boundaries,
 wrapping budgets and layout-cache inputs preserve the previous behavior.
 
-The cursor only removes this suffix-vector work. The scans over items,
-highlights and all shaped spans in `spans_width`, and the final highlight/link
-`slice_ranges` scans, retain their existing costs. Ordinary text can use a
-different layout path; compatible warmed flow layouts can reuse their existing
-three-width cache. The rule that object flows cannot reuse a newly captured
-layout key is unchanged.
+The cursor itself only removes this suffix-vector work. The follow-up below
+addresses the separate item, highlight/link and shaped-span scans. Ordinary
+text can use a different layout path; compatible warmed flow layouts can
+reuse their existing three-width cache. The rule that object flows cannot
+reuse a newly captured layout key is unchanged.
 
 Three differential tests compare the cursor with the exact previous helper,
 including actual GPUI line wrapping, Unicode, empty fragments, whole fixed
@@ -158,3 +157,33 @@ warm shaping stability; it is not an oracle for every internal glyph position
 or GPU pixel. This remains an optional experiment pending a native-window
 check on target hardware. These checks establish no application FPS gain or
 physical presentation latency.
+
+## Follow-up: seek inline metadata and bound remaining-line fit checks
+
+InlineFlow prepares item offsets and validates highlight/link ordering once
+per measured layout. Hard-line wrapping, shaping and final placement seek
+intersecting items; text segments slice only intersecting marks. Unordered,
+overlapping or malformed mark ranges retain the original full scan, including
+its precedence. Empty items and exact byte endpoints keep their behavior.
+
+Shaped-span width queries also seek intersecting spans, while keeping the
+original left-to-right f32 additions and native glyph positions. The check
+whether the remaining hard line fits stops once its accumulated width exceeds
+the budget, provided all subsequent whole-span contributions are known to be
+finite and nonnegative. The first partial span is evaluated before that
+decision. Negative/nonfinite widths, unordered ranges, partial final spans and
+nonfinite/negative budgets retain the full check. No prefix-width subtraction
+or reassociation changes wrap thresholds. Zero-width spans can still make a
+remaining-line check long; this is not a viewport or cold-layout time bound.
+
+The body strut's text runs and shaped space are computed once per flow layout
+instead of once per visual line. Selection ownership, code padding, link
+ranges, fragment identities and the existing three-width cache are unchanged.
+The prepared metadata is temporary; it is not another retained document cache.
+
+Regression tests compare clipping/order against the original range scan and
+widths bit-for-bit against native `LineLayout::x_for_index` plus the original
+sum. They cover unordered/overlapping and empty ranges, UTF-8 item offsets,
+reordered/repeated glyph clusters, negative advances and f32 thresholds. A
+fixed-width stress test bounds span visits for 8,192 one-span visual lines;
+those are metadata operations, not application FPS or native font timings.

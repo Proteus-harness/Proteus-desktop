@@ -230,16 +230,69 @@ enum MeasureItem {
     },
 }
 
-/// Font-size segments for one layout's immutable typography and item marks.
+/// Text and item ranges for one layout's immutable inputs.
 /// Paragraph highlights are combined before measurement, so these segments
 /// are ordered and non-overlapping. Both hard-line wrapping and the final
 /// visual fragments can seek straight to the segments that intersect them.
-struct PreparedTextSegments(Vec<Vec<(Range<usize>, f32)>>);
+struct PreparedTextSegments<'a> {
+    segments: Vec<Vec<(Range<usize>, f32)>>,
+    text_ranges: Vec<Option<PreparedTextRanges<'a>>>,
+    item_offsets: Vec<usize>,
+}
 
-impl PreparedTextSegments {
-    fn new(items: &[MeasureItem], font_size: Pixels, rem_size: Pixels) -> Self {
-        Self(
-            items
+struct PreparedTextRanges<'a> {
+    highlights: PreparedRanges<'a, InlineHighlight>,
+    links: PreparedRanges<'a, LinkMark>,
+}
+
+/// Skip marks outside a query without changing their order or precedence.
+/// External inline clients may supply overlapping or unordered ranges; those
+/// keep the original scan. Validate once for all hard and visual lines.
+struct PreparedRanges<'a, T> {
+    ranges: &'a [(Range<usize>, T)],
+    ordered: bool,
+}
+
+impl<'a, T> PreparedRanges<'a, T> {
+    fn new(ranges: &'a [(Range<usize>, T)]) -> Self {
+        let mut end = 0;
+        let ordered = ranges.iter().all(|(range, _)| {
+            let follows = end <= range.start && range.start <= range.end;
+            end = range.end;
+            follows
+        });
+        Self { ranges, ordered }
+    }
+
+    fn for_range(&self, range: Range<usize>) -> &'a [(Range<usize>, T)] {
+        if !self.ordered {
+            return self.ranges;
+        }
+        let first = self
+            .ranges
+            .partition_point(|(mark, _)| mark.end <= range.start);
+        let last = self
+            .ranges
+            .partition_point(|(mark, _)| mark.start < range.end);
+        &self.ranges[first..last.max(first)]
+    }
+
+    fn slice<U>(&self, start: usize, end: usize, map: impl Fn(Range<usize>, &T) -> U) -> Vec<U> {
+        slice_ranges(self.for_range(start..end), start, end, map)
+    }
+}
+
+impl<'a> PreparedTextSegments<'a> {
+    fn new(items: &'a [MeasureItem], font_size: Pixels, rem_size: Pixels) -> Self {
+        let mut offset = 0;
+        let mut item_offsets = Vec::with_capacity(items.len() + 1);
+        item_offsets.push(offset);
+        for item in items {
+            offset += item.len();
+            item_offsets.push(offset);
+        }
+        Self {
+            segments: items
                 .iter()
                 .map(|item| match item {
                     MeasureItem::Text {
@@ -248,7 +301,34 @@ impl PreparedTextSegments {
                     _ => Vec::new(),
                 })
                 .collect(),
-        )
+            text_ranges: items
+                .iter()
+                .map(|item| match item {
+                    MeasureItem::Text {
+                        highlights, links, ..
+                    } => Some(PreparedTextRanges {
+                        highlights: PreparedRanges::new(highlights),
+                        links: PreparedRanges::new(links),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            item_offsets,
+        }
+    }
+
+    fn items_for_range(
+        &self,
+        range: &Range<usize>,
+    ) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
+        let first = self.item_offsets[1..].partition_point(|end| *end <= range.start);
+        let last = self.item_offsets[..self.item_offsets.len() - 1]
+            .partition_point(|start| *start < range.end);
+        (first..last.max(first)).map(|ix| (ix, self.item_offsets[ix]..self.item_offsets[ix + 1]))
+    }
+
+    fn text_ranges(&self, item: usize) -> &PreparedTextRanges<'a> {
+        self.text_ranges[item].as_ref().expect("text item ranges")
     }
 
     fn for_range(
@@ -256,7 +336,7 @@ impl PreparedTextSegments {
         item: usize,
         range: Range<usize>,
     ) -> impl Iterator<Item = (Range<usize>, f32)> + '_ {
-        let segments = &self.0[item];
+        let segments = &self.segments[item];
         let first = segments.partition_point(|(segment, _)| segment.end <= range.start);
         segments[first..]
             .iter()
@@ -1042,6 +1122,7 @@ fn layout_flow(
 thread_local! {
     /// How many flows were laid out (wrapped and shaped) on this thread.
     pub(super) static FLOW_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SPAN_WIDTH_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn layout_measured_flow(
@@ -1082,43 +1163,29 @@ fn layout_measured_flow(
     let mut max_width = Pixels::ZERO;
     let mut y = Pixels::ZERO;
 
+    // The body strut is identical on every visual line. Shape it once for
+    // this layout, including the lines occupied only by images or objects.
+    // Keep the renderer's positive descent, not FontMetrics' signed descent.
+    let body_runs = text_runs(1, text_style, &[]);
+    let body_line = shape_line(" ".into(), font_size, &body_runs, window);
+    let body_baseline = centered_baseline(&body_line, line_height);
+    // Like a plain text line, the body line box is the line height even when
+    // the font's glyphs overflow it.
+    let body_overflow_above = (body_line.ascent - body_baseline).max(Pixels::ZERO);
+    let body_overflow_below = (body_line.descent - (line_height - body_baseline)).max(Pixels::ZERO);
+
     for line_range in line_ranges {
         let mut line_fragments = Vec::new();
         let mut line_width = Pixels::ZERO;
-        // `LineLayout` is the metric source used by the text paint path. Its
-        // descent is normalized positive by native backends, whereas
-        // `FontMetrics::descent` remains signed. Start with the same shaped
-        // body metrics used below for every text fragment rather than mixing
-        // those two conventions through `TextSystem::baseline_offset`.
-        let body_runs = text_runs(1, text_style, &[]);
-        let body_line = shape_line(" ".into(), font_size, &body_runs, window);
-        let body_baseline = centered_baseline(&body_line, line_height);
-        // Like a plain text line, the body line box is the line height even
-        // when the font's glyphs are taller; runs may overflow it as far as
-        // body glyphs do.
-        let body_overflow_above = (body_line.ascent - body_baseline).max(Pixels::ZERO);
-        let body_overflow_below =
-            (body_line.descent - (line_height - body_baseline)).max(Pixels::ZERO);
         let mut line_ascent = body_baseline;
         let mut line_descent = line_height - body_baseline;
-        let mut item_start = 0;
 
-        for (item_ix, item) in items.iter().enumerate() {
-            let item_end = item_start + item.len();
-            if item_end <= line_range.start {
-                item_start = item_end;
-                continue;
-            }
-            if item_start >= line_range.end {
-                break;
-            }
-
-            match item {
-                MeasureItem::Text {
-                    text,
-                    links,
-                    highlights,
-                } => {
+        for (item_ix, item_range) in text_segments.items_for_range(&line_range) {
+            let item_start = item_range.start;
+            let item_end = item_range.end;
+            match &items[item_ix] {
+                MeasureItem::Text { text, .. } => {
+                    let marks = text_segments.text_ranges(item_ix);
                     let local_start = line_range.start.max(item_start) - item_start;
                     let local_end = line_range.end.min(item_end) - item_start;
                     for (segment, scale) in text_segments.for_range(item_ix, local_start..local_end)
@@ -1126,12 +1193,12 @@ fn layout_measured_flow(
                         let start = segment.start;
                         let end = segment.end;
                         let subtext = SharedString::from(text[start..end].to_string());
-                        let mut highlights =
-                            slice_ranges(highlights, start, end, |range, style| {
-                                (range, style.clone())
-                            });
-                        let links =
-                            slice_ranges(links, start, end, |range, link| (range, link.clone()));
+                        let mut highlights = marks
+                            .highlights
+                            .slice(start, end, |range, style| (range, style.clone()));
+                        let links = marks
+                            .links
+                            .slice(start, end, |range, link| (range, link.clone()));
                         let runs = text_runs(subtext.len(), text_style, &highlights);
                         let segment_font_size = font_size * scale;
                         let shaped_line =
@@ -1217,8 +1284,6 @@ fn layout_measured_flow(
                     }
                 }
             }
-
-            item_start = item_end;
         }
 
         if line_range.is_empty() {
@@ -1413,48 +1478,46 @@ fn line_ranges(
             ranges.push(hard_line);
             continue;
         }
-        let mut item_start = 0;
         let mut wrap_fragments = Vec::new();
-        for (ix, item) in items.iter().enumerate() {
-            let item_end = item_start + item.len();
-            if item_end > hard_line.start && item_start < hard_line.end {
-                match item {
-                    MeasureItem::Text {
-                        text, highlights, ..
-                    } => {
-                        let start = hard_line.start.max(item_start) - item_start;
-                        let end = hard_line.end.min(item_end) - item_start;
-                        if start < end {
-                            push_text_wrap_fragments(
-                                &mut wrap_fragments,
-                                text,
-                                highlights,
-                                start..end,
-                                text_style,
-                                wrap_width,
-                                window,
-                            );
-                        }
+        for (ix, item_range) in text_segments.items_for_range(&hard_line) {
+            let item_start = item_range.start;
+            let item_end = item_range.end;
+            match &items[ix] {
+                MeasureItem::Text { text, .. } => {
+                    let start = hard_line.start.max(item_start) - item_start;
+                    let end = hard_line.end.min(item_end) - item_start;
+                    if start < end {
+                        push_text_wrap_fragments(
+                            &mut wrap_fragments,
+                            text,
+                            text_segments
+                                .text_ranges(ix)
+                                .highlights
+                                .for_range(start..end),
+                            start..end,
+                            text_style,
+                            wrap_width,
+                            window,
+                        );
                     }
-                    MeasureItem::Object { .. } => {
+                }
+                MeasureItem::Object { .. } => {
+                    wrap_fragments.push(WrapLineFragment::element(
+                        objects[ix].as_ref().unwrap().metrics.size.width,
+                        IMAGE_LEN,
+                    ));
+                }
+                MeasureItem::Image { .. } => {
+                    if hard_line.start <= item_start && item_end <= hard_line.end {
                         wrap_fragments.push(WrapLineFragment::element(
-                            objects[ix].as_ref().unwrap().metrics.size.width,
+                            image_sizes[ix]
+                                .expect("image size should be measured before wrapping")
+                                .width,
                             IMAGE_LEN,
                         ));
                     }
-                    MeasureItem::Image { .. } => {
-                        if hard_line.start <= item_start && item_end <= hard_line.end {
-                            wrap_fragments.push(WrapLineFragment::element(
-                                image_sizes[ix]
-                                    .expect("image size should be measured before wrapping")
-                                    .width,
-                                IMAGE_LEN,
-                            ));
-                        }
-                    }
                 }
             }
-            item_start = item_end;
         }
 
         // The wrapper sums per-character widths, which can be narrower than the
@@ -1476,7 +1539,7 @@ fn line_ranges(
             let rest = fragments.advance_to(start - hard_line.start);
             let mut budget = wrap_width;
             let mut end = next_wrap(&mut wrapper, rest, budget, start, hard_line.end);
-            let mut overflow = spans_width(&spans, start..end) - wrap_width;
+            let mut overflow = spans.width(start..end) - wrap_width;
             // Shrink the wrapper's budget by the overflow until it breaks earlier,
             // doubling the step while the break stays put. A single glyph wider
             // than the line keeps its line and overflows as before.
@@ -1489,7 +1552,7 @@ fn line_ranges(
                 let tighter = next_wrap(&mut wrapper, rest, budget, start, hard_line.end);
                 if tighter < end {
                     end = tighter;
-                    overflow = spans_width(&spans, start..end) - wrap_width;
+                    overflow = spans.width(start..end) - wrap_width;
                     step = overflow;
                 } else {
                     step = step * 2.;
@@ -1498,7 +1561,7 @@ fn line_ranges(
             // The wrapper can also break a rest that fits: kerning makes a
             // shaped run narrower than its summed characters. A table column
             // sized to its measured text would drop its last character.
-            if end < hard_line.end && spans_width(&spans, start..hard_line.end) <= wrap_width {
+            if end < hard_line.end && spans.tail_fits(start..hard_line.end, wrap_width) {
                 end = hard_line.end;
             }
             ranges.push(start..end);
@@ -1588,81 +1651,26 @@ enum ShapedSpan {
     },
 }
 
-fn shaped_spans(
-    items: &[MeasureItem],
-    image_sizes: &[Option<Size<Pixels>>],
-    objects: &[Option<MeasuredInlineObject>],
-    text_segments: &PreparedTextSegments,
-    text_style: &TextStyle,
-    hard_line: &Range<usize>,
-    window: &mut Window,
-) -> Vec<ShapedSpan> {
-    let font_size = text_style.font_size.to_pixels(window.rem_size());
-    let mut spans = Vec::new();
-    let mut item_start = 0;
-    for (ix, item) in items.iter().enumerate() {
-        let item_end = item_start + item.len();
-        if item_end > hard_line.start && item_start < hard_line.end {
-            match item {
-                MeasureItem::Text {
-                    text, highlights, ..
-                } => {
-                    let local_start = hard_line.start.max(item_start) - item_start;
-                    let local_end = hard_line.end.min(item_end) - item_start;
-                    for (segment, scale) in text_segments.for_range(ix, local_start..local_end) {
-                        let start = segment.start;
-                        let end = segment.end;
-                        let highlights = slice_ranges(highlights, start, end, |range, style| {
-                            (range, style.clone())
-                        });
-                        let runs = text_runs(end - start, text_style, &highlights);
-                        let line = Box::new(shape_line(
-                            SharedString::from(text[start..end].to_string()),
-                            font_size * scale,
-                            &runs,
-                            window,
-                        ));
-                        // Whole spans are queried again while checking whether
-                        // the remaining hard line fits. Cache that answer even
-                        // when the span never needs a partial-width index.
-                        let width = line.x_for_index(end - start) - line.x_for_index(0);
-                        let insets = code_insets(&highlights, font_size * scale, window.rem_size());
-                        let padding = insets.left + insets.right;
-                        spans.push(ShapedSpan::Text {
-                            range: item_start + start..item_start + end,
-                            line,
-                            positions: OnceCell::new(),
-                            width,
-                            padding,
-                        });
-                    }
-                }
-                MeasureItem::Object { .. } => spans.push(ShapedSpan::Fixed {
-                    range: item_start..item_end,
-                    width: objects[ix].as_ref().unwrap().metrics.size.width,
-                }),
-                MeasureItem::Image { .. } => {
-                    if let Some(size) = image_sizes[ix] {
-                        spans.push(ShapedSpan::Fixed {
-                            range: item_start..item_end,
-                            width: size.width,
-                        });
-                    }
-                }
-            }
+impl ShapedSpan {
+    fn range(&self) -> &Range<usize> {
+        match self {
+            Self::Text { range, .. } | Self::Fixed { range, .. } => range,
         }
-        item_start = item_end;
     }
-    spans
-}
 
-/// Painted width of `range`: in-context glyph advances of the shaped spans it
-/// covers, plus the fixed spans that lie inside it.
-fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
-    spans
-        .iter()
-        .map(|span| match span {
-            ShapedSpan::Text {
+    fn whole_width(&self) -> Pixels {
+        match self {
+            Self::Text { width, padding, .. } => *width + *padding,
+            Self::Fixed { width, .. } => *width,
+        }
+    }
+
+    /// Keep the original in-context glyph lookup, padding and addition order.
+    fn width_in(&self, range: &Range<usize>) -> Pixels {
+        #[cfg(test)]
+        SPAN_WIDTH_VISITS.with(|visits| visits.set(visits.get() + 1));
+        match self {
+            Self::Text {
                 range: span_range,
                 line,
                 positions,
@@ -1677,14 +1685,12 @@ fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
                 if start == span_range.start && end == span_range.end {
                     return *width + *padding;
                 }
-                // A span that fits on one visual line needs no index. Partial
-                // queries occur when it wraps; index its native positions once.
                 let positions = positions.get_or_init(|| SpanPositions::new(line));
                 positions.x_for_index(end - span_range.start)
                     - positions.x_for_index(start - span_range.start)
                     + *padding
             }
-            ShapedSpan::Fixed {
+            Self::Fixed {
                 range: span_range,
                 width,
             } => {
@@ -1694,8 +1700,150 @@ fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
                     Pixels::ZERO
                 }
             }
-        })
-        .sum()
+        }
+    }
+}
+
+struct ShapedSpans {
+    spans: Vec<ShapedSpan>,
+    ordered: bool,
+    nonnegative_whole_widths: bool,
+}
+
+impl ShapedSpans {
+    fn new(spans: Vec<ShapedSpan>) -> Self {
+        let mut end = 0;
+        let ordered = spans.iter().all(|span| {
+            let range = span.range();
+            let follows = end <= range.start && range.start <= range.end;
+            end = range.end;
+            follows
+        });
+        let nonnegative_whole_widths = spans.iter().all(|span| {
+            let width = span.whole_width();
+            f32::from(width).is_finite() && width >= Pixels::ZERO
+        });
+        Self {
+            spans,
+            ordered,
+            nonnegative_whole_widths,
+        }
+    }
+
+    fn for_range(&self, range: &Range<usize>) -> &[ShapedSpan] {
+        if !self.ordered {
+            return &self.spans;
+        }
+        // Include touching endpoints: a zero-length fixed span, if supplied,
+        // keeps the old inclusive containment rule and its width contribution.
+        let first = self
+            .spans
+            .partition_point(|span| span.range().end < range.start);
+        let last = self
+            .spans
+            .partition_point(|span| span.range().start <= range.end);
+        &self.spans[first..last.max(first)]
+    }
+
+    fn width(&self, range: Range<usize>) -> Pixels {
+        self.for_range(&range)
+            .iter()
+            .map(|span| span.width_in(&range))
+            .sum()
+    }
+
+    /// Checking the whole remaining hard line used to sum its entire suffix
+    /// after every soft break. Once the ordered suffix exceeds the budget,
+    /// nonnegative subsequent whole spans cannot make it fit again. The first
+    /// (partial) span may have negative advances, so add it before this check.
+    /// Fall back for negative/nonfinite widths, unordered spans or a partial
+    /// final span. Do not subtract prefix sums: f32 rounding changes breaks.
+    fn tail_fits(&self, range: Range<usize>, limit: Pixels) -> bool {
+        if !self.ordered
+            || !self.nonnegative_whole_widths
+            || !f32::from(limit).is_finite()
+            || !(limit >= Pixels::ZERO)
+            || self
+                .spans
+                .last()
+                .is_some_and(|span| range.end < span.range().end)
+        {
+            return self.width(range) <= limit;
+        }
+        let mut width = Pixels::ZERO;
+        for span in self.for_range(&range) {
+            width += span.width_in(&range);
+            if f32::from(width).is_finite() && width > limit {
+                return false;
+            }
+        }
+        width <= limit
+    }
+}
+
+fn shaped_spans(
+    items: &[MeasureItem],
+    image_sizes: &[Option<Size<Pixels>>],
+    objects: &[Option<MeasuredInlineObject>],
+    text_segments: &PreparedTextSegments,
+    text_style: &TextStyle,
+    hard_line: &Range<usize>,
+    window: &mut Window,
+) -> ShapedSpans {
+    let font_size = text_style.font_size.to_pixels(window.rem_size());
+    let mut spans = Vec::new();
+    for (ix, item_range) in text_segments.items_for_range(hard_line) {
+        let item_start = item_range.start;
+        let item_end = item_range.end;
+        match &items[ix] {
+            MeasureItem::Text { text, .. } => {
+                let local_start = hard_line.start.max(item_start) - item_start;
+                let local_end = hard_line.end.min(item_end) - item_start;
+                for (segment, scale) in text_segments.for_range(ix, local_start..local_end) {
+                    let start = segment.start;
+                    let end = segment.end;
+                    let highlights = text_segments.text_ranges(ix).highlights.slice(
+                        start,
+                        end,
+                        |range, style| (range, style.clone()),
+                    );
+                    let runs = text_runs(end - start, text_style, &highlights);
+                    let line = Box::new(shape_line(
+                        SharedString::from(text[start..end].to_string()),
+                        font_size * scale,
+                        &runs,
+                        window,
+                    ));
+                    // Whole spans are queried again while checking whether
+                    // the remaining hard line fits. Cache that answer even
+                    // when the span never needs a partial-width index.
+                    let width = line.x_for_index(end - start) - line.x_for_index(0);
+                    let insets = code_insets(&highlights, font_size * scale, window.rem_size());
+                    let padding = insets.left + insets.right;
+                    spans.push(ShapedSpan::Text {
+                        range: item_start + start..item_start + end,
+                        line,
+                        positions: OnceCell::new(),
+                        width,
+                        padding,
+                    });
+                }
+            }
+            MeasureItem::Object { .. } => spans.push(ShapedSpan::Fixed {
+                range: item_start..item_end,
+                width: objects[ix].as_ref().unwrap().metrics.size.width,
+            }),
+            MeasureItem::Image { .. } => {
+                if let Some(size) = image_sizes[ix] {
+                    spans.push(ShapedSpan::Fixed {
+                        range: item_start..item_end,
+                        width: size.width,
+                    });
+                }
+            }
+        }
+    }
+    ShapedSpans::new(spans)
 }
 
 /// Appends the wrap fragments for `range` of `text`. The line wrapper
@@ -1914,6 +2062,299 @@ mod fragment_cursor_tests;
 mod tests {
     use super::*;
     use gpui::SharedUri;
+
+    #[test]
+    fn prepared_range_queries_preserve_order_clipping_and_item_boundaries() {
+        // Unordered, overlapping, nested, empty and malformed external ranges
+        // retain the original traversal and therefore its precedence.
+        let choices = [0..0, 0..1, 0..5, 1..3, 3..3, 3..5, 5..7, 6..2];
+        for mut encoded in 0..choices.len().pow(4) {
+            let mut ranges = Vec::new();
+            for value in 0..4 {
+                ranges.push((choices[encoded % choices.len()].clone(), value));
+                encoded /= choices.len();
+            }
+            let prepared = PreparedRanges::new(&ranges);
+            for start in 0..=8 {
+                for end in 0..=8 {
+                    let expected =
+                        slice_ranges(&ranges, start, end, |range, value| (range, *value));
+                    let actual = prepared.slice(start, end, |range, value| (range, *value));
+                    assert_eq!(actual, expected, "ranges {ranges:?}, query {start}..{end}");
+                }
+            }
+        }
+
+        let items = vec![
+            MeasureItem::Text {
+                text: "".into(),
+                links: vec![],
+                highlights: vec![],
+            },
+            MeasureItem::Text {
+                text: "Рыба\n漢字".into(),
+                links: vec![],
+                highlights: vec![],
+            },
+            MeasureItem::Image {
+                source: SharedUri::from("https://example.com/badge.png").into(),
+                width: None,
+                height: None,
+            },
+            MeasureItem::Text {
+                text: "".into(),
+                links: vec![],
+                highlights: vec![],
+            },
+            MeasureItem::Object {
+                text: "label".into(),
+                id: 0,
+                renderer: Arc::new(|_, _, _| None),
+                style: Default::default(),
+            },
+            MeasureItem::Text {
+                text: "👩‍🔬 tail".into(),
+                links: vec![],
+                highlights: vec![],
+            },
+            MeasureItem::Text {
+                text: "".into(),
+                links: vec![],
+                highlights: vec![],
+            },
+        ];
+        let prepared = PreparedTextSegments::new(&items, px(16.), px(16.));
+        let total = items.iter().map(MeasureItem::len).sum::<usize>();
+        for start in 0..=total + 1 {
+            for end in 0..=total + 1 {
+                let mut offset = 0;
+                let expected = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, item)| {
+                        let range = offset..offset + item.len();
+                        offset = range.end;
+                        (range.end > start && range.start < end).then_some((ix, range))
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    prepared.items_for_range(&(start..end)).collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+
+    fn original_spans_width(spans: &[ShapedSpan], range: &Range<usize>) -> Pixels {
+        // The pre-index oracle uses the native x_for_index scan directly. It
+        // must not share either the prepared candidates or glyph-position index.
+        spans
+            .iter()
+            .map(|span| match span {
+                ShapedSpan::Text {
+                    range: span_range,
+                    line,
+                    width,
+                    padding,
+                    ..
+                } => {
+                    let start = range.start.max(span_range.start);
+                    let end = range.end.min(span_range.end);
+                    if start >= end {
+                        return Pixels::ZERO;
+                    }
+                    if start == span_range.start && end == span_range.end {
+                        return *width + *padding;
+                    }
+                    line.x_for_index(end - span_range.start)
+                        - line.x_for_index(start - span_range.start)
+                        + *padding
+                }
+                ShapedSpan::Fixed {
+                    range: span_range,
+                    width,
+                } => {
+                    if range.start <= span_range.start && span_range.end <= range.end {
+                        *width
+                    } else {
+                        Pixels::ZERO
+                    }
+                }
+            })
+            .sum()
+    }
+
+    fn span_with_clusters(offset: usize, clusters: &[(usize, f32)], width: f32) -> ShapedSpan {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+        let mut line = ShapedLine::default();
+        *line = Arc::new(LineLayout {
+            len: 12,
+            width: px(width),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: clusters
+                    .iter()
+                    .map(|&(index, x)| ShapedGlyph {
+                        id: GlyphId(0),
+                        index,
+                        position: point(px(x), px(0.)),
+                        is_emoji: false,
+                    })
+                    .collect(),
+            }],
+            ..Default::default()
+        });
+        let width = line.x_for_index(12) - line.x_for_index(0);
+        ShapedSpan::Text {
+            range: offset..offset + 12,
+            line: Box::new(line),
+            positions: OnceCell::new(),
+            width,
+            padding: px(4.),
+        }
+    }
+
+    #[test]
+    fn indexed_span_widths_and_tail_fit_match_exact_native_order() {
+        let cases = vec![
+            vec![
+                span_with_clusters(0, &[(0, 0.), (2, 5.), (2, 5.), (5, 12.), (9, 8.)], 20.),
+                ShapedSpan::Fixed {
+                    range: 12..13,
+                    width: px(8.),
+                },
+                span_with_clusters(13, &[(0, 0.), (3, 50.), (7, 4.), (9, 10.)], 24.),
+                ShapedSpan::Fixed {
+                    range: 25..26,
+                    width: px(8.),
+                },
+            ],
+            vec![
+                span_with_clusters(0, &[(9, 0.), (5, 8.), (0, 12.)], 22.),
+                ShapedSpan::Fixed {
+                    range: 12..12,
+                    width: px(7.),
+                },
+                ShapedSpan::Fixed {
+                    range: 12..13,
+                    width: px(1.),
+                },
+            ],
+            // Inexact additions must retain their original left-to-right order.
+            vec![
+                ShapedSpan::Fixed {
+                    range: 0..1,
+                    width: px(16_777_216.),
+                },
+                ShapedSpan::Fixed {
+                    range: 1..2,
+                    width: px(1.),
+                },
+                ShapedSpan::Fixed {
+                    range: 2..3,
+                    width: px(1.),
+                },
+                ShapedSpan::Fixed {
+                    range: 3..4,
+                    width: px(0.125),
+                },
+            ],
+            vec![
+                ShapedSpan::Fixed {
+                    range: 0..1,
+                    width: px(20.),
+                },
+                ShapedSpan::Fixed {
+                    range: 1..2,
+                    width: px(-30.),
+                },
+                ShapedSpan::Fixed {
+                    range: 2..3,
+                    width: px(1.),
+                },
+            ],
+            vec![
+                ShapedSpan::Fixed {
+                    range: 3..5,
+                    width: px(1.),
+                },
+                ShapedSpan::Fixed {
+                    range: 0..3,
+                    width: px(2.),
+                },
+                ShapedSpan::Fixed {
+                    range: 1..4,
+                    width: px(4.),
+                },
+            ],
+            vec![ShapedSpan::Fixed {
+                range: 0..1,
+                width: px(f32::NAN),
+            }],
+            vec![ShapedSpan::Fixed {
+                range: 0..1,
+                width: px(f32::INFINITY),
+            }],
+            vec![],
+        ];
+        for (case, spans) in cases.into_iter().enumerate() {
+            let spans = ShapedSpans::new(spans);
+            for start in 0..=27 {
+                for end in 0..=27 {
+                    let range = start..end;
+                    let expected = original_spans_width(&spans.spans, &range);
+                    let actual = spans.width(range.clone());
+                    assert!(
+                        f32::from(expected).is_nan() && f32::from(actual).is_nan()
+                            || f32::from(actual).to_bits() == f32::from(expected).to_bits(),
+                        "case {case}, range {range:?}: {actual} != {expected}"
+                    );
+                    for limit in [
+                        px(-1.),
+                        px(0.),
+                        px(0.125),
+                        px(16.),
+                        px(f32::NAN),
+                        expected,
+                        px(f32::from(expected).next_down()),
+                        px(f32::from(expected).next_up()),
+                    ] {
+                        assert_eq!(
+                            spans.tail_fits(range.clone(), limit),
+                            expected <= limit,
+                            "case {case}, range {range:?}, limit {limit}, expected width {expected}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn many_short_spans_stop_tail_checks_after_the_budget_is_exceeded() {
+        const COUNT: usize = 8192;
+        let ranges = (0..COUNT).map(|ix| (ix..ix + 1, ix)).collect::<Vec<_>>();
+        let prepared = PreparedRanges::new(&ranges);
+        let spans = ShapedSpans::new(
+            (0..COUNT)
+                .map(|ix| ShapedSpan::Fixed {
+                    range: ix..ix + 1,
+                    width: px(10.),
+                })
+                .collect(),
+        );
+        SPAN_WIDTH_VISITS.with(|visits| visits.set(0));
+        for ix in 0..COUNT {
+            assert_eq!(prepared.for_range(ix..ix + 1).len(), 1);
+            assert_eq!(spans.width(ix..ix + 1), px(10.));
+            assert_eq!(spans.tail_fits(ix..COUNT, px(10.)), ix == COUNT - 1);
+        }
+        let visits = SPAN_WIDTH_VISITS.with(|visits| visits.get());
+        assert!(
+            visits <= 6 * COUNT,
+            "{visits} span visits for {COUNT} visual lines"
+        );
+    }
 
     #[test]
     fn prepared_text_segments_preserve_combined_style_clipping() {
