@@ -116,7 +116,7 @@ impl DeclarativeView {
     ) {
         let document = self.is_document();
         let renderer = if document {
-            content::format(language, cx).or_else(|| content::language_renderer(language, cx))
+            content::document_renderer(language, cx)
         } else {
             content::language_renderer(language, cx)
         };

@@ -515,3 +515,39 @@ fn package_selection_and_content_are_from_the_same_revision() {
         Some("a"),
     );
 }
+
+#[test]
+fn document_renderer_preserves_global_format_priority_with_one_catalog_pass() {
+    use super::{ContentSurface, first_document_renderer};
+    use std::cell::Cell;
+
+    let surface = |languages: &[&str], formats: &[&str]| ContentSurface {
+        languages: languages.iter().map(|s| s.to_string()).collect(),
+        formats: formats.iter().map(|s| s.to_string()).collect(),
+    };
+    let catalog = [
+        ("first-language", surface(&["kind"], &[])),
+        ("second-language", surface(&["kind"], &[])),
+        ("first-format", surface(&[], &["kind"])),
+        ("second-format", surface(&[], &["kind"])),
+    ];
+    let visited = Cell::new(0);
+    let entries = || {
+        catalog
+            .iter()
+            .map(|(id, entry)| (*id, entry))
+            .inspect(|_| visited.set(visited.get() + 1))
+    };
+    assert_eq!(
+        first_document_renderer("kind", entries()),
+        Some("first-format")
+    );
+    assert_eq!(visited.replace(0), 3);
+    assert_eq!(
+        first_document_renderer("kind", entries().take(2)),
+        Some("first-language")
+    );
+    assert_eq!(visited.replace(0), 2);
+    assert_eq!(first_document_renderer("missing", entries()), None);
+    assert_eq!(visited.get(), 4);
+}

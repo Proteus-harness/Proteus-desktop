@@ -73,9 +73,26 @@ fn first_format(
     })
 }
 
-/// Full-body contributors use an explicit media type rather than a package id.
-pub(in crate::ui) fn format(media_type: &str, cx: &App) -> Option<&'static str> {
-    first_format(media_type, active_contributors(cx))
+fn first_document_renderer<'a>(
+    kind: &str,
+    contributors: impl Iterator<Item = (&'static str, &'a ContentSurface)>,
+) -> Option<&'static str> {
+    let mut fallback = None;
+    for (id, content) in contributors {
+        if content.formats.iter().any(|format| format == kind) {
+            return Some(id);
+        }
+        if fallback.is_none() && content.languages.iter().any(|language| language == kind) {
+            fallback = Some(id);
+        }
+    }
+    fallback
+}
+
+/// Document media types take precedence over language registrations, even
+/// when a fallback language contributor occurs earlier in extension order.
+pub(super) fn document_renderer(kind: &str, cx: &App) -> Option<&'static str> {
+    first_document_renderer(kind, active_contributors(cx))
 }
 
 /// Select multiple body formats and their nested languages from one catalog order.
@@ -543,7 +560,7 @@ impl FormattedText {
 impl Render for FormattedText {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::ui::kit::SelectionCopyMenu as _;
-        let contributor = format(&self.format, cx);
+        let contributor = first_format(&self.format, active_contributors(cx));
         if self.contributor != contributor {
             self.view = contributor.map(|id| {
                 let content = Content {
