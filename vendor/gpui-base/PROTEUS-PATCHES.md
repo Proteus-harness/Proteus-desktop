@@ -187,3 +187,18 @@ sum. They cover unordered/overlapping and empty ranges, UTF-8 item offsets,
 reordered/repeated glyph clusters, negative advances and f32 thresholds. A
 fixed-width stress test bounds span visits for 8,192 one-span visual lines;
 those are metadata operations, not application FPS or native font timings.
+## Follow-up: selection and clipped row geometry
+
+Partial inline selection and copy project UTF-8 characters through a native
+position cursor. It advances hard lines and wrap rows in source-query order,
+keeps native inclusive wrap endpoints and float operation order, and rewinds
+for a backward query. Unwrapped fragments walk their existing glyphs directly;
+wrapped paragraphs use the shared exact first-qualifying-glyph index, including
+reordered and repeated clusters. This removes repeated full glyph/row scans
+without changing the document's source selection or retained fragment identity.
+The same index serves visible row bounds; clipped rows do not request widths,
+and the output vector allocates for emitted rows instead of the whole paragraph.
+Regression oracles retain the old native per-character/per-row calls and cover
+UTF-8 projection, reverse endpoints, hard breaks, wrap edges, and fractional
+origins. This is not viewport virtualization: cold shaping and full flow layout
+are still synchronous, and a partial selection still visits its source chars.

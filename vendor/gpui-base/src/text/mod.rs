@@ -15,6 +15,7 @@ mod node;
 mod range_highlight;
 pub(crate) mod selection;
 mod selection_adapter;
+mod selection_positions;
 mod state;
 mod stream_fade;
 mod style;
