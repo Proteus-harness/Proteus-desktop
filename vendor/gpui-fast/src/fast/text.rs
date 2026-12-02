@@ -5,9 +5,9 @@
 use crate::fast::layout::Adopted;
 use crate::{
     App, AvailableSpace, Bounds, DecorationRun, FontRun, FrameCache, Hsla, LayoutId, LineLayout,
-    LineLayoutCache, LineLayoutIndex, Pixels, PlatformTextSystem, SharedString, Size,
-    StrikethroughStyle, TextLayout, TextLayoutInner, TextOverflow, TextRun, TextStyle,
-    TruncateFrom, UnderlineStyle, WhiteSpace, Window, WindowTextSystem, WrappedLine,
+    LineLayoutCache, LineLayoutIndex, MeasuredLayoutAdoption, Pixels, PlatformTextSystem,
+    SharedString, Size, StrikethroughStyle, TextLayout, TextLayoutInner, TextOverflow, TextRun,
+    TextStyle, TruncateFrom, UnderlineStyle, WhiteSpace, Window, WindowTextSystem, WrappedLine,
 };
 use collections::{FxHashMap, FxHasher};
 use gpui_util::ResultExt as _;
@@ -646,13 +646,25 @@ impl Window {
     /// does, whose measurement can be carried over from the element at the
     /// same place last frame. `adopt` is given `state` and what that element
     /// measured from, and takes its measurement over if it still stands.
-    /// Otherwise `measure` may be run here, to tell whether it measures what
-    /// the node was measured at before. See
-    /// `TaffyLayoutEngine::request_retained_carried_measured_layout`.
-    pub(crate) fn request_carried_measured_layout<S: 'static>(
+    /// The leaf uses the default style. Adoption requires equality of every
+    /// measurement input, including external resource revisions. It is an
+    /// opt-in contract for callers that can prove this equality; ordinary
+    /// callbacks should use [`Window::request_measured_layout`].
+    ///
+    /// `adopt` must populate this element's output before returning either
+    /// successful variant. [`MeasuredLayoutAdoption::Node`] also retains the
+    /// previous closure and state, so its output destination must be redirected
+    /// to this element. Otherwise `measure` may run here under historical
+    /// constraints; `forget` clears its output if those sizes no longer stand.
+    /// Measurement must not consume an element or other frame-local resource.
+    ///
+    /// A parent can return to cached geometry at another width without calling
+    /// `measure`. Elements that keep width-specific paint data must restore it
+    /// for their placed bounds during prepaint, as text elements do.
+    pub fn request_carried_measured_layout<S: 'static>(
         &mut self,
         state: S,
-        adopt: impl FnOnce(&S, &dyn Any) -> Adopted,
+        adopt: impl FnOnce(&S, &dyn Any) -> MeasuredLayoutAdoption,
         forget: impl FnOnce(&S),
         measure: impl Fn(
             &S,

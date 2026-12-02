@@ -208,3 +208,32 @@ cluster in one backwards pass after the existing stable source-index sort.
 Every glyph still ends at the next distinct source index, or the hard line's
 end. Long combining clusters no longer search the same suffix per glyph;
 glyph order, horizontal extents, visual row identity, and shaping are unchanged.
+
+## Follow-up: carry unchanged flow measurements
+
+On `gpui-fast`, flows without native objects use the existing carried measured
+leaf contract. Adoption requires the same per-element frame-state owner and
+complete geometry inputs: text, links/highlights, resolved image dimensions,
+typography/rem size, scale factor, and font-database generation. The last
+immutable layout is copied into the current element's sink; the retained
+closure is redirected to that sink. Aliases keep independent outputs. A
+width revisit answered from Taffy's cache restores paint data at the placed
+width using the same measurement helper and bounded three-width cache.
+Flows with images adopt the geometry but rebind the current callback, so a
+same-size source replacement does not retain the old image or custom loader.
+
+This prevents unchanged frames from replaying every historical width and
+continually evicting each other from the smaller flow cache. Native inline
+objects keep the ordinary callback path: their frame-local elements must be
+created and consumed in the current frame. Intrinsic image sizes are measured
+before adoption, so a newly loaded image invalidates the layout. The non-fast
+GPUI configuration keeps the ordinary measurement API.
+
+The `carried_tests` module compares actual flow fragments, UTF-8 ranges,
+selection boxes and native-object painting against fresh windows. It exercises
+four widths and resize-back, distinct documents and alias paths, font/source/
+typography/scale changes, short/hard-break/nowrap/empty flows, and pending-to-
+loaded image geometry. Its work counter counts full flow layouts, not FPS.
+The separate native audit checks public TextView source, selection and copy
+and actual Cosmic fallback-to-installed font metrics. Cold layout of a new
+document or a changed width remains synchronous.

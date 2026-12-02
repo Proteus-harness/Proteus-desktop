@@ -358,20 +358,23 @@ impl MeasureLog {
     }
 }
 
-/// What an element made of the measurement the node it lays out was left
-/// with. See [`TaffyLayoutEngine::request_retained_carried_measured_layout`].
+/// Whether a self-measuring element can use the previous element's measurement.
+/// See [`Window::request_carried_measured_layout`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Adopted {
-    /// The measurement does not stand for this element.
+pub enum MeasuredLayoutAdoption {
+    /// The previous measurement cannot be adopted. The current measurement
+    /// is replayed or computed afresh before the element is placed.
     No,
-    /// The element took the measurement over, and measures the node from now
-    /// on: it differs from the element before it in something measuring it
-    /// again would use.
+    /// The element copied the previous result into its own output, and all
+    /// measured sizes remain valid. Future measurements use the new state.
     Measurement,
-    /// The element took the measurement over, and the node's closure measures
-    /// it as its own would: the node is left as it is.
+    /// The element copied the previous result into its own output, and the
+    /// previous closure/state can also perform every future measurement.
+    /// Any output destination used by that closure must point to this element.
     Node,
 }
+
+pub(crate) type Adopted = MeasuredLayoutAdoption;
 
 /// What [`TaffyLayoutEngine::claim`] found for an element's key.
 enum Claim {

@@ -38,3 +38,18 @@ name and compares carried/fresh elements, including an already measured
 `StyledText`. The native audit additionally checks actual fallback-to-installed
 font files against a fresh application. Installation does not itself request a
 window redraw; the new geometry is resolved when the text next lays out.
+
+# Opt-in carried measurements
+
+`Window::request_carried_measured_layout` and `MeasuredLayoutAdoption` expose
+the existing text-measurement contract to custom default-style leaves. A caller
+must prove that all geometry inputs still match, copy the last measurement to
+the current element, and redirect the retained closure's output if it keeps the
+node. Width-specific paint data must be restored when a parent returns cached
+geometry at another width without measuring the leaf. Ordinary measured
+callbacks keep their existing replay policy. No cache capacity is increased.
+
+Base's object-free InlineFlow is the first external caller. Its integration
+tests exercise actual Taffy retention, width revisits, current paint ownership,
+resource/typography changes, and native-object fallback. This API does not make
+arbitrary measurement callbacks side-effect-free or safe to retain.

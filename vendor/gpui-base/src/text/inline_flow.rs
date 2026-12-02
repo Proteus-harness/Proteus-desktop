@@ -82,7 +82,22 @@ pub(crate) struct InlineFlowLayoutState {
     /// one to paint. Per element, not per state: two flows under the same
     /// id (the same document shown twice) share the state's layouts but
     /// paint their own.
-    current: Rc<RefCell<Option<Rc<InlineFlowLayout>>>>,
+    current: FlowLayoutSink,
+    /// Current captured inputs restore a width-specific paint layout if Taffy
+    /// returns cached geometry without measuring the retained leaf again.
+    #[cfg(feature = "gpui-fast")]
+    carried: Option<Rc<FlowMeasureInputs>>,
+}
+
+type FlowLayoutSink = Rc<RefCell<Option<Rc<InlineFlowLayout>>>>;
+
+/// Geometry inputs are immutable. A retained node can redirect only the output
+/// sink to the next element; aliases keep separate sinks and frame-state owners.
+struct FlowMeasureInputs {
+    key: Rc<FlowLayoutKey>,
+    objects: Vec<Option<MeasuredInlineObject>>,
+    frame_state: Rc<RefCell<InlineFlowFrameState>>,
+    current: RefCell<FlowLayoutSink>,
 }
 
 /// What a flow keeps from one frame to the next, as GPUI element state under
@@ -152,11 +167,19 @@ struct FlowLayoutKey {
     items: Vec<MeasureItem>,
     image_sizes: Vec<Option<Size<Pixels>>>,
     typography: InlineFlowTypography,
+    scale_factor: f32,
+    #[cfg(feature = "gpui-fast")]
+    font_generation: usize,
 }
 
 impl FlowLayoutKey {
     fn matches(&self, other: &Self) -> bool {
-        self.items.len() == other.items.len()
+        #[cfg(feature = "gpui-fast")]
+        if self.font_generation != other.font_generation {
+            return false;
+        }
+        self.scale_factor == other.scale_factor
+            && self.items.len() == other.items.len()
             && self
                 .items
                 .iter()
@@ -467,6 +490,87 @@ impl IntoElement for InlineFlow {
     }
 }
 
+#[cfg(feature = "gpui-fast")]
+fn adopt_flow_measurement(
+    inputs: &Rc<FlowMeasureInputs>,
+    previous: &dyn std::any::Any,
+) -> gpui::MeasuredLayoutAdoption {
+    use gpui::MeasuredLayoutAdoption;
+    let Some(previous) = previous.downcast_ref::<Rc<FlowMeasureInputs>>() else {
+        return MeasuredLayoutAdoption::No;
+    };
+    if !Rc::ptr_eq(&inputs.frame_state, &previous.frame_state) || !inputs.key.matches(&previous.key)
+    {
+        return MeasuredLayoutAdoption::No;
+    }
+    let Some(layout) = previous.current.borrow().borrow().clone() else {
+        return MeasuredLayoutAdoption::No;
+    };
+    let current = inputs.current.borrow().clone();
+    // Copy, not take: an older retained element can still read its own output.
+    *current.borrow_mut() = Some(layout);
+    if inputs.key.image_sizes.iter().any(Option::is_some) {
+        // Geometry does not depend on the image source once its size is
+        // resolved, but keeping the old closure would retain that old source
+        // (or custom loader) across same-size replacements. Rebind current
+        // inputs while keeping the proven measurement and width cache.
+        return MeasuredLayoutAdoption::Measurement;
+    }
+    // Node keeps the previous closure. Later probes and settlement must write
+    // where this element's prepaint looks, rather than into last frame's sink.
+    *previous.current.borrow_mut() = current;
+    MeasuredLayoutAdoption::Node
+}
+
+fn measure_flow(
+    inputs: &FlowMeasureInputs,
+    known_dimensions: Size<Option<Pixels>>,
+    available_space: Size<AvailableSpace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Size<Pixels> {
+    let key = &inputs.key;
+    let typography = &key.typography;
+    let wrap_width = if typography.text_style.white_space == WhiteSpace::Normal {
+        known_dimensions.width.or(match available_space.width {
+            AvailableSpace::Definite(width) => Some(width),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let mut state = inputs.frame_state.borrow_mut();
+    // Deferred callbacks may run after another leaf requested the same
+    // fallback id (notably spanless HTML). Keep this request's captured inputs.
+    state.set_key(key.clone());
+    if let Some(layout) = state.layout_at(wrap_width) {
+        let size = layout.size;
+        *inputs.current.borrow().borrow_mut() = Some(layout);
+        return size;
+    }
+    let layout = window.with_rem_size(Some(typography.rem_size), |window| {
+        window.with_text_style(
+            Some(typography.text_style.subtract(&Default::default())),
+            |window| {
+                layout_measured_flow(
+                    &key.items,
+                    &key.image_sizes,
+                    &inputs.objects,
+                    &typography.text_style,
+                    wrap_width,
+                    window,
+                    cx,
+                )
+            },
+        )
+    });
+    let size = layout.size;
+    let layout = Rc::new(layout);
+    *inputs.current.borrow().borrow_mut() = Some(layout.clone());
+    state.push_layout(layout);
+    size
+}
+
 impl Element for InlineFlow {
     type RequestLayoutState = InlineFlowLayoutState;
     type PrepaintState = Vec<FlowPaintItem>;
@@ -525,59 +629,52 @@ impl Element for InlineFlow {
             items: measure_items,
             image_sizes,
             typography: typography.clone(),
+            scale_factor: window.scale_factor(),
+            #[cfg(feature = "gpui-fast")]
+            font_generation: window.text_system().font_database_generation(),
         });
         frame_state.borrow_mut().set_key(key.clone());
-        let layout_state = InlineFlowLayoutState {
-            typography: typography.clone(),
+        let current = FlowLayoutSink::default();
+        let inputs = Rc::new(FlowMeasureInputs {
+            key,
+            objects,
             frame_state: frame_state.clone(),
-            current: Rc::default(),
-        };
-        let current = layout_state.current.clone();
-
-        let layout_id = window.request_measured_layout(Default::default(), {
-            move |known_dimensions, available_space, window, cx| {
-                let wrap_width = if typography.text_style.white_space == WhiteSpace::Normal {
-                    known_dimensions.width.or(match available_space.width {
-                        AvailableSpace::Definite(width) => Some(width),
-                        _ => None,
-                    })
-                } else {
-                    None
-                };
-                let mut state = frame_state.borrow_mut();
-                // Deferred callbacks may run after another leaf requested the
-                // same fallback id (notably spanless HTML). Its key and native
-                // objects must never replace this request's captured inputs.
-                state.set_key(key.clone());
-                if let Some(layout) = state.layout_at(wrap_width) {
-                    let size = layout.size;
-                    *current.borrow_mut() = Some(layout);
-                    return size;
-                }
-                let state = &mut *state;
-                let layout = window.with_rem_size(Some(typography.rem_size), |window| {
-                    window.with_text_style(
-                        Some(typography.text_style.subtract(&Default::default())),
-                        |window| {
-                            layout_measured_flow(
-                                &key.items,
-                                &key.image_sizes,
-                                &objects,
-                                &typography.text_style,
-                                wrap_width,
-                                window,
-                                cx,
-                            )
-                        },
-                    )
-                });
-                let size = layout.size;
-                let layout = Rc::new(layout);
-                *current.borrow_mut() = Some(layout.clone());
-                state.push_layout(layout);
-                size
-            }
+            current: RefCell::new(current.clone()),
         });
+        // Native objects consume frame-local elements. They always retain the
+        // ordinary measurement path, even when their previous size was equal.
+        #[cfg(feature = "gpui-fast")]
+        let can_carry = !inputs
+            .key
+            .items
+            .iter()
+            .any(|item| matches!(item, MeasureItem::Object { .. }));
+        let layout_state = InlineFlowLayoutState {
+            typography,
+            frame_state,
+            current,
+            #[cfg(feature = "gpui-fast")]
+            carried: can_carry.then(|| inputs.clone()),
+        };
+        #[cfg(feature = "gpui-fast")]
+        if can_carry {
+            let layout_id = window.request_carried_measured_layout(
+                inputs,
+                adopt_flow_measurement,
+                |inputs| {
+                    inputs.current.borrow().borrow_mut().take();
+                },
+                |inputs, known, available, window, cx| {
+                    measure_flow(inputs, known, available, window, cx)
+                },
+                cx,
+            );
+            return (layout_id, layout_state);
+        }
+        let layout_id = window
+            .request_measured_layout(Default::default(), move |known, available, window, cx| {
+                measure_flow(&inputs, known, available, window, cx)
+            });
 
         (layout_id, layout_state)
     }
@@ -591,6 +688,31 @@ impl Element for InlineFlow {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        #[cfg(feature = "gpui-fast")]
+        if let Some(inputs) = &request_layout.carried {
+            let placed_width = (inputs.key.typography.text_style.white_space == WhiteSpace::Normal)
+                .then_some(bounds.size.width);
+            let needs_wrap = request_layout
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|layout| {
+                    layout.wrap_width != placed_width
+                        && !(layout.fragments.is_empty() && layout.empty_lines.is_empty())
+                });
+            if needs_wrap {
+                // Cached Taffy geometry does not invoke the measurement closure.
+                // Recreate only the paint data for the placed width, using this
+                // element's immutable inputs and existing bounded width cache.
+                measure_flow(
+                    inputs,
+                    bounds.size.map(Some),
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+            }
+        }
         let frame_state = request_layout.frame_state.clone();
         let Some(layout) = request_layout.current.borrow().clone() else {
             return Vec::new();
@@ -2057,6 +2179,9 @@ pub(super) fn slice_ranges<T, U>(
 
 #[cfg(test)]
 mod fragment_cursor_tests;
+
+#[cfg(all(test, feature = "gpui-fast"))]
+mod carried_tests;
 
 #[cfg(test)]
 mod tests {

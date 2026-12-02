@@ -1,0 +1,560 @@
+//! Exercise actual InlineFlow requests, Taffy retention, prepaint and paint.
+//! Fresh windows are geometry oracles; the counter counts real flow layouts.
+
+use super::*;
+use crate::text::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
+use gpui::{
+    Context, InteractiveElement as _, ParentElement as _, Render, TestApp, TestAppWindow, div,
+};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+#[derive(Clone)]
+struct Spec {
+    text: SharedString,
+    state: Arc<Mutex<InlineState>>,
+    width: Pixels,
+    font_size: Pixels,
+    nowrap: bool,
+    image: Option<ImageSource>,
+    object: Option<(Arc<AtomicUsize>, Arc<AtomicUsize>)>,
+}
+
+impl Spec {
+    fn new(text: &str, width: f32) -> Self {
+        Self {
+            text: text.to_owned().into(),
+            state: Arc::default(),
+            width: px(width),
+            font_size: px(16.),
+            nowrap: false,
+            image: None,
+            object: None,
+        }
+    }
+
+    fn items(&self) -> Vec<InlineFlowItem> {
+        let highlights = self
+            .text
+            .find("code")
+            .map(|start| {
+                (
+                    start..start + 4,
+                    InlineHighlight {
+                        font_family: Some(MONO.into()),
+                        font_size_scale: Some(0.875),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into_iter()
+            .collect();
+        let mut items = vec![InlineFlowItem::Text {
+            state: self.state.clone(),
+            text: self.text.clone(),
+            links: vec![],
+            highlights,
+            backgrounds: vec![],
+            reveal: None,
+        }];
+        if let Some(source) = &self.image {
+            items.push(InlineFlowItem::Image {
+                source: source.clone(),
+                link: None,
+                title: String::new(),
+                width: None,
+                height: None,
+            });
+        }
+        if let Some((width, builds)) = &self.object {
+            let width = width.clone();
+            let builds = builds.clone();
+            items.push(InlineFlowItem::Object {
+                text: "object".into(),
+                id: 0,
+                renderer: Arc::new(move |_, _, _| {
+                    builds.fetch_add(1, Relaxed);
+                    Some(
+                        crate::text::InlineElement::new(
+                            div()
+                                .w(px(width.load(Relaxed) as f32))
+                                .h(px(18.))
+                                .bg(gpui::rgb(0x2468ab)),
+                        )
+                        .with_baseline(px(12.)),
+                    )
+                }),
+                accessibility_label: "object".into(),
+                selected: Arc::default(),
+                style: Default::default(),
+                link: None,
+            });
+        }
+        items
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    kind: u8,
+    item: usize,
+    bounds: Bounds<Pixels>,
+    text: SharedString,
+    range: Range<usize>,
+    font_size: Pixels,
+    selection: Option<Bounds<Pixels>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Geometry {
+    bounds: Bounds<Pixels>,
+    pieces: Vec<Piece>,
+    empty_lines: Vec<(usize, Bounds<Pixels>)>,
+}
+
+struct Record {
+    geometry: Geometry,
+    frame_owner: usize,
+    sink: usize,
+    carried: bool,
+}
+
+struct Observed {
+    inner: InlineFlow,
+    records: Rc<RefCell<Vec<Record>>>,
+}
+
+impl IntoElement for Observed {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Observed {
+    type RequestLayoutState = InlineFlowLayoutState;
+    type PrepaintState = Vec<FlowPaintItem>;
+    fn id(&self) -> Option<ElementId> {
+        self.inner.id()
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.inner.request_layout(id, inspector, window, cx)
+    }
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let painted = self
+            .inner
+            .prepaint(id, inspector, bounds, state, window, cx);
+        let layout = state
+            .current
+            .borrow()
+            .clone()
+            .expect("the current element has paint data");
+        let pieces = layout
+            .fragments
+            .iter()
+            .map(|fragment| match fragment {
+                PositionedFragment::Text {
+                    item_ix,
+                    origin,
+                    size,
+                    text,
+                    source_range,
+                    font_size,
+                    selection_bounds,
+                    ..
+                } => Piece {
+                    kind: 0,
+                    item: *item_ix,
+                    bounds: Bounds::new(*origin, *size),
+                    text: text.clone(),
+                    range: source_range.clone(),
+                    font_size: *font_size,
+                    selection: Some(*selection_bounds),
+                },
+                PositionedFragment::Image {
+                    item_ix,
+                    origin,
+                    size,
+                } => Piece {
+                    kind: 1,
+                    item: *item_ix,
+                    bounds: Bounds::new(*origin, *size),
+                    text: "".into(),
+                    range: 0..0,
+                    font_size: px(0.),
+                    selection: None,
+                },
+                PositionedFragment::Object {
+                    item_ix,
+                    origin,
+                    object,
+                    selection_bounds,
+                } => Piece {
+                    kind: 2,
+                    item: *item_ix,
+                    bounds: Bounds::new(*origin, object.metrics.size),
+                    text: "".into(),
+                    range: 0..0,
+                    font_size: px(0.),
+                    selection: Some(*selection_bounds),
+                },
+            })
+            .collect();
+        self.records.borrow_mut().push(Record {
+            geometry: Geometry {
+                bounds,
+                pieces,
+                empty_lines: layout.empty_lines.clone(),
+            },
+            frame_owner: Rc::as_ptr(&state.frame_state) as usize,
+            sink: Rc::as_ptr(&state.current) as usize,
+            carried: state.carried.is_some(),
+        });
+        painted
+    }
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        painted: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner
+            .paint(id, inspector, bounds, state, painted, window, cx)
+    }
+}
+
+struct Probe {
+    specs: Vec<Spec>,
+    alias: bool,
+    records: Rc<RefCell<Vec<Record>>>,
+}
+
+impl Render for Probe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.records.borrow_mut().clear();
+        let children = self
+            .specs
+            .iter()
+            .enumerate()
+            .map(|(ix, spec)| {
+                let mut parent = div()
+                    .w(spec.width)
+                    .font_family(BODY)
+                    .text_size(spec.font_size)
+                    .line_height(px(23.3));
+                if spec.nowrap {
+                    parent = parent.whitespace_nowrap();
+                }
+                let parent = parent.child(Observed {
+                    inner: InlineFlow::new("flow", spec.items(), None),
+                    records: self.records.clone(),
+                });
+                if self.alias {
+                    parent.into_any_element()
+                } else {
+                    parent.id(("document", ix)).into_any_element()
+                }
+            })
+            .collect::<Vec<_>>();
+        div().children(children)
+    }
+}
+
+fn open(app: &mut TestApp, specs: &[Spec], alias: bool) -> TestAppWindow<Probe> {
+    app.open_window(|_, _| Probe {
+        specs: specs.to_vec(),
+        alias,
+        records: Rc::default(),
+    })
+}
+
+fn draw(window: &mut TestAppWindow<Probe>) -> Vec<Geometry> {
+    window.update(|_, _, cx| cx.notify());
+    window.draw();
+    window.read(|probe, _| {
+        probe
+            .records
+            .borrow()
+            .iter()
+            .map(|record| record.geometry.clone())
+            .collect()
+    })
+}
+
+fn fresh(app: &mut TestApp, specs: &[Spec], alias: bool, scale: f32) -> Vec<Geometry> {
+    let mut window = open(app, specs, alias);
+    window.simulate_scale_factor_change(scale);
+    draw(&mut window);
+    app.run_until_parked();
+    draw(&mut window)
+}
+
+fn layouts() -> usize {
+    FLOW_LAYOUTS.with(|count| count.get())
+}
+
+const PARAGRAPH: &str = "body code Привет e\u{301} words spread across a paragraph. ";
+
+#[test]
+fn four_width_history_and_resize_back_keep_unchanged_flow_work_zero() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let mut specs = vec![Spec::new(&PARAGRAPH.repeat(12), 320.)];
+    let mut window = open(&mut app, &specs, false);
+    for width in [320., 80., 640., 480., 320., 80., 480.] {
+        specs[0].width = px(width);
+        window.update(|view, _, cx| {
+            view.specs = specs.clone();
+            cx.notify();
+        });
+        let actual = draw(&mut window);
+        let expected = fresh(&mut app, &specs, false, 1.);
+        assert_eq!(actual, expected, "first placed geometry at width {width}");
+        for _ in 0..4 {
+            let before = layouts();
+            assert_eq!(draw(&mut window), expected, "warm width {width}");
+            assert_eq!(
+                layouts(),
+                before,
+                "unchanged width {width} must not replay old widths"
+            );
+        }
+    }
+}
+
+#[test]
+fn same_content_different_documents_and_aliases_keep_their_own_paint_outputs() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    for alias in [false, true] {
+        let mut specs = vec![
+            Spec::new(&PARAGRAPH.repeat(4), 320.),
+            Spec::new(&PARAGRAPH.repeat(4), 80.),
+        ];
+        // The alias case also shares the document-owned selection state, as a
+        // preview of the same document does. Output sinks must still differ.
+        if alias {
+            specs[1].state = specs[0].state.clone();
+        }
+        let mut window = open(&mut app, &specs, alias);
+        for (left, right) in [(320., 80.), (640., 480.), (80., 320.), (320., 80.)] {
+            specs[0].width = px(left);
+            specs[1].width = px(right);
+            window.update(|view, _, cx| {
+                view.specs = specs.clone();
+                cx.notify();
+            });
+            let expected = fresh(&mut app, &specs, alias, 1.);
+            for _ in 0..3 {
+                let actual = draw(&mut window);
+                assert_eq!(actual, expected, "alias={alias}, widths={left}/{right}");
+                window.read(|probe, _| {
+                    let records = probe.records.borrow();
+                    assert_eq!(records.len(), 2);
+                    assert_ne!(records[0].sink, records[1].sink);
+                    if !alias {
+                        assert_ne!(records[0].frame_owner, records[1].frame_owner);
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn source_typography_font_revision_and_scale_invalidate_carried_geometry() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let mut specs = vec![Spec::new(&PARAGRAPH.repeat(4), 320.)];
+    let mut window = open(&mut app, &specs, false);
+    draw(&mut window);
+    for (text, font_size, scale, install) in [
+        (PARAGRAPH.repeat(5), 16., 1., false),
+        (PARAGRAPH.repeat(5), 22., 1., false),
+        (PARAGRAPH.repeat(5), 22., 1.25, false),
+        (PARAGRAPH.repeat(5), 22., 1.25, true),
+    ] {
+        specs[0].text = text.into();
+        specs[0].font_size = px(font_size);
+        let before = layouts();
+        if install {
+            app.text_system().add_fonts(vec![]).unwrap();
+        }
+        window.simulate_scale_factor_change(scale);
+        window.update(|view, _, cx| {
+            view.specs = specs.clone();
+            cx.notify();
+        });
+        let actual = draw(&mut window);
+        assert!(
+            layouts() > before,
+            "changed captured input invalidates layout"
+        );
+        assert_eq!(actual, fresh(&mut app, &specs, false, scale));
+        let before = layouts();
+        assert_eq!(draw(&mut window), actual);
+        assert_eq!(layouts(), before, "changed inputs become reusable");
+    }
+}
+
+#[test]
+fn intrinsic_short_hard_break_and_nowrap_flows_match_fresh_placement() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    for (text, nowrap) in [
+        ("code", false),
+        ("code\n\nend", false),
+        (PARAGRAPH, true),
+        ("", false),
+    ] {
+        let mut spec = Spec::new(text, 320.);
+        spec.nowrap = nowrap;
+        let mut window = open(&mut app, &[spec.clone()], false);
+        for width in [320., 80., 640., 480., 320.] {
+            spec.width = px(width);
+            window.update(|view, _, cx| {
+                view.specs[0] = spec.clone();
+                cx.notify();
+            });
+            let actual = draw(&mut window);
+            assert_eq!(actual, fresh(&mut app, &[spec.clone()], false, 1.));
+            let before = layouts();
+            assert_eq!(draw(&mut window), actual);
+            assert_eq!(layouts(), before, "short/nowrap placement settles");
+        }
+    }
+}
+
+#[test]
+fn native_objects_still_rebuild_and_paint_the_current_frame_element() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let width = Arc::new(AtomicUsize::new(30));
+    let builds = Arc::new(AtomicUsize::new(0));
+    let mut spec = Spec::new("code body ", 320.);
+    spec.object = Some((width.clone(), builds.clone()));
+    let mut window = open(&mut app, &[spec.clone()], false);
+    for object_width in [30, 30, 80, 80, 30] {
+        width.store(object_width, Relaxed);
+        let before = builds.load(Relaxed);
+        let actual = draw(&mut window);
+        assert!(builds.load(Relaxed) > before);
+        assert_eq!(actual, fresh(&mut app, &[spec.clone()], false, 1.));
+        window.update(|view, window, _| {
+            assert!(
+                !view.records.borrow()[0].carried,
+                "native objects never opt in"
+            );
+            let background: gpui::Background = gpui::rgb(0x2468ab).into();
+            let quads = window.painted_quads();
+            let boxes = quads
+                .iter()
+                .filter(|quad| quad.background == background)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                boxes.len(),
+                1,
+                "exactly one current-frame native object paints"
+            );
+            assert_eq!(
+                boxes[0].bounds.size.width,
+                px(object_width as f32).scale(window.scale_factor())
+            );
+        });
+    }
+}
+
+// Original tiny solid-color PNGs, generated from RGBA pixels for this test.
+const IMAGE_2_BY_3: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 3, 8, 6, 0,
+    0, 0, 185, 234, 222, 129, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 8, 232, 57, 241, 31, 132,
+    25, 48, 24, 0, 206, 211, 15, 211, 243, 180, 255, 82, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+const IMAGE_10_BY_5: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 10, 0, 0, 0, 5, 8, 6, 0,
+    0, 0, 124, 100, 125, 104, 0, 0, 0, 19, 73, 68, 65, 84, 120, 156, 99, 8, 232, 57, 241, 159, 24,
+    204, 48, 4, 20, 2, 0, 147, 231, 131, 215, 34, 179, 161, 62, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+    66, 96, 130,
+];
+
+#[test]
+fn newly_loaded_image_dimensions_invalidate_the_same_source_flow() {
+    use std::cell::Cell;
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let images = [IMAGE_2_BY_3, IMAGE_10_BY_5].map(|bytes| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes.to_vec(),
+        ))
+    });
+    let available = Rc::new(Cell::new(0usize));
+    let source = ImageSource::Custom(Arc::new({
+        let available = available.clone();
+        move |window, cx| {
+            let index = available.get();
+            if index == 0 {
+                None
+            } else {
+                images[index - 1]
+                    .clone()
+                    .use_render_image(window, cx)
+                    .map(Ok)
+            }
+        }
+    }));
+    let mut spec = Spec::new("code image ", 320.);
+    spec.image = Some(source);
+    let mut window = open(&mut app, &[spec.clone()], false);
+    let pending = draw(&mut window);
+    for (index, expected_size) in [
+        (1, size(px(2.), px(3.))),
+        (2, size(px(10.), px(5.))),
+        (1, size(px(2.), px(3.))),
+    ] {
+        let before = layouts();
+        available.set(index);
+        draw(&mut window);
+        app.run_until_parked();
+        let actual = draw(&mut window);
+        assert!(
+            layouts() > before,
+            "new intrinsic dimensions invalidate geometry"
+        );
+        let image = actual[0]
+            .pieces
+            .iter()
+            .find(|piece| piece.kind == 1)
+            .unwrap();
+        assert_eq!(
+            image.bounds.size, expected_size,
+            "the loaded intrinsic size is used"
+        );
+        assert_ne!(actual, pending, "placeholder dimensions are replaced");
+        assert_eq!(actual, fresh(&mut app, &[spec.clone()], false, 1.));
+        let before = layouts();
+        assert_eq!(draw(&mut window), actual);
+        assert_eq!(layouts(), before, "unchanged image geometry is reusable");
+    }
+}
