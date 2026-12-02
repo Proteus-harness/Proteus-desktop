@@ -202,3 +202,9 @@ Regression oracles retain the old native per-character/per-row calls and cover
 UTF-8 projection, reverse endpoints, hard breaks, wrap edges, and fractional
 origins. This is not viewport virtualization: cold shaping and full flow layout
 are still synchronous, and a partial selection still visits its source chars.
+
+Range-highlight and reveal geometry assign the end of a repeated native glyph
+cluster in one backwards pass after the existing stable source-index sort.
+Every glyph still ends at the next distinct source index, or the hard line's
+end. Long combining clusters no longer search the same suffix per glyph;
+glyph order, horizontal extents, visual row identity, and shaping are unchanged.

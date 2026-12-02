@@ -1613,19 +1613,28 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
         let line_boxes = &mut boxes[line_boxes..];
         line_boxes.sort_by_key(|glyph| glyph.text.start);
         let line_end = line_start + line.len();
-        for ix in 0..line_boxes.len() {
-            let start = line_boxes[ix].text.start;
-            line_boxes[ix].text.end = line_boxes[ix + 1..]
-                .iter()
-                .map(|glyph| glyph.text.start)
-                .find(|next| *next > start)
-                .unwrap_or(line_end);
-        }
+        finish_glyph_text_ranges(line_boxes, line_end);
 
         row += line.wrap_boundaries.len() + 1;
         line_start = line_end + 1;
     }
     boxes
+}
+
+/// `glyphs` is already sorted by source index. Every glyph of a cluster ends
+/// at the next distinct index, including clusters that span style runs or
+/// visual rows. Walking backwards visits a repeated cluster once instead of
+/// searching its suffix again for each of its glyphs.
+fn finish_glyph_text_ranges(glyphs: &mut [GlyphBox], line_end: usize) {
+    let mut next_start = line_end;
+    let mut next_distinct = line_end;
+    for glyph in glyphs.iter_mut().rev() {
+        if glyph.text.start != next_start {
+            next_distinct = next_start;
+            next_start = glyph.text.start;
+        }
+        glyph.text.end = next_distinct;
+    }
 }
 
 /// The boxes behind the text of `range`, as a row and the horizontal extent
@@ -3472,6 +3481,43 @@ mod selection_geometry_regressions {
         test_fonts::{BODY, WideMonoTextSystem},
     };
     use gpui::{AvailableSpace, TestApp};
+
+    #[test]
+    fn repeated_glyph_clusters_keep_the_next_distinct_source_boundary() {
+        let mut seed = 0xf714_09d2_u64;
+        for count in (0..64).chain([4096]) {
+            let mut glyphs = (0..count)
+                .map(|ix| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let start = if count == 4096 {
+                        // One large combining cluster, split across rows.
+                        3
+                    } else {
+                        3 + (seed >> 32) as usize % 7
+                    };
+                    GlyphBox {
+                        text: start..start,
+                        row: ix % 5,
+                        left: px(ix as f32 * 0.3),
+                        right: px(ix as f32 * 0.3 + 0.2),
+                    }
+                })
+                .collect::<Vec<_>>();
+            glyphs.sort_by_key(|glyph| glyph.text.start);
+            let mut expected = glyphs.clone();
+            let line_end = 12;
+            for ix in 0..expected.len() {
+                let start = expected[ix].text.start;
+                expected[ix].text.end = expected[ix + 1..]
+                    .iter()
+                    .map(|glyph| glyph.text.start)
+                    .find(|next| *next > start)
+                    .unwrap_or(line_end);
+            }
+            finish_glyph_text_ranges(&mut glyphs, line_end);
+            assert_eq!(glyphs, expected, "{count} glyphs");
+        }
+    }
 
     // Previous production walkers remain the oracle. They call native layout
     // methods for every character/row, without the shared index or cursor.
