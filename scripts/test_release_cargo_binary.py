@@ -11,7 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -342,6 +342,23 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertEqual(self.record()["module_sdk_source"]["commit"], "current-Proteus-core")
         self.assertFalse((self.portable.PORTABLE / "bin/old-module").exists())
         self.assertFalse((self.portable.PORTABLE / "share/modules/old").exists())
+
+    def test_core_and_modules_record_the_same_selected_core_source_once(self):
+        core_root = self.root / "harness"
+        config = core_root / "configs/profile"
+        config.parent.mkdir(parents=True)
+        config.write_text("new Core profile")
+        subprocess.run(["git", "init", "-q"], cwd=core_root, check=True)
+        subprocess.run(["git", "add", "configs/profile"], cwd=core_root, check=True)
+        self.invoke("--components", "core", "modules")
+        record = self.record()
+        core = self.portable.SOURCE_NAMES["core"]
+        self.assertEqual(record["sources"][core], {"commit": "current-Proteus-core"})
+        self.assertEqual(record["module_sdk_source"], record["sources"][core])
+        self.assertEqual(
+            [item for item in self.source_record.call_args_list if item.args[0] == core],
+            [call(core, core_root)],
+        )
 
     def seed_package_updates(self):
         path = self.base / "share/release-sources.json"

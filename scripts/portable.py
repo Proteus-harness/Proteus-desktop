@@ -112,7 +112,10 @@ def assemble(stage, selected, roots, profile, base_record=None):
             record["sources"][SOURCE_NAMES[component]] = source_record(
                 SOURCE_NAMES[component], roots[component])
         if "modules" in selected:
-            record["module_sdk_source"] = source_record("Proteus-core", roots["core"])
+            core = SOURCE_NAMES["core"]
+            # Only reuse Core's record if this update built it from the same checkout.
+            record["module_sdk_source"] = (record["sources"][core] if "core" in selected
+                                           else source_record(core, roots["core"]))
         if "desktop" in selected:
             record["version"] = version(NATIVE)
             record.update(desktop_compatibility(NATIVE))
