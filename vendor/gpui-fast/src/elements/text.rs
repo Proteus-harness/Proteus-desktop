@@ -625,6 +625,7 @@ enum TextPaintPass {
 }
 
 pub(crate) struct TextLayoutInner {
+    pub(crate) font_generation: usize,
     pub(crate) len: usize,
     pub(crate) lines: SmallVec<[WrappedLine; 1]>,
     pub(crate) line_height: Pixels,

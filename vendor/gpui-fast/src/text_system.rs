@@ -296,6 +296,16 @@ impl TextSystem {
         names
     }
 
+    /// The font database revision of this text system.
+    ///
+    /// Successful [`Self::add_fonts`] calls advance it. Callers retaining
+    /// shaped text or its geometry must include this revision in their cache
+    /// key: an unchanged family name can resolve to a newly installed font.
+    /// Revisions from different text systems are not comparable.
+    pub fn font_database_generation(&self) -> usize {
+        self.font_generation.load(Ordering::Acquire)
+    }
+
     /// Add a font's data to the text system.
     ///
     /// Cached font resolution and line layouts are invalidated after installation.

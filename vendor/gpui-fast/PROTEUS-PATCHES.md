@@ -24,3 +24,17 @@ and the successful replay/settlement paths are unchanged.
 four widths, typography/source changes, unchanged replay, exact fresh geometry,
 and oversized history recovery. Native Cosmic A/B diagnostics are kept in the
 performance audit; native shaping counts are not display FPS.
+
+# Retained text after font installation
+
+`TextSystem::font_database_generation()` exposes the successful-install revision
+of one text system. Carried text inputs and the measured `TextLayout` now record
+this revision. A retained node cannot adopt a previous font revision, and a
+caller-retained `StyledText` cannot answer replay from its old cached size.
+This leaves unchanged text's adoption and the existing line-cache policy intact.
+
+`fast::tests::font_installation` changes glyph advances behind an unchanged family
+name and compares carried/fresh elements, including an already measured
+`StyledText`. The native audit additionally checks actual fallback-to-installed
+font files against a fresh application. Installation does not itself request a
+window redraw; the new geometry is resolved when the text next lays out.

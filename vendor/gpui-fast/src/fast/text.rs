@@ -43,6 +43,8 @@ pub(crate) struct TextMeasureInputs {
     text_style: Rc<TextStyle>,
     font_size: Pixels,
     line_height: Pixels,
+    /// Family names alone do not identify fonts after runtime installation.
+    font_generation: usize,
     /// The layout of the element whose inputs these are, or of a later one
     /// that took the measurement over while leaving the node with these.
     layout: RefCell<TextLayout>,
@@ -133,7 +135,8 @@ impl TextMeasureInputs {
             })
         }
         let (style, other_style) = (&*self.text_style, &*other.text_style);
-        if !(self.text == other.text
+        if !(self.font_generation == other.font_generation
+            && self.text == other.text
             && self.font_size == other.font_size
             && self.line_height == other.line_height
             && style.white_space == other_style.white_space
@@ -230,6 +233,7 @@ fn measure_inputs(
         text_style,
         font_size,
         line_height,
+        font_generation: window.text_system().font_database_generation(),
         layout: RefCell::new(layout.clone()),
     }
 }
@@ -412,9 +416,11 @@ fn measure_text(
         text_style,
         font_size,
         line_height,
+        font_generation: _,
         layout,
     } = inputs;
     let layout = &*layout.borrow();
+    let font_generation = window.text_system().font_database_generation();
     let (font_size, line_height) = (*font_size, *line_height);
     let wrap_width = if text_style.white_space == WhiteSpace::Normal {
         known_dimensions.width.or(match available_space.width {
@@ -444,6 +450,9 @@ fn measure_text(
     // an unconstrained probe with that would size a box as wide as its
     // content to the narrow width, for good.
     if let Some(text_layout) = layout.measured.borrow().as_ref()
+        // A caller can bring a previously measured StyledText back. Reject
+        // its old font geometry here too, before a replay can vouch for it.
+        && text_layout.font_generation == font_generation
         && let Some(size) = text_layout.size
         && (wrap_width == text_layout.wrap_width
             || (wrap_width.is_none()
@@ -511,6 +520,7 @@ fn measure_text(
         .log_err()
     else {
         layout.measured.borrow_mut().replace(TextLayoutInner {
+            font_generation,
             lines: Default::default(),
             len: 0,
             line_height,
@@ -529,6 +539,7 @@ fn measure_text(
         size.width = size.width.max(line_size.width).ceil();
     }
     layout.measured.borrow_mut().replace(TextLayoutInner {
+        font_generation,
         lines,
         len,
         line_height,
@@ -611,6 +622,7 @@ fn carry_measurement(layout: &TextLayout) -> Option<TextLayoutInner> {
 /// A copy of what a measurement left, without where it was last painted.
 fn copy_measurement(inner: &TextLayoutInner) -> TextLayoutInner {
     TextLayoutInner {
+        font_generation: inner.font_generation,
         len: inner.len,
         lines: inner
             .lines
@@ -1243,6 +1255,7 @@ mod tests {
                 text_style,
                 font_size,
                 line_height,
+                font_generation: window.text_system().font_database_generation(),
                 layout: RefCell::new(TextLayout::default()),
             };
             let probe = |width| Size {

@@ -5,6 +5,7 @@ mod a11y;
 mod cached_layout;
 mod dependencies;
 mod dispatch;
+mod font_installation;
 mod global_id;
 mod layers;
 mod layers_lists;
