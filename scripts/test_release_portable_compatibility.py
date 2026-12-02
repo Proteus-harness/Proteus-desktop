@@ -366,7 +366,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             (directory / "sample").rename(directory / "second")
             extension_files(directory)
         calls = (
-            (packaged_dir, lambda: self.state.verify_protocol(base, native, ("desktop",), {})),
+            (packaged_dir, lambda: self.state.read_record(base, desktop_update=native)),
             (packaged_dir, lambda: self.state.read_record(base, verify_compatibility=True)),
             (source_dir, lambda: self.state.verify_extension_source(base, source, record(self.state))),
         )
@@ -386,6 +386,22 @@ class PortableCompatibilityTests(unittest.TestCase):
                     directory / "sample/extension.json",
                     directory / "second/extension.json",
                 ])
+
+    def test_desktop_update_reads_retained_base_extension_manifest_once(self):
+        base_manifest = self.portable.PORTABLE / "share/extensions/sample/extension.json"
+        reads = []
+        read_text = Path.read_text
+
+        def observe(path, *args, **kwargs):
+            if path == base_manifest:
+                reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", observe):
+            self.run_main(["--components", "desktop"])
+        self.assertEqual(reads, [base_manifest])
+        self.portable.install_desktop.assert_called_once()
+        self.portable.publish.assert_called_once()
 
     def test_protocol_mismatch_precedes_feature_validation(self):
         base = self.portable.PORTABLE

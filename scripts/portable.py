@@ -24,7 +24,7 @@ from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules
 from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCODE_WORKER,
                             binary_hashes, bundled_module_program, clear_modules,
-                            publish, read_record, update_lock, verify_extension_source, verify_protocol)
+                            publish, read_record, update_lock, verify_extension_source)
 from runtime_paths import desktop_compatibility
 from release_metadata import install_component_notices, source_record, version, write_manifest
 
@@ -228,9 +228,8 @@ def _update(args, selected):
     if args.plan:
         return
     complete = set(selected) == set(COMPONENTS)
-    record = None if complete else read_record(base)
-    if selected and not complete:
-        verify_protocol(base, NATIVE, selected, record)
+    desktop_update = NATIVE if "desktop" in selected and "extensions" not in selected else None
+    record = None if complete else read_record(base, desktop_update=desktop_update)
     roots = {"desktop": NATIVE}
     # Resolve only chosen sources; modules also need read-only hook SDK sources.
     if "core" in selected or "modules" in selected:

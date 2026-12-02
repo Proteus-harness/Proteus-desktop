@@ -60,7 +60,7 @@ def load_portable():
     return portable, state
 
 
-def read_fixture(base, *, verify_compatibility=False):
+def read_fixture(base, *, verify_compatibility=False, desktop_update=None):
     return json.loads((base / 'share/release-sources.json').read_text())
 
 
@@ -85,7 +85,6 @@ def configure(root):
     portable.PORTABLE = portable.BUILD / 'Proteus'
     portable.read_record = read_fixture
     portable.resolve = lambda name: root / 'unused-source' / name
-    portable.verify_protocol = lambda *args: None
     portable.verify_extension_source = lambda *args: None
     portable.limit = lambda: None
     portable.assemble = assemble_fixture

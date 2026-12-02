@@ -14,8 +14,12 @@ from component_names import SOURCE_NAMES
 COMPONENTS = tuple(SOURCE_NAMES)
 
 
-def read_record(base, *, verify_compatibility=False):
-    """Read a complete package; the final stage must also be compatible."""
+def read_record(base, *, verify_compatibility=False, desktop_update=None):
+    """Validate a package, using the same manifest reads for any compatibility check.
+
+    A replacement Desktop must support the retained extensions. Otherwise the
+    base only needs to be complete, so replacing both can repair a mismatch.
+    """
     try:
         record = json.loads((base / "share/release-sources.json").read_text())
         required = ("bin/proteus", "bin/proteus-native", "proteus-native",
@@ -60,6 +64,13 @@ def read_record(base, *, verify_compatibility=False):
             "Use --base PATH with a prebuilt portable, or --full for an explicit bootstrap."
         ) from error
 
+    if desktop_update is not None:
+        protocols, requirements = _extension_compatibility(extension_specs)
+        desktop = desktop_compatibility(desktop_update)
+        if protocols != {desktop["desktop_protocol"]}:
+            raise SystemExit("Ready extensions use another protocol; explicitly select "
+                             "--components desktop extensions (no components are rebuilt automatically)")
+        verify_feature_requirements(requirements, desktop["desktop_features"])
     if verify_compatibility:
         _verify_packaged_extensions(record, extension_specs)
     return record
@@ -82,18 +93,6 @@ def _extension_compatibility(specs):
         protocols.add(manifest["protocol"])
         requirements.append((path, manifest.get("required_features", [])))
     return protocols, requirements
-
-
-def verify_protocol(base, native, selected, record):
-    if "desktop" in selected and "extensions" not in selected:
-        protocols, requirements = _extension_compatibility(_extension_specs(base / "share/extensions"))
-        desktop = desktop_compatibility(native)
-        if protocols != {desktop["desktop_protocol"]}:
-            raise SystemExit("Ready extensions use another protocol; explicitly select "
-                             "--components desktop extensions (no components are rebuilt automatically)")
-        verify_feature_requirements(requirements, desktop["desktop_features"])
-    # The selected Extensions protocol comes from its own source checkout,
-    # not an unrelated, unselected Desktop checkout.
 
 
 def _verify_packaged_extensions(record, specs):
