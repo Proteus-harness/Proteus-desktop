@@ -152,7 +152,11 @@ impl SessionMarks {
     /// each session independently; neither action moves its descendants.
     pub fn arrange<'a>(&self, sessions: &'a [ConversationSummary], view: &View) -> Listing<'a> {
         let search = view.search.trim().to_lowercase();
-        let marks: Vec<_> = sessions.iter().map(|s| self.get(&s.key)).collect();
+        let marks = if self.0.is_empty() {
+            vec![SessionMark::default(); sessions.len()]
+        } else {
+            sessions.iter().map(|s| self.get(&s.key)).collect()
+        };
         let by_id: HashMap<_, _> = sessions
             .iter()
             .enumerate()
