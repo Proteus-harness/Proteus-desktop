@@ -459,16 +459,18 @@ impl Runtime {
     fn handle(&mut self, signal: Signal, cx: &mut Context<Self>) {
         match signal {
             Signal::Message(Incoming::Capabilities { features }) => {
-                if let Some(nonce) = self.content_ack.offer(
-                    features.iter().any(|feature| feature == CONTENT_RENDER_ACK),
-                    || uuid::Uuid::new_v4().to_string(),
-                ) {
+                if self.process.is_some()
+                    && let Some(nonce) = self.content_ack.offer(
+                        features.iter().any(|feature| feature == CONTENT_RENDER_ACK),
+                        || uuid::Uuid::new_v4().to_string(),
+                    )
+                {
                     self.send(&Outgoing::EnableContentRenderAck { nonce });
                 }
                 return;
             }
             Signal::Message(Incoming::ContentRenderAckReady { nonce }) => {
-                if self.content_ack.ready(&nonce) {
+                if self.process.is_some() && self.content_ack.ready(&nonce) {
                     let views: Vec<_> = self
                         .views
                         .iter_mut()
@@ -731,6 +733,12 @@ impl Runtime {
             Signal::Invalid(error) => self.error = Some(format!("неверное сообщение: {error}")),
             Signal::Exited(text) => {
                 self.process = None;
+                // A failed process cannot send Done. Retain presentation and
+                // desired content, but release its transport accounting now.
+                self.content_ack = ContentAck::default();
+                for attached in self.views.values_mut() {
+                    attached.queue.reset();
+                }
                 self.error = Some(text);
             }
         }

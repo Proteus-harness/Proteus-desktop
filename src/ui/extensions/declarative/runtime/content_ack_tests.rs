@@ -180,6 +180,42 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
                 .queue
                 .matches_request(second_id, &None)
         );
+        let retained = runtime.views["content:one"].content.clone().unwrap();
+        runtime.handle(Signal::Exited("synthetic process failure".into()), cx);
+        assert!(runtime.process.is_none());
+        assert!(!runtime.content_ack.enabled());
+        assert_eq!(runtime.error.as_deref(), Some("synthetic process failure"));
+        assert!(Arc::ptr_eq(
+            &retained,
+            runtime.views["content:one"].content.as_ref().unwrap()
+        ));
+        assert!(
+            !runtime.views["content:one"]
+                .queue
+                .matches_request(second_id, &None)
+        );
+        runtime.handle(
+            incoming(json!({"type":"capabilities", "features":[CONTENT_RENDER_ACK]})),
+            cx,
+        );
+        runtime.handle(
+            incoming(json!({"type":"content_render_ack_ready", "nonce":nonce})),
+            cx,
+        );
+        assert!(!runtime.content_ack.waiting());
+        assert!(!runtime.content_ack.enabled());
+        runtime.render("content:one", cx);
+        assert!(
+            runtime
+                .views
+                .get_mut("content:one")
+                .unwrap()
+                .queue
+                .begin_with(Some(200), || ())
+                .is_some(),
+            "terminal failure must release accounting and offline render must not reserve a request"
+        );
+        runtime.views.get_mut("content:one").unwrap().queue.reset();
         runtime.detach("content:one");
         runtime.handle(
             incoming(json!({"type":"render_done", "view":"content:one",
