@@ -440,6 +440,36 @@ def with_stock_hook_events(data, stock_path):
     return result.encode('utf-8') if tomllib.loads(result) == profile else data
 
 
+def stock_tool_policy_updates(installed, bundled):
+    """Refresh only unedited copies of profiles from before tool discovery policies."""
+    updates = {}
+    inserted = re.compile(rb'(?m)^(?:release_after_discovery = true|hook_events\.(?:codex_compact|codex_base_instructions|opencode_prompt|opencode_compact) = \[[^\n]*\])\n')
+    for source in bundled.rglob('*.toml'):
+        template = source.read_bytes()
+        old = inserted.sub(b'', template)
+        if old == template:
+            continue
+        target = installed / source.relative_to(bundled)
+        if target.is_file() and target.stat().st_size == len(old) and target.read_bytes() == old:
+            updates[target] = template
+    return updates
+
+
+def upgrade_stock_tool_policies(args):
+    home, locations = roots(args)
+    installed = locations['agent'] / 'configs'
+    bundled = Path(__file__).parent / 'configs'
+    if installed.resolve() == bundled.resolve():
+        return
+    marker = installed / '.stock-tool-policies-v1'
+    if marker.exists():
+        return
+    updates = stock_tool_policy_updates(installed, bundled)
+    apply_settings(settings_state_dir(args, home), updates, args.dry_run, action='update')
+    if not args.dry_run:
+        marker.touch()
+
+
 def upgrade_storage(args):
     home, locations = roots(args)
     agent = locations['agent']
@@ -537,7 +567,7 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('export', 'restore', 'upgrade-storage', 'upgrade-startup'))
+    parser.add_argument('operation', choices=('export', 'restore', 'upgrade-storage', 'upgrade-startup', 'upgrade-stock-tool-policies'))
     parser.add_argument('archive', type=Path, nargs='?', metavar='ARCHIVE_OR_PROFILE')
     parser.add_argument('--home', type=Path, help='home for a staged or alternate user')
     parser.add_argument('--agent-config', type=Path)
@@ -554,7 +584,8 @@ def main():
 
         errors += (TarError,)
     try:
-        operations = {'export': export_archive, 'restore': restore_archive, 'upgrade-storage': upgrade_storage, 'upgrade-startup': upgrade_storage}
+        operations = {'export': export_archive, 'restore': restore_archive, 'upgrade-storage': upgrade_storage, 'upgrade-startup': upgrade_storage,
+                      'upgrade-stock-tool-policies': upgrade_stock_tool_policies}
         operations[args.operation](args)
     except errors as error:
         parser.exit(1, f'{error}\n')

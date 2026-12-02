@@ -58,6 +58,24 @@ class SettingsMigrationTests(unittest.TestCase):
         for custom in (result, old.replace(b'"prepare"', b'"wrapper"'), b'include = "parent"\n' + old):
             self.assertEqual(upgrade(custom, stock), custom)
 
+    def test_tool_policy_refresh_identifies_pristine_named_profiles_and_fragments(self):
+        changes = runpy.run_path(str(SCRIPT))['stock_tool_policy_updates']
+        installed = self.root / 'installed'
+        bundled = self.root / 'bundle'
+        for directory in (installed, bundled):
+            (directory / 'fragments').mkdir(parents=True)
+        before = b'[components.shell]\ncommand = "shell"\n'
+        after = before.replace(b'command =', b'release_after_discovery = true\ncommand =')
+        custom = installed / 'custom.toml'
+        old = installed / 'fragments/preset.toml'
+        for relative in ('custom.toml', 'fragments/preset.toml'):
+            (bundled / relative).write_bytes(after)
+        custom.write_bytes(before.replace(b'"shell"', b'"other"'))
+        old.write_bytes(before)
+        self.assertEqual(changes(installed, bundled), {old: after})
+        old.write_bytes(after)
+        self.assertEqual(changes(installed, bundled), {})
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='proteus settings ')
         self.addCleanup(self.temporary.cleanup)

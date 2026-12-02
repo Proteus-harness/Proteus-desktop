@@ -40,6 +40,12 @@ for source in "${bundled}"/*; do
   fi
 done
 
+# Named profiles may include any of the seeded fragments. Update pristine stock
+# copies once even when the caller supplies an explicit profile or workspace.
+if [ ! -e "${configs}/.stock-tool-policies-v1" ] && [ ! "${configs}" -ef "${bundled}" ]; then
+  python3 "${here}/share/settings-migration.py" upgrade-stock-tool-policies --agent-config "${config_home}" >/dev/null || :
+fi
+
 # With no arguments the app opens the default profile. Older restored profiles
 # can need session storage and the current bundled Go model command.
 if [ "$#" -eq 0 ] && [ -z "${PROTEUS_CONFIG_PATH+x}" ]; then
