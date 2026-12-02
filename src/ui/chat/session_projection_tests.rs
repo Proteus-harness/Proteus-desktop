@@ -1,0 +1,209 @@
+use super::Session;
+use crate::declarative::{protocol::Outgoing, session::Update};
+use crate::transcript::{Change, Role};
+use crate::ui::chats::session_projection;
+use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
+use proteus_contracts::domain::{Event, ToolCall, ToolResult};
+use serde::Serialize;
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The public JSON shape before payloads became shared. Borrowing here keeps
+/// the oracle independent of the new serializer without copying test data.
+#[derive(Serialize)]
+struct LegacyEntry<'a> {
+    role: &'static str,
+    tool: Option<&'a AppTranscriptTool>,
+    subagent: Option<&'a AppTranscriptSubagent>,
+}
+
+fn legacy_entries(session: &Session) -> Vec<LegacyEntry<'_>> {
+    session
+        .transcript
+        .entries()
+        .iter()
+        .map(|entry| LegacyEntry {
+            role: match entry.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::Reasoning => "reasoning",
+                Role::System => "system",
+            },
+            tool: entry.tool.as_deref(),
+            subagent: entry.subagent.as_deref(),
+        })
+        .collect()
+}
+
+#[test]
+fn session_projection_shares_tool_payloads_and_preserves_wire_bytes() {
+    let root = Uuid::from_u128(1);
+    let mut session = Session::new("synthetic".into());
+    session
+        .transcript
+        .push_user(None, "not part of projection", vec![]);
+    session.transcript.apply_runtime(
+        root,
+        &Event::ToolCallRequested {
+            call: ToolCall::new(
+                "call",
+                "read_many_files",
+                json!({"paths": ["/папка/quoted\"\n.txt"], "large": "args 🦀".repeat(32768)}),
+            ),
+        },
+    );
+    session.transcript.apply_runtime(
+        root,
+        &Event::ToolFinished {
+            result: ToolResult::ok("call".into(), "output\n\t🦀".repeat(32768))
+                .with_metadata(json!({"nested": [{"field": "metadata".repeat(32768)}]})),
+        },
+    );
+    let projected = session_projection::entries(&session, 0..2);
+    assert_eq!(
+        serde_json::to_vec(&projected).unwrap(),
+        serde_json::to_vec(&legacy_entries(&session)).unwrap(),
+    );
+    assert!(projected[0].tool.is_none());
+    assert!(Arc::ptr_eq(
+        projected[1].tool.as_ref().unwrap(),
+        session.transcript.entries()[1].tool.as_ref().unwrap(),
+    ));
+
+    let update = session_projection::changed(&session, Change::Updated(1)).unwrap();
+    let wire = Outgoing::SessionUpdate {
+        context: "window".into(),
+        session_dir: "synthetic".into(),
+        update,
+    };
+    let before = serde_json::to_vec(&wire).unwrap();
+    for _ in 0..8 {
+        let subscriber = wire.clone();
+        let Outgoing::SessionUpdate {
+            update: Update::Entries { entries, .. },
+            ..
+        } = &subscriber
+        else {
+            panic!("expected entries update");
+        };
+        assert!(Arc::ptr_eq(
+            entries[0].tool.as_ref().unwrap(),
+            session.transcript.entries()[1].tool.as_ref().unwrap(),
+        ));
+        assert_eq!(serde_json::to_vec(&subscriber).unwrap(), before);
+    }
+}
+
+#[test]
+fn session_projection_keeps_a_captured_tool_unchanged_after_live_completion() {
+    let root = Uuid::from_u128(1);
+    let mut session = Session::new("synthetic".into());
+    session.transcript.apply_runtime(
+        root,
+        &Event::ToolCallRequested {
+            call: ToolCall::new("call", "read_file", json!({"path": "a"})),
+        },
+    );
+    let captured = session_projection::entries(&session, 0..1);
+    let before = serde_json::to_vec(&captured).unwrap();
+    assert_eq!(
+        session.transcript.apply_runtime(
+            root,
+            &Event::ToolCallResolved {
+                call: ToolCall::new("call", "read_file", json!({"path": "/resolved/a"})),
+            },
+        ),
+        Change::Updated(0),
+    );
+    let resolved = session_projection::entries(&session, 0..1);
+    session.transcript.apply_runtime(
+        root,
+        &Event::ToolFinished {
+            result: ToolResult::error("call".into(), "failed result")
+                .with_metadata(json!({"reason": "synthetic"})),
+        },
+    );
+    let live = session_projection::entries(&session, 0..1);
+    assert_eq!(serde_json::to_vec(&captured).unwrap(), before);
+    assert!(captured[0].tool.as_ref().unwrap().effective_args.is_none());
+    assert!(captured[0].tool.as_ref().unwrap().result.is_none());
+    assert_eq!(resolved[0].tool.as_ref().unwrap().status, "running");
+    assert_eq!(
+        resolved[0].tool.as_ref().unwrap().effective_args,
+        Some(json!({"path": "/resolved/a"})),
+    );
+    let final_tool = live[0].tool.as_ref().unwrap();
+    assert_eq!(final_tool.status, "failed");
+    assert_eq!(final_tool.result.as_deref(), Some("failed result"));
+    assert!(!Arc::ptr_eq(captured[0].tool.as_ref().unwrap(), final_tool));
+    assert!(!Arc::ptr_eq(resolved[0].tool.as_ref().unwrap(), final_tool));
+    assert_eq!(
+        serde_json::to_vec(&live).unwrap(),
+        serde_json::to_vec(&legacy_entries(&session)).unwrap(),
+    );
+}
+
+#[test]
+fn session_projection_keeps_nested_child_tools_and_text_updates_separate() {
+    let root = Uuid::from_u128(1);
+    let child = Uuid::from_u128(2);
+    let mut session = Session::new("synthetic".into());
+    session.transcript.apply_runtime(
+        root,
+        &Event::SubagentStarted {
+            role: "explorer".into(),
+            description: Some("synthetic child".into()),
+            child_thread_id: child,
+        },
+    );
+    for n in 0..64 {
+        session.transcript.apply_runtime(
+            child,
+            &Event::ToolCallRequested {
+                call: ToolCall::new(format!("child-{n}"), "read_file", json!({"path": n})),
+            },
+        );
+    }
+    let captured = session_projection::entries(&session, 0..1);
+    let captured_child = captured[0].subagent.as_ref().unwrap();
+    assert!(Arc::ptr_eq(
+        captured_child,
+        session.transcript.entries()[0].subagent.as_ref().unwrap(),
+    ));
+    let before = serde_json::to_vec(&captured).unwrap();
+    assert_eq!(
+        before,
+        serde_json::to_vec(&legacy_entries(&session)).unwrap()
+    );
+    let subscriber = captured.clone();
+    assert!(Arc::ptr_eq(
+        captured_child,
+        subscriber[0].subagent.as_ref().unwrap(),
+    ));
+    session.transcript.apply_runtime(
+        child,
+        &Event::ToolFinished {
+            result: ToolResult::ok("child-63".into(), "complete child output"),
+        },
+    );
+    assert_eq!(serde_json::to_vec(&captured).unwrap(), before);
+    assert_eq!(captured_child.tools[63].status, "running");
+    let current = session_projection::entries(&session, 0..1);
+    assert_eq!(
+        current[0].subagent.as_ref().unwrap().tools[63].status,
+        "done"
+    );
+    assert!(!Arc::ptr_eq(
+        captured_child,
+        current[0].subagent.as_ref().unwrap(),
+    ));
+    assert!(session_projection::changed(&session, Change::None).is_none());
+    session.transcript.push_user(None, "plain text", vec![]);
+    assert!(session_projection::changed(&session, Change::Updated(1)).is_none());
+    session.key = proteus_tabs::ChatKey::Codex("foreign".into());
+    assert!(
+        session_projection::entries(&session, 0..session.transcript.entries().len()).is_empty()
+    );
+    assert!(session_projection::changed(&session, Change::Updated(0)).is_none());
+}

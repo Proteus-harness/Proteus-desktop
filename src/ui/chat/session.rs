@@ -306,3 +306,7 @@ impl Session {
 #[cfg(test)]
 #[path = "feedback_routing_tests.rs"]
 mod feedback_routing_tests;
+
+#[cfg(test)]
+#[path = "session_projection_tests.rs"]
+mod session_projection_tests;

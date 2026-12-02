@@ -39,8 +39,20 @@ fn serialize_config<S: Serializer>(
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry {
     pub role: &'static str,
-    pub tool: Option<AppTranscriptTool>,
-    pub subagent: Option<AppTranscriptSubagent>,
+    // A session update captures the same immutable payload as the transcript.
+    // Subscribers can clone it without recopying tool output or every child's
+    // previous tool. Transcript mutations already detach these Arcs on write.
+    #[serde(serialize_with = "serialize_shared")]
+    pub tool: Option<Arc<AppTranscriptTool>>,
+    #[serde(serialize_with = "serialize_shared")]
+    pub subagent: Option<Arc<AppTranscriptSubagent>>,
+}
+
+fn serialize_shared<T: Serialize, S: Serializer>(
+    value: &Option<Arc<T>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.as_deref().serialize(serializer)
 }
 
 #[derive(Clone, Debug, Serialize)]
