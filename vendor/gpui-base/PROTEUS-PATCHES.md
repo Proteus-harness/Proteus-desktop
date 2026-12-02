@@ -129,3 +129,32 @@ was not an eviction cap. The existing per-thread generations and background
 drop notifications still release dead entries, including closed documents
 that never draw again. A regression holds more than 4096 actual live states,
 checks that steady-state sweeps inspect nothing, and checks cleanup after a drop.
+
+## Optional audit experiment: forward wrap-fragment cursor
+
+InlineFlow wrapping owns one forward cursor over the existing fragment vector
+for each hard line. Advancing to the next soft line consumes the old prefix
+once, trims the first borrowed text slice and returns the remaining slice.
+This removes the former per-soft-line suffix vector allocation and descriptor
+copy. The original text bytes were already borrowed; the change does not avoid
+UTF-8 copies that the old helper never performed. Overflow retries keep the
+same suffix, and zero-length fragments, whole inline elements, byte boundaries,
+wrapping budgets and layout-cache inputs preserve the previous behavior.
+
+The cursor only removes this suffix-vector work. The scans over items,
+highlights and all shaped spans in `spans_width`, and the final highlight/link
+`slice_ranges` scans, retain their existing costs. Ordinary text can use a
+different layout path; compatible warmed flow layouts can reuse their existing
+three-width cache. The rule that object flows cannot reuse a newly captured
+layout key is unchanged.
+
+Three differential tests compare the cursor with the exact previous helper,
+including actual GPUI line wrapping, Unicode, empty fragments, whole fixed
+elements and repeated starts. All 16 existing InlineFlow tests also pass.
+A separate public TextView comparison with the actual Cosmic text system
+preserves 15 corpus/width/font results and 45 native mouse-selection results.
+That comparison checks source ranges, copied/rendered text, outer bounds and
+warm shaping stability; it is not an oracle for every internal glyph position
+or GPU pixel. This remains an optional experiment pending a native-window
+check on target hardware. These checks establish no application FPS gain or
+physical presentation latency.

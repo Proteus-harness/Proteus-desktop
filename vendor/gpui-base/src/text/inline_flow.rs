@@ -1469,11 +1469,12 @@ fn line_ranges(
             &hard_line,
             window,
         );
+        let mut fragments = FragmentCursor::new(wrap_fragments);
         let mut start = hard_line.start;
         while start < hard_line.end {
-            let rest = fragments_from(&wrap_fragments, start - hard_line.start);
+            let rest = fragments.advance_to(start - hard_line.start);
             let mut budget = wrap_width;
-            let mut end = next_wrap(&mut wrapper, &rest, budget, start, hard_line.end);
+            let mut end = next_wrap(&mut wrapper, rest, budget, start, hard_line.end);
             let mut overflow = spans_width(&spans, start..end) - wrap_width;
             // Shrink the wrapper's budget by the overflow until it breaks earlier,
             // doubling the step while the break stays put. A single glyph wider
@@ -1484,7 +1485,7 @@ fn line_ranges(
                 if budget <= Pixels::ZERO {
                     break;
                 }
-                let tighter = next_wrap(&mut wrapper, &rest, budget, start, hard_line.end);
+                let tighter = next_wrap(&mut wrapper, rest, budget, start, hard_line.end);
                 if tighter < end {
                     end = tighter;
                     overflow = spans_width(&spans, start..end) - wrap_width;
@@ -1526,34 +1527,48 @@ fn next_wrap(
         .map_or(end, |boundary| (start + boundary.ix).min(end))
 }
 
-/// `fragments` with their first `skip` bytes dropped. Wrap boundaries fall on
-/// character or element starts, so a text fragment is split on a char boundary.
-fn fragments_from<'a>(
-    fragments: &[WrapLineFragment<'a>],
-    skip: usize,
-) -> Vec<WrapLineFragment<'a>> {
-    let mut offset = 0;
-    let mut out = Vec::with_capacity(fragments.len());
-    for fragment in fragments {
-        let len = match fragment {
-            WrapLineFragment::Text { text } => text.len(),
-            WrapLineFragment::Element { len_utf8, .. } => *len_utf8,
-        };
-        if offset + len <= skip {
-            offset += len;
-            continue;
+/// A hard line's remaining wrap fragments. Soft-line starts move forward, so
+/// skip their consumed prefix in place instead of copying the whole suffix.
+struct FragmentCursor<'a> {
+    fragments: Vec<WrapLineFragment<'a>>,
+    first: usize,
+    offset: usize,
+}
+
+impl<'a> FragmentCursor<'a> {
+    fn new(fragments: Vec<WrapLineFragment<'a>>) -> Self {
+        Self {
+            fragments,
+            first: 0,
+            offset: 0,
         }
-        out.push(match fragment {
-            WrapLineFragment::Text { text } => {
-                WrapLineFragment::text(&text[skip.saturating_sub(offset)..])
-            }
-            WrapLineFragment::Element { width, len_utf8 } => {
-                WrapLineFragment::element(*width, *len_utf8)
-            }
-        });
-        offset += len;
     }
-    out
+
+    /// Return the suffix at `skip`, measured from the original hard line.
+    /// Calls advance monotonically; a text skip is on a character boundary.
+    /// Keep this borrowed suffix unchanged during repeated overflow retries.
+    fn advance_to(&mut self, skip: usize) -> &[WrapLineFragment<'a>] {
+        debug_assert!(skip >= self.offset);
+        while self.first < self.fragments.len() {
+            let fragment = &mut self.fragments[self.first];
+            let len = match fragment {
+                WrapLineFragment::Text { text } => text.len(),
+                WrapLineFragment::Element { len_utf8, .. } => *len_utf8,
+            };
+            if self.offset + len <= skip {
+                self.offset += len;
+                self.first += 1;
+                continue;
+            }
+            if let WrapLineFragment::Text { text } = fragment {
+                let consumed = skip - self.offset;
+                *text = &text[consumed..];
+                self.offset += consumed;
+            }
+            break;
+        }
+        &self.fragments[self.first..]
+    }
 }
 
 /// One run of a hard line as the renderer lays it out: text shaped once in
@@ -1928,6 +1943,9 @@ pub(super) fn slice_ranges<T, U>(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod fragment_cursor_tests;
 
 #[cfg(test)]
 mod tests {
