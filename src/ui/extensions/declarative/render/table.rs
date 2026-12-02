@@ -13,23 +13,45 @@ use crate::ui::{fade::faded, prefs, search};
 #[derive(IntoElement)]
 pub(super) struct Filterable {
     pub id: SharedString,
+    pub query: Option<SharedString>,
     pub columns: Vec<String>,
     pub rows: Arc<Vec<Vec<String>>>,
     pub owner: WeakEntity<DeclarativeView>,
 }
 
-impl RenderOnce for Filterable {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let input = window.use_keyed_state(self.id, cx, |window, cx| {
-            let owner = self.owner;
-            cx.subscribe_self(move |_, event: &InputEvent, cx| {
+impl Filterable {
+    fn input(&self, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+            let input = InputState::new(window, cx).placeholder("Фильтр таблицы");
+            let input = match &self.query {
+                Some(query) => input.default_value(query.clone()),
+                None => input,
+            };
+            let owner = self.owner.clone();
+            let id = self.id.clone();
+            cx.subscribe_self(move |input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let _ = owner.update(cx, |_, cx| cx.emit(WillResize));
+                    let value = input.value();
+                    let _ = owner.update(cx, |view, cx| {
+                        if value.is_empty() {
+                            view.fields.table_queries.remove(&id);
+                        } else {
+                            view.fields.table_queries.insert(id.clone(), value);
+                        }
+                        cx.emit(WillResize);
+                        cx.notify();
+                    });
                 }
             })
             .detach();
-            InputState::new(window, cx).placeholder("Фильтр таблицы")
-        });
+            input
+        })
+    }
+}
+
+impl RenderOnce for Filterable {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let input = self.input(window, cx);
         let query = input.read(cx).value().trim().to_lowercase();
         let mut rows = self
             .rows

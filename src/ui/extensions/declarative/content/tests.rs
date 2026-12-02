@@ -460,6 +460,97 @@ fn native_rich_text_prepares_behind_fallback_and_keeps_ready_replacements_visibl
     assert!(content.read_with(window, |content, cx| content.rendered.read(cx).ready(cx)));
 }
 
+#[::core::prelude::v1::test]
+fn table_filter_keeps_its_query_after_the_surface_leaves_the_frame() {
+    use super::*;
+    use crate::declarative::widget::Node;
+
+    struct Row {
+        surface: Entity<DeclarativeView>,
+        visible: bool,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().when(self.visible, |row| row.child(self.surface.clone()))
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let (content, runtime) = window.update(|window, cx| {
+        unstarted_content(
+            Content {
+                language: "fixture".into(),
+                source: "fixture".into(),
+                context: serde_json::Value::Null,
+                source_revision: Some(0),
+            },
+            window,
+            cx,
+        )
+    });
+    runtime.update(window, |runtime, _| runtime.error = None);
+    let (row, surface) = window.update(|window, cx| {
+        let surface = content.read(cx).rendered.clone();
+        surface.update(cx, |view, cx| {
+            view.show(
+                Node::Table {
+                    columns: vec!["Имя".into()],
+                    rows: Arc::new(vec![vec!["alpha".into()], vec!["beta".into()]]),
+                    filterable: true,
+                },
+                0,
+                Default::default(),
+                cx,
+            );
+        });
+        let row = window.replace_root(cx, |_, _| Row {
+            surface: surface.clone(),
+            visible: true,
+        });
+        (row, surface)
+    });
+    let draw = |window: &mut ::gpui::VisualTestContext| {
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    };
+    let type_at_end = |window: &mut ::gpui::VisualTestContext, text: &str| {
+        window.simulate_click(point(px(180.), px(12.)), Modifiers::default());
+        window.simulate_input(text);
+        window.run_until_parked();
+    };
+    let query = |window: &::gpui::VisualTestContext| {
+        surface.read_with(window, |view, _| {
+            view.fields
+                .table_queries
+                .get(&SharedString::from("table-filter-root"))
+                .cloned()
+        })
+    };
+    draw(window);
+    assert_eq!(query(window), None);
+    type_at_end(window, "beta");
+    assert_eq!(query(window), Some("beta".into()));
+
+    for visible in [false, true] {
+        row.update(window, |row, cx| {
+            row.visible = visible;
+            cx.notify();
+        });
+        draw(window);
+    }
+    type_at_end(window, "!");
+    assert_eq!(query(window), Some("beta!".into()));
+    window.simulate_keystrokes("ctrl-a backspace");
+    window.run_until_parked();
+    assert_eq!(query(window), None);
+}
+
 #[test]
 fn package_selection_and_content_are_from_the_same_revision() {
     use crate::declarative::manifest::Installed;

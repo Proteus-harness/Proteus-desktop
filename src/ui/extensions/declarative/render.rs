@@ -649,8 +649,10 @@ impl DeclarativeView {
                 filterable,
             } => {
                 if *filterable {
+                    let id: SharedString = format!("table-filter-{path}").into();
                     table::Filterable {
-                        id: format!("table-filter-{path}").into(),
+                        query: self.fields.table_queries.get(&id).cloned(),
+                        id,
                         columns: columns.clone(),
                         rows: rows.clone(),
                         owner: cx.weak_entity(),

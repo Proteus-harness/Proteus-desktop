@@ -131,6 +131,8 @@ pub(super) struct Fields {
     pub lists: HashMap<String, Entity<List>>,
     pub diffs: HashMap<String, Entity<crate::ui::diff::DiffView>>,
     pub pickers: HashMap<String, Entity<crate::ui::picker::Picker<serde_json::Value>>>,
+    /// Local table queries survive frames in which the surface is not painted.
+    pub table_queries: HashMap<SharedString, SharedString>,
 }
 
 impl Fields {
