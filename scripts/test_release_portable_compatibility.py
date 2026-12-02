@@ -102,6 +102,11 @@ def snapshot(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def shipped_protocols(base):
+    return {json.loads(path.read_text())["protocol"]
+            for path in (base / "share/extensions").glob("*/extension.json")}
+
+
 class PortableCompatibilityTests(unittest.TestCase):
     def test_ready_record_checks_each_manifest_once_without_enforcing_compatibility(self):
         base = self.portable.PORTABLE
@@ -236,13 +241,13 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.publish.assert_called_once()
         saved = self.state.read_record(self.portable.PORTABLE)
         self.assertEqual(saved["desktop_features"], [FEATURE])
-        self.assertEqual(self.state.extension_protocols(self.portable.PORTABLE), {4})
+        self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
 
     def test_joint_update_repairs_incompatible_base(self):
         extension_files(self.portable.PORTABLE / "share/extensions", 5, [FEATURE])
         self.run_main(["--components", "desktop", "extensions"])
         self.portable.publish.assert_called_once()
-        self.assertEqual(self.state.extension_protocols(self.portable.PORTABLE), {4})
+        self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
 
     def test_desktop_rebuild_restores_missing_provenance(self):
         path = self.portable.PORTABLE / "share/release-sources.json"
@@ -368,7 +373,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         calls = (
             (packaged_dir, lambda: self.state.read_record(base, desktop_update=native)),
             (packaged_dir, lambda: self.state.read_record(base, verify_compatibility=True)),
-            (source_dir, lambda: self.state.verify_extension_source(base, source, record(self.state))),
+            (source_dir, lambda: self.state.verify_extension_source(source, record(self.state))),
         )
         read_text = Path.read_text
         for index, (directory, check) in enumerate(calls):
@@ -462,7 +467,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         after = snapshot(stage)
         self.assertEqual(after[kept], before[kept])
         self.assertEqual(snapshot(base), before)
-        self.assertEqual(self.state.extension_protocols(stage), {4})
+        self.assertEqual(shipped_protocols(stage), {4})
         saved = self.state.read_record(stage)
         self.assertEqual(saved["build_components"], ["extensions"])
         self.assertIn("share/extensions/sample/bin/extension", saved["binary_sha256"])
@@ -587,6 +592,27 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.run.side_effect = SystemExit("inert extension bundle failed")
         self.assert_rejected_unchanged(["--components", "extensions"], "inert extension bundle failed")
         self.portable.run.assert_called_once()
+
+    def test_extensions_only_requires_desktop_protocol_before_bundling(self):
+        p = self.portable
+        path = p.PORTABLE / "share/release-sources.json"
+        legacy = json.loads(path.read_text())
+        del legacy["desktop_protocol"]
+        path.write_text(json.dumps(legacy))
+        base_manifest = p.PORTABLE / "share/extensions/sample/extension.json"
+        reads = []
+        read_text = Path.read_text
+
+        def observe(path, *args, **kwargs):
+            if path == base_manifest:
+                reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", observe):
+            self.assert_rejected_unchanged(
+                ["--components", "extensions"], "protocol provenance")
+        p.run.assert_not_called()
+        self.assertEqual(reads, [base_manifest])
 
     def test_extensions_only_checks_old_ready_base_before_copy(self):
         old = self.portable.PORTABLE / "share/extensions/sample/bin/extension"

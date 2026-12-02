@@ -76,11 +76,6 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
     return record
 
 
-def extension_protocols(base):
-    return {json.loads(path.read_text())["protocol"]
-            for path in (base / "share/extensions").glob("*/extension.json")}
-
-
 def _extension_specs(directory):
     for path in directory.glob("*/extension.json"):
         yield path, json.loads(path.read_text())
@@ -95,22 +90,24 @@ def _extension_compatibility(specs):
     return protocols, requirements
 
 
+def _required_desktop_protocol(record):
+    protocol = record.get("desktop_protocol")
+    if protocol is None:
+        raise SystemExit("Ready Desktop has no protocol provenance; explicitly rebuild Desktop first")
+    return protocol
+
+
 def _verify_packaged_extensions(record, specs):
     """Validate the final package, without blocking repairs of the input base."""
-    expected = record.get("desktop_protocol")
-    if expected is None:
-        raise SystemExit("Ready Desktop has no protocol provenance; explicitly rebuild Desktop first")
+    expected = _required_desktop_protocol(record)
     protocols, requirements = _extension_compatibility(specs)
     if protocols != {expected}:
         raise SystemExit("Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions")
     verify_feature_requirements(requirements, record.get("desktop_features"))
 
 
-def verify_extension_source(base, extensions, record):
-    expected = record.get("desktop_protocol")
-    if expected is None:
-        protocols = extension_protocols(base)
-        expected = next(iter(protocols)) if len(protocols) == 1 else None
+def verify_extension_source(extensions, record):
+    expected = _required_desktop_protocol(record)
     protocols, requirements = _extension_compatibility(_extension_specs(extensions / "packages"))
     if protocols != {expected}:
         raise SystemExit("Selected extensions use another protocol than the ready Desktop; "

@@ -164,6 +164,42 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertEqual((first.PORTABLE / 'extensions.txt').read_text(), 'new')
         self.assertEqual((first.PORTABLE / 'modules.txt').read_text(), 'old')
 
+    def test_resource_wrapper_precedes_source_resolution(self):
+        portable, _ = configure(self.root)
+        seed(portable.PORTABLE, 'old')
+        calls = []
+        original_read = portable.read_record
+
+        class Reexec(Exception):
+            pass
+
+        def relaunch():
+            calls.append('limit')
+            raise Reexec
+
+        def read(base, **kwargs):
+            calls.append('validate_stage' if kwargs.get('verify_compatibility') else 'read_base')
+            return original_read(base, **kwargs)
+
+        def resolve(name):
+            calls.append('resolve_' + name)
+            return self.root / name
+
+        portable.limit = relaunch
+        portable.read_record = read
+        portable.resolve = resolve
+        args = ['--components', 'core', '--no-archive']
+        with self.assertRaises(Reexec):
+            portable.main(args)
+        self.assertEqual(calls, ['read_base', 'limit'])
+
+        # The relaunched process revalidates its locked base but resolves
+        # the component source for the first time.
+        calls.clear()
+        portable.limit = lambda: calls.append('limit')
+        portable.main(args)
+        self.assertEqual(calls, ['read_base', 'limit', 'resolve_harness', 'validate_stage'])
+
     def test_lock_covers_snapshot_assembly_publication_and_archive(self):
         portable, _ = configure(self.root)
         seed(portable.PORTABLE, 'old')

@@ -230,6 +230,10 @@ def _update(args, selected):
     complete = set(selected) == set(COMPONENTS)
     desktop_update = NATIVE if "desktop" in selected and "extensions" not in selected else None
     record = None if complete else read_record(base, desktop_update=desktop_update)
+    # Keep base diagnostics before the limiter, but resolve sources only
+    # after it returns: a local limit may re-exec this whole invocation.
+    if selected:
+        limit()
     roots = {"desktop": NATIVE}
     # Resolve only chosen sources; modules also need read-only hook SDK sources.
     if "core" in selected or "modules" in selected:
@@ -239,9 +243,7 @@ def _update(args, selected):
     if "extensions" in selected:
         roots["extensions"] = resolve("extensions")
     if "extensions" in selected and "desktop" not in selected:
-        verify_extension_source(base, roots["extensions"], record)
-    if selected:
-        limit()
+        verify_extension_source(roots["extensions"], record)
     BUILD.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="Proteus.next-", dir=BUILD))
     try:
