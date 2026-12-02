@@ -1,6 +1,10 @@
 //! One extension process shared by all surfaces of the extension.
 
 mod commands;
+mod content_ack;
+#[cfg(test)]
+mod content_ack_tests;
+use content_ack::ContentAck;
 mod content_queue;
 use content_queue::ContentQueue;
 mod documents;
@@ -21,7 +25,8 @@ use crate::declarative::manifest::Installed;
 use crate::declarative::presentation::Presentation;
 use crate::declarative::process::{Process, Signal, Signals};
 use crate::declarative::protocol::{
-    Content, HostEventKind, Incoming, Outgoing, PROTOCOL, Server, SurfaceKind,
+    CONTENT_RENDER_ACK, Content, ContentRender, HostEventKind, Incoming, Outgoing, PROTOCOL,
+    Server, SurfaceKind,
 };
 use crate::ui::extensions::host::{Host, HostEvent, OpenDocument};
 
@@ -36,6 +41,7 @@ pub(super) struct Runtime {
     lifetime: Lifetime,
     scopes: HashMap<String, Scope>,
     process: Option<Process>,
+    content_ack: ContentAck,
     views: HashMap<String, Attached>,
     /// Why the process is not running, or its last protocol mistake.
     pub(super) error: Option<String>,
@@ -77,6 +83,7 @@ impl Runtime {
             lifetime,
             scopes: HashMap::new(),
             process: None,
+            content_ack: ContentAck::default(),
             views: HashMap::new(),
             error: None,
             popup_closed: 0,
@@ -286,6 +293,7 @@ impl Runtime {
             }
         };
         self.process = Some(process);
+        self.content_ack = ContentAck::default();
         let contexts: Vec<_> = self.scopes.keys().cloned().collect();
         for context in contexts {
             self.announce_scope(&context, cx);
@@ -307,6 +315,20 @@ impl Runtime {
         };
         let theme = self.content_context_for(window, cx);
         let attached = self.views.get_mut(view).expect("attached view");
+        if attached.surface == SurfaceKind::Content && self.content_ack.waiting() {
+            // The retained desired payload is sufficient. Ready readmits all
+            // content views after every earlier legacy response was drained.
+            return;
+        }
+        let session_dir = self
+            .lifetime
+            .session()
+            .then(|| {
+                self.scopes
+                    .get(&attached.context)
+                    .and_then(|scope| scope.host.session_dir(cx))
+            })
+            .flatten();
         let latest = attached.content.as_deref();
         let materialize = || {
             latest.cloned().map(|mut content| {
@@ -317,6 +339,7 @@ impl Runtime {
                 content
             })
         };
+        let mut render_request_id = None;
         let content = if attached.surface == SurfaceKind::Preview {
             // Only the generic appearance is sent; the package owns the
             // synthetic source and calls its own production renderer.
@@ -328,10 +351,24 @@ impl Runtime {
             })
         } else if attached.surface == SurfaceKind::Content {
             let revision = latest.and_then(|content| content.source_revision);
-            let Some(content) = attached.queue.begin_with(revision, materialize) else {
-                return;
-            };
-            content
+            if self.content_ack.enabled() {
+                let Some((id, content)) =
+                    attached
+                        .queue
+                        .begin_tracked_with(revision, session_dir.clone(), || {
+                            (uuid::Uuid::new_v4().to_string(), materialize())
+                        })
+                else {
+                    return;
+                };
+                render_request_id = Some(id);
+                content
+            } else {
+                let Some(content) = attached.queue.begin_with(revision, materialize) else {
+                    return;
+                };
+                content
+            }
         } else {
             materialize()
         };
@@ -341,15 +378,8 @@ impl Runtime {
             surface: attached.surface,
             argument: attached.argument.clone(),
             content,
-            session_dir: self
-                .lifetime
-                .session()
-                .then(|| {
-                    self.scopes
-                        .get(&attached.context)
-                        .and_then(|scope| scope.host.session_dir(cx))
-                })
-                .flatten(),
+            session_dir,
+            render_request_id,
         };
         self.send(&message);
     }
@@ -364,6 +394,9 @@ impl Runtime {
     }
 
     fn content_finished(&mut self, view: &str, revision: Option<u64>, cx: &App) {
+        if self.content_ack.enabled() {
+            return;
+        }
         let Some(attached) = self.views.get_mut(view) else {
             return;
         };
@@ -380,6 +413,29 @@ impl Runtime {
         }
     }
 
+    fn accepts_content_output(
+        &self,
+        view: &str,
+        session: &Option<PathBuf>,
+        render: &Option<ContentRender>,
+    ) -> bool {
+        let Some(attached) = self.views.get(view) else {
+            return false;
+        };
+        if attached.surface != SurfaceKind::Content {
+            return render.is_none();
+        }
+        if !self.content_ack.enabled() {
+            return render.is_none();
+        }
+        render.as_ref().is_some_and(|render| {
+            render
+                .request_id
+                .as_ref()
+                .is_none_or(|id| attached.queue.matches_request(id, session))
+        })
+    }
+
     fn stop(&mut self, reset: Reset, cx: &mut Context<Self>) {
         self.generation += 1;
         self.settings.clear();
@@ -388,6 +444,7 @@ impl Runtime {
         self.popup_closed += 1;
         self.process = None;
         self.transport = None;
+        self.content_ack = ContentAck::default();
         self.reset_scopes();
         for attached in self.views.values() {
             if let Some(view) = attached.view.upgrade() {
@@ -401,6 +458,57 @@ impl Runtime {
 
     fn handle(&mut self, signal: Signal, cx: &mut Context<Self>) {
         match signal {
+            Signal::Message(Incoming::Capabilities { features }) => {
+                if let Some(nonce) = self.content_ack.offer(
+                    features.iter().any(|feature| feature == CONTENT_RENDER_ACK),
+                    || uuid::Uuid::new_v4().to_string(),
+                ) {
+                    self.send(&Outgoing::EnableContentRenderAck { nonce });
+                }
+                return;
+            }
+            Signal::Message(Incoming::ContentRenderAckReady { nonce }) => {
+                if self.content_ack.ready(&nonce) {
+                    let views: Vec<_> = self
+                        .views
+                        .iter_mut()
+                        .filter_map(|(view, attached)| {
+                            (attached.surface == SurfaceKind::Content).then(|| {
+                                attached.queue.reset();
+                                view.clone()
+                            })
+                        })
+                        .collect();
+                    for view in views {
+                        self.render(&view, cx);
+                    }
+                }
+                return;
+            }
+            Signal::Message(Incoming::RenderDone {
+                view,
+                session_dir,
+                render_request_id,
+                outcome: _,
+            }) => {
+                // Completion uses the captured request/session, independently
+                // of whether rehost/source/action guards allow publication.
+                if self.content_ack.enabled()
+                    && let Some(attached) = self.views.get_mut(&view)
+                    && attached.surface == SurfaceKind::Content
+                    && attached.queue.finish_request(
+                        &render_request_id,
+                        &session_dir,
+                        attached
+                            .content
+                            .as_ref()
+                            .and_then(|content| content.source_revision),
+                    )
+                {
+                    self.render(&view, cx);
+                }
+                return;
+            }
             Signal::Message(Incoming::InvalidateSurfaces {}) => {
                 let extension = self.extension_id();
                 cx.defer(move |cx| invalidation::broadcast_surfaces(extension, cx));
@@ -417,8 +525,11 @@ impl Runtime {
                 error,
                 sequence,
                 source_revision,
+                content_render,
             }) => {
-                if session_dir != self.session_dir(&view, cx) {
+                if !self.accepts_content_output(&view, &session_dir, &content_render)
+                    || session_dir != self.session_dir(&view, cx)
+                {
                     return;
                 }
                 if let Some(entity) = self
@@ -534,6 +645,7 @@ impl Runtime {
             }
             Signal::Message(Incoming::View {
                 source_revision,
+                content_render,
                 title,
                 keys,
                 view,
@@ -541,7 +653,9 @@ impl Runtime {
                 sequence,
                 session_dir,
             }) => {
-                if session_dir != self.session_dir(&view, cx) {
+                if !self.accepts_content_output(&view, &session_dir, &content_render)
+                    || session_dir != self.session_dir(&view, cx)
+                {
                     return;
                 }
                 let narrow = self

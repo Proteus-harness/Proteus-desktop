@@ -14,6 +14,7 @@ use super::presentation::Face;
 use super::widget::Node;
 
 pub const PROTOCOL: u32 = 4;
+pub const CONTENT_RENDER_ACK: &str = "surfaces.content.render_ack.v1";
 pub const FEATURES: &[&str] = &[
     "session.state_only.v1",
     "session.settings.v1",
@@ -49,6 +50,7 @@ pub const FEATURES: &[&str] = &[
     "documents.retarget.v1",
     "surfaces.content.v1",
     "surfaces.content.invalidate.v1",
+    "surfaces.content.render_ack.v1",
     "widgets.svg.v1",
     "widgets.svg.typography.v1",
     "widgets.rich_text.v1",
@@ -94,6 +96,10 @@ pub enum Outgoing {
         workspace: PathBuf,
         server: Server,
     },
+    /// FIFO barrier, sent only after the child explicitly advertises support.
+    EnableContentRenderAck {
+        nonce: String,
+    },
     /// A surface was shown; the process should send its view.
     Render {
         context: String,
@@ -105,6 +111,8 @@ pub enum Outgoing {
         argument: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         session_dir: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        render_request_id: Option<String>,
     },
     /// The surface is gone; its view is no longer needed.
     Close {
@@ -245,6 +253,19 @@ pub enum HostEventKind {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Incoming {
+    Capabilities {
+        features: Vec<String>,
+    },
+    ContentRenderAckReady {
+        nonce: String,
+    },
+    /// Only this terminal envelope acknowledges a negotiated content render.
+    RenderDone {
+        view: String,
+        session_dir: Option<PathBuf>,
+        render_request_id: String,
+        outcome: RenderOutcome,
+    },
     /// Refresh derived surfaces after an extension preference changes.
     /// Settings editors keep their in-progress drafts.
     InvalidateSurfaces {},
@@ -259,6 +280,8 @@ pub enum Incoming {
         sequence: u64,
         #[serde(default)]
         source_revision: Option<u64>,
+        #[serde(default)]
+        content_render: Option<ContentRender>,
     },
     Focus {
         view: String,
@@ -299,6 +322,8 @@ pub enum Incoming {
         #[serde(default)]
         source_revision: Option<u64>,
         #[serde(default)]
+        content_render: Option<ContentRender>,
+        #[serde(default)]
         title: Option<String>,
         #[serde(default)]
         keys: std::collections::HashMap<String, String>,
@@ -326,6 +351,25 @@ pub enum Incoming {
     },
 }
 
+/// Presence marks negotiated output. An unsolicited refresh has no request id.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ContentRender {
+    pub request_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderOutcome {
+    Complete,
+    Declined,
+    Error,
+}
+
+fn valid_token(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+
 fn yes() -> bool {
     true
 }
@@ -333,11 +377,28 @@ fn yes() -> bool {
 /// Parses one line from the process.
 pub fn parse(line: &str) -> anyhow::Result<Incoming> {
     let message: Incoming = serde_json::from_str(line)?;
+    let token = match &message {
+        Incoming::ContentRenderAckReady { nonce } => Some(nonce),
+        Incoming::RenderDone {
+            render_request_id, ..
+        } => Some(render_request_id),
+        Incoming::View { content_render, .. } | Incoming::ContentError { content_render, .. } => {
+            content_render
+                .as_ref()
+                .and_then(|render| render.request_id.as_ref())
+        }
+        _ => None,
+    };
+    anyhow::ensure!(
+        token.is_none_or(|token| valid_token(token)),
+        "invalid content render token"
+    );
     if let Incoming::View {
         view,
         session_dir,
         sequence,
         source_revision,
+        content_render,
         root,
         ..
     } = &message
@@ -352,6 +413,7 @@ pub fn parse(line: &str) -> anyhow::Result<Incoming> {
                 session_dir: session_dir.clone(),
                 sequence: *sequence,
                 source_revision: *source_revision,
+                content_render: content_render.clone(),
                 error: format!("{error:#}"),
             });
         }
@@ -427,6 +489,7 @@ mod tests {
             content: None,
             argument: Some("a".into()),
             session_dir: None,
+            render_request_id: None,
         };
         assert_eq!(
             serde_json::to_value(render).unwrap(),
@@ -446,6 +509,40 @@ mod tests {
     }
 
     #[test]
+    fn negotiated_render_ack_is_strict_and_preserved_by_local_root_validation() {
+        assert!(FEATURES.contains(&CONTENT_RENDER_ACK));
+        assert!(
+            matches!(parse(r#"{"type":"content_render_ack_ready","nonce":"barrier"}"#),
+            Ok(Incoming::ContentRenderAckReady { nonce }) if nonce == "barrier")
+        );
+        assert!(matches!(
+            parse(
+                r#"{"type":"render_done","view":"content:one","session_dir":"/session","render_request_id":"A","outcome":"complete"}"#
+            ),
+            Ok(Incoming::RenderDone {
+                outcome: RenderOutcome::Complete,
+                ..
+            })
+        ));
+        for invalid in [
+            r#"{"type":"render_done","view":"content:one","render_request_id":"","outcome":"complete"}"#,
+            r#"{"type":"render_done","view":"content:one","render_request_id":"A","outcome":"unknown"}"#,
+            r#"{"type":"render_done","view":"content:one","render_request_id":"A","outcome":"complete","source_revision":7}"#,
+            r#"{"type":"content_render_ack_ready","nonce":"barrier","extra":1}"#,
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+
+        let request = json!({"type":"view", "view":"content:one", "session_dir":"/session",
+            "source_revision":7, "content_render":{"request_id":"A"},
+            "root":{"type":"svg", "source":"<svg><foreignObject/></svg>", "width":12, "height":12}});
+        let failure = parse(&request.to_string()).unwrap();
+        assert!(
+            matches!(failure, Incoming::ContentError { content_render: Some(ContentRender { request_id: Some(id) }), .. } if id == "A")
+        );
+    }
+
+    #[test]
     fn content_source_has_a_typed_payload_and_errors_target_its_stable_view() {
         let message = Outgoing::Render {
             context: "fixture".into(),
@@ -459,6 +556,7 @@ mod tests {
                 source_revision: None,
             }),
             session_dir: Some("/fixture/chat-one".into()),
+            render_request_id: None,
         };
         let value = serde_json::to_value(message).unwrap();
         assert_eq!(

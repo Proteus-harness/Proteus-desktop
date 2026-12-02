@@ -49,3 +49,28 @@ Core, поскольку используют его API. Открытие уж�
 `composer_controls_end`. Места `composer_start` и `composer_end` остаются
 в полосе над полем ввода. Панель виджета появляется с зазором у его кнопки.
 Для виджетов в области ввода предпочтительная сторона размещения — сверху.
+
+## Учёт запросов форматирования Content
+
+Протокол 4 поддерживает необязательный `surfaces.content.render_ack.v1`.
+Desktop объявляет его в Hello, SDK явно подтверждает capability, затем стороны
+выполняют FIFO-барьер `enable_content_render_ack` / `content_render_ack_ready`
+с одним nonce. До барьера действует прежний wire. Во время перехода новые
+Content renders ждут, а latest source продолжает заменяться в существующем
+retained состоянии. После Ready Desktop заново запрашивает latest source.
+
+После согласования каждый Render получает отдельный `render_request_id`.
+Content `view`/`content_error` имеют marker `content_render`; у unsolicited
+poll/action/rehost output `request_id: null`. Только `render_done` с точным
+view/id/захваченной session завершает запрос. Это сохраняет один Render в
+процессе при повторных запросах той же source revision и при нескольких roots
+одного handler. Источник, copy, inline slots и native freshness gates не меняются.
+
+Старые расширения продолжают legacy обмен без ожидания нового handshake;
+их source revision не даёт сильной гарантии точного ack. Чтобы получить новую
+гарантию, пересоберите SDK/расширения и Desktop. Используйте явный
+`--components desktop extensions` по BUILDING.md и закрепляйте в
+repositories.json только опубликованную проверенную ревизию расширений.
+Полный wire-контракт и commands проверки — в `PROTOCOL.md` репозитория
+Proteus-desktop-extensions. Этот этап не обещает visible progress при
+непрерывном вводе: для него нужен отдельный atomic snapshot pipeline.

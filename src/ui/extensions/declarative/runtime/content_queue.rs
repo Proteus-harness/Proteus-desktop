@@ -1,9 +1,16 @@
-//! One in-flight source revision and one replaceable latest source. The
+//! One in-flight render and one replaceable latest source. The
 //! caller owns the latest payload; this gate never retains obsolete text.
+
+use std::path::PathBuf;
+
+struct Inflight {
+    revision: Option<u64>,
+    request: Option<(String, Option<PathBuf>)>,
+}
 
 #[derive(Default)]
 pub(super) struct ContentQueue {
-    inflight: Option<Option<u64>>,
+    inflight: Option<Inflight>,
     pending: bool,
 }
 
@@ -23,17 +30,59 @@ impl ContentQueue {
             self.pending = true;
             return false;
         }
-        self.inflight = Some(revision);
+        self.inflight = Some(Inflight {
+            revision,
+            request: None,
+        });
         true
     }
-    /// Both success and content_error acknowledge the in-flight request.
-    /// A late response to an already completed source cannot release a new one.
+    /// Generate an id and own the payload only after admission. The captured
+    /// session identifies completion even if a later rehost changes the route.
+    pub(super) fn begin_tracked_with<T>(
+        &mut self,
+        revision: Option<u64>,
+        session: Option<PathBuf>,
+        materialize: impl FnOnce() -> (String, T),
+    ) -> Option<(String, T)> {
+        if !self.begin(revision) {
+            return None;
+        }
+        let (id, payload) = materialize();
+        self.inflight.as_mut().expect("admitted render").request = Some((id.clone(), session));
+        Some((id, payload))
+    }
+    /// Compatibility fallback for peers without the optional contract. A
+    /// source revision cannot distinguish same-source unsolicited renders.
     pub(super) fn finish(&mut self, reply: Option<u64>, latest: Option<u64>) -> bool {
-        if self.inflight != Some(reply) {
+        if !self
+            .inflight
+            .as_ref()
+            .is_some_and(|active| active.request.is_none() && active.revision == reply)
+        {
             return false;
         }
         self.inflight = None;
         std::mem::take(&mut self.pending) || latest != reply
+    }
+    pub(super) fn matches_request(&self, id: &str, session: &Option<PathBuf>) -> bool {
+        self.inflight
+            .as_ref()
+            .and_then(|active| active.request.as_ref())
+            .is_some_and(|(expected, captured_session)| {
+                expected == id && captured_session == session
+            })
+    }
+    pub(super) fn finish_request(
+        &mut self,
+        id: &str,
+        session: &Option<PathBuf>,
+        latest: Option<u64>,
+    ) -> bool {
+        if !self.matches_request(id, session) {
+            return false;
+        }
+        let active = self.inflight.take().expect("matched render");
+        std::mem::take(&mut self.pending) || latest != active.revision
     }
     pub(super) fn reset(&mut self) {
         self.inflight = None;
@@ -46,6 +95,95 @@ mod tests {
     use super::ContentQueue;
     use crate::declarative::protocol::Content;
     use std::{cell::Cell, sync::Arc};
+
+    #[test]
+    fn unsolicited_roots_and_duplicate_done_cannot_release_a_tracked_request() {
+        let mut queue = ContentQueue::default();
+        let session = Some("/original".into());
+        assert_eq!(
+            queue.begin_tracked_with(Some(7), session.clone(), || ("A".into(), ())),
+            Some(("A".into(), ()))
+        );
+        assert!(
+            queue
+                .begin_tracked_with(Some(7), session.clone(), || panic!(
+                    "coalesced request was materialized"
+                ))
+                .is_none()
+        );
+        assert!(
+            !queue.finish(Some(7), Some(7)),
+            "same-source unsolicited View must not ack A"
+        );
+        assert!(!queue.finish_request("other", &session, Some(7)));
+        assert!(!queue.finish_request("A", &Some("/foreign".into()), Some(7)));
+        assert!(queue.matches_request("A", &session));
+        assert!(queue.finish_request("A", &session, Some(7)));
+        assert!(
+            queue
+                .begin_tracked_with(Some(7), session.clone(), || ("B".into(), ()))
+                .is_some()
+        );
+        assert!(
+            !queue.finish_request("A", &session, Some(7)),
+            "duplicate Done must not ack B"
+        );
+        assert!(queue.matches_request("B", &session));
+        assert!(!queue.finish_request("B", &session, Some(7)));
+        assert!(!queue.matches_request("B", &session));
+    }
+
+    #[test]
+    fn completion_drains_captured_session_after_rehost_but_not_after_reset() {
+        let mut queue = ContentQueue::default();
+        let old_session = Some("/old".into());
+        let new_session = Some("/new".into());
+        assert!(
+            queue
+                .begin_tracked_with(Some(1), old_session.clone(), || ("old-process".into(), ()))
+                .is_some()
+        );
+        assert!(
+            queue
+                .begin_tracked_with(Some(2), new_session.clone(), || panic!("busy"))
+                .is_none()
+        );
+        assert!(queue.finish_request("old-process", &old_session, Some(2)));
+        assert!(
+            queue
+                .begin_tracked_with(Some(2), new_session.clone(), || ("before-close".into(), ()))
+                .is_some()
+        );
+        queue.reset();
+        assert!(!queue.finish_request("before-close", &new_session, Some(2)));
+        assert!(
+            queue
+                .begin_tracked_with(Some(2), new_session.clone(), || ("new-process".into(), ()))
+                .is_some()
+        );
+        assert!(!queue.finish_request("before-close", &new_session, Some(2)));
+        assert!(queue.matches_request("new-process", &new_session));
+    }
+
+    #[test]
+    fn tracked_requests_materialize_only_the_first_and_latest_source() {
+        let mut queue = ContentQueue::default();
+        let count = Cell::new(0);
+        for revision in 1..=1000 {
+            let result = queue.begin_tracked_with(Some(revision), None, || {
+                count.set(count.get() + 1);
+                (format!("request-{revision}"), revision)
+            });
+            assert_eq!(result.is_some(), revision == 1);
+        }
+        assert_eq!(count.get(), 1);
+        assert!(queue.finish_request("request-1", &None, Some(1000)));
+        assert_eq!(
+            queue.begin_tracked_with(Some(1000), None, || ("request-1000".into(), 1000)),
+            Some(("request-1000".into(), 1000))
+        );
+        assert!(!queue.finish_request("request-1000", &None, Some(1000)));
+    }
 
     fn snapshot(revision: u64) -> Arc<Content> {
         Arc::new(Content {

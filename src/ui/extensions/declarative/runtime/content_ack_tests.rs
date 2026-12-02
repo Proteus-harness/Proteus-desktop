@@ -1,0 +1,198 @@
+//! Exercise the real Runtime producer, parser, queue, and outgoing NDJSON.
+use super::*;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let path =
+            std::env::temp_dir().join(format!("proteus-render-ack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn received(&self, count: usize) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let rows: Vec<_> = std::fs::read_to_string(self.0.join("received.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            if rows.len() >= count {
+                return rows;
+            }
+            assert!(Instant::now() < deadline, "extension fixture timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn source(revision: u64) -> Arc<Content> {
+    Arc::new(Content {
+        language: "markdown".into(),
+        source: format!("source {revision}").into(),
+        context: json!({}),
+        source_revision: Some(revision),
+    })
+}
+
+fn incoming(value: Value) -> Signal {
+    Signal::Message(crate::declarative::protocol::parse(&value.to_string()).unwrap())
+}
+
+#[::core::prelude::v1::test]
+fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render() {
+    let scratch = Scratch::new();
+    let installed = Box::leak(Box::new(Installed { dir: scratch.0.clone(), revision: 0,
+        manifest: serde_json::from_value(json!({"protocol":PROTOCOL, "id":"render-ack-fixture",
+            "title":"Render acknowledgement fixture", "surfaces":{"content":{"languages":["markdown"]}},
+            "command":["python3", "-u", "-c", "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]})).unwrap() }));
+    let mut cx = ::gpui::TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = cx.add_empty_window();
+    let (runtime, signals, _workspace) = window.update(|window, cx| {
+        let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
+        let host = Host::new(workspace.downgrade(), "render-ack-fixture");
+        let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+        let signals = runtime.update(cx, |runtime, cx| {
+            let (process, signals) = Process::spawn(installed).unwrap();
+            runtime.process = Some(process);
+            runtime.views.insert(
+                "content:one".into(),
+                Attached {
+                    view: WeakEntity::new_invalid(),
+                    surface: SurfaceKind::Content,
+                    argument: None,
+                    content: Some(source(7)),
+                    context: host.scope(),
+                    host,
+                    window: window.window_handle(),
+                    route_generation: 0,
+                    queue: ContentQueue::default(),
+                },
+            );
+            runtime.render("content:one", cx);
+            runtime.handle(
+                incoming(json!({"type":"capabilities", "features":[CONTENT_RENDER_ACK]})),
+                cx,
+            );
+            for revision in 8..=200 {
+                runtime.set_content("content:one", source(revision), cx);
+            }
+            signals
+        });
+        (runtime, signals, workspace)
+    });
+    let rows = scratch.received(2);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["type"], "render");
+    assert!(rows[0].get("render_request_id").is_none());
+    assert_eq!(rows[1]["type"], "enable_content_render_ack");
+    let nonce = rows[1]["nonce"].as_str().unwrap();
+    runtime.update(&mut cx, |runtime, cx| {
+        runtime.handle(
+            incoming(
+                json!({"type":"view", "view":"content:one", "source_revision":7,
+            "root":{"type":"text", "text":"old"}}),
+            ),
+            cx,
+        );
+        runtime.handle(
+            incoming(json!({"type":"content_render_ack_ready", "nonce":"wrong"})),
+            cx,
+        );
+        assert!(runtime.content_ack.waiting());
+        runtime.handle(
+            incoming(json!({"type":"content_render_ack_ready", "nonce":nonce})),
+            cx,
+        );
+        assert!(runtime.content_ack.enabled());
+    });
+    let rows = scratch.received(3);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["content"]["source_revision"], 200);
+    let first_id = rows[2]["render_request_id"].as_str().unwrap();
+    runtime.update(&mut cx, |runtime, cx| {
+        // Same-source invalidation is pending while several roots arrive.
+        runtime.set_content("content:one", source(200), cx);
+        for render in [
+            Value::Null,
+            json!({"request_id":null}),
+            json!({"request_id":first_id}),
+        ] {
+            let mut frame = json!({"type":"view", "view":"content:one", "source_revision":200,
+                "root":{"type":"text", "text":"synthetic"}});
+            if !render.is_null() {
+                frame["content_render"] = render;
+            }
+            runtime.handle(incoming(frame), cx);
+            assert!(
+                runtime.views["content:one"]
+                    .queue
+                    .matches_request(first_id, &None)
+            );
+        }
+        for (view, session, id) in [
+            ("content:other", Value::Null, first_id),
+            ("content:one", json!("/wrong"), first_id),
+            ("content:one", Value::Null, "wrong"),
+        ] {
+            runtime.handle(
+                incoming(json!({"type":"render_done", "view":view,
+                "session_dir":session, "render_request_id":id, "outcome":"complete"})),
+                cx,
+            );
+            assert!(
+                runtime.views["content:one"]
+                    .queue
+                    .matches_request(first_id, &None)
+            );
+        }
+        runtime.handle(
+            incoming(json!({"type":"render_done", "view":"content:one",
+            "render_request_id":first_id, "outcome":"complete"})),
+            cx,
+        );
+    });
+    let rows = scratch.received(4);
+    assert_eq!(rows.len(), 4);
+    let second_id = rows[3]["render_request_id"].as_str().unwrap();
+    assert_ne!(first_id, second_id);
+    runtime.update(&mut cx, |runtime, cx| {
+        runtime.handle(
+            incoming(json!({"type":"render_done", "view":"content:one",
+            "render_request_id":first_id, "outcome":"complete"})),
+            cx,
+        );
+        assert!(
+            runtime.views["content:one"]
+                .queue
+                .matches_request(second_id, &None)
+        );
+        runtime.detach("content:one");
+        runtime.handle(
+            incoming(json!({"type":"render_done", "view":"content:one",
+            "render_request_id":second_id, "outcome":"complete"})),
+            cx,
+        );
+        assert!(runtime.views.is_empty());
+        runtime.stop(Reset::Restart, cx);
+        runtime.handle(
+            incoming(json!({"type":"content_render_ack_ready", "nonce":nonce})),
+            cx,
+        );
+        assert!(!runtime.content_ack.enabled());
+    });
+    drop(signals);
+}
