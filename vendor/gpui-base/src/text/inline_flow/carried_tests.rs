@@ -321,7 +321,9 @@ fn four_width_history_and_resize_back_keep_unchanged_flow_work_zero() {
     app.update(crate::init);
     let mut specs = vec![Spec::new(&PARAGRAPH.repeat(12), 320.)];
     let mut window = open(&mut app, &specs, false);
-    for width in [320., 80., 640., 480., 320., 80., 480.] {
+    // Zero is a real constraint with visible overflow, not evidence that a
+    // leaf is hidden. A cached zero-width revisit still needs fresh fragments.
+    for width in [320., 80., 640., 480., 320., 80., 480., 0., 320., 0.] {
         specs[0].width = px(width);
         window.update(|view, _, cx| {
             view.specs = specs.clone();
