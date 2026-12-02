@@ -370,7 +370,7 @@ fn clipped_flow_fragments_leave_and_reenter_a_warm_viewport() {
 /// scrolling into the middle can replay that row without running its leaves.
 #[test]
 fn retained_inline_flow_records_hidden_fragments_and_their_link_targets() {
-    use gpui::{ListAlignment, ListState, MouseButton};
+    use gpui::{AppContext as _, ListAlignment, ListState, MouseButton};
     struct Page {
         spec: Spec,
         list: ListState,
@@ -453,14 +453,33 @@ fn retained_inline_flow_records_hidden_fragments_and_their_link_targets() {
             .center()
     });
     assert!(target.y > px(250.));
-    let position = (0..64)
-        .find_map(|_| {
-            window.simulate_scroll(point(px(15.), px(30.)), point(px(0.), px(-10.)));
-            window.draw();
-            window.read(|view, _| {
-                let p = view.list.bounds_for_item(0)?.origin + target;
-                (px(20.) < p.y && p.y < px(80.)).then_some(p)
+    let list = window.read(|view, _| view.list.clone());
+    let handle = window.handle();
+    // A layer is promoted after consecutive scrolling frames. A synthetic
+    // wheel can already draw; inserting a second, stationary frame between
+    // each pair of events prevents the real promotion policy from running.
+    let position = app
+        .update(|cx| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                (0..64).find_map(|_| {
+                    let before = window.layout_stats().frames;
+                    window.dispatch_event(
+                        gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                            position: point(px(15.), px(30.)),
+                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                            touch_phase: gpui::TouchPhase::Moved,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    if before == window.layout_stats().frames {
+                        window.draw(cx).clear(cx);
+                    }
+                    let p = list.bounds_for_item(0)?.origin + target;
+                    (px(20.) < p.y && p.y < px(80.)).then_some(p)
+                })
             })
+            .unwrap()
         })
         .expect("previously hidden linked line enters the viewport");
     window.read(|view, _| {

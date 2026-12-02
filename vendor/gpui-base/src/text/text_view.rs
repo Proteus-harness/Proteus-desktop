@@ -4481,7 +4481,7 @@ mod tests {
                 assert!(end.y > visible_bottom + px(30.));
                 (start, end)
             });
-            let expected = (0..75).map(|i| format!("код{i:03} ")).collect::<String>() + "ко";
+            let expected = (0..75).map(|i| format!("код{i:03} ")).collect::<String>() + "ко\n";
             cx.update(|window, cx| {
                 press(start, window, cx);
                 extend(end, window, cx);
