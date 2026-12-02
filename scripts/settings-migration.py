@@ -407,6 +407,39 @@ def with_worker_option(data, stock_path, option):
         return data
 
 
+def with_stock_hook_events(data, stock_path):
+    """Scope installed stock hooks to the events declared by the bundled profile."""
+    if b'hooks' not in data or not stock_path.is_file():
+        return data
+    text = data.decode('utf-8')
+    profile = tomllib.loads(text)
+    modules = profile.get('modules', {})
+    if profile.get('include') or not modules.get('hooks') or 'hook_events' in modules:
+        return data
+    stock = tomllib.loads(stock_path.read_text(encoding='utf-8'))
+    stock_events = stock.get('modules', {}).get('hook_events', {})
+    events = {}
+    for name, component in profile.get('components', {}).items():
+        reference = stock.get('components', {}).get(name, {})
+        if component != reference:
+            continue
+        for hook in component.get('exports', {}).get('hook', {}):
+            if hook in modules['hooks'] and hook in stock_events:
+                events[hook] = stock_events[hook]
+    if not events:
+        return data
+    modules['hook_events'] = events
+
+    def insert(match):
+        newline = match[1]
+        return match[0] + ''.join(
+            f'hook_events.{json.dumps(hook)} = {json.dumps(kinds)}{newline}'
+            for hook, kinds in events.items()
+        )
+    result = re.sub(r'(?m)^\[modules\](\r?\n)', insert, text, count=1)
+    return result.encode('utf-8') if tomllib.loads(result) == profile else data
+
+
 def upgrade_storage(args):
     home, locations = roots(args)
     agent = locations['agent']
@@ -425,7 +458,8 @@ def upgrade_storage(args):
     updated = {path: with_session_storage(path, original, home) for path in profiles}
     if args.operation == 'upgrade-startup':
         stock = Path(__file__).parent / 'configs/config.toml'
-        updated = {path: with_idle_workers(with_native_go(data), stock) for path, data in updated.items()}
+        updated = {path: with_stock_hook_events(with_idle_workers(with_native_go(data), stock), stock)
+                   for path, data in updated.items()}
     apply_settings(settings_state_dir(args, home), updated, args.dry_run, action='update')
 
 

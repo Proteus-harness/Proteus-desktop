@@ -45,6 +45,19 @@ class SettingsMigrationTests(unittest.TestCase):
         for custom in (updated.replace(b'= true', b'= false'), shell.replace(b'"shell"', b'"wrapper"')):
             self.assertEqual(upgrade(idle + custom, stock), idle + custom)
 
+    def test_hook_upgrade_keeps_replacements_and_explicit_subscriptions(self):
+        upgrade = runpy.run_path(str(SCRIPT))['with_stock_hook_events']
+        old = (b'[modules]\r\nhooks = ["compact"]\r\n[components.prepare]\r\n'
+               b'command = "prepare"\r\n[components.prepare.exports.hook.compact]\r\n')
+        stock = self.root / 'stock.toml'
+        stock.write_bytes(old.replace(b'[modules]\r\n',
+                                      b'[modules]\r\nhook_events.compact = ["before_context"]\r\n'))
+        result = upgrade(old, stock)
+        self.assertEqual(tomllib.loads(result.decode()), tomllib.loads(stock.read_text()))
+        self.assertNotIn(b'\n', result.replace(b'\r\n', b''))
+        for custom in (result, old.replace(b'"prepare"', b'"wrapper"'), b'include = "parent"\n' + old):
+            self.assertEqual(upgrade(custom, stock), custom)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='proteus settings ')
         self.addCleanup(self.temporary.cleanup)
