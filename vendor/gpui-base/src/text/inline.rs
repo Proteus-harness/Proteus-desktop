@@ -1302,10 +1302,13 @@ impl Element for Inline {
             .text_view_state()
             .is_some_and(|view| view.read(cx).is_selectable())
         {
+            let cursor_mask = window.content_mask().bounds;
+            #[cfg(feature = "gpui-fast")]
+            let cursor_mask = window.retained_list_row_region().unwrap_or(cursor_mask);
             text_hitboxes = text_cursor_bounds(
                 self.styled_text.layout(),
                 window.text_style().text_align,
-                window.content_mask().bounds,
+                cursor_mask,
             )
             .into_iter()
             .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))

@@ -844,7 +844,9 @@ impl Element for InlineFlow {
                         && !view.has_selection(cx)
                 });
         #[cfg(feature = "gpui-fast")]
-        let mask = window.content_mask().bounds;
+        let mask = window
+            .retained_list_row_region()
+            .unwrap_or_else(|| window.content_mask().bounds);
         let mut text_fragment_count = 0;
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
             match fragment {
@@ -943,8 +945,8 @@ impl Element for InlineFlow {
                     if outside
                         && let Some(Some(snapshot)) = clipped.get().and_then(|slot| slot.get())
                     {
-                        // A retained scroll layer exposes its full capture region
-                        // as the mask here, including the overscan for later frames.
+                        // Rows recorded for future scroll offsets use the whole
+                        // recording region, including content outside the current viewport.
                         let low = (paint_origin.y + snapshot.extent.start).min(row.top());
                         let high = (paint_origin.y + snapshot.extent.end).max(row.bottom());
                         if (high < mask.top() || low > mask.bottom())

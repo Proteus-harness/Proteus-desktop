@@ -334,6 +334,16 @@ pub(crate) fn painted(window: &mut Window, id: &GlobalElementId, painting: Paint
     MOVED_HANDLES.with_borrow_mut(|moved| moved.retain(|_, (state, _)| state.strong_count() > 0));
 }
 
+impl Window {
+    /// The recording area for a virtual list's reusable rows, if one is
+    /// active. A row is prepainted inside today's viewport, then its content
+    /// and input can move into another part of the viewport without prepaint.
+    /// Use this area when deciding whether a leaf must prepare its geometry.
+    pub fn retained_list_row_region(&self) -> Option<Bounds<Pixels>> {
+        self.fast_layers.painting.as_ref()?.input.list_region
+    }
+}
+
 /// The content mask of a hitbox being inserted: the current one, clipped to
 /// the viewport of the layer being painted, if any. A layer culls its
 /// content against the viewport and its overscan, but only what shows in

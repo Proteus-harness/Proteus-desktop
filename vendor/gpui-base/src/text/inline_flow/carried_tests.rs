@@ -119,6 +119,7 @@ struct Record {
     sink: usize,
     carried: bool,
     clipped: Vec<Range<usize>>,
+    recording_row: bool,
 }
 
 struct Observed {
@@ -228,6 +229,7 @@ impl Element for Observed {
             frame_owner: Rc::as_ptr(&state.frame_state) as usize,
             sink: Rc::as_ptr(&state.current) as usize,
             carried: state.carried.is_some(),
+            recording_row: window.retained_list_row_region().is_some(),
             clipped: painted
                 .iter()
                 .filter_map(|item| match &item.element {
@@ -362,6 +364,120 @@ fn clipped_flow_fragments_leave_and_reenter_a_warm_viewport() {
         assert!(!records[0].clipped.contains(&first_hidden));
         assert_eq!(records[0].geometry.pieces, before[0].pieces);
     });
+}
+
+/// A long linked paragraph is one virtual row. Once its layer records it,
+/// scrolling into the middle can replay that row without running its leaves.
+#[test]
+fn retained_inline_flow_records_hidden_fragments_and_their_link_targets() {
+    use gpui::{ListAlignment, ListState, MouseButton};
+    struct Page {
+        spec: Spec,
+        list: ListState,
+        records: Rc<RefCell<Vec<Record>>>,
+        clicks: Arc<AtomicUsize>,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let spec = self.spec.clone();
+            let records = self.records.clone();
+            let clicks = self.clicks.clone();
+            div().size_full().bg(gpui::rgb(0xffffff)).child(
+                gpui::list(self.list.clone(), move |ix, _, _| {
+                    if ix != 0 {
+                        return div().h(px(40.)).into_any_element();
+                    }
+                    let mut items = spec.items();
+                    let InlineFlowItem::Text { links, .. } = &mut items[0] else {
+                        unreachable!()
+                    };
+                    let start = spec.text.find("target").unwrap();
+                    links.push((
+                        start..start + 6,
+                        LinkMark {
+                            url: "test:target".into(),
+                            ..Default::default()
+                        },
+                    ));
+                    let clicks = clicks.clone();
+                    div()
+                        .w(px(220.))
+                        .font_family(BODY)
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .child(Observed {
+                            inner: InlineFlow::new(
+                                "flow",
+                                items,
+                                Some(Arc::new(move |_, _, _, _| {
+                                    clicks.fetch_add(1, Relaxed);
+                                })),
+                            ),
+                            records: records.clone(),
+                        })
+                        .into_any_element()
+                })
+                .w(px(220.))
+                .h(px(100.)),
+            )
+        }
+    }
+    let text = format!(
+        "{}target\n{}",
+        "body code\n".repeat(18),
+        "body\n".repeat(20)
+    );
+    let spec = Spec::new(&text, 220.);
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let mut window = app.open_window(|_, _| Page {
+        spec,
+        records: Rc::default(),
+        clicks: Arc::default(),
+        list: ListState::new(2, ListAlignment::Top, px(100.)),
+    });
+    window.update(|_, window, _| window.set_scroll_layers(true));
+    window.draw();
+    window.draw();
+    let target = window.read(|view, _| {
+        let records = view.records.borrow();
+        records
+            .last()
+            .unwrap()
+            .geometry
+            .pieces
+            .iter()
+            .find(|piece| piece.text.as_ref() == "target")
+            .unwrap()
+            .bounds
+            .center()
+    });
+    assert!(target.y > px(250.));
+    let position = (0..64)
+        .find_map(|_| {
+            window.simulate_scroll(point(px(15.), px(30.)), point(px(0.), px(-10.)));
+            window.draw();
+            window.read(|view, _| {
+                let p = view.list.bounds_for_item(0)?.origin + target;
+                (px(20.) < p.y && p.y < px(80.)).then_some(p)
+            })
+        })
+        .expect("previously hidden linked line enters the viewport");
+    window.read(|view, _| {
+        let records = view.records.borrow();
+        assert!(
+            records.iter().any(|record| record.recording_row),
+            "exercise actual layer recording"
+        );
+        for record in records.iter().filter(|record| record.recording_row) {
+            assert!(
+                record.clipped.is_empty(),
+                "the stored row needs all its fragment paint and input"
+            );
+        }
+    });
+    window.simulate_click(position, MouseButton::Left);
+    window.read(|view, _| assert_eq!(view.clicks.load(Relaxed), 1));
 }
 
 #[test]
