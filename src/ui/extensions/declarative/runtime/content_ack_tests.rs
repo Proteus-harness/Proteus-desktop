@@ -233,3 +233,99 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
     });
     drop(signals);
 }
+
+#[::core::prelude::v1::test]
+fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
+    let scratch = Scratch::new();
+    let fixture = |name: &str, revision: u64, features: &[&str]| {
+        let dir = scratch.0.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let installed: &'static Installed = Box::leak(Box::new(Installed {
+            dir: dir.clone(),
+            revision,
+            manifest: serde_json::from_value(json!({
+                "protocol": PROTOCOL, "id": "panel-visibility-fixture", "title": "Panel fixture",
+                "required_features": features, "surfaces": {"panel": {"title":"Fixture"}},
+                "command": ["python3", "-u", "-c",
+                    "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
+            }))
+            .unwrap(),
+        }));
+        (installed, Scratch(dir))
+    };
+    let (legacy, legacy_log) = fixture("legacy", 1, &[]);
+    let (opt_in, opt_in_log) = fixture("opt-in", 2, &[PANEL_VISIBILITY]);
+    let (downgraded, downgraded_log) = fixture("downgraded", 3, &[]);
+    let mut cx = ::gpui::TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = cx.add_empty_window();
+    let (runtime, _workspace) = window.update(|window, cx| {
+        let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
+        let host = Host::new(workspace.downgrade(), legacy.id());
+        let runtime = cx.new(|cx| Runtime::new(legacy, host.clone(), window, cx));
+        runtime.update(cx, |runtime, _| {
+            for (id, surface) in [
+                ("panel", SurfaceKind::Panel),
+                ("document", SurfaceKind::Document),
+            ] {
+                runtime.views.insert(
+                    id.into(),
+                    Attached {
+                        view: WeakEntity::new_invalid(),
+                        surface,
+                        hidden: false,
+                        argument: None,
+                        content: None,
+                        context: host.scope(),
+                        host: host.clone(),
+                        window: window.window_handle(),
+                        route_generation: 0,
+                        queue: ContentQueue::default(),
+                    },
+                );
+            }
+        });
+        (runtime, workspace)
+    });
+    let legacy_signals = runtime.update(&mut cx, |runtime, cx| {
+        let (process, signals) = Process::spawn(legacy).unwrap();
+        runtime.process = Some(process);
+        runtime.set_panel_hidden("panel", true, cx);
+        runtime.set_panel_hidden("document", true, cx);
+        runtime.render("panel", cx);
+        signals
+    });
+    assert!(legacy_log.received(1)[0].get("hidden").is_none());
+
+    let opt_in_signals = runtime.update(&mut cx, |runtime, cx| {
+        // Model the manifest/process replacement from reload, keeping both views.
+        runtime.stop(Reset::Restart, cx);
+        runtime.extension = opt_in;
+        let (process, signals) = Process::spawn(opt_in).unwrap();
+        runtime.process = Some(process);
+        runtime.render("panel", cx);
+        runtime.render("document", cx);
+        runtime.set_panel_hidden("panel", false, cx);
+        runtime.set_panel_hidden("panel", true, cx);
+        signals
+    });
+    let rows = opt_in_log.received(4);
+    assert_eq!(rows[0]["hidden"], true);
+    assert!(rows[1].get("hidden").is_none());
+    assert!(rows[2].get("hidden").is_none());
+    assert_eq!(rows[3]["hidden"], true);
+
+    let downgraded_signals = runtime.update(&mut cx, |runtime, cx| {
+        runtime.stop(Reset::Restart, cx);
+        runtime.extension = downgraded;
+        let (process, signals) = Process::spawn(downgraded).unwrap();
+        runtime.process = Some(process);
+        runtime.render("panel", cx);
+        signals
+    });
+    assert!(downgraded_log.received(1)[0].get("hidden").is_none());
+    drop((legacy_signals, opt_in_signals, downgraded_signals));
+}

@@ -15,6 +15,8 @@ use super::widget::Node;
 
 pub const PROTOCOL: u32 = 4;
 pub const CONTENT_RENDER_ACK: &str = "surfaces.content.render_ack.v1";
+pub const PANEL_VISIBILITY: &str = "surfaces.panel.visibility.v1";
+
 pub const FEATURES: &[&str] = &[
     "session.state_only.v1",
     "session.settings.v1",
@@ -37,7 +39,7 @@ pub const FEATURES: &[&str] = &[
     "widgets.setting_row.v1",
     "widgets.setting_row.reset.v1",
     "surfaces.badge.visibility.v1",
-    "surfaces.panel.visibility.v1",
+    PANEL_VISIBILITY,
     "surfaces.badge.ring_display.v1",
     "surfaces.activity.v1",
     "surfaces.preview.v1",

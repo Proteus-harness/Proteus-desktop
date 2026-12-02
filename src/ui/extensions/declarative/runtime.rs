@@ -25,8 +25,8 @@ use crate::declarative::manifest::Installed;
 use crate::declarative::presentation::Presentation;
 use crate::declarative::process::{Process, Signal, Signals};
 use crate::declarative::protocol::{
-    CONTENT_RENDER_ACK, Content, ContentRender, HostEventKind, Incoming, Outgoing, PROTOCOL,
-    Server, SurfaceKind,
+    CONTENT_RENDER_ACK, Content, ContentRender, HostEventKind, Incoming, Outgoing,
+    PANEL_VISIBILITY, PROTOCOL, Server, SurfaceKind,
 };
 use crate::ui::extensions::host::{Host, HostEvent, OpenDocument};
 
@@ -138,18 +138,22 @@ impl Runtime {
         let Some(attached) = self.views.get_mut(view) else {
             return;
         };
-        if attached.hidden != hidden
-            && attached.surface == SurfaceKind::Panel
-            && self
-                .extension
-                .manifest
-                .required_features
-                .iter()
-                .any(|feature| feature == "surfaces.panel.visibility.v1")
-        {
-            attached.hidden = hidden;
+        if attached.surface != SurfaceKind::Panel || attached.hidden == hidden {
+            return;
+        }
+        // The retained view belongs to Desktop, not to one package revision.
+        attached.hidden = hidden;
+        if Self::sends_panel_visibility(self.extension) {
             self.render(view, cx);
         }
+    }
+
+    fn sends_panel_visibility(extension: &Installed) -> bool {
+        extension
+            .manifest
+            .required_features
+            .iter()
+            .any(|feature| feature == PANEL_VISIBILITY)
     }
 
     pub(super) fn detach(&mut self, view: &str) {
@@ -396,7 +400,7 @@ impl Runtime {
             context: attached.context.clone(),
             view: view.into(),
             surface: attached.surface,
-            hidden: attached.hidden,
+            hidden: attached.hidden && Self::sends_panel_visibility(self.extension),
             argument: attached.argument.clone(),
             content,
             session_dir,
