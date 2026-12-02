@@ -34,6 +34,17 @@ class SettingsMigrationTests(unittest.TestCase):
                        b'include = "parent.toml"\n' + source):
             self.assertEqual(upgrade(custom, stock), custom)
 
+    def test_discovery_upgrade_handles_profiles_with_existing_idle_rules(self):
+        upgrade = runpy.run_path(str(SCRIPT))['with_idle_workers']
+        idle = b'[components.files]\nrelease_when_idle = true\ncommand = "files"\n[components.files.exports.tool.read]\n'
+        shell = b'[components.shell]\ncommand = "shell"\n[components.shell.exports.tool.exec]\n'
+        stock = self.root / 'stock.toml'
+        updated = shell.replace(b'command =', b'release_after_discovery = true\ncommand =')
+        stock.write_bytes(idle + updated)
+        self.assertEqual(upgrade(idle + shell, stock), idle + updated)
+        for custom in (updated.replace(b'= true', b'= false'), shell.replace(b'"shell"', b'"wrapper"')):
+            self.assertEqual(upgrade(idle + custom, stock), idle + custom)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='proteus settings ')
         self.addCleanup(self.temporary.cleanup)

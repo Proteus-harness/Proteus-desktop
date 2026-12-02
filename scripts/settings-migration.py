@@ -362,24 +362,30 @@ def with_native_go(data):
 
 
 def with_idle_workers(data, stock_path):
-    """Adopt shipped worker lifetimes in old flat profiles with stock launches."""
+    for option in ('release_when_idle', 'release_after_discovery'):
+        data = with_worker_option(data, stock_path, option)
+    return data
+
+
+def with_worker_option(data, stock_path, option):
+    """Apply a stock lifecycle setting only to matching component launches."""
     # The migration inserts this spelling. Keep repeated launches on a byte scan.
-    if re.search(rb'(?m)^\[components\.[\w-]+\]\r?\nrelease_when_idle\s*=', data):
+    if re.search(rb'(?m)^\[components\.[\w-]+\]\r?\n' + option.encode() + rb'\s*=', data):
         return data
     if not stock_path.is_file():
         return data
     text = data.decode('utf-8')
     expected = tomllib.loads(text)
     components = expected.get('components', {})
-    if expected.get('include') or any('release_when_idle' in c for c in components.values()):
+    if expected.get('include') or any(option in c for c in components.values()):
         return data
     stock = tomllib.loads(stock_path.read_text(encoding='utf-8')).get('components', {})
     updated = set()
     for name, component in components.items():
         reference = stock.get(name, {})
-        if reference.get('release_when_idle') is not True:
+        if reference.get(option) is not True:
             continue
-        if {k: v for k, v in reference.items() if k not in ('release_when_idle', 'exports')} != {
+        if {k: v for k, v in reference.items() if k not in (option, 'exports')} != {
             k: v for k, v in component.items() if k != 'exports'
         }:
             continue
@@ -389,12 +395,12 @@ def with_idle_workers(data, stock_path):
                             for key, value in entries.items())
             for slot, entries in exports.items()
         ):
-            component['release_when_idle'] = True
+            component[option] = True
             updated.add(name)
     if not updated:
         return data
     result = re.sub(r'(?m)^\[components\.([\w-]+)\](\r?\n)',
-                    lambda m: m[0] + ('release_when_idle = true' + m[2] if m[1] in updated else ''), text)
+                    lambda m: m[0] + (option + ' = true' + m[2] if m[1] in updated else ''), text)
     try:
         return result.encode('utf-8') if tomllib.loads(result) == expected else data
     except tomllib.TOMLDecodeError:
