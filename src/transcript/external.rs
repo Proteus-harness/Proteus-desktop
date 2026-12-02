@@ -5,6 +5,8 @@ use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
 use std::sync::Arc;
 
+const MAX_DELTA_TEXT: usize = 128 * 1024;
+
 impl Transcript {
     pub(crate) fn external_upsert(&mut self, item: Item) -> Change {
         let identity = (item.turn_id, item.id);
@@ -121,7 +123,6 @@ impl Transcript {
         if !entry.streaming || delta.is_empty() {
             return Change::None;
         }
-        const MAX_TEXT: usize = 128 * 1024;
         let current = if tool {
             entry
                 .tool
@@ -131,7 +132,7 @@ impl Transcript {
         } else {
             entry.text.len()
         };
-        let mut end = delta.len().min(MAX_TEXT.saturating_sub(current));
+        let mut end = delta.len().min(MAX_DELTA_TEXT.saturating_sub(current));
         while !delta.is_char_boundary(end) {
             end -= 1;
         }
@@ -152,6 +153,28 @@ impl Transcript {
             entry.text = text.into();
         }
         Change::Updated(index)
+    }
+
+    /// A bound for joining adjacent deltas without changing per-event UTF-8
+    /// truncation. Missing, completed and incompatible tool rows use the normal
+    /// event path, including its creation and no-op behavior.
+    pub(crate) fn external_delta_capacity(
+        &self,
+        turn: &str,
+        id: &str,
+        tool: bool,
+    ) -> Option<usize> {
+        let index = self.external_index(&(turn.into(), id.into()))?;
+        let entry = &self.entries[index];
+        if !entry.streaming {
+            return None;
+        }
+        let current = if tool {
+            entry.tool.as_ref()?.result.as_ref().map_or(0, String::len)
+        } else {
+            entry.text.len()
+        };
+        Some(MAX_DELTA_TEXT.saturating_sub(current))
     }
 
     pub(crate) fn external_reidentify(

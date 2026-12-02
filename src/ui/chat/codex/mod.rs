@@ -1,4 +1,5 @@
 //! Codex binds to the common transcript, renderer, input and scroller directly.
+mod batch;
 mod controls;
 mod history;
 mod requests;
@@ -139,7 +140,7 @@ impl Chat {
         );
         chat._pump = Some(cx.spawn(async move |this, cx| {
             while let Ok(first) = events.recv().await {
-                let mut batch = Vec::new();
+                let mut batch = vec![first];
                 for _ in 1..128 {
                     match events.try_recv() {
                         Ok(event) => batch.push(event),
@@ -148,8 +149,15 @@ impl Chat {
                 }
                 if this
                     .update(cx, |this, cx| {
-                        this.apply_codex(first, cx);
-                        for event in batch {
+                        let mut events = batch.into_iter().peekable();
+                        while let Some(first) = events.next() {
+                            let headroom = this.codex.as_ref().map_or(0, |b| b.live_headroom);
+                            let event = batch::coalesce(
+                                first,
+                                &mut events,
+                                &this.session.transcript,
+                                headroom,
+                            );
                             this.apply_codex(event, cx);
                         }
                         cx.notify();
