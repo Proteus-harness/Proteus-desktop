@@ -281,11 +281,15 @@ impl Render for Probe {
 }
 
 fn open(app: &mut TestApp, specs: &[Spec], alias: bool) -> TestAppWindow<Probe> {
-    app.open_window(|_, _| Probe {
+    let mut window = app.open_window(|_, _| Probe {
         specs: specs.to_vec(),
         alias,
         records: Rc::default(),
-    })
+    });
+    // TestPlatform defaults to scale 2. Set the same initial scale for the
+    // retained window and the fresh oracle before comparing exact pixels.
+    window.simulate_scale_factor_change(1.);
+    window
 }
 
 fn draw(window: &mut TestAppWindow<Probe>) -> Vec<Geometry> {
@@ -421,7 +425,9 @@ fn source_typography_font_revision_and_scale_invalidate_carried_geometry() {
         specs[0].font_size = px(font_size);
         let before = layouts();
         if install {
-            app.text_system().add_fonts(vec![]).unwrap();
+            // TestApp also has a standalone helper TextSystem. Install into
+            // the actual App's system, whose revision the window observes.
+            app.update(|cx| cx.text_system().add_fonts(vec![]).unwrap());
         }
         window.simulate_scale_factor_change(scale);
         window.update(|view, _, cx| {
@@ -431,7 +437,7 @@ fn source_typography_font_revision_and_scale_invalidate_carried_geometry() {
         let actual = draw(&mut window);
         assert!(
             layouts() > before,
-            "changed captured input invalidates layout"
+            "changed captured input invalidates layout: font={font_size}, scale={scale}, install={install}"
         );
         assert_eq!(actual, fresh(&mut app, &specs, false, scale));
         let before = layouts();
@@ -551,10 +557,12 @@ fn newly_loaded_image_dimensions_invalidate_the_same_source_flow() {
     spec.image = Some(source);
     let mut window = open(&mut app, &[spec.clone()], false);
     let pending = draw(&mut window);
+    // Unspecified inline-image sizes preserve the intrinsic ratio in a box
+    // 0.75 times the logical line height (23px), rather than using raw pixels.
     for (index, expected_size) in [
-        (1, size(px(2.), px(3.))),
-        (2, size(px(10.), px(5.))),
-        (1, size(px(2.), px(3.))),
+        (1, size(px(11.5), px(17.25))),
+        (2, size(px(34.5), px(17.25))),
+        (1, size(px(11.5), px(17.25))),
     ] {
         let before = layouts();
         available.set(index);
@@ -572,7 +580,7 @@ fn newly_loaded_image_dimensions_invalidate_the_same_source_flow() {
             .unwrap();
         assert_eq!(
             image.bounds.size, expected_size,
-            "the loaded intrinsic size is used"
+            "the loaded intrinsic ratio sizes the compact inline image"
         );
         assert_ne!(actual, pending, "placeholder dimensions are replaced");
         assert_eq!(actual, fresh(&mut app, &[spec.clone()], false, 1.));
