@@ -98,7 +98,10 @@ class SettingsMigrationTests(unittest.TestCase):
         named = Path('codex.config.toml')
         fragment = Path('fragments/shared.toml')
         custom = Path('custom.config.toml')
+        opted_out = Path('opted-out.config.toml')
         custom_bytes = before.replace(b'"shell"', b'"my-shell"')
+        opted_out_bytes = workers.replace(b'release_after_discovery = true',
+                                          b'release_after_discovery = false')
         for path in (named, fragment, custom):
             (installed / path).write_bytes(custom_bytes if path == custom else before)
 
@@ -122,9 +125,12 @@ class SettingsMigrationTests(unittest.TestCase):
             for path in (named, fragment):
                 self.assertEqual((installed / path).read_bytes(), before)
 
-        # A previous launcher may already have consumed the old marker.
+        # The old launcher could refresh a profile from a partially updated bundle.
         legacy_marker.touch()
-        for path in (Path('config.toml'), named, fragment, custom):
+        (installed / named).write_bytes(workers)
+        (installed / fragment).write_bytes(after.replace(b'release_after_discovery = true\n', b''))
+        (installed / opted_out).write_bytes(opted_out_bytes)
+        for path in (Path('config.toml'), named, fragment, custom, opted_out):
             (bundled / path).write_bytes(after)
         upgrade()
         self.assertTrue(legacy_marker.is_file())
@@ -132,6 +138,7 @@ class SettingsMigrationTests(unittest.TestCase):
         for path in (named, fragment):
             self.assertEqual((installed / path).read_bytes(), after)
         self.assertEqual((installed / custom).read_bytes(), custom_bytes)
+        self.assertEqual((installed / opted_out).read_bytes(), opted_out_bytes)
         marker.unlink()
         # Rechecking an already-current installation can finish even with no writes.
         upgrade()

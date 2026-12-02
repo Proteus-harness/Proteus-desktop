@@ -447,7 +447,7 @@ STOCK_TOOL_POLICY_LINE = re.compile(
 )
 
 
-def stock_tool_policy_updates(installed, bundled):
+def stock_tool_policy_updates(installed, bundled, *, recover_partial=False):
     """Refresh only unedited copies of profiles from before tool discovery policies."""
     updates = {}
     for source in bundled.rglob('*.toml'):
@@ -455,8 +455,17 @@ def stock_tool_policy_updates(installed, bundled):
         old = STOCK_TOOL_POLICY_LINE.sub(b'', template)
         if old == template:
             continue
+        previous = {old}
+        if recover_partial:
+            # The original launcher could install one policy and mark both done.
+            for policy in ('discovery', 'hooks'):
+                previous.add(STOCK_TOOL_POLICY_LINE.sub(
+                    lambda line: b'' if line.lastgroup == policy else line[0], template,
+                ))
+            previous.discard(template)
         target = installed / source.relative_to(bundled)
-        if target.is_file() and target.stat().st_size == len(old) and target.read_bytes() == old:
+        if (target.is_file() and target.stat().st_size in {len(data) for data in previous}
+                and target.read_bytes() in previous):
             updates[target] = template
     return updates
 
@@ -479,7 +488,9 @@ def upgrade_stock_tool_policies(args):
         return
     if {line.lastgroup for line in STOCK_TOOL_POLICY_LINE.finditer(default)} != {'discovery', 'hooks'}:
         return
-    updates = stock_tool_policy_updates(installed, bundled)
+    updates = stock_tool_policy_updates(
+        installed, bundled, recover_partial=(installed / '.stock-tool-policies-v1').is_file(),
+    )
     apply_settings(settings_state_dir(args, home), updates, args.dry_run, action='update')
     if not args.dry_run:
         marker.touch()
