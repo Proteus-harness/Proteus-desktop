@@ -76,6 +76,67 @@ class SettingsMigrationTests(unittest.TestCase):
         old.write_bytes(after)
         self.assertEqual(changes(installed, bundled), {})
 
+    def test_stock_tool_policy_marker_waits_for_the_new_bundled_policies(self):
+        portable = self.root / 'portable'
+        launcher = portable / 'proteus-native'
+        share = portable / 'share'
+        bundled = share / 'configs'
+        (bundled / 'fragments').mkdir(parents=True)
+        launcher.write_bytes((SCRIPT.parent / 'portable/proteus-native').read_bytes())
+        (share / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+        (share / 'system_proxy.py').write_text('print("fixture launcher continued")\n')
+        installed = self.agent / 'configs'
+        (installed / 'fragments').mkdir()
+        legacy_marker = installed / '.stock-tool-policies-v1'
+        marker = installed / '.stock-tool-policies-v2'
+
+        before = (b'[modules]\nhooks = ["codex_compact"]\n'
+                  b'[components.shell]\ncommand = "shell"\n')
+        workers = before.replace(b'command =', b'release_after_discovery = true\ncommand =')
+        after = workers.replace(b'[modules]\n',
+                                b'[modules]\nhook_events.codex_compact = ["before_context"]\n')
+        named = Path('codex.config.toml')
+        fragment = Path('fragments/shared.toml')
+        custom = Path('custom.config.toml')
+        custom_bytes = before.replace(b'"shell"', b'"my-shell"')
+        for path in (named, fragment, custom):
+            (installed / path).write_bytes(custom_bytes if path == custom else before)
+
+        def upgrade():
+            result = subprocess.run(
+                ['sh', str(launcher), '--explicit-profile-fixture'],
+                env={**os.environ, 'HOME': str(self.source),
+                     'PROTEUS_CONFIG_HOME': str(self.agent),
+                     'XDG_STATE_HOME': str(self.root / 'state')},
+                check=True, capture_output=True, text=True,
+            )
+            self.assertEqual(result.stdout.strip(), 'fixture launcher continued')
+
+        for template in (before, workers):
+            (bundled / 'config.toml').write_bytes(template)
+            for path in (named, fragment, custom):
+                (bundled / path).write_bytes(template)
+            upgrade()
+            self.assertFalse(legacy_marker.exists())
+            self.assertFalse(marker.exists())
+            for path in (named, fragment):
+                self.assertEqual((installed / path).read_bytes(), before)
+
+        # A previous launcher may already have consumed the old marker.
+        legacy_marker.touch()
+        for path in (Path('config.toml'), named, fragment, custom):
+            (bundled / path).write_bytes(after)
+        upgrade()
+        self.assertTrue(legacy_marker.is_file())
+        self.assertTrue(marker.is_file())
+        for path in (named, fragment):
+            self.assertEqual((installed / path).read_bytes(), after)
+        self.assertEqual((installed / custom).read_bytes(), custom_bytes)
+        marker.unlink()
+        # Rechecking an already-current installation can finish even with no writes.
+        upgrade()
+        self.assertTrue(marker.is_file())
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='proteus settings ')
         self.addCleanup(self.temporary.cleanup)

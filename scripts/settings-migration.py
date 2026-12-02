@@ -440,13 +440,19 @@ def with_stock_hook_events(data, stock_path):
     return result.encode('utf-8') if tomllib.loads(result) == profile else data
 
 
+STOCK_TOOL_POLICY_LINE = re.compile(
+    rb'(?m)^(?:(?P<discovery>release_after_discovery = true)'
+    rb'|(?P<hooks>hook_events\.(?:codex_compact|codex_base_instructions'
+    rb'|opencode_prompt|opencode_compact) = \[[^\n]*\]))\n'
+)
+
+
 def stock_tool_policy_updates(installed, bundled):
     """Refresh only unedited copies of profiles from before tool discovery policies."""
     updates = {}
-    inserted = re.compile(rb'(?m)^(?:release_after_discovery = true|hook_events\.(?:codex_compact|codex_base_instructions|opencode_prompt|opencode_compact) = \[[^\n]*\])\n')
     for source in bundled.rglob('*.toml'):
         template = source.read_bytes()
-        old = inserted.sub(b'', template)
+        old = STOCK_TOOL_POLICY_LINE.sub(b'', template)
         if old == template:
             continue
         target = installed / source.relative_to(bundled)
@@ -461,8 +467,17 @@ def upgrade_stock_tool_policies(args):
     bundled = Path(__file__).parent / 'configs'
     if installed.resolve() == bundled.resolve():
         return
-    marker = installed / '.stock-tool-policies-v1'
+    # A previous launcher could create v1 before the bundle supplied the policies.
+    marker = installed / '.stock-tool-policies-v2'
     if marker.exists():
+        return
+    # Desktop and the bundled Core profiles can be updated independently.
+    # An older or partial bundle must not consume the one-time migration.
+    try:
+        default = (bundled / 'config.toml').read_bytes()
+    except FileNotFoundError:
+        return
+    if {line.lastgroup for line in STOCK_TOOL_POLICY_LINE.finditer(default)} != {'discovery', 'hooks'}:
         return
     updates = stock_tool_policy_updates(installed, bundled)
     apply_settings(settings_state_dir(args, home), updates, args.dry_run, action='update')

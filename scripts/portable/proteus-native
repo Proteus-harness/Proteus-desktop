@@ -42,7 +42,7 @@ done
 
 # Named profiles may include any of the seeded fragments. Update pristine stock
 # copies once even when the caller supplies an explicit profile or workspace.
-if [ ! -e "${configs}/.stock-tool-policies-v1" ] && [ ! "${configs}" -ef "${bundled}" ]; then
+if [ ! -e "${configs}/.stock-tool-policies-v2" ] && [ ! "${configs}" -ef "${bundled}" ]; then
   python3 "${here}/share/settings-migration.py" upgrade-stock-tool-policies --agent-config "${config_home}" >/dev/null || :
 fi
 
