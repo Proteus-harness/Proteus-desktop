@@ -37,6 +37,7 @@ pub const FEATURES: &[&str] = &[
     "widgets.setting_row.v1",
     "widgets.setting_row.reset.v1",
     "surfaces.badge.visibility.v1",
+    "surfaces.panel.visibility.v1",
     "surfaces.badge.ring_display.v1",
     "surfaces.activity.v1",
     "surfaces.preview.v1",
@@ -105,6 +106,8 @@ pub enum Outgoing {
         context: String,
         view: String,
         surface: SurfaceKind,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        hidden: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<Content>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -486,6 +489,7 @@ mod tests {
             context: "fixture".into(),
             view: view_id(SurfaceKind::Document, Some("a")),
             surface: SurfaceKind::Document,
+            hidden: false,
             content: None,
             argument: Some("a".into()),
             session_dir: None,
@@ -548,6 +552,7 @@ mod tests {
             context: "fixture".into(),
             view: view_id(SurfaceKind::Content, Some("entry-1-block-2")),
             surface: SurfaceKind::Content,
+            hidden: false,
             argument: Some("entry-1-block-2".into()),
             content: Some(Content {
                 language: "future-figure".into(),

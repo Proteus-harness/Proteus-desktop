@@ -144,6 +144,7 @@ pub struct Workspace {
     pub(super) sidebar_drag: Option<f32>,
     /// The panel still visible during its exit.
     pub(super) sidebar_last: Option<&'static str>,
+    pub(super) rendered_panel: Option<&'static str>,
     /// A tab is being dragged, so panes show where it can go.
     pub(super) tab_drag: bool,
     pub(super) tab_arrangement: super::tabs::TabArrangement,
@@ -358,6 +359,7 @@ impl Workspace {
             split_drag: None,
             sidebar_drag: None,
             sidebar_last: None,
+            rendered_panel: None,
             tab_drag: false,
             tab_arrangement: Default::default(),
             tab_drop: None,

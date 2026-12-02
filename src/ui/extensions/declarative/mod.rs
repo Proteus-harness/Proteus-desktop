@@ -279,6 +279,12 @@ pub(in crate::ui) fn build_panel(host: Host, window: &mut Window, cx: &mut App) 
     surface(host, SurfaceKind::Panel, None, window, cx)
 }
 
+pub(in crate::ui) fn set_panel_hidden(surface: &SurfaceView, hidden: bool, cx: &mut App) {
+    if let Ok(view) = surface.view.clone().downcast::<DeclarativeView>() {
+        view.update(cx, |view, cx| view.set_panel_hidden(hidden, cx));
+    }
+}
+
 pub(in crate::ui) fn build_document(
     host: Host,
     argument: String,

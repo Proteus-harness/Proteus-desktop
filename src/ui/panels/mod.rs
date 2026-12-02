@@ -90,7 +90,10 @@ impl Workspace {
             self.render_sessions(window, cx).into_any_element()
         } else {
             match self.ensure_panel(panel.name, window, cx) {
-                Some(view) => view.view.into_any_element(),
+                Some(view) => {
+                    self.rendered_panel = Some(panel.name);
+                    view.view.into_any_element()
+                }
                 None => div().p_4().text_sm().text_color(cx.theme().muted_foreground).child("Это расширение требует чат Proteus Core. Откройте такой чат, чтобы использовать эту панель.").into_any_element(),
             }
         };

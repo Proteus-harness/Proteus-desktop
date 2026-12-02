@@ -152,6 +152,15 @@ impl DeclarativeView {
         self.focus.clone()
     }
 
+    pub(super) fn set_panel_hidden(&self, hidden: bool, cx: &mut App) {
+        let runtime = self.runtime.clone();
+        let id = self.view.clone();
+        // Rendering an addressed surface reads this window's workspace route.
+        cx.defer(move |cx| {
+            runtime.update(cx, |runtime, cx| runtime.set_panel_hidden(&id, hidden, cx))
+        });
+    }
+
     pub(super) fn is_document(&self) -> bool {
         self.surface == SurfaceKind::Document
     }

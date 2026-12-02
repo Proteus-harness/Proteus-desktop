@@ -18,6 +18,7 @@ pub(in crate::ui) use declarative::content;
 pub(in crate::ui) use declarative::{ActivityContribution, ActivitySummary};
 pub(super) use declarative::{
     build_badge, build_document, build_page, build_panel, preview as build_preview,
+    set_panel_hidden,
 };
 pub(super) use host::{Host, HostEvent, OpenDocument};
 

@@ -73,6 +73,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
                 Attached {
                     view: WeakEntity::new_invalid(),
                     surface: SurfaceKind::Content,
+                    hidden: false,
                     argument: None,
                     content: Some(source(7)),
                     context: host.scope(),

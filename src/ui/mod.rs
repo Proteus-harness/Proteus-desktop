@@ -217,7 +217,8 @@ impl Render for Workspace {
         let root = root
             .child(self.render_top_bar(window, cx))
             .child(drag::release_boundary());
-        match &self.status {
+        let previous_panel = self.rendered_panel.take();
+        let root = match &self.status {
             Status::Starting => root.child(centered(
                 h_flex()
                     .gap_2()
@@ -300,7 +301,15 @@ impl Render for Workspace {
                         .child(main),
                 )
             }
+        };
+        if previous_panel != self.rendered_panel {
+            for (panel, hidden) in [(previous_panel, true), (self.rendered_panel, false)] {
+                if let Some(view) = panel.and_then(|name| self.panels.get(name)) {
+                    extensions::set_panel_hidden(view, hidden, cx);
+                }
+            }
         }
+        root
     }
 }
 

@@ -53,6 +53,7 @@ pub(super) struct Runtime {
 struct Attached {
     view: WeakEntity<DeclarativeView>,
     surface: SurfaceKind,
+    hidden: bool,
     argument: Option<String>,
     content: Option<Arc<Content>>,
     context: String,
@@ -116,6 +117,7 @@ impl Runtime {
             Attached {
                 view: entity,
                 surface,
+                hidden: false,
                 argument,
                 content,
                 context,
@@ -129,6 +131,24 @@ impl Runtime {
             self.render(&view, cx);
         } else {
             self.start(cx);
+        }
+    }
+
+    pub(super) fn set_panel_hidden(&mut self, view: &str, hidden: bool, cx: &App) {
+        let Some(attached) = self.views.get_mut(view) else {
+            return;
+        };
+        if attached.hidden != hidden
+            && attached.surface == SurfaceKind::Panel
+            && self
+                .extension
+                .manifest
+                .required_features
+                .iter()
+                .any(|feature| feature == "surfaces.panel.visibility.v1")
+        {
+            attached.hidden = hidden;
+            self.render(view, cx);
         }
     }
 
@@ -376,6 +396,7 @@ impl Runtime {
             context: attached.context.clone(),
             view: view.into(),
             surface: attached.surface,
+            hidden: attached.hidden,
             argument: attached.argument.clone(),
             content,
             session_dir,

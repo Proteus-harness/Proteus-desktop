@@ -287,6 +287,7 @@ mod tests {
                     Attached {
                         view: WeakEntity::new_invalid(),
                         surface,
+                        hidden: false,
                         argument: Some("old".into()),
                         content: None,
                         context: host.scope(),
