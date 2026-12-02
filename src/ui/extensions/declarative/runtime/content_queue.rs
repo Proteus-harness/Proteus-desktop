@@ -106,7 +106,7 @@ mod tests {
         );
         assert!(
             queue
-                .begin_tracked_with(Some(7), session.clone(), || panic!(
+                .begin_tracked_with::<()>(Some(7), session.clone(), || panic!(
                     "coalesced request was materialized"
                 ))
                 .is_none()
@@ -145,7 +145,7 @@ mod tests {
         );
         assert!(
             queue
-                .begin_tracked_with(Some(2), new_session.clone(), || panic!("busy"))
+                .begin_tracked_with::<()>(Some(2), new_session.clone(), || panic!("busy"))
                 .is_none()
         );
         assert!(queue.finish_request("old-process", &old_session, Some(2)));
