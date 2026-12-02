@@ -92,7 +92,8 @@ pub(crate) struct InlineFlowLayoutState {
 type FlowLayoutSink = Rc<RefCell<Option<Rc<InlineFlowLayout>>>>;
 
 /// Geometry inputs are immutable. A retained node can redirect only the output
-/// sink to the next element; aliases keep separate sinks and frame-state owners.
+/// sink to the next element; aliases keep separate sinks even when sharing
+/// frame state. Adoption compares the identity of that state as well as inputs.
 struct FlowMeasureInputs {
     key: Rc<FlowLayoutKey>,
     objects: Vec<Option<MeasuredInlineObject>>,

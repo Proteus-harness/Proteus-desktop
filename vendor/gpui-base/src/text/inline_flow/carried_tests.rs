@@ -357,7 +357,23 @@ fn same_content_different_documents_and_aliases_keep_their_own_paint_outputs() {
             specs[1].state = specs[0].state.clone();
         }
         let mut window = open(&mut app, &specs, alias);
-        for (left, right) in [(320., 80.), (640., 480.), (80., 320.), (320., 80.)] {
+        for (step, (left, right)) in [(320., 80.), (640., 480.), (80., 320.), (320., 80.)]
+            .into_iter()
+            .enumerate()
+        {
+            if alias && step == 2 {
+                // Spanless HTML can also give different leaves one fallback
+                // id. The shared cache owner must not replace either request's
+                // captured source while deferred callbacks run.
+                specs[1].state = Arc::default();
+                specs[1].text = "other code источник and its separate trailing words "
+                    .repeat(7)
+                    .into();
+            } else if alias && step == 3 {
+                let left_text = specs[0].text.clone();
+                specs[0].text = specs[1].text.clone();
+                specs[1].text = left_text;
+            }
             specs[0].width = px(left);
             specs[1].width = px(right);
             window.update(|view, _, cx| {
@@ -372,7 +388,12 @@ fn same_content_different_documents_and_aliases_keep_their_own_paint_outputs() {
                     let records = probe.records.borrow();
                     assert_eq!(records.len(), 2);
                     assert_ne!(records[0].sink, records[1].sink);
-                    if !alias {
+                    if alias {
+                        assert_eq!(
+                            records[0].frame_owner, records[1].frame_owner,
+                            "the fixture exercises a genuinely shared fallback state"
+                        );
+                    } else {
                         assert_ne!(records[0].frame_owner, records[1].frame_owner);
                     }
                 });
