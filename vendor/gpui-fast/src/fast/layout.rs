@@ -330,6 +330,14 @@ impl MeasureLog {
         !self.overflowed.get() && !self.entries.borrow().is_empty()
     }
 
+    /// Forgets sizes whose Taffy cache has just been invalidated. A failed
+    /// replay only visits the prefix before the first changed size; keeping
+    /// the rest would replay obsolete constraints over subsequent frames.
+    /// Overflow policy is unchanged: an overflowed log is replaced on rebind.
+    fn invalidate(&self) {
+        self.entries.borrow_mut().clear();
+    }
+
     /// `measure`, boxed for a node, recording what it measures into `log`.
     fn logged(
         log: &Rc<MeasureLog>,
@@ -1220,6 +1228,10 @@ pub(crate) fn replay_pending_measures(
         } else {
             engine.retention.layout_changes += 1;
             engine.taffy.mark_dirty((*id).into()).expect(EXPECT_MESSAGE);
+            // None of the old cached sizes survive mark_dirty. Record only
+            // what the following layout actually measures with this closure,
+            // rather than replaying widths from an earlier text or typography.
+            log.invalidate();
         }
     }
     engine.retention.pending_replays = pending;

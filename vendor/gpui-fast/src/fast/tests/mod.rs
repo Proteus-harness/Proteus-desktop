@@ -10,6 +10,7 @@ mod layers;
 mod layers_lists;
 mod layers_oracle;
 mod layout;
+mod measure_replay;
 mod misc;
 mod number_shaping;
 mod oracle;
