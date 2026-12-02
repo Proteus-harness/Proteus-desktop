@@ -104,7 +104,7 @@ impl Remote {
         {
             return;
         }
-        if !self.apply_pending() {
+        if !self.apply_pending(cx) {
             self.schedule(cx);
             return;
         }
@@ -134,13 +134,14 @@ impl Remote {
                         // The display queue owns backpressure. Once it accepts
                         // a progressing chunk, drain a known server backlog
                         // without paying the idle retry delay for every 64 KiB.
-                        view.apply_pending() && has_backlog
+                        view.apply_pending(cx) && has_backlog
                     }
                     Err(_) => {
                         view.error = Some(
                             "Терминал недоступен. Возможно, процесс или сервер уже завершён."
                                 .into(),
                         );
+                        cx.notify();
                         false
                     }
                 };
@@ -152,14 +153,13 @@ impl Remote {
                     },
                     cx,
                 );
-                cx.notify();
             })
             .ok();
         })
         .detach();
     }
 
-    pub(super) fn apply_pending(&mut self) -> bool {
+    pub(super) fn apply_pending(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(pending) = &mut self.pending else {
             return true;
         };
@@ -171,7 +171,10 @@ impl Remote {
                 return false;
             }
             pending.reset = false;
-            self.gap = true;
+            if !self.gap {
+                self.gap = true;
+                cx.notify();
+            }
             self.pipe_cr = false;
         }
         if !self.target.terminal.tty || !pending.snapshot.tty {
@@ -187,9 +190,21 @@ impl Remote {
             self.pipe_cr = cr;
         }
         self.cursor = Some(pending.snapshot.next_cursor);
-        self.tty = self.target.terminal.tty && pending.snapshot.tty;
-        self.finished = pending.snapshot.finished
+        let tty = self.target.terminal.tty && pending.snapshot.tty;
+        let finished = pending.snapshot.finished
             && pending.snapshot.next_cursor == pending.snapshot.end_cursor;
+        // Output redraws arrive from the display worker. A read with no
+        // output only needs a UI update when the controls or status change.
+        if self.tty != tty
+            || self.finished != finished
+            || self.process_finished != pending.snapshot.finished
+            || self.exit_code != pending.snapshot.exit_code
+            || self.resume_input
+        {
+            cx.notify();
+        }
+        self.tty = tty;
+        self.finished = finished;
         self.process_finished = pending.snapshot.finished;
         if self.resume_input {
             self.input_blocked = false;

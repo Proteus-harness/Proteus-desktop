@@ -171,6 +171,38 @@ fn hidden_closed_replaced_and_foreign_connection_views_cannot_poll() {
 }
 
 #[::core::prelude::v1::test]
+fn empty_reads_notify_only_when_the_process_status_changes() {
+    let mut app = ::gpui::TestAppContext::single();
+    let view = app.new(|cx| {
+        Remote::new(
+            target(),
+            Api::new("http://127.0.0.1:1", "synthetic"),
+            WeakEntity::new_invalid(),
+            cx,
+        )
+    });
+    let notifications = Rc::new(Cell::new(0));
+    let _observer = app.update(|cx| {
+        cx.observe(&view, {
+            let notifications = notifications.clone();
+            move |_, _| notifications.set(notifications.get() + 1)
+        })
+    });
+    for finished in [false, false, true] {
+        view.update(&mut app, |view, cx| {
+            let mut empty = snapshot(b"");
+            empty.finished = finished;
+            empty.exit_code = finished.then_some(0);
+            view.cursor = Some(4);
+            view.pending = Some(pending::Pending::new(empty, view.cursor).unwrap());
+            assert!(view.apply_pending(cx));
+            assert_eq!(view.finished, finished);
+        });
+        assert_eq!(notifications.get(), usize::from(finished));
+    }
+}
+
+#[::core::prelude::v1::test]
 fn finished_process_tail_drains_after_racing_failed_resize() {
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
@@ -185,13 +217,13 @@ fn finished_process_tail_drains_after_racing_failed_resize() {
             cx,
         )
     });
-    view.update(&mut cx, |view, _| {
+    view.update(&mut cx, |view, cx| {
         let mut first = snapshot(b"first");
         first.finished = true;
         first.end_cursor += 4;
         view.cursor = Some(4);
         view.pending = Some(pending::Pending::new(first, view.cursor).unwrap());
-        assert!(view.apply_pending());
+        assert!(view.apply_pending(cx));
         assert!(view.process_finished && !view.finished);
         assert!(!view.writable());
         view.resize_finished(Grid::new(100, 30), true);
@@ -202,7 +234,7 @@ fn finished_process_tail_drains_after_racing_failed_resize() {
         tail.end_cursor = 13;
         tail.finished = true;
         view.pending = Some(pending::Pending::new(tail, view.cursor).unwrap());
-        assert!(view.apply_pending());
+        assert!(view.apply_pending(cx));
         assert_eq!(view.cursor, Some(13));
         assert!(view.finished);
     });

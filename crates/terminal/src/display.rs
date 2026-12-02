@@ -173,6 +173,9 @@ impl Display {
         if self.shared.shutdown.load(Ordering::Acquire) {
             return Err(bytes);
         }
+        if bytes.is_empty() {
+            return Ok(());
+        }
         let reserved = bytes.len();
         let counter = &self.shared.output_bytes;
         if counter
