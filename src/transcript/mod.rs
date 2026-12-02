@@ -455,6 +455,19 @@ impl Transcript {
         }
     }
 
+    /// The live pump owns each decoded event. Move a finished tool's payload
+    /// into its row instead of cloning it immediately before dropping the
+    /// event. Other events retain the same borrowed fold and routing rules.
+    pub fn apply_runtime_owned(&mut self, thread_id: ThreadId, event: Event) -> Change {
+        match event {
+            Event::ToolFinished { mut result } => {
+                let call_id = std::mem::take(&mut result.call_id);
+                self.update_tool(&call_id, |tool| finish_tool_owned(tool, result))
+            }
+            event => self.apply_runtime(thread_id, &event),
+        }
+    }
+
     fn is_turn_thread(&self, thread_id: ThreadId) -> bool {
         self.turn_thread.is_none_or(|turn| turn == thread_id)
     }
@@ -662,10 +675,33 @@ fn splice_delta(current: &Arc<str>, keep: usize, delta: &str) -> Arc<str> {
 }
 
 fn finish_tool(tool: &mut AppTranscriptTool, result: &ToolResult) {
-    tool.status = if result.ok { "done" } else { "failed" }.to_owned();
-    tool.result = Some(result.text_or_status());
-    tool.metadata = result.metadata.clone();
-    if let Some(terminal) = result
+    install_tool_result(
+        tool,
+        result.ok,
+        result.text_or_status(),
+        result.metadata.clone(),
+    );
+}
+
+fn finish_tool_owned(tool: &mut AppTranscriptTool, mut result: ToolResult) {
+    // Preserve ToolResult::text_or_status precedence, including a nonempty
+    // error on an otherwise successful result. Mixed content and empty output
+    // still use the contracts formatter as the authoritative fallback.
+    let text = if result.error.as_ref().is_some_and(|error| !error.is_empty()) {
+        result.error.take().expect("nonempty error")
+    } else if !result.output.is_empty() {
+        std::mem::take(&mut result.output)
+    } else {
+        result.text_or_status()
+    };
+    install_tool_result(tool, result.ok, text, result.metadata);
+}
+
+fn install_tool_result(tool: &mut AppTranscriptTool, ok: bool, text: String, metadata: Value) {
+    tool.status = if ok { "done" } else { "failed" }.to_owned();
+    tool.result = Some(text);
+    tool.metadata = metadata;
+    if let Some(terminal) = tool
         .metadata
         .get("tool_terminal")
         .and_then(|value| serde_json::from_value(value.clone()).ok())

@@ -61,6 +61,191 @@ fn terminal_binding_is_visible_before_completion_and_survives_snapshot() {
     );
 }
 
+#[test]
+fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
+    use proteus_contracts::domain::ToolContent;
+
+    let thread = Uuid::from_u128(1);
+    let terminal = proteus_contracts::contracts::ToolTerminalRef {
+        id: Uuid::from_u128(2),
+        title: "synthetic terminal".into(),
+        tty: false,
+    };
+    let mut initial = Transcript::default();
+    initial.apply_runtime(
+        thread,
+        &Event::ToolCallRequested {
+            call: ToolCall::new(
+                "call",
+                "exec_command",
+                serde_json::json!({"cmd":"synthetic"}),
+            ),
+        },
+    );
+    initial.apply_runtime(
+        thread,
+        &Event::ToolTerminalBound {
+            call_id: "call".into(),
+            terminal: terminal.clone(),
+        },
+    );
+    for ok in [false, true] {
+        for error in [None, Some(String::new()), Some("cancelled 🦀".to_owned())] {
+            for output in ["", "stdout\nwith output"] {
+                for content in [
+                    vec![],
+                    vec![
+                        ToolContent::Text {
+                            text: String::new(),
+                        },
+                        ToolContent::Text {
+                            text: "part one".into(),
+                        },
+                        ToolContent::Json {
+                            value: serde_json::json!({"quote": "\"\n🦀"}),
+                        },
+                        ToolContent::Image {
+                            mime_type: "image/png".into(),
+                            data: "bytes not displayed".into(),
+                        },
+                        ToolContent::Binary {
+                            mime_type: "application/octet-stream".into(),
+                            data: "bytes not displayed".into(),
+                        },
+                    ],
+                ] {
+                    for metadata in [
+                        serde_json::Value::Null,
+                        serde_json::json!({"tool_terminal": terminal, "other": [1, 2, 3]}),
+                        serde_json::json!({"tool_terminal": {"invalid": true}}),
+                    ] {
+                        let result = ToolResult::new(
+                            "call".into(),
+                            ok,
+                            output.into(),
+                            content.clone(),
+                            error.clone(),
+                            metadata,
+                        );
+                        let mut borrowed = initial.clone();
+                        let mut owned = initial.clone();
+                        let expected = result.text_or_status();
+                        let event = Event::ToolFinished { result };
+                        assert_eq!(
+                            borrowed.apply_runtime(thread, &event),
+                            owned.apply_runtime_owned(thread, event),
+                        );
+                        let actual = owned.entries()[0].tool.as_deref().unwrap();
+                        assert_eq!(actual.result.as_deref(), Some(expected.as_str()));
+                        assert_eq!(
+                            serde_json::to_vec(actual).unwrap(),
+                            serde_json::to_vec(borrowed.entries()[0].tool.as_deref().unwrap())
+                                .unwrap(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn owned_tool_result_moves_direct_text_and_metadata_without_changing_frozen_rows() {
+    let thread = Uuid::from_u128(1);
+    for use_error in [false, true] {
+        let mut transcript = Transcript::default();
+        transcript.apply_runtime(
+            thread,
+            &Event::ToolCallRequested {
+                call: ToolCall::new("call", "read_file", serde_json::json!({"path":"a"})),
+            },
+        );
+        let frozen = transcript.clone();
+        let before = serde_json::to_vec(frozen.entries()[0].tool.as_deref().unwrap()).unwrap();
+        let result = if use_error {
+            ToolResult::error("call".into(), "failure".repeat(65536))
+        } else {
+            ToolResult::ok("call".into(), "result".repeat(65536))
+        }
+        .with_metadata(serde_json::json!({"large": "metadata".repeat(65536)}));
+        let text_pointer = if use_error {
+            result.error.as_ref().unwrap().as_ptr()
+        } else {
+            result.output.as_ptr()
+        };
+        let metadata_pointer = result.metadata["large"].as_str().unwrap().as_ptr();
+        assert_eq!(
+            transcript.apply_runtime_owned(thread, Event::ToolFinished { result }),
+            Change::Updated(0),
+        );
+        let tool = transcript.entries()[0].tool.as_ref().unwrap();
+        assert_eq!(tool.result.as_ref().unwrap().as_ptr(), text_pointer);
+        assert_eq!(
+            tool.metadata["large"].as_str().unwrap().as_ptr(),
+            metadata_pointer
+        );
+        assert_eq!(
+            serde_json::to_vec(frozen.entries()[0].tool.as_deref().unwrap()).unwrap(),
+            before
+        );
+        assert!(!Arc::ptr_eq(
+            tool,
+            frozen.entries()[0].tool.as_ref().unwrap()
+        ));
+    }
+}
+
+#[test]
+fn owned_tool_results_keep_child_routing_and_orphan_behavior() {
+    let root = Uuid::from_u128(1);
+    let child = Uuid::from_u128(2);
+    let mut initial = Transcript::default();
+    initial.apply_runtime(
+        root,
+        &Event::ToolCallRequested {
+            call: ToolCall::new("same", "root_tool", serde_json::Value::Null),
+        },
+    );
+    initial.apply_runtime(
+        root,
+        &Event::SubagentStarted {
+            role: "explorer".into(),
+            description: None,
+            child_thread_id: child,
+        },
+    );
+    initial.apply_runtime(
+        child,
+        &Event::ToolCallRequested {
+            call: ToolCall::new("same", "child_tool", serde_json::Value::Null),
+        },
+    );
+    let mut borrowed = initial.clone();
+    let mut owned = initial.clone();
+    for call_id in ["same", "orphan", "same"] {
+        let event = Event::ToolFinished {
+            result: ToolResult::ok(call_id.into(), "complete"),
+        };
+        assert_eq!(
+            borrowed.apply_runtime(child, &event),
+            owned.apply_runtime_owned(child, event),
+        );
+        assert_eq!(
+            serde_json::to_vec(borrowed.entries()[1].subagent.as_deref().unwrap()).unwrap(),
+            serde_json::to_vec(owned.entries()[1].subagent.as_deref().unwrap()).unwrap(),
+        );
+        assert_eq!(owned.entries()[0].tool.as_ref().unwrap().status, "running");
+    }
+    assert_eq!(
+        initial.entries()[1].subagent.as_ref().unwrap().tools[0].status,
+        "running"
+    );
+    assert_eq!(
+        owned.entries()[1].subagent.as_ref().unwrap().tools[0].status,
+        "done"
+    );
+}
+
 fn delta(message_id: MessageId, offset: usize, text: &str) -> Event {
     Event::AssistantTextDelta {
         offset,

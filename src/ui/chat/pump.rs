@@ -205,13 +205,21 @@ impl Chat {
                 } else {
                     shown = feedback_changed;
                 }
-                let change = session
-                    .transcript
-                    .apply_runtime(envelope.thread_id, &envelope.event);
+                let (change, error) = match envelope.event {
+                    RuntimeEvent::Error { message }
+                        if session.root_thread == Some(envelope.thread_id) =>
+                    {
+                        (Change::None, Some(message))
+                    }
+                    event => (
+                        session
+                            .transcript
+                            .apply_runtime_owned(envelope.thread_id, event),
+                        None,
+                    ),
+                };
                 session.transcript.stamp(change, envelope.timestamp_ms);
-                if session.root_thread == Some(envelope.thread_id)
-                    && let RuntimeEvent::Error { message } = envelope.event
-                {
+                if let Some(message) = error {
                     self.show_error(message, cx);
                 }
                 change
