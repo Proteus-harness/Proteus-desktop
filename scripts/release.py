@@ -162,29 +162,31 @@ def assets():
         raise SystemExit("Portable provenance does not match the clean pinned release sources")
     machine = os.uname().machine
     stem = f"Proteus-{embedded['version']}"
-    distribution = BUILD / "release"
-    shutil.rmtree(distribution, ignore_errors=True)
-    distribution.mkdir()
     binary_archive = BUILD / f"{stem}-linux-{machine}.tar.gz"
     if not binary_archive.is_file():
         raise SystemExit("Build the release portable with scripts/portable.py --full first")
-    staged_archive = distribution / binary_archive.name
-    shutil.copy2(binary_archive, staged_archive)
-    sources = distribution / f"{stem}-sources.tar.gz"
-    source_archive(source, sources)
-    (distribution / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
-    shutil.copy2(portable / "share/licenses/README.txt", distribution / "LICENSES.txt")
     smoke = BUILD / "verification/release-smoke.json"
     if not smoke.is_file():
         raise SystemExit("Run scripts/smoke_portable.py before packaging release assets")
-    smoke_record = json.loads(smoke.read_text())
+    smoke_bytes = smoke.read_bytes()
+    smoke_record = json.loads(smoke_bytes.decode("utf-8"))
     if smoke_record.get("source_manifest") != embedded or smoke_record.get("status") != "passed":
         raise SystemExit("Portable smoke evidence does not match this release")
+    distribution = BUILD / "release"
+    shutil.rmtree(distribution, ignore_errors=True)
+    distribution.mkdir()
+    staged_archive = distribution / binary_archive.name
+    shutil.copy2(binary_archive, staged_archive)
     with staged_archive.open("rb") as stream:
         archive_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if smoke_record.get("archive_sha256") != archive_digest:
         raise SystemExit("Release archive differs from the successfully relocated archive")
-    shutil.copy2(smoke, distribution / "release-smoke.json")
+    # Export the committed sources only for a portable that passed smoke.
+    sources = distribution / f"{stem}-sources.tar.gz"
+    source_archive(source, sources)
+    (distribution / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
+    shutil.copy2(portable / "share/licenses/README.txt", distribution / "LICENSES.txt")
+    (distribution / "release-smoke.json").write_bytes(smoke_bytes)
     checksums = []
     for path in sorted(distribution.iterdir()):
         if path == staged_archive:

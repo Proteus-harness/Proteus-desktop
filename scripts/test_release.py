@@ -184,9 +184,38 @@ class ReleaseSourcesTests(unittest.TestCase):
     def test_stale_archive_cannot_reuse_smoke_evidence(self):
         archive, record = self.release_assets_fixture()
         archive.write_bytes(b"new archive")
-        with patch.object(release, "manifest", return_value=record):
+        with patch.object(release, "manifest", return_value=record), \
+             patch.object(release, "source_archive") as export:
             with self.assertRaisesRegex(SystemExit, "differs from"):
                 release.assets()
+        export.assert_not_called()
+
+    def test_missing_smoke_leaves_the_previous_release_alone(self):
+        archive, record = self.release_assets_fixture()
+        (archive.parent / "verification/release-smoke.json").unlink()
+        previous = archive.parent / "release/SHA256SUMS"
+        previous.parent.mkdir()
+        previous.write_bytes(b"previous release checksums")
+        with patch.object(release, "manifest", return_value=record), \
+             patch.object(release, "source_archive") as export:
+            with self.assertRaisesRegex(SystemExit, "Run scripts/smoke_portable.py"):
+                release.assets()
+        export.assert_not_called()
+        self.assertEqual(previous.read_bytes(), b"previous release checksums")
+
+    def test_release_assets_ship_the_smoke_record_read_for_this_run(self):
+        archive, record = self.release_assets_fixture()
+        smoke = archive.parent / "verification/release-smoke.json"
+        original = smoke.read_bytes()
+
+        def replace_smoke_during_export(_source, target):
+            target.write_bytes(b"synthetic source archive")
+            smoke.write_bytes(b'{"status":"another run"}')
+
+        with patch.object(release, "manifest", return_value=record), \
+             patch.object(release, "source_archive", side_effect=replace_smoke_during_export):
+            release.assets()
+        self.assertEqual((archive.parent / "release/release-smoke.json").read_bytes(), original)
 
     def test_corrupt_staged_archive_cannot_reuse_smoke_evidence(self):
         archive, record = self.release_assets_fixture()
