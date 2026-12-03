@@ -34,6 +34,8 @@ other = []
                       ["--no-default-features", "--features=ghostty-vt"],
                       ["--no-default-features", "--features", "other,terminal"],
                       ["--no-default-features", "-Fghostty-vt"],
+                      ["--no-default-features", "-F=ghostty-vt"],
+                      ["--no-default-features", "-F=proteus-native/ghostty-vt,other"],
                       ["--no-default-features", "-F", "proteus-native/ghostty-vt"],
                       ["--no-default-features", "--features", "proteus-terminal/ghostty-vt"],
                       ["--", "--no-default-features"]):
@@ -41,6 +43,9 @@ other = []
                 self.assertTrue(desktop_toolchain.needs_ghostty(self.root, flags))
         for flags in (["--no-default-features"],
                       ["--no-default-features", "--features=other"],
+                      ["--no-default-features", "-F=other"],
+                      ["--no-default-features", "-F==ghostty-vt"],
+                      ["--no-default-features", "--", "-F=ghostty-vt"],
                       ["--no-default-features", "--", "--features=ghostty-vt"]):
             with self.subTest(flags=flags):
                 self.assertFalse(desktop_toolchain.needs_ghostty(self.root, flags))

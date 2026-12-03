@@ -27,7 +27,7 @@ def needs_ghostty(root, flags=()):
         elif flag.startswith("--features="):
             selected.extend(re.split(r"[\s,]+", flag.partition("=")[2]))
         elif flag.startswith("-F") and len(flag) > 2:
-            selected.extend(re.split(r"[\s,]+", flag[2:]))
+            selected.extend(re.split(r"[\s,]+", flag[2:].removeprefix("=")))
     seen = set()
     while selected:
         feature = selected.pop()
