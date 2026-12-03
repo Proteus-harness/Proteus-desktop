@@ -6,12 +6,16 @@ a symlink LICENSE-GPL or LICENSE-APACHE to the root file of the same name. An
 Apache-2.0 crate must not carry code adapted from GPL crates of Zed.
 Vendored crates with a literal MIT license keep their upstream LICENSE text.
 """
+from itertools import chain
+import os
 import re
 import sys
 import tomllib
 from pathlib import Path
 
 LICENSES = {"GPL-3.0-or-later": "LICENSE-GPL", "Apache-2.0": "LICENSE-APACHE"}
+# Retain native globbing for Windows case folding and pre-Path.walk error policy.
+_PRUNED_WALK = os.name == "posix" and hasattr(Path, "walk")
 # Zed crates published under Apache-2.0 (`license` in their Cargo.toml).
 ZED_APACHE = re.compile(r"crates/(gpui\w*|collections|refineable|sum_tree|util|util_macros|scheduler"
                         r"|http_client|path|watch|zlog|ztracing\w*|extension_api)/")
@@ -52,25 +56,62 @@ def license_of(manifest, package, workspace):
     return value, None
 
 
+def walk_sources(root, excluded):
+    if root.is_dir():
+        # Python 3.12's recursive glob uses Path.walk as well. In particular
+        # it propagates iteration failures that os.walk can suppress.
+        for directory, subdirs, files in root.walk():
+            subdirs[:] = [name for name in subdirs if name not in excluded]
+            yield directory, subdirs, files
+
+
+def filtered_glob(root, pattern, excluded):
+    return (path for path in root.glob(pattern) if excluded.isdisjoint(path.relative_to(root).parts))
+
+
+def package_manifests(root):
+    excluded = {"build", "target"}
+    if not _PRUNED_WALK:
+        yield from filtered_glob(root, "**/Cargo.toml", excluded)
+        return
+    for directory, _, _ in walk_sources(root, excluded):
+        # Keep native literal matching (including on case-insensitive mounts).
+        yield from directory.glob("Cargo.toml")
+
+
+def apache_sources(crate):
+    # An Apache crate still checks source under build, but not under target.
+    excluded = {"target"}
+    if not _PRUNED_WALK:
+        yield from filtered_glob(crate, "**/*.rs", excluded)
+        return
+    for directory, subdirs, files in walk_sources(crate, excluded):
+        for name in chain(subdirs, files):
+            if name.endswith(".rs"):
+                yield directory / name
+
+
 def check(root):
     root = Path(root).resolve()
     errors = []
-    workspace = tomllib.loads((root / "Cargo.toml").read_text()).get("workspace", {}).get("package", {})
+    root_manifest = root / "Cargo.toml"
+    root_cargo = tomllib.loads(root_manifest.read_text())
+    workspace = root_cargo.get("workspace", {}).get("package", {})
     for name in LICENSES.values():
         if not (root / name).is_file() or (root / name).is_symlink():
             errors.append(f"{root / name}: the root keeps the license text itself")
-    for manifest in sorted(root.glob("**/Cargo.toml")):
-        if any(part in ("target", "build") for part in manifest.relative_to(root).parts):
-            continue
+    for manifest in sorted(package_manifests(root)):
         crate = manifest.parent
-        package = tomllib.loads(manifest.read_text()).get("package")
+        crate_parts = crate.relative_to(root).parts
+        cargo = root_cargo if manifest == root_manifest else tomllib.loads(manifest.read_text())
+        package = cargo.get("package")
         if package is None:
             continue
         value, error = license_of(manifest, package, workspace)
         if error:
             errors.append(error)
             continue
-        if (value == "MIT" and "vendor" in crate.relative_to(root).parts
+        if (value == "MIT" and "vendor" in crate_parts
                 and package.get("license") == "MIT"):
             error = check_vendor_mit(crate)
             if error:
@@ -81,16 +122,14 @@ def check(root):
             continue
         if crate != root:
             link = crate / LICENSES[value]
-            expected = Path(*[".."] * len(crate.relative_to(root).parts), LICENSES[value])
+            expected = Path(*[".."] * len(crate_parts), LICENSES[value])
             if not link.is_symlink() or Path(link.readlink()) != expected:
                 errors.append(f"{link}: must be a symlink to {expected}")
             for other in LICENSES.values():
                 if other != LICENSES[value] and (crate / other).exists():
                     errors.append(f"{crate / other}: contradicts license {value}")
         if value == "Apache-2.0":
-            for source in sorted(crate.glob("**/*.rs")):
-                if "target" in source.relative_to(crate).parts:
-                    continue
+            for source in sorted(apache_sources(crate)):
                 for origin in ADAPTED.findall(source.read_text()):
                     sources = [part.strip() for part in origin.split(",")]
                     if not all(ZED_APACHE.match(part) for part in sources):

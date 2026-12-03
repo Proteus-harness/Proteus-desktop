@@ -3,6 +3,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "check_licenses", Path(__file__).with_name("check_licenses.py"),
@@ -126,6 +127,44 @@ class CheckLicensesTests(unittest.TestCase):
         self.assertEqual(check_licenses.check(self.root), [])
         source.write_text("// Адаптировано из Zed: crates/editor/src/lib.rs\n")
         self.assertIn("GPL code of Zed", check_licenses.check(self.root)[0])
+
+    def test_generated_tree_exclusions_keep_source_scope_and_path_order(self):
+        crate = self.crate("crates/library", "Apache-2.0")
+        self.link_license(crate, "Apache-2.0")
+        gpl_source = "// Адаптировано из Zed: crates/editor/src/lib.rs\n"
+        for name in ("build", "target", ".hidden"):
+            folder = crate / name
+            folder.mkdir()
+            (folder / "lib.rs").write_text(gpl_source)
+        # These manifests must stay excluded independently of the source walk.
+        for folder in (crate / "build", crate / "target"):
+            (folder / "Cargo.toml").write_text("not TOML")
+        (crate / "linked-target").symlink_to(crate / "target", target_is_directory=True)
+        (crate / "alias.rs").symlink_to(crate / "build/lib.rs")
+
+        expected = [crate / name for name in (".hidden/lib.rs", "alias.rs", "build/lib.rs")]
+        for pruned in {False, check_licenses._PRUNED_WALK}:
+            with self.subTest(pruned=pruned), patch.object(check_licenses, "_PRUNED_WALK", pruned):
+                errors = check_licenses.check(self.root)
+            self.assertEqual([error.split(": GPL", 1)[0] for error in errors], list(map(str, expected)))
+
+    def test_workspace_root_manifest_is_read_once(self):
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text(
+            '[workspace.package]\nlicense = "Apache-2.0"\n'
+            '[package]\nname = "fixture"\nversion = "0.1.0"\nlicense.workspace = true\n'
+        )
+        read = Path.read_text
+        calls = []
+
+        def read_text(path, *args, **kwargs):
+            if path == manifest:
+                calls.append(path)
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read_text):
+            self.assertEqual(check_licenses.check(self.root), [])
+        self.assertEqual(calls, [manifest])
 
 
 if __name__ == "__main__":
