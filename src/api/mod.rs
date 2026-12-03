@@ -230,7 +230,10 @@ impl Api {
     }
 
     pub fn send(&self, request: &SendRequest) -> Result<Value> {
-        self.command("/send-async", None, request)
+        let path = "/send-async";
+        let response = self.command_response(path, None, request, None)?;
+        proteus_client_common::response::required_command_value(response)
+            .map_err(|error| anyhow!("{path}: {error}"))
     }
 
     pub fn cancel(&self, session_dir: &Path, run_id: &str) -> Result<()> {
