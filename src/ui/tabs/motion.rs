@@ -26,6 +26,20 @@ pub(in crate::ui) struct TabMotion {
     panes: PaneMotion,
 }
 
+/// Tabs outside this range already occur in both versions of the same pane.
+/// Keep absolute indices for close animations and in-place preview swaps.
+fn changed_strip(tabs: &[String], other: &[String]) -> std::ops::Range<usize> {
+    let common = |(a, b): &(&String, &String)| a == b;
+    let start = tabs.iter().zip(other).take_while(common).count();
+    let unchanged_end = tabs[start..]
+        .iter()
+        .rev()
+        .zip(other[start..].iter().rev())
+        .take_while(common)
+        .count();
+    start..tabs.len() - unchanged_end
+}
+
 impl TabMotion {
     /// Notes the tabs that `new` opened or closed compared with `old`. A
     /// tab that took the place of a closed one, as the next preview does,
@@ -52,7 +66,9 @@ impl TabMotion {
             matches!((was, is), (Some(was), Some(is)) if !new.contains(was) && !old.contains(is))
         };
         for pane in after {
-            for (index, tab) in pane.tabs.iter().enumerate() {
+            let old_tabs = old.pane(pane.id).map_or(&[][..], |p| p.tabs.as_slice());
+            for index in changed_strip(&pane.tabs, old_tabs) {
+                let tab = &pane.tabs[index];
                 if !old.contains(tab) {
                     self.leaving.retain(|leaving| leaving.id != *tab);
                     if !swapped(pane.id, index) {
@@ -62,10 +78,11 @@ impl TabMotion {
             }
         }
         for pane in before {
-            if new.pane(pane.id).is_none() {
+            let Some(new_pane) = new.pane(pane.id) else {
                 continue;
-            }
-            for (index, tab) in pane.tabs.iter().enumerate() {
+            };
+            for index in changed_strip(&pane.tabs, &new_pane.tabs) {
+                let tab = &pane.tabs[index];
                 if !new.contains(tab) && !swapped(pane.id, index) {
                     self.entering.remove(tab);
                     self.leaving.push(Leaving {
