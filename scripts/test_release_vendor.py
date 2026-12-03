@@ -1,4 +1,6 @@
 """Vendor test harnesses compile the exact checkout without editing manifests."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -7,7 +9,9 @@ from pathlib import Path
 import tomllib
 import unittest
 
-from test_vendor import manifest
+from unittest.mock import patch
+
+from test_vendor import main, manifest
 
 
 class VendorHarnessTests(unittest.TestCase):
@@ -150,3 +154,22 @@ opt-level = 2
         self.assertTrue(run("second"))
         build.write_text(build.read_text().replace("input.trim()", 'format!("{}-script", input.trim())'))
         self.assertFalse(run("second-script"))
+
+
+class VendorRunnerScopeTests(unittest.TestCase):
+    def test_filter_is_forwarded_as_a_literal_libtest_operand(self):
+        for literal in ("audit", "--no-run", "--"):
+            with self.subTest(literal=literal), \
+                 patch("test_vendor.manifest", return_value=Path("/inert/Cargo.toml")), \
+                 patch("test_vendor.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["gpui-fast-wgpu", f"--filter={literal}"]), 0)
+                self.assertEqual(run.call_args.args[0][-4:], ["--", "--test-threads=1", "--", literal])
+
+    def test_empty_filter_never_prepares_an_unfiltered_run(self):
+        with patch("test_vendor.manifest") as project, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as error:
+                main(["gpui-fast-wgpu", "--filter=", "--prepare-only"])
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("use --full", stderr.getvalue())
+        project.assert_not_called()

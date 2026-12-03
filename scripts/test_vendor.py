@@ -125,6 +125,8 @@ def main(argv=None):
     parser.add_argument("--test-threads", type=int, help="libtest threads (default 1 for GPU, 4 otherwise)")
     parser.add_argument("--prepare-only", action="store_true", help="write manifests without invoking Cargo")
     args = parser.parse_args(argv)
+    if args.filter == "":
+        parser.error("--filter requires a nonempty substring; use --full to run all tests")
     if args.test_threads is not None and args.test_threads < 1:
         parser.error("--test-threads must be positive")
     status = 0
@@ -136,10 +138,11 @@ def main(argv=None):
             command += ["--features", ",".join(FEATURES[package])]
         if args.no_run:
             command.append("--no-run")
-        if args.filter:
-            command.append(args.filter)
-        if not args.no_run:
+        else:
             command += ["--", f"--test-threads={args.test_threads or (1 if package == 'gpui-fast-wgpu' else 4)}"]
+            if args.filter is not None:
+                # End libtest option parsing too: the filter is a substring.
+                command += ["--", args.filter]
         print(json.dumps({"package": package, "manifest": str(path), "command": command}), flush=True)
         if args.prepare_only:
             continue
