@@ -78,13 +78,18 @@ fn fitted_shell_preserves_fractional_content_after_each_inset_is_snapped() {
     }
 }
 
-fn fence_body(cx: &mut VisualTestContext, language: &str, disclosure: bool) -> Bounds<Pixels> {
-    let measured = Rc::new(Cell::new(Bounds::default()));
-    let body = measured.clone();
-    cx.draw(point(px(0.), px(0.)), size(px(800.), px(200.)), |_, cx| {
+struct FenceHeader {
+    language: &'static str,
+    disclosure: bool,
+    body: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Render for FenceHeader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.body.clone();
         let shell = code_block::shell(
             "fence-header-copy",
-            language,
+            self.language,
             |_, _| "source".into(),
             None,
             div()
@@ -95,12 +100,30 @@ fn fence_body(cx: &mut VisualTestContext, language: &str, disclosure: bool) -> B
             cx,
         )
         .fit(Width::Preview(10.));
-        if disclosure {
+        if self.disclosure {
             shell.disclosure(div().h(px(18.)).into_any_element(), "Показать больше")
         } else {
             shell
         }
-        .into_any_element()
+    }
+}
+
+fn fence_body(
+    cx: &mut VisualTestContext,
+    language: &'static str,
+    disclosure: bool,
+) -> Bounds<Pixels> {
+    let measured = Rc::new(Cell::new(Bounds::default()));
+    // The header's hover-copy control stores state on its owning view.
+    let fence = cx.update(|_, cx| {
+        cx.new(|_| FenceHeader {
+            language,
+            disclosure,
+            body: measured.clone(),
+        })
+    });
+    cx.draw(point(px(0.), px(0.)), size(px(800.), px(200.)), |_, _| {
+        fence.into_any_element()
     });
     measured.get()
 }

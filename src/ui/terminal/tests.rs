@@ -173,6 +173,7 @@ fn hidden_closed_replaced_and_foreign_connection_views_cannot_poll() {
 #[::core::prelude::v1::test]
 fn empty_reads_notify_only_when_the_process_status_changes() {
     let mut app = ::gpui::TestAppContext::single();
+    app.update(gpui_kit::init);
     let view = app.new(|cx| {
         Remote::new(
             target(),

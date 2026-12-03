@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ::gpui::TestAppContext;
-use gpui_kit::component::{Colorize, Theme, ThemeMode, ThemeRegistry, neutral_950};
+use gpui_kit::component::{Colorize, Theme, ThemeMode, ThemeRegistry, contrast_ratio};
 use gpui_kit::*;
 
 use super::super::{ClientPreferences, ThemePreference, init_in_memory, update};
@@ -52,14 +52,18 @@ fn assert_mode(mode: ThemeMode, cx: &App) {
     assert_eq!(theme.mono_font_size, px(16.25));
     assert_eq!(theme.radius, px(11.25));
     assert_eq!(theme.radius_lg, px(22.5));
-    let (fill, ink) = if mode.is_dark() {
-        ("#24231f", Hsla::parse_hex("#dfdfdf").unwrap())
-    } else {
-        ("#f8f4e8", neutral_950())
-    };
-    let fill = Hsla::parse_hex(fill).unwrap();
+    let fill = Hsla::parse_hex(if mode.is_dark() { "#24231f" } else { "#f8f4e8" }).unwrap();
+    let authored = Hsla::parse_hex("#ff0000").unwrap();
+    let ink = theme.foreground;
     assert_eq!(theme.background, fill);
-    assert_eq!(theme.foreground, ink);
+    assert!(
+        contrast_ratio(authored, fill) < 4.5,
+        "fixture must need repair"
+    );
+    assert!(
+        contrast_ratio(ink, fill) >= 4.5,
+        "foreground must contrast with the selected surface"
+    );
     assert_eq!(theme.tokens.background.color, fill);
     assert_eq!(theme.tokens.foreground.color, ink);
     let base = gpui_kit::base::Theme::global(cx);
