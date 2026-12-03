@@ -58,6 +58,25 @@ class SettingsMigrationTests(unittest.TestCase):
         for custom in (result, old.replace(b'"prepare"', b'"wrapper"'), b'include = "parent"\n' + old):
             self.assertEqual(upgrade(custom, stock), custom)
 
+    def test_stock_worker_with_older_exports_subscribes_only_its_selected_hook(self):
+        upgrade = runpy.run_path(str(SCRIPT))['with_stock_hook_events']
+        profile = (b'[modules]\nhooks = ["codex_compact"]\n'
+                   b'[components.compactor]\ncommand = "prepare"\n'
+                   b'[components.compactor.exports.hook.codex_compact]\n')
+        stock = self.root / 'stock.toml'
+        stock.write_bytes(profile.replace(
+            b'hooks = ["codex_compact"]',
+            b'hooks = ["codex_compact", "base"]\nhook_events.codex_compact = ["before_context"]\n'
+            b'hook_events.base = ["before_model"]',
+        ) + b'[components.compactor.exports.hook.base]\n')
+        result = upgrade(profile, stock)
+        self.assertEqual(tomllib.loads(result.decode())['modules'],
+                         {'hooks': ['codex_compact'], 'hook_events': {'codex_compact': ['before_context']}})
+        self.assertEqual(upgrade(result, stock), result)
+        for custom in (profile + b'alias = "other"\n', profile + b'[components.compactor.exports.tool.extra]\n',
+                       profile.replace(b'"prepare"', b'"my-worker"'), profile.replace(b'command =', b'args = ["custom"]\ncommand =')):
+            self.assertEqual(upgrade(custom, stock), custom)
+
     def test_tool_policy_refresh_identifies_pristine_named_profiles_and_fragments(self):
         changes = runpy.run_path(str(SCRIPT))['stock_tool_policy_updates']
         installed = self.root / 'installed'

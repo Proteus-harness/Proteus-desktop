@@ -407,6 +407,20 @@ def with_worker_option(data, stock_path, option):
         return data
 
 
+def matches_stock_hook_component(component, stock):
+    if component == stock:
+        return True
+    # Older stock profiles may expose only the first hook from the same worker.
+    exports = component.get('exports', {})
+    stock_exports = stock.get('exports', {})
+    if exports.keys() != {'hook'} or stock_exports.keys() != {'hook'}:
+        return False
+    hooks = exports['hook']
+    return (component == {**stock, 'exports': exports} and bool(hooks)
+            and all(name in stock_exports['hook'] and stock_exports['hook'][name] == spec
+                    for name, spec in hooks.items()))
+
+
 def with_stock_hook_events(data, stock_path):
     """Scope installed stock hooks to the events declared by the bundled profile."""
     if b'hooks' not in data or not stock_path.is_file():
@@ -421,7 +435,7 @@ def with_stock_hook_events(data, stock_path):
     events = {}
     for name, component in profile.get('components', {}).items():
         reference = stock.get('components', {}).get(name, {})
-        if component != reference:
+        if not matches_stock_hook_component(component, reference):
             continue
         for hook in component.get('exports', {}).get('hook', {}):
             if hook in modules['hooks'] and hook in stock_events:
