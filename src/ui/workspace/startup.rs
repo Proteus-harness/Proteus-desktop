@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use proteus_client_common::session_selection::select_startup_session;
 
 use crate::agents::codex::{CodexService, Model, Opened};
 use crate::api::Api;
@@ -314,22 +313,21 @@ fn restore_core(
         .collect();
     let startup = if resumed.is_empty() && fallback {
         let bootstrap = api.bootstrap()?;
-        if backend.is_some()
-            && let Some(dir) = &bootstrap.session_dir
-            && matches!(dir.try_exists(), Ok(false))
-        {
-            // An owned Core can suggest its fresh live session before the
-            // first write. Keep the composer without adding a history row.
-            api.mark_session_draft(dir.clone());
-        }
-        // A fresh preference file has no restore target. Only that case needs
-        // catalog discovery; existing tabs never wait for unrelated journals.
-        if bootstrap.session_dir.is_none() {
-            sessions = api.sessions()?;
-        }
-        let opened = match select_startup_session(None, bootstrap.session_dir, &sessions) {
-            Some(dir) => api.resume(Path::new(&dir))?,
-            None => api.new_session(None, None)?,
+        let opened = match bootstrap.session_dir {
+            Some(dir) => {
+                if backend.is_some() && matches!(dir.try_exists(), Ok(false)) {
+                    // An owned Core can suggest its fresh live session before the
+                    // first write. Keep the composer without adding a history row.
+                    api.mark_session_draft(dir.clone());
+                }
+                api.resume(&dir)?
+            }
+            None => {
+                // Keep the catalog for the sidebar, not as a substitute for
+                // an explicit bootstrap suggestion.
+                sessions = api.sessions()?;
+                api.new_session(None, None)?
+            }
         };
         projects.insert(opened.session_dir.clone(), opened.workspace_path);
         Some(opened.session_dir)

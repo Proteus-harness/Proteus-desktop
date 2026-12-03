@@ -142,6 +142,31 @@ fn initial_launch_uses_suggested_session_without_reading_the_catalog() {
 }
 
 #[test]
+fn launch_without_a_bootstrap_session_loads_catalog_but_starts_a_new_chat() {
+    let server = Server::start_in_with_suggestion(&[("/sessions/unrelated", "/elsewhere")], false);
+    let boot = restore(server.api(), None, TabLayout::default()).unwrap();
+
+    assert_eq!(boot.startup, Some("/sessions/fresh-config".into()));
+    assert!(boot.resumed.is_empty());
+    assert_eq!(boot.sessions.len(), 1);
+    assert_eq!(
+        boot.sessions[0].key,
+        ChatKey::Proteus("/sessions/unrelated".into())
+    );
+    assert_eq!(
+        server.calls(),
+        [
+            ("/bootstrap".into(), Value::Null),
+            ("/sessions".into(), Value::Null),
+            (
+                "/new-session".into(),
+                json!({"source_session_dir":null,"workspace":null}),
+            ),
+        ]
+    );
+}
+
+#[test]
 fn opening_another_config_creates_fresh_history_without_restoring_saved_tabs_or_catalog() {
     let server = Server::start(&["/sessions/old-runtime"]);
     let mut saved = ChatSpaces::default();
@@ -480,6 +505,10 @@ impl Server {
     }
 
     fn start_in(dirs: &[(&str, &str)]) -> Self {
+        Self::start_in_with_suggestion(dirs, true)
+    }
+
+    fn start_in_with_suggestion(dirs: &[(&str, &str)], suggest: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -504,7 +533,7 @@ impl Server {
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((stream, _)) => respond(stream, &catalog, &calls),
+                        Ok((stream, _)) => respond(stream, &catalog, suggest, &calls),
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(1));
                         }
@@ -540,7 +569,12 @@ impl Drop for Server {
     }
 }
 
-fn respond(stream: TcpStream, catalog: &[AppSessionSummary], calls: &Mutex<Vec<(String, Value)>>) {
+fn respond(
+    stream: TcpStream,
+    catalog: &[AppSessionSummary],
+    suggest: bool,
+    calls: &Mutex<Vec<(String, Value)>>,
+) {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -584,7 +618,11 @@ fn respond(stream: TcpStream, catalog: &[AppSessionSummary], calls: &Mutex<Vec<(
     }
     let response = match path.as_str() {
         "/bootstrap" => {
-            json!({"session_dir":catalog.first().map(|session| &session.session_dir),"cwd":"/workspace"})
+            let suggestion = catalog
+                .first()
+                .filter(|_| suggest)
+                .map(|session| &session.session_dir);
+            json!({"session_dir":suggestion,"cwd":"/workspace"})
         }
         "/sessions" => serde_json::to_value(catalog).unwrap(),
         "/resume"
@@ -603,7 +641,7 @@ fn respond(stream: TcpStream, catalog: &[AppSessionSummary], calls: &Mutex<Vec<(
         }),
         "/new-session" => json!({
             "type":"response", "id":body["id"], "ok":true, "error":null,
-            "output":{"session_dir":"/sessions/fresh-config", "workspace_path":body["workspace"], "activity":{
+            "output":{"session_dir":"/sessions/fresh-config", "workspace_path":body["workspace"].as_str().unwrap_or("/workspace"), "activity":{
                 "status":"idle", "running_runs":0, "running_run_ids":[],
                 "pending_approvals":0, "pending_user_inputs":0
             }}
