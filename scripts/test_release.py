@@ -13,6 +13,7 @@ from unittest.mock import DEFAULT, patch
 
 import portable
 import release
+import smoke_portable
 from release_metadata import NOTICE_README, VERSION_PATTERN
 
 
@@ -320,6 +321,30 @@ class MetadataTests(unittest.TestCase):
                       for path in licenses.rglob("*") if path.is_file()}
             self.assertEqual(set(actual), set(expected))
             self.assertEqual(actual, expected)
+
+
+class SmokeJournalTests(unittest.TestCase):
+    journal = (
+        br'{"instructions":"SYNTHETIC_RELEASE_INSTRUCTION\u0053"}' + b"\r\n"
+        b'{"event":"hook_invoked","hook":"codex_compact"}\n'
+        b'{"event":"hook_invoked","hook":"release_script"}\n'
+        b'{"result":"RELOCATED_SCRIPT_HOOK"}\n'
+    )
+
+    def test_evidence_accepts_markers_in_decoded_records(self):
+        smoke_portable.check_journal_evidence(self.journal)
+
+    def test_hook_names_must_be_in_invocation_records(self):
+        journal = self.journal.replace(
+            b'"event":"hook_invoked","hook":"release_script"',
+            b'"event":"metadata","hook":"release_script"',
+        )
+        with self.assertRaises(AssertionError):
+            smoke_portable.check_journal_evidence(journal)
+
+    def test_malformed_tail_fails_after_all_markers_were_seen(self):
+        with self.assertRaises(json.JSONDecodeError):
+            smoke_portable.check_journal_evidence(self.journal + b"not JSON\n")
 
 
 class GateScopeTests(unittest.TestCase):

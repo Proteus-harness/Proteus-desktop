@@ -31,6 +31,25 @@ def request(origin, token, path, body=None, authenticated=True):
         return json.loads(content) if content else None
 
 
+def check_journal_evidence(journal):
+    instructions = script_result = False
+    hooks = ("codex_compact", "release_script")
+    invoked = set()
+    for line in journal.splitlines():
+        # Search the same decoded, re-encoded text as the smoke checks did
+        # previously. Parse even after finding every marker: a malformed tail
+        # must still fail, and each hook name must occur on an invocation row.
+        record = json.dumps(json.loads(line))
+        instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
+        script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
+        if len(invoked) < len(hooks) and "hook_invoked" in record:
+            invoked.update(hook for hook in hooks if hook in record)
+    assert instructions
+    assert script_result
+    for hook in hooks:
+        assert hook in invoked
+
+
 def probe(archive, extensions):
     with tempfile.TemporaryDirectory(prefix="proteus-release-smoke-") as temporary:
         work = Path(temporary)
@@ -140,11 +159,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         assert len(journals) == 1, journals
         journal = journals[0]
         before = journal.read_bytes()
-        records = [json.loads(line) for line in before.splitlines()]
-        assert "SYNTHETIC_RELEASE_INSTRUCTIONS" in json.dumps(records)
-        assert "RELOCATED_SCRIPT_HOOK" in json.dumps(records)
-        for hook in ("codex_compact", "release_script"):
-            assert any(hook in json.dumps(record) for record in records if "hook_invoked" in json.dumps(record))
+        check_journal_evidence(before)
         checks.append("restricted_workflow_context_policy_hooks_and_file_turn")
         token = uuid.uuid4().hex
         with (work / "server.log").open("w") as log:
