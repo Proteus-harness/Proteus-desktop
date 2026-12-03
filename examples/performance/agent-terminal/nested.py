@@ -11,9 +11,9 @@ def initialize(params):
     exports = []
     for export in params["exports"]:
         if (export["slot"], export["contract_version"], export["composition"]) != (
-            "tool", "v6", "ordered_many"
+            "tool", "v7", "ordered_many"
         ):
-            raise ProtocolError("expected tool/v6")
+            raise ProtocolError("expected tool/v7")
         exports.append({key: export[key] for key in (
             "slot", "module_id", "contract_version", "composition"
         )} | {"module_features": [], "config_schema": None})

@@ -13,9 +13,9 @@ def initialize(params):
     exports = []
     for export in params["exports"]:
         if (export["slot"], export["contract_version"], export["composition"]) != (
-            "workflow", "v21", "select_one"
+            "workflow", "v23", "select_one"
         ):
-            raise ProtocolError("expected workflow/v21")
+            raise ProtocolError("expected workflow/v23")
         exports.append({key: export[key] for key in (
             "slot", "module_id", "contract_version", "composition"
         )} | {"module_features": [], "config_schema": None})
