@@ -53,6 +53,8 @@ def check_journal_evidence(journal):
 def probe(archive, extensions):
     with tempfile.TemporaryDirectory(prefix="proteus-release-smoke-") as temporary:
         work = Path(temporary)
+        if not __debug__:
+            raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
         relocated = work / "relocated"
         relocated.mkdir()
         with tarfile.open(archive) as bundle:

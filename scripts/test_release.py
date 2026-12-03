@@ -370,5 +370,20 @@ class GateScopeTests(unittest.TestCase):
                     release.assets()
 
 
+class SmokeInterpreterTests(unittest.TestCase):
+    def test_optimized_python_refuses_to_run_smoke_before_opening_input(self):
+        scripts = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory(prefix="optimized-smoke-") as directory:
+            for script in ("smoke_portable.py", "test_portable_hooks.py"):
+                with self.subTest(script=script):
+                    result = subprocess.run(
+                        [sys.executable, "-O", scripts / script, Path(directory) / "no-input"],
+                        cwd=directory, capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.strip(),
+                                     "Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
+
+
 if __name__ == "__main__":
     unittest.main()

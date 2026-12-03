@@ -10,6 +10,8 @@ import tempfile
 
 
 def probe(portable):
+    if not __debug__:
+        raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
     with tempfile.TemporaryDirectory(prefix="proteus-portable-hooks-") as temporary:
         work = Path(temporary)
         staging = work / "original"
