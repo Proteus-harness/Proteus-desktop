@@ -490,7 +490,7 @@ impl History {
 }
 
 impl Chat {
-    pub(super) fn apply_saved_tail(&mut self, page: AppTranscriptPage, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn apply_saved_tail(&mut self, page: AppTranscriptPage, cx: &mut Context<Self>) {
         let cursor = AppTranscriptCursor {
             revision: page.revision,
             before: page.start,

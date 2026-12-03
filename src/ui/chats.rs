@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::*;
-use proteus_contracts::app_protocol::AppSessionSummary;
+use proteus_contracts::app_protocol::{AppSessionSummary, AppTranscriptPage};
 
 use super::chat::{Chat, ChatEvent, ComposerExtras, ComposerSlot};
 use super::extensions::{HostEvent, OpenDocument};
@@ -211,29 +211,9 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             // Consume the preview first so a quick failure cannot remove the
             // tab before its history arrives.
-            if let Ok((connection, dir, page)) = first_page.recv().await {
+            if let Ok(preview) = first_page.recv().await {
                 this.update_in(cx, |this, window, cx| {
-                    if this.has_core_connection(connection)
-                        && tabs::chat_dir(&id) == Some(&dir)
-                        && this
-                            .opening
-                            .get(&id)
-                            .is_some_and(|active| Rc::ptr_eq(active, &pending))
-                        && this.layout.is_visible(&id)
-                        && !this.chats.contains_key(&id)
-                        && !this.opening_views.contains_key(&id)
-                        && !page.messages.is_empty()
-                        && page.start.checked_add(page.messages.len()) == Some(page.total)
-                    {
-                        let workspace = cx.weak_entity();
-                        let extras = this.composer_extras(cx);
-                        let view = cx.new(|cx| {
-                            Chat::from_saved_tail(workspace, dir, page, extras, window, cx)
-                        });
-                        this.opening_views.insert(id.clone(), view);
-                        crate::startup_trace::mark("chat.saved_tail.applied");
-                        cx.notify();
-                    }
+                    this.apply_opening_tail(&id, &pending, preview, window, cx);
                 })
                 .ok();
             }
@@ -263,6 +243,40 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// An early page belongs to the pending tab, not to the focused pane.
+    pub(in crate::ui) fn apply_opening_tail(
+        &mut self,
+        id: &str,
+        pending: &Rc<Cell<Option<OpenDocument>>>,
+        (connection, dir, page): (u64, PathBuf, AppTranscriptPage),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_core_connection(connection)
+            || tabs::chat_dir(id) != Some(&dir)
+            || !self
+                .opening
+                .get(id)
+                .is_some_and(|active| Rc::ptr_eq(active, pending))
+            || !self.spaces.contains(id)
+            || self.chats.contains_key(id)
+            || page.messages.is_empty()
+            || page.start.checked_add(page.messages.len()) != Some(page.total)
+        {
+            return;
+        }
+        if let Some(view) = self.opening_views.get(id) {
+            view.update(cx, |chat, cx| chat.apply_saved_tail(page, cx));
+        } else {
+            let workspace = cx.weak_entity();
+            let extras = self.composer_extras(cx);
+            let view = cx.new(|cx| Chat::from_saved_tail(workspace, dir, page, extras, window, cx));
+            self.opening_views.insert(id.to_owned(), view);
+        }
+        crate::startup_trace::mark("chat.saved_tail.applied");
+        cx.notify();
     }
 
     /// Restores a closed tab immediately, then fills its loading page.

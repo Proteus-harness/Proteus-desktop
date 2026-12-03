@@ -238,3 +238,92 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         assert_eq!(&*rehosts.borrow(), &[(destination_id, destination_window)]);
     });
 }
+
+#[::core::prelude::v1::test]
+fn saved_tail_fills_background_tab_and_replaces_preview_on_retry() {
+    use proteus_contracts::app_protocol::{AppTranscriptMessage, AppTranscriptPage};
+    use std::cell::Cell;
+
+    fn page(text: &str, revision: &str) -> AppTranscriptPage {
+        AppTranscriptPage {
+            revision: revision.into(),
+            start: 0,
+            total: 1,
+            messages: vec![AppTranscriptMessage {
+                timestamp_ms: None,
+                message_id: None,
+                phase: None,
+                role: "user".into(),
+                text: text.into(),
+                images: Vec::new(),
+                tool: None,
+                subagent: None,
+                streaming: false,
+            }],
+            base: None,
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let workspace = window.update(|window, cx| cx.new(|cx| Workspace::test_empty(window, cx)));
+    let dir = PathBuf::from("/synthetic/history-a");
+    let id = tabs::chat(&dir);
+    let other = tabs::chat(std::path::Path::new("/synthetic/history-b"));
+    let api = Api::new("http://127.0.0.1:1", "synthetic-preview");
+    window.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.windows.set_core(api.clone(), None);
+            this.spaces.select(&id);
+            this.spaces.select(&other);
+            this.layout = this.spaces.active_layout().clone();
+            let first = Rc::new(Cell::new(None));
+            this.opening.insert(id.clone(), first.clone());
+            let preview = |text, revision| (api.connection_id(), dir.clone(), page(text, revision));
+            this.apply_opening_tail(&id, &first, preview("first", "r1"), window, cx);
+            this.opening.remove(&id);
+            this.fail_chat_resume(&id, "first failure".into(), cx);
+            let view = this.opening_views[&id].clone();
+            assert_eq!(
+                &*view.read(cx).session.transcript.entries()[0].text,
+                "first"
+            );
+            assert!(this.spaces.contains(&id));
+
+            let retry = Rc::new(Cell::new(None));
+            this.opening.insert(id.clone(), retry.clone());
+            this.apply_opening_tail(&id, &first, preview("stale", "r2"), window, cx);
+            let wrong_connection = (u64::MAX, dir.clone(), page("wrong connection", "r2"));
+            this.apply_opening_tail(&id, &retry, wrong_connection, window, cx);
+            assert_eq!(
+                &*view.read(cx).session.transcript.entries()[0].text,
+                "first"
+            );
+            this.apply_opening_tail(&id, &retry, preview("second", "r3"), window, cx);
+            this.opening.remove(&id);
+            this.fail_chat_resume(&id, "second failure".into(), cx);
+            assert_eq!(view.entity_id(), this.opening_views[&id].entity_id());
+            assert_eq!(
+                &*view.read(cx).session.transcript.entries()[0].text,
+                "second"
+            );
+            assert_eq!(this.spaces.active_root(), Some(other.as_str()));
+            assert_eq!(
+                this.layout.active(this.layout.focused),
+                Some(other.as_str())
+            );
+
+            let closing = Rc::new(Cell::new(None));
+            this.opening.insert(id.clone(), closing.clone());
+            this.spaces.extract_chat(&id);
+            this.opening_views.remove(&id);
+            this.apply_opening_tail(&id, &closing, preview("closed", "r4"), window, cx);
+            assert!(!this.spaces.contains(&id));
+            assert!(!this.opening_views.contains_key(&id));
+        });
+    });
+}
