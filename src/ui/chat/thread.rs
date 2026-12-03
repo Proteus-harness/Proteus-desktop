@@ -267,8 +267,8 @@ impl Chat {
                 let reply = self.replies.part(
                     entry,
                     routes,
-                    self.workspace.clone(),
-                    self.session.key.clone(),
+                    &self.workspace,
+                    &self.session.key,
                     self.readonly.is_some(),
                     window,
                     cx,

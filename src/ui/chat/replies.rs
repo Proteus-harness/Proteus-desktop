@@ -109,8 +109,8 @@ impl Replies {
         &mut self,
         entry: &Entry,
         routes: &ReplyRoutes,
-        workspace: WeakEntity<Workspace>,
-        session: ChatKey,
+        workspace: &WeakEntity<Workspace>,
+        session: &ChatKey,
         readonly: bool,
         window: &mut Window,
         cx: &mut Context<Chat>,
@@ -146,7 +146,8 @@ impl Replies {
             context: serde_json::Value::Null,
             source_revision: Some(0),
         };
-        let host = Host::new(workspace, renderer).for_chat(cx.weak_entity(), session);
+        let host =
+            Host::new(workspace.clone(), renderer).for_chat(cx.weak_entity(), session.clone());
         let host = if readonly { host.content_only() } else { host };
         let view = cx.new(|cx| {
             content::ContentView::body(host, key.to_string(), payload, languages, window, cx)
@@ -300,8 +301,8 @@ mod tests {
                             let part = chat.replies.part(
                                 &entry,
                                 routes,
-                                chat.workspace.clone(),
-                                chat.session.key.clone(),
+                                &chat.workspace,
+                                &chat.session.key,
                                 false,
                                 window,
                                 cx,
