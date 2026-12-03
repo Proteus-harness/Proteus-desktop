@@ -176,8 +176,17 @@ impl SessionLayout<'_> {
             || self.branches.contains(dir)
             || (row.on_active_path && self.current != Some(dir));
         let branch_fits = row.children.len() <= self.limit;
+        let fold = (!self.searching && !row.children.is_empty() && branch_fits)
+            .then(|| branch_key(dir))
+            .filter(|key| self.moving(key, open, cx));
+        let key = Rc::new(dir.clone());
+        let child_group = if row.mark.archived || (!open && fold.is_none()) {
+            None
+        } else {
+            self.order_group(row.children.len(), || OrderGroup::Children(key.clone()))
+        };
         let item = Item::new(Content::Session {
-            key: Rc::new(dir.clone()),
+            key,
             index: row.index,
             ordinal: self.ordinal,
             look: Look {
@@ -191,18 +200,7 @@ impl SessionLayout<'_> {
             order_group: order_group.cloned(),
         });
         self.ordinal += 1;
-        let child_group = if row.mark.archived {
-            None
-        } else {
-            self.order_group(row.children.len(), || {
-                OrderGroup::Children(Rc::new(dir.clone()))
-            })
-        };
-        if !row.children.is_empty()
-            && branch_fits
-            && let key = branch_key(dir)
-            && self.moving(&key, open, cx)
-        {
+        if let Some(key) = fold {
             let mut body = Vec::new();
             self.add_all(
                 &row.children,
