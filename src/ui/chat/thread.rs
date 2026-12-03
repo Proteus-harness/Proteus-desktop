@@ -1,13 +1,14 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (переход от строки субагента к его чату).
 use std::ops::Range;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use proteus_contracts::app_protocol::AppTranscriptSubagent;
+use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
 
 use super::images::{SentImages, render_sent_images};
 use super::replies::ReplyRoutes;
@@ -20,6 +21,13 @@ use crate::ui::fade::{caption, faded};
 use crate::ui::kit::{Pressable as _, SelectionCopyMenu as _};
 use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
+
+pub(super) struct PreparedDiff {
+    view: Entity<crate::ui::diff::DiffView>,
+    // Transcript updates go through Arc::make_mut. A weak reference detects a
+    // changed payload without keeping its arguments and result alive.
+    source: Weak<AppTranscriptTool>,
+}
 
 struct ChainRender {
     key: u64,
@@ -298,7 +306,9 @@ impl Chat {
                 tool,
                 expanded,
                 self.full_blocks.get(&entry.key),
-                self.tool_diffs.get(&entry.key).cloned(),
+                self.tool_diffs
+                    .get(&entry.key)
+                    .map(|diff| diff.view.clone()),
                 false,
                 self.session.connected,
                 self.supports_core(),
@@ -390,7 +400,9 @@ impl Chat {
                     tool,
                     expanded,
                     self.full_blocks.get(&entry.key),
-                    self.tool_diffs.get(&entry.key).cloned(),
+                    self.tool_diffs
+                        .get(&entry.key)
+                        .map(|diff| diff.view.clone()),
                     moving_at.is_some(),
                     self.session.connected,
                     self.supports_core(),
@@ -437,18 +449,23 @@ impl Chat {
             .iter()
             .filter_map(|&key| {
                 let row = self.row_of(key)?;
-                let tool = entries[row].tool.as_deref()?;
-                if tool.name != crate::tool_display::APPLY_PATCH {
+                let tool = entries[row].tool.as_ref()?;
+                if tool.name != crate::tool_display::APPLY_PATCH
+                    || self
+                        .tool_diffs
+                        .get(&key)
+                        .is_some_and(|diff| diff.source.as_ptr() == Arc::as_ptr(tool))
+                {
                     return None;
                 }
                 let patch = crate::tool_display::patch_text(super::tool_row::tool_args(tool))?;
-                Some((row, key, patch))
+                Some((row, key, patch, tool))
             })
             .collect();
-        patches.sort_unstable_by_key(|&(row, _, _)| row);
+        patches.sort_unstable_by_key(|&(row, ..)| row);
         let mut group_end = 0;
         let mut group_visible = true;
-        for (row, key, patch) in patches {
+        for (row, key, patch, tool) in patches {
             // Inspect each relevant run once. Closing motion still draws
             // the bodies through render_run.
             if row >= group_end {
@@ -464,8 +481,10 @@ impl Chat {
             if !group_visible {
                 continue;
             }
-            if let Some(diff) = self.tool_diffs.get(&key) {
-                diff.update(cx, |diff, cx| diff.set_patch(patch, &[], cx));
+            if let Some(diff) = self.tool_diffs.get_mut(&key) {
+                diff.view
+                    .update(cx, |view, cx| view.set_patch(patch, &[], cx));
+                diff.source = Arc::downgrade(tool);
             } else {
                 let diff = cx.new(|cx| {
                     crate::ui::diff::DiffView::embedded(patch.to_owned(), Vec::new(), cx)
@@ -488,7 +507,13 @@ impl Chat {
                     },
                 )
                 .detach();
-                self.tool_diffs.insert(key, diff);
+                self.tool_diffs.insert(
+                    key,
+                    PreparedDiff {
+                        view: diff,
+                        source: Arc::downgrade(tool),
+                    },
+                );
             }
         }
     }

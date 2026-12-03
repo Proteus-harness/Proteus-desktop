@@ -193,7 +193,7 @@ pub(super) struct Chat {
     /// Individual result/argument blocks the user asked to see in full.
     full_blocks: HashMap<u64, HashSet<tool_row::BlockPart>>,
     /// Shared diff state survives folding and virtualized chat rows.
-    tool_diffs: HashMap<u64, Entity<crate::ui::diff::DiffView>>,
+    tool_diffs: HashMap<u64, thread::PreparedDiff>,
     /// Folded tool runs the user opened, by the key of their first row.
     open_chains: HashSet<u64>,
     /// Rows pushed by live events, for enter motion.
