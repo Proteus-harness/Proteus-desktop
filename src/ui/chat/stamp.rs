@@ -16,6 +16,7 @@ pub(super) fn hidden(entries: &[Entry], entry: &Entry) -> bool {
 /// A footer can exist without a recorded wall-clock timestamp.
 pub(super) struct TurnEnd {
     pub time: Option<i64>,
+    pub copyable: bool,
 }
 
 /// `end` includes the whole represented tool chain. Hidden duplicate progress
@@ -29,12 +30,44 @@ pub(super) fn turn_end(entries: &[Entry], end: usize, complete_tail: bool) -> Op
     if !next.map_or(complete_tail, |entry| entry.role == Role::User) {
         return None;
     }
-    let time = entries[..end]
-        .iter()
-        .rev()
-        .take_while(|entry| entry.role != Role::User)
-        .find_map(|entry| entry.time);
-    Some(TurnEnd { time })
+    // Once either fact is known, continue from that row for just the other.
+    let mut tail = entries[..end].iter().rev();
+    while let Some(entry) = tail.next() {
+        if entry.role == Role::User {
+            return Some(TurnEnd {
+                time: None,
+                copyable: false,
+            });
+        }
+        if entry.role == Role::Assistant && !entry.text.trim().is_empty() {
+            let time = entry.time.or_else(|| {
+                tail.take_while(|entry| entry.role != Role::User)
+                    .find_map(|entry| entry.time)
+            });
+            return Some(TurnEnd {
+                time,
+                copyable: true,
+            });
+        }
+        if let Some(time) = entry.time {
+            let copyable = tail
+                .find_map(|entry| match entry.role {
+                    Role::User => Some(false),
+                    Role::Assistant if !entry.text.trim().is_empty() => Some(true),
+                    _ => None,
+                })
+                .unwrap_or(true);
+            return Some(TurnEnd {
+                time: Some(time),
+                copyable,
+            });
+        }
+    }
+    // A clipped window may not contain the answer; copying can load it.
+    Some(TurnEnd {
+        time: None,
+        copyable: true,
+    })
 }
 
 /// Local time in the turn footer, inheriting its secondary text color.
@@ -154,6 +187,26 @@ mod tests {
         assert_eq!(time_after(rows, 3, true), None);
         assert_eq!(time_after(rows, 4, true), Some(103));
         assert_eq!(time_after(rows, 4, false), None);
+    }
+
+    #[test]
+    fn copy_affordance_distinguishes_a_known_empty_turn_from_a_clipped_turn() {
+        let transcript = transcript(&["user", "assistant", "system"]);
+        let mut rows = transcript.entries().to_vec();
+        rows[1].text = " \u{202f}\n".into();
+        let full = super::turn_end(&rows, rows.len(), true).unwrap();
+        assert_eq!(full.time, Some(102));
+        assert!(!full.copyable);
+
+        let clipped = super::turn_end(&rows[1..], rows.len() - 1, true).unwrap();
+        assert_eq!(clipped.time, full.time);
+        assert!(clipped.copyable);
+
+        rows[1].text = "An answer".into();
+        rows[1].time = None;
+        let full = super::turn_end(&rows, rows.len(), true).unwrap();
+        assert_eq!(full.time, Some(102));
+        assert!(full.copyable);
     }
 
     #[test]

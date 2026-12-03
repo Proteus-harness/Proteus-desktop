@@ -206,21 +206,9 @@ impl Chat {
         let end = head_chain
             .filter(|chain| !chain.open || chain.moving.is_some())
             .map_or(ix + 1, |chain| chain.rows.end);
-        let ending = stamp::turn_end(entries, end, self.complete_stamp_tail());
-        let footer = ending.is_some();
-        let time = ending.and_then(|ending| ending.time);
+        let footer = stamp::turn_end(entries, end, self.complete_stamp_tail())
+            .filter(|ending| ending.copyable || ending.time.is_some());
         let end_key = entries[end - 1].key;
-        let turn = &entries[..end];
-        let copyable = footer
-            && turn
-                .iter()
-                .rev()
-                .find_map(|entry| match entry.role {
-                    Role::User => Some(false),
-                    Role::Assistant if !entry.text.trim().is_empty() => Some(true),
-                    _ => None,
-                })
-                .unwrap_or(true);
         let image_edge = super::images::thumbnail_edge(window, cx);
         let missing = self
             .api
@@ -366,12 +354,14 @@ impl Chat {
                     .max_w(prefs::chat_width(cx))
                     .font_family(prefs::chat_font(cx))
                     .child(body)
-                    .when(footer && (copyable || time.is_some()), |row| {
-                        row.child(
-                            div()
-                                .pt_1()
-                                .child(self.turn_footer(key, end_key, time, copyable, cx)),
-                        )
+                    .when_some(footer, |row, footer| {
+                        row.child(div().pt_1().child(self.turn_footer(
+                            key,
+                            end_key,
+                            footer.time,
+                            footer.copyable,
+                            cx,
+                        )))
                     }),
                 row_id("enter", key),
                 fresh,
