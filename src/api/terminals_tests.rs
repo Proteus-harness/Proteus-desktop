@@ -117,12 +117,13 @@ fn terminal_requests_address_exact_session_uuid_without_model_commands() {
 fn unavailable_and_failed_input_are_not_accepted_or_retried() {
     for status in [0, 200, 400] {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = server.try_clone().unwrap();
         let api = Api::new(
             &format!("http://{}", server.local_addr().unwrap()),
             "synthetic",
         );
         let worker = std::thread::spawn(move || {
-            let (mut socket, _) = server.accept().unwrap();
+            let (mut socket, _) = listener.accept().unwrap();
             request(&mut socket);
             if status == 0 {
                 drop(socket);
@@ -137,9 +138,6 @@ fn unavailable_and_failed_input_are_not_accepted_or_retried() {
                     },
                 );
             }
-            server.set_nonblocking(true).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
-            assert!(server.accept().is_err(), "input was retried");
         });
         let error = api
             .terminal_input(
@@ -150,5 +148,13 @@ fn unavailable_and_failed_input_are_not_accepted_or_retried() {
             .unwrap_err();
         assert!(!format!("{error:#}").contains("synthetic-private"));
         worker.join().unwrap();
+        // Keep the port open until the blocking command returns, so even
+        // delayed retries have connected before we inspect the accept queue.
+        server.set_nonblocking(true).unwrap();
+        match server.accept() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("could not check for input retry: {error}"),
+            Ok(_) => panic!("input was retried"),
+        }
     }
 }
