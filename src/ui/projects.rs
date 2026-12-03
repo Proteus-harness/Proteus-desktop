@@ -5,6 +5,7 @@ use super::{prefs, workspace::Workspace};
 use crate::conversations::{AgentKind, ConversationSummary};
 use crate::tabs::{self, ChatKey};
 use gpui_kit::*;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 impl Workspace {
@@ -75,11 +76,8 @@ impl Workspace {
                         }
                         return;
                     }
-                    for summary in summaries {
-                        let summary = crate::conversations::from_codex(&summary);
-                        this.sessions.retain(|row| row.key != summary.key);
-                        this.sessions.push(summary);
-                    }
+                    merge_project_codex_rows(&mut this.sessions, &summaries);
+                    drop(summaries);
                     this.finish_project_navigation(
                         project,
                         AgentKind::Codex,
@@ -242,6 +240,33 @@ fn session_project<'a>(
         .unwrap_or(fallback)
 }
 
+/// Project navigation moves received rows to the end. Repeated IDs use the
+/// last record and its position, unlike regular sidebar metadata refresh.
+fn merge_project_codex_rows(
+    sessions: &mut Vec<ConversationSummary>,
+    incoming: &[crate::agents::codex::Summary],
+) {
+    // For a handful of rows, direct ID comparisons are cheaper than a map.
+    if incoming.len() <= 4 {
+        for row in incoming {
+            sessions.retain(|old| !matches!(&old.key, ChatKey::Codex(id) if *id == row.id));
+            sessions.push(crate::conversations::from_codex(row));
+        }
+        return;
+    }
+    let positions: HashMap<_, _> = incoming
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.id.as_str(), index))
+        .collect();
+    sessions.retain(
+        |row| !matches!(&row.key, ChatKey::Codex(id) if positions.contains_key(id.as_str())),
+    );
+    sessions.extend(incoming.iter().enumerate().filter_map(|(index, row)| {
+        (positions[row.id.as_str()] == index).then(|| crate::conversations::from_codex(row))
+    }));
+}
+
 /// Folder navigation chooses a main conversation belonging to the requested
 /// driver, never a newer implementation subagent or another driver's chat.
 fn latest_main_session(
@@ -348,6 +373,48 @@ mod tests {
         assert_eq!(
             latest_main_session(&sessions, Path::new("/missing"), AgentKind::Codex),
             None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn project_catalog_uses_last_occurrence_to_resolve_equal_timestamps() {
+        use crate::agents::codex::Summary;
+
+        let make = |id: &str, title: &str| Summary {
+            id: id.into(),
+            title: title.into(),
+            cwd: "/project".into(),
+            updated_at: 7,
+            ..Summary::default()
+        };
+        let a = ChatKey::Codex("a".into());
+        let b = ChatKey::Codex("b".into());
+        let untouched = [
+            summary(ChatKey::Proteus("a".into()), "/project", 9, None),
+            summary(ChatKey::Codex("c".into()), "/other", 8, None),
+        ];
+        let old_a = summary(a.clone(), "/old", 10, None);
+        let mut sessions = vec![
+            old_a.clone(),
+            untouched[0].clone(),
+            untouched[1].clone(),
+            old_a,
+        ];
+        let initial = sessions.clone();
+        merge_project_codex_rows(&mut sessions, &[]);
+        assert_eq!(sessions, initial);
+
+        merge_project_codex_rows(
+            &mut sessions,
+            &[make("a", "stale"), make("b", "other"), make("a", "final")],
+        );
+        assert_eq!(sessions[..2], untouched);
+        assert_eq!(sessions[2].key, b);
+        assert_eq!(sessions[3].key, a);
+        assert_eq!(sessions[3].preview.as_deref(), Some("final"));
+        assert_eq!(
+            latest_main_session(&sessions, Path::new("/project"), AgentKind::Codex),
+            Some(a)
         );
     }
 }
