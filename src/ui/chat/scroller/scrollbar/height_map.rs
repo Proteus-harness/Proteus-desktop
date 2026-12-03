@@ -357,28 +357,33 @@ impl HeightMap {
         if row >= self.total_rows() || !height.is_finite() || height < 0. {
             return false;
         }
+        let locate = |map: &Self| {
+            let (start, _, span) = map.tree.find((), &Row(row), Bias::Right);
+            (start.rows, *span.unwrap())
+        };
+        let (mut start, mut span) = locate(self);
         let replacement = Span {
             rows: 1,
             pixels: height,
             kind: Kind::Measured,
-            persistent: self.span_at(row).is_none_or(|span| span.persistent),
+            persistent: span.persistent,
         };
-        if self
-            .span_at(row)
-            .is_some_and(|span| span.joins(replacement))
+        if span.joins(replacement) {
+            return false;
+        }
+        // At most two new boundaries. Look at neighbors only under pressure,
+        // and relocate the row only if compaction actually changed the tree.
+        if self.span_count().saturating_add(2) > max_spans
+            && self.replacement_spans(row, replacement, start, span) > max_spans
         {
-            return false;
+            if !self.compact(protected, max_spans.saturating_sub(2).max(1)) {
+                return false;
+            }
+            (start, span) = locate(self);
+            if self.replacement_spans(row, replacement, start, span) > max_spans {
+                return false;
+            }
         }
-        // A point update creates at most two new boundaries. Coarsen cold
-        // regions before admitting them, retaining their aggregate lengths.
-        if self.replacement_spans(row, replacement) > max_spans {
-            self.compact(protected, max_spans.saturating_sub(2).max(1));
-        }
-        if self.replacement_spans(row, replacement) > max_spans {
-            return false;
-        }
-        let (start, _, span) = self.tree.find((), &Row(row), Bias::Right);
-        let span = *span.unwrap();
         if span.kind == Kind::Approx && span.rows > 1 {
             // Compaction discarded individual heights, not their summed mass.
             // Refining one row must not subtract the coarse average as though
@@ -386,7 +391,7 @@ impl HeightMap {
             // and distribute the remaining pixels across its other rows.
             // A singleton has no remaining approximation and uses the actual
             // value, so genuine content changes are not hidden as a debt.
-            let before_rows = row - start.rows;
+            let before_rows = row - start;
             let after_rows = span.rows - before_rows - 1;
             let remaining = (span.pixels - height).max(0.);
             let before_pixels = remaining * before_rows as f64 / (span.rows - 1) as f64;
@@ -414,20 +419,17 @@ impl HeightMap {
                     (),
                 );
             }
-            self.replace(start.rows..start.rows + span.rows, refined);
+            self.replace(start..start + span.rows, refined);
         } else {
             self.replace(row..row + 1, SumTree::from_item(replacement, ()));
         }
         true
     }
 
-    fn replacement_spans(&self, row: usize, replacement: Span) -> usize {
-        let (start, _, span) = self.tree.find((), &Row(row), Bias::Right);
-        let span = *span.unwrap();
-        let mut count = self.span_count()
-            + usize::from(row > start.rows)
-            + usize::from(row + 1 < start.rows + span.rows);
-        if row == start.rows
+    fn replacement_spans(&self, row: usize, replacement: Span, start: usize, span: Span) -> usize {
+        let mut count =
+            self.span_count() + usize::from(row > start) + usize::from(row + 1 < start + span.rows);
+        if row == start
             && row > 0
             && self
                 .span_at(row - 1)
@@ -435,7 +437,7 @@ impl HeightMap {
         {
             count -= 1;
         }
-        if row + 1 == start.rows + span.rows
+        if row + 1 == start + span.rows
             && self
                 .span_at(row + 1)
                 .is_some_and(|span| span.joins(replacement))
