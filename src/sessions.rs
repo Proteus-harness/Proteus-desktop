@@ -152,10 +152,24 @@ impl SessionMarks {
     /// each session independently; neither action moves its descendants.
     pub fn arrange<'a>(&self, sessions: &'a [ConversationSummary], view: &View) -> Listing<'a> {
         let search = view.search.trim().to_lowercase();
+        let searching = !search.is_empty();
+        let unmarked = SessionMark::default();
         let marks = if self.0.is_empty() {
-            vec![SessionMark::default(); sessions.len()]
+            vec![&unmarked; sessions.len()]
         } else {
-            sessions.iter().map(|s| self.get(&s.key)).collect()
+            let mut id = String::new();
+            sessions
+                .iter()
+                .map(|summary| {
+                    summary.key.with_tab_id_parts(|prefix, value| {
+                        id.clear();
+                        id.reserve(prefix.len() + value.len());
+                        id.push_str(prefix);
+                        id.push_str(value);
+                    });
+                    self.0.get(id.as_str()).unwrap_or(&unmarked)
+                })
+                .collect()
         };
         let by_id: HashMap<_, _> = sessions
             .iter()
@@ -174,21 +188,19 @@ impl SessionMarks {
             })
             .collect();
         break_cycles(&mut parents);
-        let matches: Vec<_> = sessions
+        let mut archived_count = 0;
+        let mut included: Vec<_> = sessions
             .iter()
             .zip(&marks)
-            .map(|(summary, mark)| search.is_empty() || title_holds(summary, mark, &search))
-            .collect();
-        let mut included: Vec<_> = matches
-            .iter()
-            .zip(&marks)
-            .map(|(matches, mark)| {
-                *matches && (!mark.archived || view.archived || !search.is_empty())
+            .map(|(summary, mark)| {
+                let matches = !searching || title_holds(summary, mark, &search);
+                archived_count += usize::from(matches && mark.archived);
+                matches && (!mark.archived || view.archived || searching)
             })
             .collect();
         // Searching a child reveals its ancestry without loading transcripts
         // or including unrelated siblings.
-        if !search.is_empty() {
+        if searching {
             for i in 0..sessions.len() {
                 if !included[i] {
                     continue;
@@ -214,20 +226,15 @@ impl SessionMarks {
                 None => roots.push(i),
             }
         }
-        let archived_count = marks
-            .iter()
-            .zip(&matches)
-            .filter(|(mark, matches)| mark.archived && **matches)
-            .count();
         let mut rows: Vec<Option<Row<'a>>> = sessions
             .iter()
             .zip(marks)
             .enumerate()
             .map(|(index, (summary, mark))| {
-                Some(Row {
+                included[index].then(|| Row {
                     index,
                     summary,
-                    mark,
+                    mark: mark.clone(),
                     on_active_path: view.active == Some(&summary.key),
                     children: Vec::new(),
                 })
@@ -531,6 +538,45 @@ mod tests {
         marks.rename(dir, "   ");
         assert_eq!(marks.title(dir), None);
         assert_eq!(marks, SessionMarks::default(), "empty marks are dropped");
+    }
+
+    #[test]
+    fn listing_keeps_exact_mark_keys_when_path_lengths_and_drivers_change() {
+        let mut codex = summary("/unused");
+        codex.key = ChatKey::Codex("/s/x".into());
+        let sessions = [
+            summary("/s/conversation-with-a-longer-id"),
+            summary("/s/x"),
+            summary("/s//x"),
+            codex,
+        ];
+        let mut marks = SessionMarks::default();
+        marks.rename(&sessions[0].key, "Long");
+        marks.rename(&sessions[1].key, "Native");
+        marks.rename(&sessions[2].key, "Spelling");
+        marks.rename(&sessions[3].key, "Codex");
+        marks.set_archived(&sessions[2].key, true);
+        let listing = marks.arrange(&sessions, &view(false, ""));
+        assert_eq!(listing.archived_count, 1);
+        assert_eq!(
+            listing.projects[0]
+                .rows
+                .iter()
+                .map(|row| (row.summary.key.tab_id(), row.mark.title.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "chat:/s/conversation-with-a-longer-id".to_owned(),
+                    Some("Long")
+                ),
+                ("chat:/s/x".to_owned(), Some("Native")),
+                ("codex:/s/x".to_owned(), Some("Codex")),
+            ]
+        );
+        let search = marks.arrange(&sessions, &view(false, "spelling"));
+        assert!(search.projects.is_empty());
+        assert_eq!(search.archived_count, 1);
+        assert_eq!(search.archived[0].summary.key.tab_id(), "chat:/s//x");
     }
 
     #[test]
