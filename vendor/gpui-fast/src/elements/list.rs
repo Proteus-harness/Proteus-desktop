@@ -32,6 +32,7 @@ pub fn list(
         render_item: crate::fast::layers::lists::spanned_render_item(render_item),
         style: StyleRefinement::default(),
         sizing_behavior: ListSizingBehavior::default(),
+        wheel_scrolling: true,
     }
 }
 
@@ -41,12 +42,21 @@ pub struct List {
     render_item: Box<RenderItemFn>,
     style: StyleRefinement,
     sizing_behavior: ListSizingBehavior,
+    wheel_scrolling: bool,
 }
 
 impl List {
     /// Set the sizing behavior for the list.
     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
+        self
+    }
+
+    /// Enable the default wheel scrolling, on by default. A parent that
+    /// applies wheel movement itself can disable it. Descendant wheel
+    /// handlers and programmatic scrolling still work.
+    pub fn with_wheel_scrolling(mut self, enabled: bool) -> Self {
+        self.wheel_scrolling = enabled;
         self
     }
 }
@@ -1705,32 +1715,34 @@ impl Element for List {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let current_view = window.current_view();
+        if self.wheel_scrolling {
+            let current_view = window.current_view();
 
-        // Register the scroll listener before painting children so that, in
-        // the bubble phase (which runs in reverse registration order),
-        // children's scroll-wheel handlers run first and can stop propagation
-        // to prevent the list from scrolling. This matches the ordering of
-        // div-based scroll containers.
-        let list_state = self.state.clone();
-        let height = bounds.size.height;
-        let scroll_top = prepaint.layout.scroll_top;
-        let hitbox_id = prepaint.hitbox.id;
-        let mut accumulated_scroll_delta = ScrollDelta::default();
-        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
-                list_state.0.borrow_mut().scroll(
-                    &scroll_top,
-                    height,
-                    pixel_delta,
-                    current_view,
-                    window,
-                    cx,
-                )
-            }
-        });
+            // Register the scroll listener before painting children so that, in
+            // the bubble phase (which runs in reverse registration order),
+            // children's scroll-wheel handlers run first and can stop propagation
+            // to prevent the list from scrolling. This matches the ordering of
+            // div-based scroll containers.
+            let list_state = self.state.clone();
+            let height = bounds.size.height;
+            let scroll_top = prepaint.layout.scroll_top;
+            let hitbox_id = prepaint.hitbox.id;
+            let mut accumulated_scroll_delta = ScrollDelta::default();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+                    accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+                    let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                    list_state.0.borrow_mut().scroll(
+                        &scroll_top,
+                        height,
+                        pixel_delta,
+                        current_view,
+                        window,
+                        cx,
+                    )
+                }
+            });
+        }
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             crate::fast::layers::lists::begin_paint_list(window, cx, &self.state);
@@ -2048,6 +2060,69 @@ mod test {
         let offset = state.logical_scroll_top();
         assert_eq!(offset.item_ix, 0);
         assert_eq!(offset.offset_in_item, px(0.));
+    }
+
+    #[gpui::test]
+    fn test_wheel_scrolling_can_be_owned_by_a_parent(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(20, crate::ListAlignment::Top, px(100.))
+            .with_uniform_item_height(px(20.));
+        let received = Rc::new(Cell::new(0));
+        let list_scrolls = Rc::new(Cell::new(0));
+        state.set_scroll_handler({
+            let list_scrolls = list_scrolls.clone();
+            move |_, _, _| list_scrolls.set(list_scrolls.get() + 1)
+        });
+
+        struct TestView {
+            state: ListState,
+            received: Rc<Cell<usize>>,
+        }
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let received = self.received.clone();
+                div()
+                    .size_full()
+                    .on_scroll(move |_, _, _| received.set(received.get() + 1))
+                    .child(
+                        list(self.state.clone(), |_, _, _| {
+                            div()
+                                .h(px(20.))
+                                .w_full()
+                                .on_scroll(|event, _, cx| {
+                                    if event.position.x < px(30.) {
+                                        cx.stop_propagation();
+                                    }
+                                })
+                                .into_any()
+                        })
+                        .with_wheel_scrolling(false)
+                        .size_full(),
+                    )
+            }
+        }
+
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
+            cx.new(|_| TestView {
+                state: state.clone(),
+                received: received.clone(),
+            })
+            .into_any_element()
+        });
+        let before = state.logical_scroll_top();
+        for x in [10., 50., 50.] {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(x), px(10.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-18.))),
+                ..Default::default()
+            });
+        }
+        assert_eq!(received.get(), 2);
+        assert_eq!(list_scrolls.get(), 0);
+        assert_eq!(state.logical_scroll_top(), before);
+        state.scroll_by(px(36.));
+        assert_eq!(state.logical_scroll_top().item_ix, 1);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(16.));
     }
 
     #[gpui::test]
