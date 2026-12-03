@@ -13,7 +13,7 @@ use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
 use super::images::{SentImages, render_sent_images};
 use super::replies::ReplyRoutes;
 use super::stamp;
-use super::tool_chain::{chain_reveal_key, render_chain_header};
+use super::tool_chain::{chain_reveal_key, render_chain_header, reveal_rows};
 use super::tool_row::{render_tool, status_icon};
 use super::{Chat, ChatEvent};
 use crate::transcript::{Entry, Role, tool_chain_key};
@@ -188,8 +188,8 @@ impl Chat {
                 .map(|rows| {
                     let key = tool_chain_key(entries, &rows);
                     let open = self.chain_open(key);
-                    let moving = chain_reveal_key(cx.entity_id(), key, rows.len())
-                        .filter(|key| motion::moving_at(key, open, frame_at, cx));
+                    let reveal = chain_reveal_key(cx.entity_id(), key);
+                    let moving = motion::moving_at(&reveal, open, frame_at, cx).then_some(reveal);
                     ChainRender {
                         key,
                         rows,
@@ -255,7 +255,12 @@ impl Chat {
                     cx,
                 );
                 let members = if let Some(reveal) = &chain.moving {
-                    let run = self.render_run(chain.rows.clone(), Some(frame_at), cx);
+                    let height = prefs::unscaled(window.viewport_size().height, window);
+                    let run = self.render_run(
+                        reveal_rows(chain.rows.clone(), height),
+                        Some((frame_at, chain.key)),
+                        cx,
+                    );
                     motion::reveal_at(reveal.clone(), chain.open, frame_at, cx, || run)
                 } else {
                     chain.open.then(|| self.render_run(ix..ix + 1, None, cx))
@@ -378,13 +383,11 @@ impl Chat {
     fn render_run(
         &self,
         run: Range<usize>,
-        moving_at: Option<Instant>,
+        moving_at: Option<(Instant, u64)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entries = self.display_transcript().entries();
         let count = run.len();
-        #[cfg(debug_assertions)]
-        let head = moving_at.map(|_| tool_chain_key(entries, &run));
         let mut block = v_flex().pl_4();
         for (n, entry) in entries[run].iter().enumerate() {
             let expanded = self.expanded.contains(&entry.key);
@@ -406,7 +409,7 @@ impl Chat {
             ));
         }
         #[cfg(debug_assertions)]
-        let block = block.when_some(head.zip(moving_at), |block, (head, frame_at)| {
+        let block = block.when_some(moving_at, |block, (frame_at, head)| {
             block.on_prepaint(move |bounds, _, _| {
                 super::tool_chain::trace_run(head, frame_at, bounds);
             })
@@ -456,8 +459,7 @@ impl Chat {
                 group_visible = chain.is_none_or(|chain| {
                     let head = tool_chain_key(entries, &chain);
                     let open = self.chain_open(head);
-                    open || chain_reveal_key(cx.entity_id(), head, chain.len())
-                        .is_some_and(|key| motion::moving(&key, open, cx))
+                    open || motion::moving(&chain_reveal_key(cx.entity_id(), head), open, cx)
                 });
             }
             if !group_visible {

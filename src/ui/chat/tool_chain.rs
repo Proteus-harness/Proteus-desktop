@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::Chat;
 use super::tool_row::{CommandElapsed, status_icon};
-use crate::transcript::{Entry, affected_rows, tool_chain};
+use crate::transcript::{Entry, tool_chain};
 use crate::ui::fade::faded;
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
@@ -26,13 +26,10 @@ impl Chat {
             self.open_chains.insert(head);
         }
         let entries = self.display_transcript().entries();
-        if let Some(row) = self.row_of(head) {
-            let rows = affected_rows(entries, row);
-            let reveal = chain_reveal_key(cx.entity_id(), head, rows.len());
-            let animated = reveal.is_some() && motion::moves(cx) && !cx.reduce_motion();
-            if let Some(reveal) = reveal {
-                motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
-            }
+        if let Some(rows) = self.row_of(head).and_then(|row| tool_chain(entries, row)) {
+            let reveal = chain_reveal_key(cx.entity_id(), head);
+            let animated = motion::moves(cx) && !cx.reduce_motion();
+            motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
             self.scroller
                 .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         }
@@ -47,11 +44,15 @@ impl Chat {
     }
 }
 
-/// During a reveal the head lays out every call in one block. Keep that
-/// temporary layout small, including when new calls arrive mid-transition.
-pub(super) fn chain_reveal_key(chat: EntityId, head: u64, calls: usize) -> Option<SharedString> {
-    const MAX_ANIMATED_CALLS: usize = 24;
-    (calls <= MAX_ANIMATED_CALLS).then(|| format!("tool-chain-{chat}-{head}").into())
+pub(super) fn chain_reveal_key(chat: EntityId, head: u64) -> SharedString {
+    format!("tool-chain-{chat}-{head}").into()
+}
+
+/// Only the part of the group that can enter the viewport needs combined
+/// layout. The rest stays virtual even for very long groups.
+pub(super) fn reveal_rows(rows: Range<usize>, viewport_height: f32) -> Range<usize> {
+    let budget = ((viewport_height / 16.).ceil() as usize + 2).clamp(24, 96);
+    rows.start..rows.end.min(rows.start + budget)
 }
 
 /// Geometry only, bounded like the chat's scroll diagnostics. Comparing the

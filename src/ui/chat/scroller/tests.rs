@@ -337,23 +337,24 @@ fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
 }
 
 #[test]
-fn a_large_tool_chain_switches_to_virtual_rows_with_one_anchor_layout() {
-    let chat_id = 1u64.into();
-    let key = crate::ui::chat::tool_chain::chain_reveal_key;
-    assert!(key(chat_id, 7, 3).is_some());
-    // A run can grow even after its original reveal started.
-    assert!(key(chat_id, 7, 300).is_none());
+fn a_large_tool_chain_animates_a_bounded_prefix_and_holds_the_anchor() {
+    use crate::ui::chat::tool_chain::reveal_rows;
+    assert_eq!(reveal_rows(5..8, 800.), 5..8);
+    assert_eq!(reveal_rows(5..305, 800.), 5..57);
+    assert_eq!(reveal_rows(5..305, 2400.), 5..101);
 
     let app = ::gpui::TestAppContext::single();
     app.update(|cx| {
         cx.new(|cx| {
             let mut state = ChatScroller::new(true);
             state.list.splice(0..0, 300);
-            state.toggled(0..300, false, cx);
+            state.toggled(0..300, true, cx);
             assert!(!state.following);
             let now = Instant::now();
             assert!(state.hold(now, px(0.)));
-            assert!(!state.hold(now, px(0.)));
+            assert!(state.hold(now, px(0.)));
+            assert!(state.hold(now + std::time::Duration::from_secs(1), px(0.)));
+            assert!(!state.hold(now + std::time::Duration::from_secs(1), px(0.)));
             state
         })
     });
