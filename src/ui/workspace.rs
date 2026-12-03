@@ -27,7 +27,7 @@ mod drivers;
 mod spaces;
 pub(super) mod startup;
 mod windows;
-use startup::{Boot, boot};
+use startup::{Boot, BootLayout, boot};
 pub(super) use windows::DetachedWorkspace;
 use windows::{OpenDetachedWindow, WindowGroup};
 
@@ -260,11 +260,9 @@ impl Workspace {
             None
         } else {
             // Only an unprepared startup needs its own layout snapshot.
-            let saved = if prepared.is_none() {
-                workspace.spaces.clone()
-            } else {
-                ChatSpaces::default()
-            };
+            let saved = prepared
+                .is_none()
+                .then(|| BootLayout::from_spaces(&workspace.spaces));
             Some(cx.spawn_in(window, async move |this, cx| {
                 let result = if let Some(prepared) = prepared {
                     prepared
@@ -273,7 +271,7 @@ impl Workspace {
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("startup preparation stopped")))
                 } else {
                     cx.background_executor()
-                        .spawn(async move { boot(&options, saved) })
+                        .spawn(async move { boot(&options, saved.unwrap_or_default()) })
                         .await
                 };
                 this.update_in(cx, |this, window, cx| {

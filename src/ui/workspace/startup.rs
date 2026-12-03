@@ -26,15 +26,15 @@ pub(crate) struct Preparation {
 
 /// The pre-graphics worker never reads inactive areas.
 #[derive(Default)]
-struct BootLayout {
-    active: TabLayout,
+pub(super) struct BootLayout {
+    active: Arc<TabLayout>,
     owner: Option<String>,
 }
 
 impl BootLayout {
-    fn from_spaces(spaces: &ChatSpaces) -> Self {
+    pub(super) fn from_spaces(spaces: &ChatSpaces) -> Self {
         Self {
-            active: spaces.active_layout().clone(),
+            active: spaces.active_layout_snapshot(),
             owner: spaces.active_root().map(str::to_owned),
         }
     }
@@ -60,11 +60,7 @@ impl Preparation {
         std::thread::Builder::new()
             .name("proteus-startup".into())
             .spawn(move || {
-                let _ = send.send_blocking(boot_from_layout(
-                    &options,
-                    &saved.active,
-                    saved.owner.as_deref(),
-                ));
+                let _ = send.send_blocking(boot(&options, saved));
             })
             .ok()?;
         Some(Self { workspace, result })
@@ -123,19 +119,11 @@ fn needs_core(agent: AgentKind, required: &[ChatKey]) -> bool {
         || (required.is_empty() && agent == AgentKind::Proteus)
 }
 
-pub(super) fn boot(options: &LaunchOptions, saved: ChatSpaces) -> Result<Boot> {
-    boot_from_layout(options, saved.active_layout(), saved.active_root())
-}
-
-fn boot_from_layout(
-    options: &LaunchOptions,
-    saved: &TabLayout,
-    owner: Option<&str>,
-) -> Result<Boot> {
+pub(super) fn boot(options: &LaunchOptions, saved: BootLayout) -> Result<Boot> {
     boot_with_owner(
         options,
-        saved,
-        owner,
+        &saved.active,
+        saved.owner.as_deref(),
         connection::connect_with_preference,
         |cwd| Ok(CodexService::spawn_installed(cwd)?),
     )
@@ -148,10 +136,11 @@ fn boot_spaces_with(
     connect: impl FnOnce(&LaunchOptions, Option<&Path>) -> Result<(Api, Option<BackendGuard>)>,
     spawn_codex: impl FnOnce(PathBuf) -> Result<CodexService>,
 ) -> Result<Boot> {
+    let saved = BootLayout::from_spaces(&saved);
     boot_with_owner(
         options,
-        saved.active_layout(),
-        saved.active_root(),
+        &saved.active,
+        saved.owner.as_deref(),
         connect,
         spawn_codex,
     )

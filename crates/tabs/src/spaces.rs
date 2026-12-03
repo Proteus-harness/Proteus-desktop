@@ -33,11 +33,20 @@ impl ChatSpaces {
     }
 
     pub fn active_layout(&self) -> &TabLayout {
-        self.active
-            .as_ref()
-            .and_then(|root| self.roots.get(root))
+        self.active_saved_layout()
             .map(Arc::as_ref)
             .unwrap_or(&self.loose)
+    }
+
+    /// A frozen view for background work, without taking the inactive areas.
+    pub fn active_layout_snapshot(&self) -> Arc<TabLayout> {
+        self.active_saved_layout()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(self.loose.clone()))
+    }
+
+    fn active_saved_layout(&self) -> Option<&Arc<TabLayout>> {
+        self.active.as_ref().and_then(|root| self.roots.get(root))
     }
 
     /// The UI owns the live layout separately and checkpoints it before a

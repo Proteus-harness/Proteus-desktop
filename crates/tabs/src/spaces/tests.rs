@@ -18,6 +18,26 @@ fn populated() -> ChatSpaces {
 }
 
 #[test]
+fn active_snapshot_reuses_a_saved_root_but_outlives_edits() {
+    let mut spaces = populated();
+    let saved = spaces.active_layout_snapshot();
+    assert!(std::ptr::eq(saved.as_ref(), spaces.active_layout()));
+    spaces.extract_chat(CHILD);
+    spaces.select(SECOND);
+    assert!(saved.contains(CHILD));
+    assert!(!saved.contains(SECOND));
+    assert!(spaces.active_layout().contains(SECOND));
+
+    let mut loose = TabLayout::default();
+    loose.open("files:loose.rs", |_| false);
+    spaces.set_active(None, loose);
+    let saved = spaces.active_layout_snapshot();
+    assert_eq!(saved.as_ref(), spaces.active_layout());
+    spaces.save_active(TabLayout::default());
+    assert!(saved.contains("files:loose.rs"));
+}
+
+#[test]
 fn roots_keep_independent_layouts_focus_and_child_command_context() {
     let mut spaces = populated();
     let first = spaces.active_layout().clone();
