@@ -9,6 +9,54 @@ use proteus_contracts::domain::new_message_id;
 use super::Api;
 
 #[test]
+fn resume_preview_arrives_while_the_final_ack_is_still_pending() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (page_received, release) = std::sync::mpsc::sync_channel(0);
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("POST /resume/stream "), "{line}");
+        let mut size = 0;
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                size = value.trim().parse().unwrap();
+            }
+        }
+        let mut request = vec![0; size];
+        reader.read_exact(&mut request).unwrap();
+        let page = r#"{"type":"history","session_dir":"/synthetic/resume","page":{"revision":"view","start":0,"total":0,"messages":[],"base":null}}"#;
+        let final_reply = r#"{"type":"finished","response":{"type":"response","id":null,"ok":false,"error":"catalog unavailable"}}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}\n", page.len() + final_reply.len() + 2).unwrap();
+        release.recv_timeout(Duration::from_secs(3)).unwrap();
+        writeln!(socket, "{final_reply}").unwrap();
+    });
+    let api = Api::new(&origin, "synthetic");
+    let session = Path::new("/synthetic/resume");
+    let error = api
+        .resume_with_preview(session, |dir, page| {
+            assert_eq!(dir, session);
+            assert_eq!(page.revision, "view");
+            page_received.send(()).unwrap();
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("catalog unavailable"), "{error}");
+    server.join().unwrap();
+}
+
+#[test]
 fn commands_without_output_accept_acknowledgements_and_report_rejections() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

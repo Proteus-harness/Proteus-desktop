@@ -160,13 +160,16 @@ impl Chat {
         });
     }
 
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.notice.error.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn dismiss_notice(&mut self, kind: Kind, cx: &mut Context<Self>) {
         match kind {
             Kind::Info => self.clear_notice(cx),
-            Kind::Error => {
-                self.notice.error = None;
-                cx.notify();
-            }
+            Kind::Error => self.clear_error(cx),
             Kind::CancelPending => {
                 if let Some(notice) = &mut self.notice.cancel {
                     notice.message = None;

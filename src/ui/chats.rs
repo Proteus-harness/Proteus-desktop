@@ -197,12 +197,49 @@ impl Workspace {
         }
         let pending = Rc::new(Cell::new(open));
         self.opening.insert(id.clone(), pending.clone());
-        self.load_opening_view(dir.clone(), id.clone(), pending.clone(), window, cx);
-        self.call_in(
-            window,
+        let (preview, first_page) = async_channel::bounded(1);
+        let task = self.core_job(
+            move |api| {
+                Ok(api.resume_with_preview(&dir, |dir, page| {
+                    let _ = preview.try_send((api.connection_id(), dir, page));
+                }))
+            },
             cx,
-            move |api| Ok(api.resume(&dir)),
-            move |this, resumed, window, cx| {
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            // Consume the preview first so a quick failure cannot remove the
+            // tab before its history arrives.
+            if let Ok((connection, dir, page)) = first_page.recv().await {
+                this.update_in(cx, |this, window, cx| {
+                    if this.has_core_connection(connection)
+                        && tabs::chat_dir(&id) == Some(&dir)
+                        && this
+                            .opening
+                            .get(&id)
+                            .is_some_and(|active| Rc::ptr_eq(active, &pending))
+                        && this.layout.is_visible(&id)
+                        && !this.chats.contains_key(&id)
+                        && !this.opening_views.contains_key(&id)
+                        && !page.messages.is_empty()
+                        && page.start.checked_add(page.messages.len()) == Some(page.total)
+                    {
+                        let workspace = cx.weak_entity();
+                        let extras = this.composer_extras(cx);
+                        let view = cx.new(|cx| {
+                            Chat::from_saved_tail(workspace, dir, page, extras, window, cx)
+                        });
+                        this.opening_views.insert(id.clone(), view);
+                        crate::startup_trace::mark("chat.saved_tail.applied");
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(resumed) = this.finish_core_job(result, cx) else {
+                    return;
+                };
                 let Some(open) = pending::take(&mut this.opening, &id, &pending, &this.spaces)
                 else {
                     return;
@@ -220,59 +257,6 @@ impl Workspace {
                     .insert(opened.session_dir.clone(), opened.workspace_path);
                 let id = this.insert_chat(opened.session_dir, window, cx);
                 this.finish_chat_resume(&id, open, window, cx);
-            },
-        );
-    }
-
-    // The saved tail can paint while Core assembles the live session. Only
-    // attach network commands after the resume acknowledgement.
-    fn load_opening_view(
-        &self,
-        dir: PathBuf,
-        id: String,
-        pending: Rc<Cell<Option<OpenDocument>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.layout.is_visible(&id) {
-            return;
-        }
-        let Some(api) = self.api() else {
-            return;
-        };
-        let connection = api.connection_id();
-        cx.spawn_in(window, async move |this, cx| {
-            let source = dir.clone();
-            let Ok(Some(page)) = cx
-                .background_executor()
-                .spawn(async move { api.cached_history_tail(&source) })
-                .await
-            else {
-                return;
-            };
-            if page.messages.is_empty()
-                || page.start.checked_add(page.messages.len()) != Some(page.total)
-            {
-                return;
-            }
-            this.update_in(cx, |this, window, cx| {
-                if !this.has_core_connection(connection)
-                    || !this
-                        .opening
-                        .get(&id)
-                        .is_some_and(|active| Rc::ptr_eq(active, &pending))
-                    || !this.layout.is_visible(&id)
-                    || this.chats.contains_key(&id)
-                {
-                    return;
-                }
-                let workspace = cx.weak_entity();
-                let extras = this.composer_extras(cx);
-                let view =
-                    cx.new(|cx| Chat::from_saved_tail(workspace, dir, page, extras, window, cx));
-                this.opening_views.insert(id, view);
-                crate::startup_trace::mark("chat.saved_tail.applied");
-                cx.notify();
             })
             .ok();
         })
@@ -677,8 +661,7 @@ impl Workspace {
                 || (self.spaces.owner_of_chat(id) == Some(id.as_str())
                     && chat.view.read(cx).has_unfinished_work(cx))
         });
-        self.opening_views
-            .retain(|id, _| self.opening.contains_key(id) && self.spaces.contains(id));
+        self.opening_views.retain(|id, _| self.spaces.contains(id));
         self.release_hidden_chat_activities(layout, cx);
         // A load owns its subscription until its acknowledgement arrives.
         // A quick reopen must reuse it instead of registering the same thread

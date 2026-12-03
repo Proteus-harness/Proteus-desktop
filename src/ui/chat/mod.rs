@@ -302,6 +302,7 @@ impl Chat {
         prepared_stream: Option<async_channel::Receiver<crate::connection::PumpItem>>,
         cx: &mut Context<Self>,
     ) {
+        self.clear_error(cx);
         let events = prepared_stream.unwrap_or_else(|| {
             crate::connection::spawn_pump(api.clone(), self.session.dir.clone())
         });
@@ -310,6 +311,10 @@ impl Chat {
         self._pump = Some(pump::start(events, cx));
         self.apply_batch(initial, cx);
         self.load_config(cx);
+    }
+
+    pub(in crate::ui) fn resume_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.show_error(format!("Не удалось подключить чат. {error}"), cx);
     }
 
     pub(super) fn core_stopped(&mut self, connection: u64, report: &str, cx: &mut Context<Self>) {

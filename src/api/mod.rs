@@ -10,8 +10,8 @@ use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use proteus_contracts::app_protocol::http::{
     ApprovalRequest, CancelRequest, DeleteQueuedMessageRequest, DeleteSessionRequest,
-    NewSessionRequest, ResumeSessionRequest, SendRequest, SessionOpened, SetConfigBuilderRequest,
-    SetSessionSettingRequest, UserInputRequest,
+    NewSessionRequest, ResumeSessionRequest, ResumeUpdate, SendRequest, SessionOpened,
+    SetConfigBuilderRequest, SetSessionSettingRequest, UserInputRequest,
 };
 use proteus_contracts::app_protocol::settings::SessionSettingUpdate;
 use proteus_contracts::app_protocol::{
@@ -145,6 +145,54 @@ impl Api {
             session_dir: session_dir.to_path_buf(),
         };
         self.command_with_timeout("/resume", None, &body, Some(crate::backend::READY_TIMEOUT))
+    }
+
+    pub(crate) fn resume_with_preview(
+        &self,
+        session_dir: &Path,
+        preview: impl FnOnce(PathBuf, proteus_contracts::app_protocol::AppTranscriptPage),
+    ) -> Result<SessionOpened> {
+        let path = "/resume/stream";
+        let body = ResumeSessionRequest {
+            id: Some(request_id("resume")),
+            session_dir: session_dir.to_path_buf(),
+        };
+        let response = self
+            .agent
+            .post(format!("{}{path}", self.origin))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .timeout_global(Some(crate::backend::READY_TIMEOUT))
+            .build()
+            .send_json(&body)?;
+        let status = response.status();
+        if matches!(status.as_u16(), 404 | 405) {
+            if let Ok(Some(page)) = self.cached_history_tail(session_dir) {
+                preview(session_dir.to_path_buf(), page);
+            }
+            return self.resume(session_dir);
+        }
+        if !status.is_success() {
+            let text = response.into_body().into_with_config().read_to_string()?;
+            bail!("POST {path} failed with {status}: {text}");
+        }
+        let mut receive_preview = Some(preview);
+        let reader = BufReader::new(response.into_body().into_reader());
+        for line in reader.lines().take(2) {
+            match serde_json::from_str::<ResumeUpdate>(&line?)? {
+                ResumeUpdate::History { session_dir, page } => {
+                    let Some(preview) = receive_preview.take() else {
+                        bail!("{path}: duplicate history");
+                    };
+                    preview(session_dir, page);
+                }
+                ResumeUpdate::Finished { response } => {
+                    return proteus_client_common::response::command_output(response)
+                        .map_err(|error| anyhow!("/resume: {error}"));
+                }
+            }
+        }
+        bail!("{path}: missing final acknowledgement")
     }
 
     /// Opens a session with the settings of `source` in `workspace`; each

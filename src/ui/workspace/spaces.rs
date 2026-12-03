@@ -147,14 +147,18 @@ impl Workspace {
         true
     }
 
-    /// A failed background resume closes its own loading tab and records its
-    /// notice without touching the other displayed area.
+    /// Preserve readable history on a failed resume. A tab that never received
+    /// any history still closes with a notice in its own area.
     pub(in crate::ui) fn fail_chat_resume(
         &mut self,
         id: &str,
         message: String,
         cx: &mut Context<Self>,
     ) {
+        if let Some(view) = self.opening_views.get(id) {
+            view.update(cx, |chat, cx| chat.resume_failed(message, cx));
+            return;
+        }
         let owner = self.spaces.owner_of_chat(id).map(str::to_owned);
         self.spaces.extract_chat(id);
         self.layout = self.spaces.active_layout().clone();

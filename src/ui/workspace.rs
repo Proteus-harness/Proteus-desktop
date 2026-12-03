@@ -442,7 +442,7 @@ impl Workspace {
             .count()
     }
 
-    fn core_job<R: Send + 'static>(
+    pub(super) fn core_job<R: Send + 'static>(
         &self,
         job: impl FnOnce(&Api) -> Result<R> + Send + 'static,
         cx: &App,
@@ -456,7 +456,7 @@ impl Workspace {
         })
     }
 
-    fn finish_core_job<R>(
+    pub(super) fn finish_core_job<R>(
         &mut self,
         result: Result<(Api, Result<R>)>,
         cx: &mut Context<Self>,
