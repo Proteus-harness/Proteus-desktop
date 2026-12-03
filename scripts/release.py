@@ -122,8 +122,8 @@ def gates(section="all"):
     check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
 
 
-def source_archive(source, destination):
-    """Export committed sources, never local credentials, target or real sessions."""
+def source_archive(source, destination, records):
+    """Export the reviewed commits, even if a checkout moves during packaging."""
     with tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary:
         exported = Path(temporary) / "sources"
         exported.mkdir()
@@ -132,7 +132,7 @@ def source_archive(source, destination):
         roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
         for component, path in roots.items():
             name = SOURCE_NAMES[component]
-            args = ["git", "archive", "--format=tar", f"--prefix={name}/", "HEAD"]
+            args = ["git", "archive", "--format=tar", f"--prefix={name}/", records[name]["commit"]]
             print("+", " ".join(args), flush=True)
             with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
                 read_error = None
@@ -183,7 +183,7 @@ def assets():
         raise SystemExit("Release archive differs from the successfully relocated archive")
     # Export the committed sources only for a portable that passed smoke.
     sources = distribution / f"{stem}-sources.tar.gz"
-    source_archive(source, sources)
+    source_archive(source, sources, embedded["sources"])
     (distribution / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
     shutil.copy2(portable / "share/licenses/README.txt", distribution / "LICENSES.txt")
     (distribution / "release-smoke.json").write_bytes(smoke_bytes)

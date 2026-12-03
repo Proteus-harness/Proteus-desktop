@@ -56,6 +56,11 @@ class ReleaseSourcesTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Release Test", "-c", "user.email=test@example.invalid",
                         "commit", "-qm", "synthetic fixture"], cwd=root, check=True)
 
+    def source_records(self):
+        return {release.SOURCE_NAMES[component]: {"dirty": False, "commit": release.git(root, "rev-parse", "HEAD")}
+                for component, root in (("desktop", self.desktop), ("core", self.source["harness"]),
+                                        ("modules", self.source["modules"]), ("extensions", self.source["extensions"]))}
+
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
         self.assertEqual(release.check_sources("v0.1.0-alpha.2"), self.source)
 
@@ -119,13 +124,18 @@ class ReleaseSourcesTests(unittest.TestCase):
             record = release_metadata.manifest(self.desktop, *self.source.values())
         self.assertEqual(list(record["sources"]), list(expected_roots))
 
+        for name, root in expected_roots.items():
+            self.assertEqual(record["sources"][name]["commit"], release.git(root, "rev-parse", "HEAD"))
+        # A checkout advances after manifest validation. Its new content must not
+        # be attributed to the old commit in the shipped source archive.
+        self.commit(self.source["harness"])
+
         target = self.desktop / "build/sources.tar.gz"
         target.parent.mkdir()
-        release.source_archive(self.source, target)
+        release.source_archive(self.source, target, record["sources"])
         with tarfile.open(target) as archive:
             names = archive.getnames()
-            for name, root in expected_roots.items():
-                self.assertEqual(record["sources"][name]["commit"], release.git(root, "rev-parse", "HEAD"))
+            for name in expected_roots:
                 self.assertEqual(archive.extractfile(f"sources/{name}/LICENSE").read(),
                                  (name + " synthetic license").encode())
                 prefix = f"sources/{name}"
@@ -145,13 +155,13 @@ class ReleaseSourcesTests(unittest.TestCase):
         target.parent.mkdir()
         target.write_bytes(b"existing archive")
         with self.assertRaises(subprocess.CalledProcessError):
-            release.source_archive({**self.source, "extensions": missing_head}, target)
+            release.source_archive({**self.source, "extensions": missing_head}, target, self.source_records())
         self.assertEqual(target.read_bytes(), b"existing archive")
 
     def release_assets_fixture(self):
         build = self.desktop / "build"
         (build / "Proteus/share/licenses").mkdir(parents=True)
-        record = {"sources": {"fixture": {"dirty": False}}, "version": "0.1.0-alpha.2"}
+        record = {"sources": self.source_records(), "version": "0.1.0-alpha.2"}
         (build / "Proteus/share/release-sources.json").write_text(json.dumps(record))
         (build / "Proteus/share/licenses/README.txt").write_text("licenses")
         archive = build / f"Proteus-0.1.0-alpha.2-linux-{os.uname().machine}.tar.gz"
@@ -208,7 +218,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         smoke = archive.parent / "verification/release-smoke.json"
         original = smoke.read_bytes()
 
-        def replace_smoke_during_export(_source, target):
+        def replace_smoke_during_export(_source, target, _records):
             target.write_bytes(b"synthetic source archive")
             smoke.write_bytes(b'{"status":"another run"}')
 
