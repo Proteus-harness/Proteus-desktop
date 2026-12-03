@@ -1,6 +1,7 @@
 """Test the shared source inventory through both real portable installers."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,7 +16,13 @@ class TrackedSourcesTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="portable tracked sources ")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
+        # The real installer calls git ls-files itself. Isolate it as well as
+        # fixture setup from the caller's index, repository and Git configuration.
+        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_CEILING_DIRECTORIES=str(self.root))
+        self.enterContext(patch.dict(os.environ, git_env, clear=True))
         self.core = self.root / "core"
         self.modules = self.root / "modules"
         self.stage = self.root / "stage"
@@ -23,7 +30,7 @@ class TrackedSourcesTests(unittest.TestCase):
         self.build.write_bytes(b"fixture binary")
         for repo in (self.core, self.modules):
             repo.mkdir()
-            self.git(repo, "init", "-q")
+            self.git(repo, "init", "--template=", "-q")
             (repo / "LICENSE").write_text(repo.name)
 
     @staticmethod
