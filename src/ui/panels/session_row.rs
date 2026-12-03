@@ -1,7 +1,7 @@
 //! A saved conversation row and its disclosure, activity and context menu.
 // Адаптировано из Zed: crates/project_panel/src/project_panel.rs
 
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 use super::{
     session_list::{OrderGroup, branch_key},
@@ -9,6 +9,7 @@ use super::{
 };
 use crate::conversations::ConversationSummary;
 use crate::sessions::SessionMark;
+use crate::ui::chat::ChatState;
 use crate::ui::context::RightClickMenu as _;
 use crate::ui::kit;
 use crate::ui::kit::{ButtonLabel as _, Hint as _};
@@ -88,17 +89,9 @@ impl Workspace {
             .clone()
             .unwrap_or_else(|| format::session_title(summary));
         let title: SharedString = title.into();
-        let mut details = details(summary);
+        let details = details(summary, live);
+        let tooltip_lines = OnceCell::new();
         let last_change = summary.updated_at_ms;
-        if matches!(dir, crate::tabs::ChatKey::Codex(_)) {
-            details[0] = match live {
-                Some(
-                    crate::ui::chat::ChatState::Busy(text)
-                    | crate::ui::chat::ChatState::Trouble(text),
-                ) => format!("Codex: {text}"),
-                _ => "Агент: Codex".into(),
-            };
-        }
         let anchor = TooltipAnchor::default();
         let caption_height = kit::compact_row_line_height();
         let hover_background = theme.sidebar.blend(if selected {
@@ -262,7 +255,7 @@ impl Workspace {
                 v_flex().max_w(prefs::scaled(360.)).gap_0p5().children(
                     last_change
                         .iter()
-                        .chain(&details)
+                        .chain(tooltip_lines.get_or_init(&details))
                         .map(|line| div().text_xs().text_color(muted).child(line.clone())),
                 )
             });
@@ -304,8 +297,11 @@ impl Workspace {
     }
 }
 
-/// What the tooltip of a session row tells beside its title.
-fn details(summary: &ConversationSummary) -> Vec<String> {
+/// Capture the painted row's facts, but format strings only if it is hovered.
+fn details(
+    summary: &ConversationSummary,
+    live: Option<ChatState>,
+) -> impl Fn() -> Vec<String> + use<> {
     let activity = summary.activity.as_ref();
     let status = match activity.map(|activity| activity.status) {
         Some(AppSessionActivityStatus::Running) => "работает",
@@ -313,14 +309,29 @@ fn details(summary: &ConversationSummary) -> Vec<String> {
         Some(AppSessionActivityStatus::WaitingInput) => "ждёт ответа",
         _ => "ожидает",
     };
-    let mut lines = vec![format!("Состояние: {status}")];
-    if let Some(activity) = activity.filter(|activity| activity.running_runs > 1) {
-        lines.push(format!("Запусков: {}", activity.running_runs));
+    let runs = activity
+        .map(|activity| activity.running_runs)
+        .filter(|&count| count > 1);
+    let message_count = summary.message_count;
+    let workspace_path = summary.workspace_path.clone();
+    let key = summary.key.clone();
+    move || {
+        let first = match &key {
+            crate::tabs::ChatKey::Codex(_) => match live {
+                Some(ChatState::Busy(text) | ChatState::Trouble(text)) => format!("Codex: {text}"),
+                _ => "Агент: Codex".into(),
+            },
+            crate::tabs::ChatKey::Proteus(_) => format!("Состояние: {status}"),
+        };
+        let mut lines = vec![first];
+        if let Some(runs) = runs {
+            lines.push(format!("Запусков: {runs}"));
+        }
+        if matches!(key, crate::tabs::ChatKey::Proteus(_)) {
+            lines.push(format!("Сообщений: {message_count}"));
+        }
+        lines.push(format!("Папка: {}", workspace_path.display()));
+        lines.push(format!("ID: {key}"));
+        lines
     }
-    if matches!(summary.key, crate::tabs::ChatKey::Proteus(_)) {
-        lines.push(format!("Сообщений: {}", summary.message_count));
-    }
-    lines.push(format!("Папка: {}", summary.workspace_path.display()));
-    lines.push(format!("ID: {}", summary.key));
-    lines
 }
