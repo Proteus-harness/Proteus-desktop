@@ -267,7 +267,9 @@ pub(super) fn source(id: impl Into<ElementId>, text: SharedString, cx: &App) -> 
 }
 
 pub(super) fn body_source(text: SharedString) -> gpui_kit::base::SelectableText {
-    gpui_kit::base::SelectableText::new("content-source-text", text).in_paint_order()
+    gpui_kit::base::SelectableText::new("content-source-text", text)
+        .in_paint_order()
+        .without_synthetic_auto_scroll()
 }
 
 fn source_body(id: ElementId, text: SharedString, _: &App) -> AnyElement {
@@ -331,9 +333,13 @@ fn source_view(
                 .text_size(cx.theme().mono_font_size)
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
-                .child(div().flex_none().child(
-                    gpui_kit::base::SelectableText::new("source-text", text).in_paint_order(),
-                )),
+                .child(
+                    div().flex_none().child(
+                        gpui_kit::base::SelectableText::new("source-text", text)
+                            .in_paint_order()
+                            .without_synthetic_auto_scroll(),
+                    ),
+                ),
         )
         .child(super::code_geometry::source_fades(
             handle.clone(),

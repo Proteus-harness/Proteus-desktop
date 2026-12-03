@@ -25,6 +25,7 @@ pub struct SelectableText {
     styled_text: StyledText,
     document_order: u64,
     paint_order: bool,
+    synthetic_auto_scroll: bool,
     text_style: Option<TextStyleRefinement>,
     selection_color: Option<Hsla>,
 }
@@ -60,6 +61,7 @@ impl SelectableText {
             text,
             document_order: 0,
             paint_order: false,
+            synthetic_auto_scroll: true,
             text_style: None,
             selection_color: None,
         }
@@ -74,6 +76,12 @@ impl SelectableText {
     /// Use the same document ordering as sibling rich text views.
     pub fn in_paint_order(mut self) -> Self {
         self.paint_order = true;
+        self
+    }
+
+    /// Keeps a clipped embedded run from using its own bounds as a viewport.
+    pub fn without_synthetic_auto_scroll(mut self) -> Self {
+        self.synthetic_auto_scroll = false;
         self
     }
 
@@ -100,6 +108,7 @@ impl SelectableText {
     ) {
         let registration = TextSelectionRegistration::new(hitbox, bounds)
             .with_document_order(self.document_order)
+            .with_synthetic_auto_scroll(self.synthetic_auto_scroll)
             .with_text_bounds(vec![bounds])
             .with_rendered_element(handle, window, cx);
         handle.register(

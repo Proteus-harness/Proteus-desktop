@@ -223,6 +223,7 @@ pub struct TextSelectionRegistration {
     paint_order: bool,
     text_bounds: Vec<Bounds<Pixels>>,
     self_scroll: bool,
+    synthetic_auto_scroll: bool,
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     rendered: Option<WeakEntity<RenderedMarker>>,
 }
@@ -239,6 +240,7 @@ impl TextSelectionRegistration {
             paint_order: false,
             text_bounds: Vec::new(),
             self_scroll: false,
+            synthetic_auto_scroll: true,
             selection_edges: None,
             rendered: None,
         }
@@ -285,6 +287,13 @@ impl TextSelectionRegistration {
     /// wheel event for the nearest scrollable ancestor.
     pub(crate) fn with_self_scroll(mut self, self_scroll: bool) -> Self {
         self.self_scroll = self_scroll;
+        self
+    }
+
+    /// A clipped embedded run has no usable ancestor scroll viewport in its
+    /// hitbox. Do not send wheel events back inside that clip during a drag.
+    pub(crate) fn with_synthetic_auto_scroll(mut self, enabled: bool) -> Self {
+        self.synthetic_auto_scroll = enabled;
         self
     }
 
@@ -2639,6 +2648,10 @@ impl WindowSelectionState {
         if registration.self_scroll {
             self.auto_scroll.stop();
             self.update_participant_auto_scroll(position, cx);
+            return;
+        }
+        if !registration.synthetic_auto_scroll {
+            self.auto_scroll.stop();
             return;
         }
         // The content mask is the nearest clipping viewport established by a

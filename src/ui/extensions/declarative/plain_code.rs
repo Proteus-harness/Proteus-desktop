@@ -62,7 +62,8 @@ impl Plain {
                 .line_height(relative(1.5))
                 .child(
                     SelectableText::new(SharedString::from(format!("plain-code-text-{id}")), text)
-                        .in_paint_order(),
+                        .in_paint_order()
+                        .without_synthetic_auto_scroll(),
                 )
         };
         let disclosure = long.then(|| {

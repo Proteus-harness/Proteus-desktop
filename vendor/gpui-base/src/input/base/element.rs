@@ -3333,6 +3333,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let registration =
                 TextSelectionRegistration::new(prepaint.hitbox.clone(), input_bounds)
                     .in_paint_order()
+                    .with_synthetic_auto_scroll(false)
                     .with_scroll_offset(bounds.origin - input_bounds.origin)
                     .with_text_bounds(
                         prepaint
@@ -4070,6 +4071,9 @@ mod tests {
         let start = point(code.left() + px(0.1), code.center().y);
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
         cx.simulate_mouse_move(end, MouseButton::Left, gpui::Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(48));
+        cx.run_until_parked();
         cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
         let copied = cx.update(crate::TextSelection::selected_text);
         assert_eq!(
