@@ -349,6 +349,63 @@ fn unstarted_content(
     (content, runtime)
 }
 
+#[::core::prelude::v1::test]
+fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
+    use super::*;
+
+    let first = [("math", "first"), ("math", "second"), ("latex", "first")];
+    let context = inline_context(&first);
+    assert_eq!(
+        context,
+        json!({"presentation":"inline","languages":["math","math","latex"],
+            "contributors":{"math":"first","latex":"first"}})
+    );
+    // Another language changes winner without remounting the math renderer.
+    let rerouted = [("math", "first"), ("math", "second"), ("latex", "second")];
+    let changed = inline_context(&rerouted);
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let (slot, _runtime) = window.update(|window, cx| {
+        unstarted_content(
+            Content {
+                language: "math".into(),
+                source: "α + β".into(),
+                context: context.clone(),
+                source_revision: Some(0),
+            },
+            window,
+            cx,
+        )
+    });
+    window.update(|window, cx| {
+        slot.update(cx, |slot, cx| {
+            let initial = Arc::clone(&slot.content);
+            for _ in 0..20 {
+                // Measurement and paint use the same view; accepted output
+                // may also rebuild its parent's inline definitions unchanged.
+                let _ = slot.render(window, cx);
+                slot.set_inline_source("math", "α + β", &context, cx);
+                assert!(Arc::ptr_eq(&slot.content, &initial));
+            }
+            slot.set_inline_source("math", "α + β", &changed, cx);
+            assert_eq!(slot.content.source_revision, Some(1));
+            assert_eq!(slot.content.source.as_str(), "α + β");
+            assert_eq!(slot.content.context, changed);
+            let routed = Arc::clone(&slot.content);
+            slot.set_inline_source("math", "α + β", &changed, cx);
+            assert!(Arc::ptr_eq(&slot.content, &routed));
+            slot.set_inline_source("math", "α + γ", &changed, cx);
+            assert_eq!(slot.content.source_revision, Some(2));
+            assert_eq!(slot.content.source.as_str(), "α + γ");
+            assert_eq!(slot.content.context, changed);
+        });
+    });
+}
+
 impl ContentView {
     pub(in crate::ui) fn test_unstarted(
         content: Content,

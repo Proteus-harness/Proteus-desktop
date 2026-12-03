@@ -9,7 +9,7 @@ use crate::declarative::widget::InlineContent;
 use crate::ui::extensions::Host;
 use gpui_kit::base::text::{MarkdownExtensions, MarkdownNode};
 use gpui_kit::*;
-use std::{collections::HashMap, sync::Arc};
+use std::{cell::OnceCell, collections::HashMap, sync::Arc};
 
 struct Slot {
     language: String,
@@ -42,7 +42,11 @@ impl Slots {
         self.slots
             .retain(|id, _| specifications.iter().any(|slot| slot.id == *id));
         let mut changed = before != self.slots.len();
+        // One routing snapshot chooses every child and supplies its context.
+        // Only materialize the shared context if a child can consume it.
         let languages = content::languages(cx);
+        let context = OnceCell::new();
+        let context = || context.get_or_init(|| content::inline_context(&languages));
         for specification in specifications {
             let renderer = languages
                 .iter()
@@ -55,17 +59,23 @@ impl Slots {
                 if let Some(view) = &slot.view {
                     view.update(cx, |view, cx| {
                         view.set_layout_parent(parent);
-                        view.set_source(&specification.language, &specification.source, cx)
+                        view.set_inline_source(
+                            &specification.language,
+                            &specification.source,
+                            context(),
+                            cx,
+                        );
                     });
                 }
                 continue;
             }
-            let view = host.clone().and_then(|host| {
+            let view = host.as_ref().zip(renderer).and_then(|(host, renderer)| {
                 ContentView::inline(
-                    host,
+                    host.with_extension(renderer),
                     format!("{id}:{}", specification.id),
                     &specification.language,
                     &specification.source,
+                    context(),
                     window,
                     cx,
                 )

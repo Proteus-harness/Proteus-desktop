@@ -113,6 +113,10 @@ fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde
     context_with_languages(value, &languages(cx))
 }
 
+pub(super) fn inline_context(languages: &[LanguageBinding]) -> serde_json::Value {
+    context_with_languages(&serde_json::json!({"presentation": "inline"}), languages).into_owned()
+}
+
 /// Keep arbitrary producer context borrowed while the current routing is the
 /// same. Source equality is checked before a new payload needs to own it.
 fn context_with_languages<'a>(
@@ -231,10 +235,21 @@ impl ContentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let runtime = super::runtime(&host, window, cx).expect("registered content extension");
+        Self::with_runtime(runtime, host, id, content, window, cx)
+    }
+
+    fn with_runtime(
+        runtime: Entity<super::Runtime>,
+        host: Host,
+        id: String,
+        content: Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let content = Arc::new(content);
         let extension = host.extension();
         let lifetime = host.runtime_scope().lifetime;
-        let runtime = super::runtime(&host, window, cx).expect("registered content extension");
         let layout_ready = crate::ui::layout_readiness::Token::default();
         let rendered = cx.new(|cx| {
             let mut view = DeclarativeView::with_content(
@@ -302,17 +317,16 @@ impl ContentView {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let view = Self::child_with_context(
-            host,
-            id,
+        let content = Self::child_payload(
             language,
             source,
-            serde_json::Value::Null,
-            window,
-            cx,
+            populate_context(&serde_json::Value::Null, cx).into_owned(),
         );
-        view.update(cx, |view, _| view.body = body);
-        view
+        cx.new(|cx| {
+            let mut view = Self::new(host, id, content, window, cx);
+            view.body = body;
+            view
+        })
     }
 
     pub(super) fn inline(
@@ -320,38 +334,23 @@ impl ContentView {
         id: String,
         language: &str,
         source: &str,
+        context: &serde_json::Value,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
-        let extension = language_renderer(language, cx)?;
-        Some(Self::child_with_context(
-            host.with_extension(extension),
-            id,
-            language,
-            source,
-            serde_json::json!({"presentation":"inline"}),
-            window,
-            cx,
-        ))
+        // A package removed after the routing snapshot leaves its text fallback.
+        let runtime = super::runtime(&host, window, cx)?;
+        let content = Self::child_payload(language, source, context.clone());
+        Some(cx.new(|cx| Self::with_runtime(runtime, host, id, content, window, cx)))
     }
 
-    fn child_with_context(
-        host: Host,
-        id: String,
-        language: &str,
-        source: &str,
-        context: serde_json::Value,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        let mut content = Content {
+    fn child_payload(language: &str, source: &str, context: serde_json::Value) -> Content {
+        Content {
             language: language.into(),
             source: source.into(),
             context,
             source_revision: Some(0),
-        };
-        content.context = populate_context(&content.context, cx).into_owned();
-        cx.new(|cx| Self::new(host, id, content, window, cx))
+        }
     }
 
     /// Inline content consumes the accepted atomic SVG directly, without the
@@ -386,7 +385,23 @@ impl ContentView {
         cx: &mut Context<Self>,
     ) {
         let context = populate_context(&self.content.context, cx);
-        let Some(content) = updated_content(&self.content, language, source, context) else {
+        let next = updated_content(&self.content, language, source, context);
+        self.update_payload(next, cx);
+    }
+
+    pub(super) fn set_inline_source(
+        &mut self,
+        language: &str,
+        source: &str,
+        context: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let next = updated_content(&self.content, language, source, Cow::Borrowed(context));
+        self.update_payload(next, cx);
+    }
+
+    fn update_payload(&mut self, content: Option<Arc<Content>>, cx: &mut Context<Self>) {
+        let Some(content) = content else {
             return;
         };
         self.layout_ready.set_ready(false);
