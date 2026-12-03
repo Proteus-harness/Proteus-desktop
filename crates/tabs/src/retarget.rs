@@ -41,13 +41,33 @@ impl TabLayout {
     }
 
     fn retarget_closed(&mut self, from: &str, to: &str) {
-        for closed in &mut self.closed {
-            replace(&mut closed.id, from, to);
+        // The reopen stack owns one record per id. Only these two records
+        // can collide; keep the latest pane, index and pin.
+        let mut source = None;
+        let mut destination = None;
+        for (index, tab) in self.closed.iter().enumerate().rev() {
+            if tab.id == from {
+                source = Some(index);
+            } else if tab.id == to {
+                destination = Some(index);
+            }
+            if source.is_some() && destination.is_some() {
+                break;
+            }
         }
-        let mut seen = std::collections::HashSet::new();
-        self.closed.reverse();
-        self.closed.retain(|tab| seen.insert(tab.id.clone()));
-        self.closed.reverse();
+        let Some(source) = source else {
+            return;
+        };
+        match destination {
+            Some(destination) if destination > source => {
+                self.closed.remove(source);
+            }
+            Some(destination) => {
+                let id = self.closed.remove(destination).id;
+                self.closed[source - 1].id = id;
+            }
+            None => self.closed[source].id = to.to_owned(),
+        }
     }
 }
 
@@ -81,6 +101,42 @@ fn replace(value: &mut String, from: &str, to: &str) {
 mod tests {
     use super::*;
     use crate::{Edge, PaneId};
+
+    #[test]
+    fn retarget_keeps_the_newest_closed_record_without_reordering_neighbors() {
+        const FROM: &str = "fixture:old";
+        const TO: &str = "fixture:new";
+        for source_is_newer in [false, true] {
+            let mut layout = TabLayout::default();
+            layout.open("chat:/session", |_| false);
+            layout.open("fixture:second-pane", |_| false);
+            layout.split("fixture:second-pane", PaneId(0), Edge::Right);
+            let right = layout.pane_of("fixture:second-pane").unwrap();
+            let (earlier, later) = if source_is_newer {
+                (TO, FROM)
+            } else {
+                (FROM, TO)
+            };
+
+            for (id, pane, pinned) in [
+                ("fixture:older-unrelated", PaneId(0), false),
+                (earlier, PaneId(0), false),
+                ("fixture:middle-unrelated", right, true),
+                (later, right, true),
+                ("fixture:newer-unrelated", PaneId(0), false),
+            ] {
+                layout.open_in(id, pane, |_| false);
+                layout.set_pinned(id, pinned);
+                layout.close(id);
+            }
+            let mut expected = layout.closed.clone();
+            expected.remove(1);
+            expected[2].id = TO.to_owned();
+            layout.retarget_document(FROM, TO);
+            assert_eq!(layout.closed, expected);
+            assert_eq!(layout.validate(), Ok(()));
+        }
+    }
 
     #[test]
     fn document_retarget_preserves_panes_preview_pins_focus_and_closed_history() {
