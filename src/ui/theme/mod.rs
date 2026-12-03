@@ -125,17 +125,24 @@ pub(super) fn project_interactions(cx: &mut App) {
 
 /// Names of the registered themes of one appearance, the default first.
 pub(super) fn names(dark: bool, cx: &App) -> Vec<SharedString> {
+    names_in(ThemeRegistry::global(cx), dark)
+}
+
+fn names_in(registry: &ThemeRegistry, dark: bool) -> Vec<SharedString> {
     let fallback = if dark {
         DEFAULT_DARK_THEME
     } else {
         DEFAULT_LIGHT_THEME
     };
-    let mut names: Vec<SharedString> = ThemeRegistry::global(cx)
-        .sorted_themes()
-        .into_iter()
+    let mut themes: Vec<_> = registry
+        .themes()
+        .values()
         .filter(|theme| theme.mode.is_dark() == dark)
-        .map(|theme| theme.name.clone())
         .collect();
+    // Within one mode the registry puts defaults first, then sorts by
+    // folded name. Keep its original order for equal spellings.
+    themes.sort_by_cached_key(|theme| (!theme.is_default, theme.name.to_lowercase()));
+    let mut names: Vec<_> = themes.into_iter().map(|theme| theme.name.clone()).collect();
     if let Some(at) = names.iter().position(|name| name == fallback) {
         let name = names.remove(at);
         names.insert(0, name);
@@ -179,5 +186,39 @@ pub(super) fn label(name: &str) -> SharedString {
         "Default Dark" => "Чёрная".into(),
         "Default Light" => "Белая".into(),
         other => SharedString::from(other.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn appearance_picker_keeps_registry_order_and_default_with_case_ties() {
+        let mut registry = ThemeRegistry::default();
+        registry.load_themes_from_str(BUNDLED).unwrap();
+        registry
+            .load_themes_from_str(
+                r#"{"name":"Fixture","themes":[
+                    {"name":"Ёлка","mode":"dark","is_default":true},
+                    {"name":"ЁЛКА","mode":"dark","is_default":true},
+                    {"name":"Ångström","mode":"light"},
+                    {"name":"ångström","mode":"light"},
+                    {"name":"A dark option","mode":"dark"}
+                ]}"#,
+            )
+            .unwrap();
+        for (dark, fallback) in [(true, DEFAULT_DARK_THEME), (false, DEFAULT_LIGHT_THEME)] {
+            let expected: Vec<_> = registry
+                .sorted_themes()
+                .into_iter()
+                .filter(|theme| theme.mode.is_dark() == dark)
+                .filter(|theme| theme.name != fallback)
+                .map(|theme| theme.name.clone())
+                .collect();
+            let names = names_in(&registry, dark);
+            assert_eq!(names[0], fallback);
+            assert_eq!(names[1..], expected);
+        }
     }
 }
