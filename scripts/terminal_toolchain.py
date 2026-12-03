@@ -154,8 +154,15 @@ def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = N
         raise RuntimeError(f"Expected Zig {ZIG_VERSION}: {zig}")
     environment["ZIG"] = zig
     report = tools / "ghostty-toolchain.json"
+    cache_context = {
+        key: environment.get(key)
+        for key in ("ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_PKG_DIR", "XDG_CACHE_HOME", "HOME")
+    }
+    # A relative override can name another cache after a directory change.
+    if any(value is not None and not Path(value).is_absolute() for value in cache_context.values()):
+        cache_context["cwd"] = str(Path.cwd())
     specification = {"zig": zig, "version": ZIG_VERSION, "packages": PACKAGES,
-        "cache_context": {key: environment.get(key) for key in ("ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_PKG_DIR", "XDG_CACHE_HOME", "HOME")}}
+                     "cache_context": cache_context}
     # JSON represents package tuples as lists; compare canonical JSON shapes.
     specification = json.loads(json.dumps(specification))
     try:
@@ -167,7 +174,9 @@ def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = N
     cache_match = re.search(r'\.global_cache_dir\s*=\s*("(?:[^"\\]|\\.)*")', zig_env)
     if not cache_match:
         raise RuntimeError("Zig did not report its global cache directory")
-    cache = Path(json.loads(cache_match.group(1))) / "p"
+    # Zig can print a relative name for an absolute cache below the current
+    # directory. Keep receipt paths independent of the next invocation's cwd.
+    cache = Path(json.loads(cache_match.group(1))).absolute() / "p"
     files = {zig: fingerprint(Path(zig))}
     packages = []
     for name, url, expected in PACKAGES:

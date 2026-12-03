@@ -1,10 +1,12 @@
 """Toolchain preparation tests without network or a native compiler."""
+from contextlib import chdir
 import hashlib
 import io
 import json
 from pathlib import Path
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -185,6 +187,61 @@ class TerminalToolchainTests(unittest.TestCase):
                 [call.args[0] for call in version.call_args_list],
                 [str(discovered), str(fallback)],
             )
+
+    def test_receipt_tracks_absolute_cache_paths_and_relative_override_context(self):
+        for relative in (False, True):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                outside = root / "elsewhere"
+                outside.mkdir()
+                zig = root / "zig"
+                zig.touch()
+                source = root / "source.tar.gz"
+                with tarfile.open(source, "w:gz") as archive:
+                    archive.addfile(tarfile.TarInfo("package/empty"))
+
+                name, tag = "fixture", "fixture-package-hash"
+                package = f"{tag}.tar.gz"
+                environment = {"ZIG": str(zig), "ZIG_GLOBAL_CACHE_DIR": (
+                    "cache" if relative else str(root / "cache")
+                )}
+                fetches = []
+
+                def zig_command(args, *, env, **_):
+                    if args[1] == "version":
+                        return SimpleNamespace(stdout=tools.ZIG_VERSION)
+                    cache = Path(env["ZIG_GLOBAL_CACHE_DIR"]).absolute()
+                    if args[1] == "env":
+                        # Real Zig reports the relative spelling when the
+                        # absolute cache is inside the command's cwd.
+                        spelling = cache.relative_to(Path.cwd()) if cache.is_relative_to(Path.cwd()) else cache
+                        return SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(spelling))},")
+                    self.assertEqual(args[1], "fetch")
+                    cached = cache / "p" / package
+                    cached.parent.mkdir(parents=True, exist_ok=True)
+                    cached.write_bytes(b"verified package")
+                    fetches.append(cached)
+                    return SimpleNamespace(stdout=tag)
+
+                tool_root = root / "tool-root"
+                with (
+                    patch.object(tools, "PACKAGES", [(name, source.as_uri(), tag)]),
+                    patch.object(tools.subprocess, "run", side_effect=zig_command),
+                ):
+                    inside = root / "cache/p" / package
+                    current = (outside / "cache/p" / package) if relative else inside
+                    with chdir(root):
+                        tools.prepare(tool_root, environment)
+                    self.assertEqual(fetches, [inside])
+                    with chdir(outside):
+                        tools.prepare(tool_root, environment)
+                        expected = [inside, current] if relative else [inside]
+                        self.assertEqual(fetches, expected)
+                        self.assertEqual(inside.read_bytes(), b"verified package")
+                        current.write_bytes(b"modified payload")
+                        tools.prepare(tool_root, environment)
+                        self.assertEqual(fetches, [*expected, current])
+                        self.assertEqual(current.read_bytes(), b"verified package")
 
     def test_explicit_toolchain_is_authoritative(self):
         with (
