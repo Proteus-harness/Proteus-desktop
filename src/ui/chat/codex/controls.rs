@@ -9,6 +9,13 @@ use gpui_kit::base::Placement;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 
+fn model_index(models: &[Model], selected: Option<&str>) -> Option<usize> {
+    match selected {
+        Some(id) => models.iter().position(|model| model.model == id),
+        None => models.iter().position(|model| model.default),
+    }
+}
+
 fn plan_steps(binding: &Binding) -> Option<&[Value]> {
     binding
         .plan
@@ -26,21 +33,14 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let binding = self.codex.as_ref()?;
+        let model_index = model_index(&binding.models, binding.model.as_deref());
+        let model = model_index.map(|index| &binding.models[index]);
         let selected = binding.model.clone();
-        let title = binding
-            .models
-            .iter()
-            .find(|model| Some(&model.model) == selected.as_ref())
+        let title = model
             .map(|model| model.title.clone())
-            .or(selected.clone())
-            .or_else(|| {
-                binding
-                    .models
-                    .iter()
-                    .find(|model| model.default)
-                    .map(|model| model.title.clone())
-            })
+            .or_else(|| selected.clone())
             .unwrap_or_else(|| "Модель Codex".into());
+        let has_efforts = model.is_some_and(|model| !model.efforts.is_empty());
         let models = binding.models.clone();
         let chat = cx.weak_entity();
         let busy = self.session.running();
@@ -83,20 +83,7 @@ impl Chat {
             },
         )
         .floating();
-        let binding = self.codex.as_ref().unwrap();
-        let efforts = binding
-            .models
-            .iter()
-            .find(|model| Some(&model.model) == binding.model.as_ref())
-            .or_else(|| {
-                binding
-                    .model
-                    .is_none()
-                    .then(|| binding.models.iter().find(|model| model.default))
-                    .flatten()
-            })
-            .map(|model| model.efforts.clone())
-            .unwrap_or_default();
+        let models = binding.models.clone();
         let selected = binding.effort.clone();
         let chat = cx.weak_entity();
         let effort_menu = crate::ui::context::menu_button(
@@ -106,9 +93,13 @@ impl Chat {
                 .hint("Глубина рассуждений", cx)
                 .quiet(cx)
                 .small()
-                .disabled(busy || efforts.is_empty()),
+                .disabled(busy || !has_efforts),
             true,
             move |menu, _, _| {
+                let Some(index) = model_index else {
+                    return menu;
+                };
+                let efforts = &models[index].efforts;
                 efforts.iter().fold(menu, |menu, effort| {
                     let chat = chat.clone();
                     let effort = effort.clone();
@@ -213,5 +204,32 @@ impl Chat {
                 .children(pending)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Model, model_index};
+
+    #[test]
+    fn explicit_model_and_catalog_default_choose_the_first_matching_row() {
+        let model = |id: &str, default| Model {
+            id: id.into(),
+            model: id.into(),
+            title: id.into(),
+            description: String::new(),
+            default,
+            default_effort: String::new(),
+            efforts: Vec::new(),
+        };
+        let models = [
+            model("manual", false),
+            model("default", true),
+            model("manual", true),
+        ];
+        assert_eq!(model_index(&models, None), Some(1));
+        assert_eq!(model_index(&models, Some("manual")), Some(0));
+        assert_eq!(model_index(&models, Some("missing")), None);
+        assert_eq!(model_index(&models[..1], None), None);
     }
 }
