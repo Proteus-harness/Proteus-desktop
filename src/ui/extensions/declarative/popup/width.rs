@@ -1,0 +1,192 @@
+//! Size compact badge popups from their captions. A virtual picker does not
+//! lay out every option, and its width must stay stable while filtering.
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+
+use crate::declarative::widget::{Direction, Gap, Node, TextSize};
+use crate::ui::prefs;
+
+use super::DeclarativeView;
+
+#[derive(Default)]
+pub(in super::super) struct Width(Option<(Key, Pixels)>);
+
+#[derive(PartialEq)]
+struct Key {
+    view: EntityId,
+    revision: u64,
+    font: SharedString,
+    mono: SharedString,
+    rem: Pixels,
+    limit: Pixels,
+}
+
+impl Width {
+    pub(in super::super) fn fit(
+        &mut self,
+        view: &Entity<DeclarativeView>,
+        limit: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> Pixels {
+        let state = view.read(cx);
+        let Some(root) = state.popup_tree() else {
+            return limit;
+        };
+        let theme = cx.theme();
+        let key = Key {
+            view: view.entity_id(),
+            revision: state.root_revision,
+            font: theme.font_family.clone(),
+            mono: theme.mono_font_family.clone(),
+            rem: window.rem_size(),
+            limit,
+        };
+        if let Some((previous, width)) = &self.0
+            && *previous == key
+        {
+            return *width;
+        }
+        let measure = Measure { window, key: &key };
+        // The popup view adds p-1.5 on both sides. Complex layouts such as
+        // graphs and split panes continue to use their declared width.
+        let width = measure
+            .node(root)
+            .map_or(limit, |content| (content + key.rem * 0.75).min(limit));
+        self.0 = Some((key, width));
+        width
+    }
+}
+
+struct Measure<'a> {
+    window: &'a Window,
+    key: &'a Key,
+}
+
+impl Measure<'_> {
+    fn units(&self, value: f32) -> Pixels {
+        prefs::scaled(value).to_pixels(self.key.rem)
+    }
+
+    fn label(&self, label: &str, size: TextSize, mono: bool, bold: bool) -> Pixels {
+        let font_size = self.key.rem
+            * match size {
+                TextSize::Small => 0.75,
+                TextSize::Normal => 0.875,
+                TextSize::Large => 1.125,
+            };
+        let style = TextStyle {
+            font_family: if mono {
+                self.key.mono.clone()
+            } else {
+                self.key.font.clone()
+            },
+            font_weight: if bold || size == TextSize::Large {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            ..Default::default()
+        };
+        label.lines().fold(px(0.), |width, line| {
+            if width >= self.key.limit || line.len() > 1024 {
+                return self.key.limit;
+            }
+            width.max(
+                self.window
+                    .text_system()
+                    .shape_line(line.into(), font_size, &[style.to_run(line.len())], None)
+                    .width()
+                    .ceil(),
+            )
+        })
+    }
+
+    fn normal(&self, label: &str) -> Pixels {
+        self.label(label, TextSize::Normal, false, false)
+    }
+
+    fn node(&self, node: &Node) -> Option<Pixels> {
+        let width = match node {
+            Node::Stack {
+                direction,
+                gap,
+                children,
+                ..
+            } => {
+                let gap = self.key.rem
+                    * match gap {
+                        Gap::None => 0.,
+                        Gap::Small => 0.375,
+                        Gap::Medium => 0.75,
+                        Gap::Large => 1.25,
+                    };
+                children
+                    .iter()
+                    .enumerate()
+                    .try_fold(px(0.), |width, (index, child)| {
+                        let child = self.node(child)?;
+                        Some(match direction {
+                            Direction::Row => width + child + if index == 0 { px(0.) } else { gap },
+                            Direction::Column => width.max(child),
+                        })
+                    })?
+            }
+            Node::Picker {
+                title,
+                placeholder,
+                options,
+                search,
+                back_action,
+                empty,
+                ..
+            } => {
+                let title = self.label(
+                    title.as_deref().unwrap_or(placeholder),
+                    TextSize::Normal,
+                    false,
+                    true,
+                );
+                let buttons = usize::from(*search) + usize::from(back_action.is_some());
+                let header = title + self.units(28.) * buttons;
+                let mut rows = if options.is_empty() {
+                    self.normal(empty)
+                } else {
+                    px(0.)
+                };
+                for option in options {
+                    rows = rows.max(self.normal(&option.label));
+                    if let Some(group) = &option.group {
+                        rows = rows.max(self.label(group, TextSize::Small, false, false));
+                    }
+                    if rows >= self.key.limit {
+                        break;
+                    }
+                }
+                (rows + self.key.rem).max(header).max(self.units(104.))
+            }
+            Node::Text {
+                text, size, mono, ..
+            } => self.label(text, *size, *mono, false),
+            Node::Button {
+                label, icon, menu, ..
+            } => {
+                let icons = usize::from(icon.is_some()) + usize::from(!menu.is_empty());
+                let padding = if label.is_empty() { 10. } else { 20. };
+                self.normal(label) + self.units(padding + 20. * icons as f32)
+            }
+            Node::Select { label, .. } | Node::Disclosure { label, .. } => {
+                self.normal(label) + self.units(34.)
+            }
+            Node::Steps { options, .. } => {
+                // Allow every thumb position to remain reachable.
+                self.units(28. + 10. * options.len().saturating_sub(1) as f32)
+                    .max(self.units(104.))
+            }
+            Node::Divider {} => px(0.),
+            _ => return None,
+        };
+        Some(width.min(self.key.limit))
+    }
+}

@@ -6,9 +6,9 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::cell::Cell;
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 mod geometry;
@@ -16,7 +16,7 @@ mod hold;
 mod removal;
 #[cfg(test)]
 mod tests;
-use geometry::{Arrangement, Pending, keyboard_target, preview_order};
+use geometry::{Arrangement, Pending, Shift, keyboard_target, preview_order, virtual_displacement};
 use hold::Hold;
 use removal::{Removal, RemovalTarget};
 #[cfg(test)]
@@ -131,6 +131,80 @@ struct VirtualDrag<G> {
     id: SharedString,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct VirtualTarget {
+    ordinal: usize,
+    bounds: Bounds<Pixels>,
+    after: bool,
+}
+
+struct VirtualPreview<G> {
+    group: G,
+    source: usize,
+    source_key: SharedString,
+    slots: RefCell<BTreeMap<usize, Weak<Cell<Bounds<Pixels>>>>>,
+    target: Cell<Option<VirtualTarget>>,
+}
+
+struct ActiveVirtualPreview<G>(Rc<VirtualPreview<G>>);
+
+impl<G: 'static> Global for ActiveVirtualPreview<G> {}
+
+impl<G: PartialEq + 'static> VirtualPreview<G> {
+    fn current(group: &G, cx: &App) -> Option<Rc<Self>> {
+        let preview = &cx.try_global::<ActiveVirtualPreview<G>>()?.0;
+        (&preview.group == group && drag::is_source(&preview.source_key, cx))
+            .then(|| preview.clone())
+    }
+
+    fn offset(&self, ordinal: usize, within: Point<Pixels>, origin: Pixels) -> Pixels {
+        let Some(target) = self.target.get() else {
+            return px(0.);
+        };
+        let slots = self.slots.borrow();
+        let Some(bounds) = slots.get(&target.ordinal).and_then(Weak::upgrade) else {
+            return px(0.);
+        };
+        let bounds = bounds.get();
+        if !bounds.contains(&within) {
+            return px(0.);
+        }
+        let after = within.y >= bounds.center().y;
+        let adjacent = match virtual_displacement(self.source, target.ordinal, after, ordinal) {
+            std::cmp::Ordering::Less => slots
+                .range(..ordinal)
+                .rev()
+                .find_map(|(_, bounds)| bounds.upgrade()),
+            std::cmp::Ordering::Greater => slots
+                .range((
+                    std::ops::Bound::Excluded(ordinal),
+                    std::ops::Bound::Unbounded,
+                ))
+                .find_map(|(_, bounds)| bounds.upgrade()),
+            std::cmp::Ordering::Equal => None,
+        };
+        adjacent.map_or(px(0.), |bounds| bounds.get().top() - origin)
+    }
+}
+
+#[derive(Default)]
+struct VirtualGeometry {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    ordinal: Option<usize>,
+    shift: Shift,
+}
+
+#[derive(IntoElement)]
+struct VirtualRow<G: Clone + PartialEq + 'static> {
+    row: Stateful<Div>,
+    group: G,
+    id: SharedString,
+    ordinal: usize,
+    source_key: SharedString,
+    label: SharedString,
+    moved: Rc<dyn Fn(&SharedString, bool, &mut App)>,
+}
+
 struct RowPreview {
     label: SharedString,
     size: Size<Pixels>,
@@ -153,70 +227,158 @@ impl Render for RowPreview {
     }
 }
 
-/// Reorder within one group of a virtual list. Only a visible row is needed
-/// to choose the insertion edge; the caller still owns data and persistence.
+/// Reorder one virtual group. Rows retain their natural layout and drop slots
+/// while the visible siblings slide into the neighboring slots.
 pub(crate) fn virtual_row<G: Clone + PartialEq + 'static>(
     row: Stateful<Div>,
     group: G,
     id: SharedString,
+    ordinal: usize,
     source_key: SharedString,
     label: SharedString,
     moved: impl Fn(&SharedString, bool, &mut App) + 'static,
-    cx: &App,
+    _: &App,
 ) -> Stateful<Div> {
-    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-    let target = VirtualDrag {
-        group: group.clone(),
-        id: id.clone(),
-    };
-    let valid = move |dragged: &VirtualDrag<G>| dragged.group == group && dragged.id != id;
-    let valid_drop = valid.clone();
-    let faded = drag::is_source(source_key.as_ref(), cx);
-    row.cursor_grab()
-        .when(faded, |row| row.opacity(drag::SOURCE_OPACITY))
-        .on_drag(target, {
-            let bounds = bounds.clone();
-            move |_, _, _, cx| {
-                drag::start(source_key.clone(), cx);
-                cx.new(|_| RowPreview {
-                    label: label.clone(),
-                    size: bounds.get().size,
-                })
+    div().id(source_key.clone()).w_full().child(VirtualRow {
+        row,
+        group,
+        id,
+        ordinal,
+        source_key,
+        label,
+        moved: Rc::new(moved),
+    })
+}
+
+impl<G: Clone + PartialEq + 'static> RenderOnce for VirtualRow<G> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            row,
+            group,
+            id,
+            ordinal,
+            source_key,
+            label,
+            moved,
+        } = self;
+        let geometry = window.use_keyed_state("virtual-reorder-geometry", cx, |_, _| {
+            VirtualGeometry::default()
+        });
+        let bounds = geometry.read(cx).bounds.clone();
+        let preview = VirtualPreview::current(&group, cx);
+        let origin = bounds.get().top();
+        let offset = preview.as_ref().map_or(px(0.), |preview| {
+            preview.offset(ordinal, window.mouse_position(), origin)
+        });
+        let animate = motion::moves(cx) && !cx.reduce_motion();
+        let (offset, moving) = geometry.update(cx, |geometry, _| {
+            if geometry.ordinal.replace(ordinal) != Some(ordinal) {
+                // The saved order is now the layout itself. Reusing the
+                // old offset would move the row a second time after drop.
+                geometry.shift = Shift::default();
             }
-        })
-        .on_drop({
-            let bounds = bounds.clone();
-            move |dragged: &VirtualDrag<G>, window, cx| {
-                if valid_drop(dragged) {
-                    let after = window.mouse_position().y >= bounds.get().center().y;
-                    moved(&dragged.id, after, cx);
+            geometry.shift.update(offset, Instant::now(), animate)
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        let is_source = drag::is_source(&source_key, cx);
+        let target = VirtualDrag {
+            group: group.clone(),
+            id: id.clone(),
+        };
+        let valid = move |dragged: &VirtualDrag<G>| dragged.group == group && dragged.id != id;
+        let valid_drop = valid.clone();
+        let valid_motion = valid.clone();
+        div()
+            .id("virtual-reorder-slot")
+            .relative()
+            .w_full()
+            .on_drag(target, {
+                let bounds = bounds.clone();
+                move |dragged, _, _, cx| {
+                    drag::start(source_key.clone(), cx);
+                    cx.set_global(ActiveVirtualPreview(Rc::new(VirtualPreview {
+                        group: dragged.group.clone(),
+                        source: ordinal,
+                        source_key: source_key.clone(),
+                        slots: RefCell::new(BTreeMap::from([(ordinal, Rc::downgrade(&bounds))])),
+                        target: Cell::new(None),
+                    })));
+                    cx.new(|_| RowPreview {
+                        label: label.clone(),
+                        size: bounds.get().size,
+                    })
                 }
-            }
-        })
-        .child(
-            canvas(
+            })
+            .on_drag_move::<VirtualDrag<G>>(move |event, window, cx| {
+                let dragged = event.drag(cx);
+                if event.bounds.contains(&event.event.position)
+                    && valid_motion(dragged)
+                    && let Some(preview) = VirtualPreview::current(&dragged.group, cx)
                 {
-                    let bounds = bounds.clone();
-                    move |rect, _, _| bounds.set(rect)
-                },
-                |_, (), _, _| {},
+                    let target = VirtualTarget {
+                        ordinal,
+                        bounds: event.bounds,
+                        after: event.event.position.y >= event.bounds.center().y,
+                    };
+                    if preview.target.replace(Some(target)) != Some(target) {
+                        preview
+                            .slots
+                            .borrow_mut()
+                            .retain(|_, bounds| bounds.strong_count() > 0);
+                        window.refresh();
+                    }
+                }
+            })
+            .on_drop({
+                let bounds = bounds.clone();
+                move |dragged: &VirtualDrag<G>, window, cx| {
+                    if valid_drop(dragged) {
+                        let after = window.mouse_position().y >= bounds.get().center().y;
+                        moved(&dragged.id, after, cx);
+                    }
+                }
+            })
+            .child(
+                row.relative()
+                    .top(offset)
+                    .when(is_source, |row| row.opacity(0.)),
             )
-            .absolute()
-            .inset_0(),
-        )
-        .child(div().absolute().inset_0().drag_over::<VirtualDrag<G>>(
-            move |style, dragged, window, cx| {
-                if !valid(dragged) {
-                    return style;
-                }
-                let style = style.border_color(cx.theme().ring);
-                if window.mouse_position().y >= bounds.get().center().y {
-                    style.border_b_1()
-                } else {
-                    style.border_t_1()
-                }
-            },
-        ))
+            .child(
+                canvas(
+                    {
+                        let bounds = bounds.clone();
+                        move |rect, _, _| {
+                            bounds.set(rect);
+                            if let Some(preview) = &preview {
+                                let mut slots = preview.slots.borrow_mut();
+                                if !slots.contains_key(&ordinal) {
+                                    slots.retain(|_, bounds| bounds.strong_count() > 0);
+                                }
+                                slots.insert(ordinal, Rc::downgrade(&bounds));
+                            }
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(div().absolute().inset_0().drag_over::<VirtualDrag<G>>(
+                move |style, dragged, window, cx| {
+                    if !valid(dragged) {
+                        return style;
+                    }
+                    let style = style.border_color(cx.theme().ring);
+                    if window.mouse_position().y >= bounds.get().center().y {
+                        style.border_b_1()
+                    } else {
+                        style.border_t_1()
+                    }
+                },
+            ))
+    }
 }
 
 #[derive(Default)]

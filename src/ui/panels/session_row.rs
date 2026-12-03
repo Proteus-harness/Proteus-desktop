@@ -1,9 +1,10 @@
 //! A saved conversation row and its disclosure, activity and context menu.
 // Адаптировано из Zed: crates/project_panel/src/project_panel.rs
 
-use std::{cell::OnceCell, rc::Rc};
+use std::rc::Rc;
 
 use super::{
+    hover_card,
     session_list::{OrderGroup, branch_key},
     session_menu,
 };
@@ -14,11 +15,10 @@ use crate::ui::context::RightClickMenu as _;
 use crate::ui::kit;
 use crate::ui::kit::{ButtonLabel as _, Hint as _};
 use crate::ui::motion::Spinner;
-use crate::ui::tip::{Tip as _, TooltipAnchor};
+use crate::ui::tip::Tip as _;
 use crate::ui::workspace::Workspace;
 use crate::ui::{format, motion, prefs, reorder};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::Placement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -91,9 +91,10 @@ impl Workspace {
             .unwrap_or_else(|| format::session_title(summary));
         let title: SharedString = title.into();
         let details = details(summary, live);
-        let tooltip_lines = OnceCell::new();
+        let card_title = title.clone();
+        let card_id = ElementId::Name(format!("session-hover-{}", dir.tab_id()).into());
+        let show_card = renaming.is_none();
         let last_change = summary.updated_at_ms;
-        let anchor = TooltipAnchor::default().with_placement(Placement::Right);
         let caption_height = kit::compact_row_line_height();
         let hover_background = theme.sidebar.blend(if selected {
             *theme.tokens.sidebar_accent
@@ -152,7 +153,6 @@ impl Workspace {
         };
         let row = h_flex()
             .id(("session", ix))
-            .tip_anchor(anchor.clone())
             .group("session-row")
             .relative()
             .pr_1()
@@ -206,10 +206,7 @@ impl Workspace {
                     .relative()
                     .text_sm()
                     .line_height(caption_height)
-                    .child(
-                        crate::ui::fade::caption("session-caption", title.clone())
-                            .anchor(anchor.clone()),
-                    )
+                    .child(crate::ui::fade::faded(title.clone()))
                     .child(actions())
                     .into_any_element(),
             })
@@ -248,19 +245,7 @@ impl Workspace {
                     this.session_list.focus.focus(window, cx);
                     this.select_session(dir.clone(), event.click_count(), window, cx)
                 }
-            }))
-            .tip_element_at(anchor, move |_, cx| {
-                let muted = cx.theme().muted_foreground;
-                let last_change = last_change.map(|timestamp| {
-                    format!("Последнее действие: {}", format::relative_age(timestamp))
-                });
-                v_flex().max_w(prefs::scaled(360.)).gap_0p5().children(
-                    last_change
-                        .iter()
-                        .chain(tooltip_lines.get_or_init(&details))
-                        .map(|line| div().text_xs().text_color(muted).child(line.clone())),
-                )
-            });
+            }));
         let row = if let Some(group) = order_group {
             let owner = cx.entity_id();
             let id = dir.tab_id();
@@ -271,6 +256,7 @@ impl Workspace {
                 row,
                 (owner, group),
                 id.into(),
+                ix,
                 source_key,
                 title,
                 move |source, after, cx| {
@@ -292,10 +278,28 @@ impl Workspace {
         } else {
             row
         };
-        row.right_click_menu(move |menu, _, _| {
-            session_menu::build(menu, &dir, mark.clone(), &workspace)
-        })
-        .trigger_style(StyleRefinement::default().w_full())
+        let row = row
+            .right_click_menu(move |menu, _, _| {
+                session_menu::build(menu, &dir, mark.clone(), &workspace)
+            })
+            .trigger_style(StyleRefinement::default().w_full());
+        if !show_card {
+            return row.into_any_element();
+        }
+        hover_card::row(card_id, row, cx)
+            .content(move |_, window, cx| {
+                let last_change = last_change.map(|timestamp| {
+                    format!("Последнее действие: {}", format::relative_age(timestamp))
+                });
+                hover_card::surface(
+                    card_title,
+                    None,
+                    last_change.into_iter().chain(details()),
+                    window,
+                    cx,
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -306,34 +310,36 @@ fn details(
 ) -> impl Fn() -> Vec<String> + use<> {
     let activity = summary.activity.as_ref();
     let status = match activity.map(|activity| activity.status) {
-        Some(AppSessionActivityStatus::Running) => "работает",
-        Some(AppSessionActivityStatus::WaitingApproval) => "ждёт подтверждения",
-        Some(AppSessionActivityStatus::WaitingInput) => "ждёт ответа",
-        _ => "ожидает",
+        Some(AppSessionActivityStatus::Running) => Some("работает"),
+        Some(AppSessionActivityStatus::WaitingApproval) => Some("ждёт подтверждения"),
+        Some(AppSessionActivityStatus::WaitingInput) => Some("ждёт ответа"),
+        _ => None,
     };
     let runs = activity
         .map(|activity| activity.running_runs)
         .filter(|&count| count > 1);
     let message_count = summary.message_count;
     let workspace_path = summary.workspace_path.clone();
-    let key = summary.key.clone();
+    let codex = matches!(summary.key, crate::tabs::ChatKey::Codex(_));
     move || {
-        let first = match &key {
-            crate::tabs::ChatKey::Codex(_) => match live {
-                Some(ChatState::Busy(text) | ChatState::Trouble(text)) => format!("Codex: {text}"),
-                _ => "Агент: Codex".into(),
-            },
-            crate::tabs::ChatKey::Proteus(_) => format!("Состояние: {status}"),
-        };
-        let mut lines = vec![first];
+        let mut lines = Vec::new();
+        if codex {
+            if let Some(ChatState::Busy(text) | ChatState::Trouble(text)) = &live {
+                lines.push(format!("Codex: {text}"));
+            }
+        } else {
+            if let Some(status) = status {
+                lines.push(format!("Состояние: {status}"));
+            }
+            lines.push(format!("Сообщений: {message_count}"));
+        }
         if let Some(runs) = runs {
             lines.push(format!("Запусков: {runs}"));
         }
-        if matches!(key, crate::tabs::ChatKey::Proteus(_)) {
-            lines.push(format!("Сообщений: {message_count}"));
-        }
-        lines.push(format!("Папка: {}", workspace_path.display()));
-        lines.push(format!("ID: {key}"));
+        let project = workspace_path
+            .file_name()
+            .unwrap_or(workspace_path.as_os_str());
+        lines.push(format!("Папка: {}", project.to_string_lossy()));
         lines
     }
 }

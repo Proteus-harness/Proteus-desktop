@@ -1,5 +1,5 @@
-//! Sliders for visual sizes. A change that moves its own slider commits on
-//! release so the track stays under the pointer while the value is chosen.
+//! Sliders for visual sizes and tooltip timing. A change that moves its own
+//! slider commits on release so the track stays under the pointer.
 
 #[cfg(test)]
 mod tests;
@@ -10,7 +10,8 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use crate::preferences::{
-    CHAT_TEXT, CHAT_WIDTH, INTERFACE_TEXT, Preference, Preferences, SETTINGS_WIDTH, SURFACE_RADIUS,
+    CHAT_TEXT, CHAT_WIDTH, HINT_SHOW_DELAY, Hints, INTERFACE_TEXT, Preference, Preferences,
+    SETTINGS_WIDTH, SURFACE_RADIUS,
 };
 use crate::ui::prefs;
 
@@ -20,11 +21,14 @@ pub(super) struct SizeSliders {
     pub chat_width: Entity<SliderState>,
     pub settings_width: Entity<SliderState>,
     pub surface_radius: Entity<SliderState>,
+    pub hint_delay: Entity<SliderState>,
 }
 
 impl SizeSliders {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> (Self, Vec<Subscription>) {
-        let view = prefs::visual(cx).view;
+        let visual = prefs::visual(cx);
+        let view = visual.view;
+        let hint_delay_ms = visual.hints.show_delay_ms;
         let interface_text = cx.new(|_| {
             SliderState::new()
                 .max(f32::from(*INTERFACE_TEXT.end()))
@@ -60,6 +64,13 @@ impl SizeSliders {
                 .step(10.)
                 .default_value(f32::from(view.settings_width))
         });
+        let hint_delay = cx.new(|_| {
+            SliderState::new()
+                .max(f32::from(*HINT_SHOW_DELAY.end()))
+                .min(f32::from(*HINT_SHOW_DELAY.start()))
+                .step(10.)
+                .default_value(f32::from(hint_delay_ms))
+        });
         let subscriptions = vec![
             follow_on_release(&interface_text, window, cx, |prefs, value| {
                 prefs.view.interface_text = value
@@ -76,6 +87,9 @@ impl SizeSliders {
             follow_on_release(&settings_width, window, cx, |prefs, value| {
                 prefs.view.settings_width = value
             }),
+            follow(&hint_delay, window, cx, |prefs, value| {
+                prefs.hints.show_delay_ms = value
+            }),
         ];
         (
             Self {
@@ -84,18 +98,21 @@ impl SizeSliders {
                 chat_width,
                 surface_radius,
                 settings_width,
+                hint_delay,
             },
             subscriptions,
         )
     }
     pub fn synchronize(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        let view = prefs::visual(cx).view;
+        let visual = prefs::visual(cx);
+        let view = visual.view;
         for (state, value) in [
             (&self.interface_text, view.interface_text),
             (&self.chat_text, view.chat_text),
             (&self.chat_width, view.chat_width),
             (&self.surface_radius, view.surface_radius),
             (&self.settings_width, view.settings_width),
+            (&self.hint_delay, visual.hints.show_delay_ms),
         ] {
             let value = f32::from(value);
             if state.read(cx).value().end() != value {
@@ -112,6 +129,7 @@ impl SizeSliders {
             Preference::ChatText => (&self.chat_text, defaults.chat_text),
             Preference::ChatWidth => (&self.chat_width, defaults.chat_width),
             Preference::SettingsWidth => (&self.settings_width, defaults.settings_width),
+            Preference::HintDelay => (&self.hint_delay, Hints::default().show_delay_ms),
             _ => return,
         };
         state.update(cx, |state, cx| {

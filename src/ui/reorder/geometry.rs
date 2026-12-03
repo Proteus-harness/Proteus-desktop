@@ -1,6 +1,7 @@
 //! Insertion and animation geometry, independent of widgets or packages.
 use crate::ui::motion;
 use gpui_kit::{Pixels, SharedString};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use std::time::Instant;
@@ -15,6 +16,58 @@ struct Position {
     from: Pixels,
     target: Pixels,
     tween: motion::Tween,
+}
+
+/// Animate a visual offset without changing a virtual row's measured slot.
+#[derive(Default)]
+pub(super) struct Shift(Option<Position>);
+
+impl Shift {
+    pub fn update(&mut self, target: Pixels, now: Instant, animate: bool) -> (Pixels, bool) {
+        if !animate {
+            self.0 = (target != Pixels::default()).then(|| Position {
+                from: target,
+                target,
+                tween: motion::Tween::start_at(Duration::ZERO, now),
+            });
+            return (target, false);
+        }
+        let current = self
+            .0
+            .as_ref()
+            .map_or(Pixels::default(), |shift| shift.sample(now));
+        if self
+            .0
+            .as_ref()
+            .map_or(Pixels::default(), |shift| shift.target)
+            != target
+        {
+            self.0 = Some(Position {
+                from: current,
+                target,
+                tween: motion::Tween::start_at(motion::FAST, now),
+            });
+        }
+        (current, current != target)
+    }
+}
+
+/// Which measured sibling slot this row fills during a virtual drag. Ranks
+/// come from the settled list, so moving the rendered row cannot change the
+/// insertion point under the pointer.
+pub(super) fn virtual_displacement(
+    source: usize,
+    target: usize,
+    after: bool,
+    row: usize,
+) -> Ordering {
+    if row > source && (row < target || row == target && after) {
+        Ordering::Less
+    } else if row < source && (row > target || row == target && !after) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
 }
 
 /// Only changes of relative row order start a FLIP transition. Ordinary
@@ -127,7 +180,7 @@ pub(super) fn preview_order(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arrangement, Pending, keyboard_target, preview_order};
+    use super::{Arrangement, Pending, keyboard_target, preview_order, virtual_displacement};
     use crate::ui::motion;
     use gpui_kit::{Pixels, SharedString, px};
     use std::{collections::HashMap, time::Instant};
@@ -275,5 +328,23 @@ mod tests {
             [ids[2].clone(), ids[0].clone(), ids[1].clone()]
         );
         assert_eq!(preview_order(&ids, None, None), ids);
+    }
+
+    #[::core::prelude::v1::test]
+    fn virtual_preview_moves_only_the_rows_between_the_source_and_insertion_edge() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+
+        for (row, downward, upward) in [
+            (0, Equal, Equal),
+            (2, Equal, Equal),
+            (4, Less, Greater),
+            (6, Equal, Greater),
+            (8, Equal, Equal),
+        ] {
+            assert_eq!(virtual_displacement(2, 6, false, row), downward);
+            assert_eq!(virtual_displacement(8, 4, false, row), upward);
+        }
+        assert_eq!(virtual_displacement(2, 6, true, 6), Less);
+        assert_eq!(virtual_displacement(8, 4, true, 4), Equal);
     }
 }

@@ -1,7 +1,10 @@
 //! A gutter for jumping between the turns already in the chat's viewport data.
 
+use std::ops::Range;
+
 use gpui_kit::base::{Button, Placement};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Chat, scroller::ChatScroller};
@@ -17,14 +20,13 @@ const MAX_MARKS: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Timeline {
-    built_for: Option<(u64, usize)>,
+    built_for: Option<u64>,
     marks: Vec<Mark>,
 }
 
 struct Mark {
     row: usize,
     key: u64,
-    turn: usize,
 }
 
 impl Timeline {
@@ -35,24 +37,16 @@ impl Timeline {
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
-        let (height, top, revision) = scroller.timeline_position();
+        let (height, revision) = scroller.timeline_position();
         let height = height.unwrap_or(window.viewport_size().height);
         let room = prefs::unscaled(height, window) - TOP_INSET * 2.;
         let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
-        self.update(
-            revision,
-            capacity,
-            chat.read(cx).display_transcript().entries(),
-        );
-        if self.marks.is_empty() {
+        self.update(revision, chat.read(cx).display_transcript().entries());
+        if capacity.min(self.marks.len()) < 2 {
             return None;
         }
 
-        // Highlight the sampled region containing the first visible row.
-        let active = self
-            .marks
-            .partition_point(|mark| mark.row <= top)
-            .saturating_sub(1);
+        let active = visible_marks(&self.marks, scroller.visible_rows());
         let weak = chat.downgrade();
         Some(
             v_flex()
@@ -61,60 +55,100 @@ impl Timeline {
                 .top(prefs::scaled(TOP_INSET))
                 .bottom(prefs::scaled(TOP_INSET))
                 .w_4()
+                .justify_center()
                 .overflow_hidden()
                 .children(
-                    self.marks.iter().enumerate().map(|(index, mark)| {
-                        marker(&weak, mark.key, mark.turn, index == active, cx)
+                    display_marks(self.marks.len(), capacity, active.clone()).map(|turn| {
+                        marker(
+                            &weak,
+                            self.marks[turn].key,
+                            turn,
+                            active.contains(&turn),
+                            cx,
+                        )
                     }),
                 )
                 .into_any_element(),
         )
     }
 
-    fn update(&mut self, revision: u64, capacity: usize, entries: &[Entry]) {
-        if self.built_for == Some((revision, capacity)) {
+    fn update(&mut self, revision: u64, entries: &[Entry]) {
+        if self.built_for == Some(revision) {
             return;
         }
-        self.built_for = Some((revision, capacity));
+        self.built_for = Some(revision);
         self.marks.clear();
-        if capacity < 2 {
-            return;
-        }
-        let mut turns = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.role == Role::User);
-        let count = turns.clone().count();
-        let marks = count.min(capacity);
-        if marks < 2 {
-            return;
-        }
-
-        let mut next = 0;
-        self.marks.extend((0..marks).filter_map(|index| {
-            let turn = sample(index, marks, count);
-            let (row, entry) = turns.nth(turn - next)?;
-            next = turn + 1;
-            Some(Mark {
-                row,
-                key: entry.key,
-                turn,
-            })
-        }));
+        self.marks.extend(
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.role == Role::User)
+                .map(|(row, entry)| Mark {
+                    row,
+                    key: entry.key,
+                }),
+        );
     }
 }
 
-// Preserve both ends if the gutter is too short to show a mark for each turn.
-fn sample(index: usize, marks: usize, count: usize) -> usize {
-    index * (count - 1) / (marks - 1)
+fn visible_marks(marks: &[Mark], rows: Range<usize>) -> Range<usize> {
+    if rows.is_empty() {
+        return 0..0;
+    }
+    // The first visible row may be the reply to a prompt above the viewport.
+    let first = marks
+        .partition_point(|mark| mark.row <= rows.start)
+        .saturating_sub(1);
+    let end = marks.partition_point(|mark| mark.row < rows.end);
+    first..end
+}
+
+fn display_marks(
+    count: usize,
+    capacity: usize,
+    active: Range<usize>,
+) -> impl Iterator<Item = usize> {
+    let slots = count.min(capacity);
+    let visible = active.len().min(slots);
+    let free = slots - visible;
+    let before = active.start;
+    let after = count - active.end;
+
+    // Show visible turns individually and distribute the leftover marks
+    // between turns above and below the viewport.
+    let above = if before == 0 || free == 0 {
+        0
+    } else if after == 0 {
+        free
+    } else {
+        let proportional = (free * before + (before + after) / 2) / (before + after);
+        if free > 1 {
+            proportional.clamp(1, free - 1)
+        } else {
+            proportional
+        }
+    };
+    let below = free - above;
+    (0..above)
+        .map(move |i| sample(i, above, before))
+        .chain((0..visible).map(move |i| active.start + sample(i, visible, active.len())))
+        .chain((0..below).map(move |i| count - 1 - sample(below - 1 - i, below, after)))
+}
+
+fn sample(index: usize, slots: usize, count: usize) -> usize {
+    index * (count - 1) / (slots - 1).max(1)
 }
 
 fn marker(chat: &WeakEntity<Chat>, key: u64, ordinal: usize, active: bool, cx: &App) -> Button {
     let anchor = TooltipAnchor::default().with_placement(Placement::Right);
     let theme = cx.theme();
-    let hover = theme.list_hover;
+    let hover = theme.muted_foreground;
     let mark_color = if active {
-        theme.foreground
+        if theme.mode.is_dark() {
+            white()
+        } else {
+            theme.foreground
+        }
     } else {
         theme.muted_foreground.opacity(0.6)
     };
@@ -125,16 +159,16 @@ fn marker(chat: &WeakEntity<Chat>, key: u64, ordinal: usize, active: bool, cx: &
         .w_full()
         .h(prefs::scaled(MARK_HEIGHT))
         .flex_none()
-        .rounded(theme.radius)
+        .group("chat-timeline-mark")
         .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .focus(move |style| style.bg(hover))
         .child(
             div()
-                .rounded_full()
-                .w(prefs::scaled(if active { 10. } else { 6. }))
-                .h(prefs::scaled(if active { 3. } else { 2. }))
-                .bg(mark_color),
+                .w(prefs::scaled(6.))
+                .h(prefs::scaled(2.))
+                .bg(mark_color)
+                .when(!active, |line| {
+                    line.group_hover("chat-timeline-mark", move |style| style.bg(hover))
+                }),
         )
         .tip_anchor(anchor.clone())
         .tip_element_at(anchor, move |_, cx| preview(&preview_chat, key, cx))
@@ -198,7 +232,19 @@ fn preview(chat: &WeakEntity<Chat>, key: u64, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::sample;
+    use super::{Mark, display_marks, sample, visible_marks};
+
+    #[test]
+    fn all_visible_turns_light_even_when_the_first_prompt_is_above_the_view() {
+        let marks = [2, 7, 11, 17].map(|row| Mark {
+            row,
+            key: row as u64,
+        });
+        assert_eq!(visible_marks(&marks, 6..15), 0..3);
+        assert_eq!(visible_marks(&marks, 7..11), 1..2);
+        assert_eq!(visible_marks(&marks, 1..2), 0..0);
+        assert_eq!(visible_marks(&marks, 20..21), 3..4);
+    }
 
     #[test]
     fn crowded_timeline_keeps_both_ends_and_never_duplicates_a_turn() {
@@ -211,6 +257,18 @@ mod tests {
                 assert_eq!(selected[marks - 1], count - 1);
                 assert!(selected.windows(2).all(|pair| pair[0] < pair[1]));
             }
+        }
+    }
+
+    #[test]
+    fn crowded_timeline_reserves_one_mark_per_visible_turn() {
+        for active in [0..3, 17..20, 83..86, 97..100] {
+            let shown: Vec<_> = display_marks(100, 16, active.clone()).collect();
+            assert_eq!(shown.len(), 16);
+            assert_eq!(shown.first(), Some(&0));
+            assert_eq!(shown.last(), Some(&99));
+            assert!(shown.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(shown.into_iter().filter(|i| active.contains(i)).count(), 3);
         }
     }
 }

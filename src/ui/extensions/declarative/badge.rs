@@ -24,6 +24,7 @@ pub(super) struct DeclarativeBadge {
     pub(super) host: Host,
     pub(super) view: Entity<DeclarativeView>,
     pub(super) popup: crate::ui::motion::Popup<super::super::SurfaceView>,
+    pub(super) popup_width: super::popup::Width,
     pub(super) last_popup: Option<(
         Rc<crate::declarative::widget::Node>,
         std::collections::HashMap<String, String>,
@@ -44,6 +45,7 @@ pub(in crate::ui) fn build(host: Host, window: &mut Window, cx: &mut App) -> Any
         host,
         view,
         popup: crate::ui::motion::Popup::default(),
+        popup_width: super::popup::Width::default(),
         last_popup: None,
         popup_epoch: 0,
         bounds: Rc::default(),

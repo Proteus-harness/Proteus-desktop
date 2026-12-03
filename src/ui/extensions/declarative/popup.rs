@@ -10,6 +10,9 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+mod width;
+pub(super) use width::Width;
+
 impl DeclarativeBadge {
     pub(super) fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_open() {
@@ -59,13 +62,21 @@ impl DeclarativeBadge {
             .popup
             .frame(self.bounds.get(), window, cx)?
             .widget_panel(placement);
-        let width = prefs::scaled(width)
+        let max_width = prefs::scaled(width)
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_width(window));
         let height = prefs::scaled(height)
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_height(window));
         let popup = self.popup.value()?.clone();
+        let width = popup
+            .view
+            .clone()
+            .downcast::<DeclarativeView>()
+            .ok()
+            .map_or(max_width, |view| {
+                self.popup_width.fit(&view, max_width, window, cx)
+            });
         let generation = self.popup.generation();
         let this = cx.entity().downgrade();
         let trigger = self.bounds.clone();

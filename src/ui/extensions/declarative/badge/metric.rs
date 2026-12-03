@@ -7,7 +7,8 @@ use crate::declarative::presentation::RingDisplay;
 use crate::ui::{motion::Number, prefs};
 
 const DIAMETER: f32 = 20.;
-const INNER_DIAMETER_RATIO: f32 = 0.70;
+const STROKE_RATIO: f32 = 0.12;
+const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
 static TABULAR: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
@@ -32,6 +33,7 @@ pub(super) fn face(
     ProgressCircle::new(id)
         .value(percent)
         .color(color)
+        .stroke_ratio(STROKE_RATIO)
         .accessibility_label(label)
         .relative()
         .size(prefs::scaled(DIAMETER))
@@ -57,7 +59,7 @@ impl RenderOnce for RingNumber {
         let rem = window.rem_size();
         let mut size = prefs::scaled(8.).to_pixels(rem);
         let mut line = system.shape_line(text.clone(), size, &runs, None);
-        // The circle strokes use 15% of the diameter on each side.
+        // Fit the centered digits inside the same stroke used by the ring.
         let inner = prefs::scaled(DIAMETER).to_pixels(rem) * INNER_DIAMETER_RATIO;
         if line.width() > inner {
             size *= inner / line.width();

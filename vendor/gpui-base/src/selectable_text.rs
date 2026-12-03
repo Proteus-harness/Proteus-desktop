@@ -100,6 +100,7 @@ impl SelectableText {
 
     fn register_selection(
         &self,
+        global_id: Option<&GlobalElementId>,
         hitbox: Hitbox,
         bounds: Bounds<Pixels>,
         handle: &TextSelectionHandle,
@@ -108,6 +109,7 @@ impl SelectableText {
     ) {
         let registration = TextSelectionRegistration::new(hitbox, bounds)
             .with_document_order(self.document_order)
+            .with_scroll_key(global_id)
             .with_synthetic_auto_scroll(self.synthetic_auto_scroll)
             .with_text_bounds(vec![bounds])
             .with_rendered_element(handle, window, cx);
@@ -268,7 +270,7 @@ impl Element for SelectableText {
         let paint_order_hitbox = if self.paint_order {
             Some(hitbox)
         } else {
-            self.register_selection(hitbox, bounds, handle, window, cx);
+            self.register_selection(global_id, hitbox, bounds, handle, window, cx);
             None
         };
         let text_hitboxes = text_cursor_bounds(
@@ -293,7 +295,7 @@ impl Element for SelectableText {
         cx: &mut App,
     ) {
         if let Some(hitbox) = hitbox.take() {
-            self.register_selection(hitbox, bounds, handle, window, cx);
+            self.register_selection(global_id, hitbox, bounds, handle, window, cx);
         }
         for hitbox in text_hitboxes {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);

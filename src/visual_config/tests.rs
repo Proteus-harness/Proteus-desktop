@@ -41,6 +41,7 @@ fn pure_visual_json_and_toml_roundtrip_with_package_settings() {
     value.theme = ThemePreference::Light;
     value.fonts.chat = Some("Portable agent font".into());
     value.fonts.user_chat = Some("Portable user font".into());
+    value.hints.show_delay_ms = 350;
     value.extensions.set_enabled("quota", false);
     value.package_visual_settings.insert(
         "plan".into(),
@@ -71,6 +72,8 @@ fn agent_and_device_parameters_are_not_a_visual_document() {
         assert!(load(&path, None).is_err(), "accepted {field}");
     }
     fs::write(&path, r#"{"view":{"scale":123}}"#).unwrap();
+    assert!(load(&path, None).is_err());
+    fs::write(&path, r#"{"hints":{"show_delay_ms":1001}}"#).unwrap();
     assert!(load(&path, None).is_err());
     fs::write(&path, "not a visual config").unwrap();
     assert!(load(&path, None).is_err());

@@ -6,7 +6,7 @@ use gpui::{
     StyleRefinement, Styled, Window, canvas, deferred, div, point, px,
 };
 
-use crate::{Positioner, ResolvedPosition, StyledExt as _};
+use crate::{Align, Placement, Positioner, ResolvedPosition, StyledExt as _};
 
 /// Distance kept between a popup and the window edge.
 const WINDOW_MARGIN: Pixels = px(8.);
@@ -31,6 +31,7 @@ pub struct Popup {
     base: gpui::Stateful<Div>,
     style: StyleRefinement,
     anchor: Anchor,
+    side: Option<(Placement, Align)>,
     offset: Pixels,
     on_position: Option<Box<dyn Fn(ResolvedPosition, Bounds<Pixels>)>>,
     trigger: AnyElement,
@@ -45,6 +46,7 @@ impl Popup {
             id,
             style: StyleRefinement::default(),
             anchor: Anchor::TopLeft,
+            side: None,
             offset: px(0.),
             on_position: None,
             trigger: trigger.into_any_element(),
@@ -54,6 +56,12 @@ impl Popup {
 
     pub fn anchor(mut self, anchor: impl Into<Anchor>) -> Self {
         self.anchor = anchor.into();
+        self
+    }
+
+    /// Use the shared side positioning with alignment and viewport fallback.
+    pub fn side(mut self, placement: Placement, align: Align) -> Self {
+        self.side = Some((placement, align));
         self
     }
 
@@ -182,8 +190,15 @@ impl RenderOnce for Popup {
             return root;
         }
 
-        let positioner =
-            Positioner::corner(anchor, position.get()).tracked_corner_position(position);
+        let positioner = if let Some((side, align)) = self.side {
+            Positioner::side(trigger_bounds.get())
+                .placement(side)
+                .align(align)
+                .offset(offset)
+                .tracked_side_bounds(trigger_bounds.clone())
+        } else {
+            Positioner::corner(anchor, position.get()).tracked_corner_position(position)
+        };
         let positioner = if let Some(callback) = self.on_position {
             positioner.on_position(move |position| callback(position, trigger_bounds.get()))
         } else {
@@ -371,5 +386,39 @@ mod tests {
             window.debug_bounds("popup-content").unwrap().size,
             gpui::Size::new(px(20.), px(20.))
         );
+    }
+
+    struct SideHarness {
+        tall: bool,
+        measured: Rc<Cell<Option<(ResolvedPosition, Bounds<Pixels>)>>>,
+    }
+
+    impl Render for SideHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let measured = self.measured.clone();
+            div().pl(px(24.)).pt(px(36.)).child(
+                Popup::new("side-trigger", div().w(px(100.)).h(px(20.)))
+                    .w(px(100.))
+                    .side(Placement::Right, Align::Start)
+                    .on_position(move |position, trigger| measured.set(Some((position, trigger))))
+                    .content(div().w(px(80.)).h(px(if self.tall { 110. } else { 50. }))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn side_cards_start_at_their_trigger_top_at_different_heights(cx: &mut gpui::TestAppContext) {
+        for tall in [false, true] {
+            let measured = Rc::new(Cell::new(None));
+            let (view, window) = cx.add_window_view(|_, _| SideHarness {
+                tall,
+                measured: measured.clone(),
+            });
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            view.update(window, |_, cx| cx.notify());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            let (position, row) = measured.get().expect("measured side popup");
+            assert_eq!(position.bounds.origin, row.top_right());
+        }
     }
 }

@@ -7,7 +7,7 @@ use gpui::{
 };
 use instant::Duration;
 
-use crate::{Popup, StyledExt as _};
+use crate::{Align, Placement, Popup, StyledExt as _};
 
 type ContentBuilder = Box<
     dyn FnOnce(
@@ -25,6 +25,8 @@ pub struct HoverCard {
     id: ElementId,
     style: StyleRefinement,
     anchor: Anchor,
+    side: Option<(Placement, Align)>,
+    dismiss_on_press: bool,
     tap_to_open: bool,
     trigger: Option<AnyElement>,
     content: Option<ContentBuilder>,
@@ -39,6 +41,8 @@ impl HoverCard {
             id: id.into(),
             style: StyleRefinement::default(),
             anchor: Anchor::TopCenter,
+            side: None,
+            dismiss_on_press: false,
             tap_to_open: crate::is_mobile(),
             trigger: None,
             content: None,
@@ -50,6 +54,17 @@ impl HoverCard {
 
     pub fn anchor(mut self, anchor: impl Into<Anchor>) -> Self {
         self.anchor = anchor.into();
+        self
+    }
+
+    pub fn side(mut self, placement: Placement, align: Align) -> Self {
+        self.side = Some((placement, align));
+        self
+    }
+
+    /// A press starts the underlying row action and releases its hover card.
+    pub fn dismiss_on_press(mut self) -> Self {
+        self.dismiss_on_press = true;
         self
     }
 
@@ -237,6 +252,15 @@ impl RenderOnce for HoverCard {
             div()
                 .id("trigger")
                 .child(trigger)
+                .when(self.dismiss_on_press && !self.tap_to_open, |trigger| {
+                    trigger.capture_any_mouse_down(window.listener_for(
+                        &state,
+                        |state, _, window, cx| {
+                            state.cancel_tasks();
+                            state.set_open(false, window, cx);
+                        },
+                    ))
+                })
                 .when(self.tap_to_open, |trigger| {
                     trigger.on_click(window.listener_for(&state, move |state, _, window, cx| {
                         state.cancel_tasks();
@@ -252,7 +276,10 @@ impl RenderOnce for HoverCard {
                 }),
         )
         .refine_style(&self.style)
-        .anchor(self.anchor);
+        .anchor(self.anchor)
+        .when_some(self.side, |popup, (placement, align)| {
+            popup.side(placement, align)
+        });
 
         if !open {
             return popup;

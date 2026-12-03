@@ -8,6 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::Duration,
 };
 
 use gpui_kit::base::{
@@ -26,6 +27,10 @@ use super::{motion, prefs};
 /// A full caption wraps like Zed's tooltip title rather than widening to
 /// its unconstrained single-line width.
 const MAX_WIDTH: f32 = 420.;
+
+pub(crate) fn show_delay(cx: &App) -> Duration {
+    Duration::from_millis(u64::from(prefs::visual(cx).hints.show_delay_ms))
+}
 
 /// Semantic tooltip parts stay distinct through preference filtering and
 /// rendering. Plain rich-document tooltips keep their own element trees.
@@ -174,8 +179,10 @@ fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let delay = show_delay(cx);
     update(cx, window, move |overlay, window, cx| {
-        let request = TooltipRequest::new(trigger, move |window, cx| build(window, cx));
+        let request = TooltipRequest::new(trigger, move |window, cx| build(window, cx))
+            .with_show_delay(delay);
         let request = match placement {
             Some(side) => request.with_placement(side).with_alignment(Align::Start),
             None => request,

@@ -112,6 +112,11 @@ const FRAME_METER: RowText = text(
     "FPS-метр",
     Some("Частота перерисовки окна и пиковое время отрисовки в верхней панели."),
 );
+const HINT_DELAY: RowText = text(
+    Preference::HintDelay,
+    "Задержка подсказок",
+    Some("Время до появления подсказки при наведении. При 0 мс она появляется сразу."),
+);
 const HINT_TITLE: RowText = text(
     Preference::HintTitle,
     "Название в подсказке",
@@ -192,7 +197,7 @@ const NOTIFICATIONS_ROW: RowText = text(
     Some("Когда окно в фоне: агент закончил, ждёт подтверждения или ответа."),
 );
 
-pub(super) const APPEARANCE_ROWS: [&RowText; 14] = [
+pub(super) const APPEARANCE_ROWS: [&RowText; 15] = [
     &THEME,
     &DARK_PALETTE,
     &LIGHT_PALETTE,
@@ -204,6 +209,7 @@ pub(super) const APPEARANCE_ROWS: [&RowText; 14] = [
     &MOTION,
     &FRAME_METER,
     &TRUNCATION,
+    &HINT_DELAY,
     &HINT_TITLE,
     &HINT_DESCRIPTION,
     &HINT_SHORTCUT,
@@ -269,6 +275,7 @@ impl SettingsView {
                 Preference::SurfaceRadius
                 | Preference::InterfaceText
                 | Preference::ChatText
+                | Preference::HintDelay
                 | Preference::ChatWidth => 120.,
                 Preference::InterfaceFont | Preference::ChatFont => 64.,
                 _ => 36.,
@@ -372,6 +379,8 @@ impl SettingsView {
             .into_any_element(),
         ];
         let hints = [
+            self.text_row(&HINT_DELAY, slider(&self.sizes.hint_delay, "мс", cx), cx)
+                .into_any_element(),
             self.text_row(
                 &HINT_TITLE,
                 choice(

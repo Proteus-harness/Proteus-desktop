@@ -81,6 +81,10 @@ impl DeclarativeView {
         self.surface == SurfaceKind::Popup
     }
 
+    pub(super) fn popup_tree(&self) -> Option<&Node> {
+        self.root.as_deref()
+    }
+
     pub(super) fn new(
         runtime: Entity<Runtime>,
         host: crate::ui::extensions::Host,

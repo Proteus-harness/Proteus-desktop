@@ -404,12 +404,8 @@ impl ChatScroller {
         start..end.max(start.saturating_add(1)).min(self.row_count())
     }
 
-    pub(super) fn timeline_position(&self) -> (Option<Pixels>, usize, u64) {
-        (
-            self.size.map(|size| size.height),
-            self.list.logical_scroll_top().item_ix,
-            self.turn_revision,
-        )
+    pub(super) fn timeline_position(&self) -> (Option<Pixels>, u64) {
+        (self.size.map(|size| size.height), self.turn_revision)
     }
 
     fn page_edges(&self) -> (bool, bool) {
@@ -976,6 +972,13 @@ impl RenderOnce for ChatList {
         let reading_gap =
             crate::ui::prefs::scaled(super::composer::INPUT_GAP).to_pixels(window.rem_size());
         let owner = self.step_on_frame.then(|| window.current_view());
+        let selection_focus = window.use_keyed_state(
+            ("chat-selection-scroll", self.state.entity_id()),
+            cx,
+            |_, cx| cx.focus_handle(),
+        );
+        let focus = selection_focus.read(cx).clone();
+        let selection_owner = selection_focus.downgrade();
         let (running, middle_active) = self.state.update(cx, |state, cx| {
             let gap_changed = state.set_reading_gap(reading_gap);
             if state.update_footer(footer_state) || gap_changed {
@@ -1072,6 +1075,7 @@ impl RenderOnce for ChatList {
         });
         div()
             .id(self.id.clone())
+            .track_focus(&focus)
             .relative()
             .size_full()
             .min_h_0()
@@ -1084,7 +1088,7 @@ impl RenderOnce for ChatList {
                 cx.stop_propagation();
             })
             .on_scroll(move |event, window, cx| {
-                wheel.update(cx, |state, cx| {
+                let viewport = wheel.update(cx, |state, cx| {
                     let was_following = state.following;
                     if let Some(canceled) =
                         state.user_scroll(event.delta.pixel_delta(window.line_height()))
@@ -1100,8 +1104,19 @@ impl RenderOnce for ChatList {
                         } else {
                             cx.notify();
                         }
+                        Some(state.list.viewport_bounds())
+                    } else {
+                        None
                     }
                 });
+                if let Some(viewport) = viewport {
+                    gpui_kit::base::TextSelection::preserve_on_scroll(
+                        &selection_owner,
+                        viewport,
+                        window,
+                        cx,
+                    );
+                }
             })
             .child(middle::boundary(self.state.clone()))
             .child(

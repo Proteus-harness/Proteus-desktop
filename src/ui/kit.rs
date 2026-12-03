@@ -531,6 +531,7 @@ mod hint_tests {
                     },
                     description,
                     shortcut,
+                    ..Hints::default()
                 },
                 Some(("Сохранить", false)),
                 Some("Сохранить настройки"),
@@ -583,6 +584,7 @@ mod hint_tests {
             title: TitleHint::Never,
             description: true,
             shortcut: false,
+            ..Hints::default()
         };
         assert_eq!(
             caption_hint_content(
@@ -656,7 +658,8 @@ mod hint_tests {
                 Hints {
                     title: TitleHint::Never,
                     description: false,
-                    shortcut: true
+                    shortcut: true,
+                    ..Hints::default()
                 },
                 None,
                 Some("Сохранить"),

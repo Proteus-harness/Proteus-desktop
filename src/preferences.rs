@@ -72,10 +72,14 @@ impl TitleHint {
     }
 }
 
-/// Independent parts of a hover tooltip, applied immediately on this device.
+/// Delay before showing a tooltip after its trigger is entered, in ms.
+pub const HINT_SHOW_DELAY: RangeInclusive<u16> = 0..=1000;
+
+/// Appearance and timing of tooltips in a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hints {
+    pub show_delay_ms: u16,
     pub title: TitleHint,
     pub description: bool,
     pub shortcut: bool,
@@ -84,10 +88,23 @@ pub struct Hints {
 impl Default for Hints {
     fn default() -> Self {
         Self {
+            show_delay_ms: 120,
             title: TitleHint::Clipped,
             description: true,
             shortcut: true,
         }
+    }
+}
+
+impl Hints {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if !HINT_SHOW_DELAY.contains(&self.show_delay_ms) {
+            return Err(anyhow!(
+                "show_delay_ms {} is outside {HINT_SHOW_DELAY:?}",
+                self.show_delay_ms
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -233,6 +250,7 @@ pub enum Preference {
     SurfaceRadius,
     Motion,
     FrameMeter,
+    HintDelay,
     HintTitle,
     HintDescription,
     HintShortcut,
@@ -264,6 +282,7 @@ impl Preference {
             }
             Self::Motion => prefs.motion == MotionPreference::default(),
             Self::FrameMeter => !prefs.show_frame_meter,
+            Self::HintDelay => prefs.hints.show_delay_ms == Hints::default().show_delay_ms,
             Self::HintTitle => prefs.hints.title == Hints::default().title,
             Self::HintDescription => prefs.hints.description == Hints::default().description,
             Self::HintShortcut => prefs.hints.shortcut == Hints::default().shortcut,
@@ -299,6 +318,7 @@ impl Preference {
             }
             Self::Motion => prefs.motion = MotionPreference::default(),
             Self::FrameMeter => prefs.show_frame_meter = false,
+            Self::HintDelay => prefs.hints.show_delay_ms = Hints::default().show_delay_ms,
             Self::HintTitle => prefs.hints.title = Hints::default().title,
             Self::HintDescription => prefs.hints.description = Hints::default().description,
             Self::HintShortcut => prefs.hints.shortcut = Hints::default().shortcut,
@@ -653,6 +673,10 @@ fn parse(text: &str, path: &Path) -> Result<Preferences> {
         .validate()
         .with_context(|| format!("invalid view sizes in {}", path.display()))?;
     preferences
+        .hints
+        .validate()
+        .with_context(|| format!("invalid tooltip settings in {}", path.display()))?;
+    preferences
         .fonts
         .validate()
         .with_context(|| format!("invalid fonts in {}", path.display()))?;
@@ -689,6 +713,7 @@ fn decode_saved(text: &str) -> serde_json::Result<Preferences> {
             title,
             description,
             shortcut,
+            ..Hints::default()
         })?;
         upgraded = true;
     }
@@ -922,6 +947,7 @@ mod tests {
         use super::{Hints, TitleHint};
         let path = std::path::Path::new("fixture.json");
         let default = super::parse("{}", path).unwrap().hints;
+        assert_eq!(default.show_delay_ms, 120);
         assert_eq!(default.title, TitleHint::Clipped);
         assert!(default.description);
         assert!(default.shortcut);
@@ -933,6 +959,7 @@ mod tests {
             for description in [false, true] {
                 for shortcut in [false, true] {
                     let expected = Hints {
+                        show_delay_ms: if description { 0 } else { 1000 },
                         title,
                         description,
                         shortcut,
@@ -991,6 +1018,7 @@ mod tests {
             r#"{"hints":{"title":"sometimes"}}"#,
             r#"{"hints":{"description":"false"}}"#,
             r#"{"hints":{"shortcut":0}}"#,
+            r#"{"hints":{"show_delay_ms":1001}}"#,
             r#"{"hints":{"unknown":true}}"#,
             r#"{"hints":"off","view":{"scale":13}}"#,
             r#"{"view":{"interface_text":11}}"#,
@@ -1015,6 +1043,7 @@ mod tests {
             (Scale, "/view/scale", json!(150)),
             (SurfaceRadius, "/view/surface_radius", json!(4)),
             (Motion, "/motion", json!("off")),
+            (HintDelay, "/hints/show_delay_ms", json!(350)),
             (HintTitle, "/hints/title", json!("always")),
             (HintDescription, "/hints/description", json!(false)),
             (HintShortcut, "/hints/shortcut", json!(false)),

@@ -122,7 +122,7 @@ impl Workspace {
                 icon: dragged
                     .clone()
                     .filter(|_| open)
-                    .map(|view| item_box(vertical).child(view).into_any_element()),
+                    .map(|view| item_box(place).child(view).into_any_element()),
             }
         };
         let mut row = Vec::new();
@@ -137,7 +137,7 @@ impl Workspace {
                 div()
             } else {
                 let arrangement = self.badge_arrangement.clone();
-                item_box(vertical)
+                item_box(place)
                     .on_prepaint(move |bounds, _, _| arrange::record(&arrangement, id, bounds))
                     .child(self.badges[id].clone())
             };
@@ -218,12 +218,14 @@ impl Workspace {
     }
 }
 
-/// Holder of one icon, with a hairline of room along the row; in the rail
-/// the room matches the gap between the rail's own buttons.
-fn item_box(vertical: bool) -> Div {
+/// Give each background the same breathing room on both sides, including
+/// at the ends of the composer scroll viewport.
+fn item_box(place: BadgePlace) -> Div {
     let item = div().flex_none();
-    if vertical {
+    if place.is_rail() {
         item.py(px(2.))
+    } else if place.is_composer() {
+        item.px(crate::ui::prefs::scaled(2.))
     } else {
         item.px(px(1.))
     }

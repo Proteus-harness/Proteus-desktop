@@ -23,6 +23,7 @@ pub struct ProgressCircle {
     size: Size,
     children: Vec<AnyElement>,
     loading: bool,
+    stroke_ratio: f32,
 }
 
 impl ProgressCircle {
@@ -37,6 +38,7 @@ impl ProgressCircle {
             size: Size::default(),
             children: Vec::new(),
             loading: false,
+            stroke_ratio: 0.15,
         }
     }
 
@@ -52,6 +54,12 @@ impl ProgressCircle {
     /// Set the color of the progress circle.
     pub fn color(mut self, color: impl Into<Hsla>) -> Self {
         self.color = Some(color.into());
+        self
+    }
+
+    /// Set the stroke width as a fraction of the circle's diameter.
+    pub fn stroke_ratio(mut self, ratio: f32) -> Self {
+        self.stroke_ratio = ratio.clamp(0., 0.5);
         self
     }
 
@@ -71,7 +79,12 @@ impl ProgressCircle {
 
     /// Render the arc canvas. `start_value` and `end_value` are in 0.0–100.0 percentage.
     /// The progress arc is skipped when `end_value <= 0`.
-    fn render_circle(start_value: f32, end_value: f32, color: Hsla) -> impl IntoElement {
+    fn render_circle(
+        start_value: f32,
+        end_value: f32,
+        color: Hsla,
+        stroke_ratio: f32,
+    ) -> impl IntoElement {
         struct PrepaintState {
             start_value: f32,
             end_value: f32,
@@ -82,8 +95,8 @@ impl ProgressCircle {
 
         canvas(
             move |bounds: Bounds<Pixels>, _window: &mut Window, _cx: &mut App| {
-                let stroke_width = (bounds.size.width * 0.15).min(px(5.));
                 let actual_size = bounds.size.width.min(bounds.size.height);
+                let stroke_width = (actual_size * stroke_ratio).min(px(5.));
                 let actual_radius = (actual_size.as_f32() - stroke_width.as_f32()) / 2.;
                 PrepaintState {
                     start_value,
@@ -145,6 +158,7 @@ impl RenderOnce for ProgressCircle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let value = self.value;
         let loading = self.loading;
+        let stroke_ratio = self.stroke_ratio;
         let accessibility_label = self.accessibility_label;
         let animated_value = transition(
             (self.id.clone(), "value"),
@@ -187,12 +201,12 @@ impl RenderOnce for ProgressCircle {
                         move |this, delta| {
                             let end = ease_in_out(delta) * 100.;
                             let start = ease_in_out(((delta - 0.5) / 0.5).clamp(0., 1.)) * 100.;
-                            this.child(Self::render_circle(start, end, color))
+                            this.child(Self::render_circle(start, end, color, stroke_ratio))
                         },
                     )
                     .into_any_element()
                 } else {
-                    this.child(Self::render_circle(0., animated_value, color))
+                    this.child(Self::render_circle(0., animated_value, color, stroke_ratio))
                         .into_any_element()
                 }
             })

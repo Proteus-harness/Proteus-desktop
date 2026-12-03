@@ -75,6 +75,7 @@ impl VisualConfig {
     pub fn validate(&self) -> Result<()> {
         self.fonts.validate()?;
         self.view.validate()?;
+        self.hints.validate()?;
         self.sidebar.validate()?;
         for (kind, name) in [("dark", &self.themes.dark), ("light", &self.themes.light)] {
             if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {

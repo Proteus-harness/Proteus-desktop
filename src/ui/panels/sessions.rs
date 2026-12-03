@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::HoverCard;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::hover_card;
 use super::session_list::{ItemId, LayoutSlot, OrderGroup, branch_key};
 use super::session_row::Look;
 use crate::sessions::{Row, View};
@@ -586,7 +586,6 @@ impl Workspace {
             .id(("session-project", gi))
             .group("project-row")
             .relative()
-            .mt_1()
             .px_2()
             .py_1()
             .gap_2()
@@ -661,11 +660,9 @@ impl Workspace {
                 ))
             })
             .trigger_style(StyleRefinement::default().w_full());
-        HoverCard::new(ElementId::Path(Arc::from(card_path.as_path())))
-            .anchor(Anchor::LeftCenter)
-            .w_full()
-            .trigger(row)
-            .content(move |_, _, cx| project_card(&card_path, &card_workspace, cx))
+        hover_card::row(ElementId::Path(Arc::from(card_path.as_path())), row, cx)
+            .mt_1()
+            .content(move |_, window, cx| project_card(&card_path, &card_workspace, window, cx))
     }
 
     fn render_more(
@@ -745,7 +742,12 @@ impl Workspace {
     }
 }
 
-fn project_card(path: &Path, workspace: &WeakEntity<Workspace>, cx: &App) -> Stateful<Div> {
+fn project_card(
+    path: &Path,
+    workspace: &WeakEntity<Workspace>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
     let preferences = prefs::current(cx);
     let pinned = preferences.pinned_projects.contains(path);
     let (count, has_more) = workspace
@@ -788,33 +790,18 @@ fn project_card(path: &Path, workspace: &WeakEntity<Workspace>, cx: &App) -> Sta
                 cx.refresh_windows();
             }
         });
-    kit::popup_surface(cx)
-        .id("session-project-card")
-        .occlude()
-        .tab_group()
-        .max_w(rems(22.))
-        .min_w(rems(12.))
-        .p_2()
-        .text_sm()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().min_w_0().flex_1().child(folder_name(path)))
-                .child(pin),
-        )
-        .child(
-            v_flex()
-                .gap_1()
-                .pt_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(if has_more {
-                    format!("Загружено: {count}")
-                } else {
-                    count
-                })
-                .child(div().whitespace_normal().child(path.display().to_string())),
-        )
+    let count = if has_more {
+        format!("Загружено {count}")
+    } else {
+        count
+    };
+    hover_card::surface(
+        folder_name(path),
+        Some(pin.into_any_element()),
+        [count, path.display().to_string()],
+        window,
+        cx,
+    )
 }
 
 /// Motion keys of a project folder's chats and of its chats past the first.

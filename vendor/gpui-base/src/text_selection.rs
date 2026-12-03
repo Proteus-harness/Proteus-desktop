@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
-    Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
+    FocusHandle, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
     InspectorElementId, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Style,
     Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window, point, px,
@@ -226,6 +226,7 @@ pub struct TextSelectionRegistration {
     synthetic_auto_scroll: bool,
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     rendered: Option<WeakEntity<RenderedMarker>>,
+    scroll_key: Option<GlobalElementId>,
 }
 
 impl TextSelectionRegistration {
@@ -243,6 +244,7 @@ impl TextSelectionRegistration {
             synthetic_auto_scroll: true,
             selection_edges: None,
             rendered: None,
+            scroll_key: None,
         }
     }
 
@@ -279,6 +281,13 @@ impl TextSelectionRegistration {
         self.rendered
             .as_ref()
             .is_some_and(|marker| marker.upgrade().is_some())
+    }
+
+    /// Element-owned participants may be recreated when their row reenters a
+    /// virtual list. Match their last projection by element path then.
+    pub(crate) fn with_scroll_key(mut self, key: Option<&GlobalElementId>) -> Self {
+        self.scroll_key = key.cloned();
+        self
     }
 
     /// Marks a participant that scrolls its own content in response to
@@ -1341,6 +1350,37 @@ struct ParticipantPaintOrder {
     refresh_requested: bool,
 }
 
+/// A finished selection can outlive the viewport that painted its ends.
+/// Keep just the selected text and the projections of the drawn participants.
+struct ScrollSelection {
+    owner: WeakEntity<FocusHandle>,
+    text: String,
+    projections: HashMap<ScrollParticipant, ScrollProjection>,
+    parked: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum ScrollParticipant {
+    Entity(EntityId),
+    Element(GlobalElementId),
+}
+
+#[derive(Clone, Copy)]
+struct ScrollProjection {
+    id: EntityId,
+    snapshot: TextSelectionSnapshot,
+    origin: Point<Pixels>,
+}
+
+impl ScrollParticipant {
+    fn of(id: EntityId, geometry: &TextSelectionRegistration) -> Self {
+        match &geometry.scroll_key {
+            Some(key) => Self::Element(key.clone()),
+            None => Self::Entity(id),
+        }
+    }
+}
+
 /// Window-local generic text-selection state.
 #[derive(Default)]
 struct WindowSelectionState {
@@ -1370,6 +1410,7 @@ struct WindowSelectionState {
     #[cfg(test)]
     snapshot_visits: Cell<usize>,
     mouse_down_prepared: bool,
+    scroll_selection: Option<ScrollSelection>,
     auto_scroll: AutoScroll,
     /// Where the anchor's text was when the last synthetic wheel went out,
     /// and how many went out without moving it. A container at its end
@@ -1755,6 +1796,17 @@ impl WindowSelectionState {
     }
 
     fn clear_state(&mut self, cx: &mut App) -> Vec<ClearHandler> {
+        self.scroll_selection = None;
+        self.clear_gesture(cx);
+        self.participants
+            .borrow()
+            .values()
+            .filter_map(|registration| registration.participant.upgrade())
+            .filter_map(|participant| participant.update(cx, |state, cx| state.clear_state(cx)))
+            .collect()
+    }
+
+    fn clear_gesture(&mut self, cx: &mut App) {
         self.draw_changed.get_mut().clear();
         self.table_cell_anchor.set(None);
         self.touch_select_all = false;
@@ -1769,12 +1821,25 @@ impl WindowSelectionState {
             self.touch_changed(cx);
         }
         self.prune_dead_participants();
-        self.participants
-            .borrow()
-            .values()
-            .filter_map(|registration| registration.participant.upgrade())
-            .filter_map(|participant| participant.update(cx, |state, cx| state.clear_state(cx)))
-            .collect()
+    }
+
+    fn park_scroll_selection(&mut self, window: &mut Window, cx: &mut App) -> Vec<ClearHandler> {
+        let Some(owner) = self
+            .scroll_selection
+            .as_ref()
+            .and_then(|selection| selection.owner.upgrade())
+        else {
+            return self.clear_state(cx);
+        };
+        self.clear_gesture(cx);
+        if let Some(selection) = &mut self.scroll_selection {
+            selection.parked = true;
+        }
+        // The focused text view can disappear with the row. Keep Copy routed
+        // through the mounted transcript, while the normal key map still owns it.
+        let focus = owner.read(cx).clone();
+        focus.focus(window, cx);
+        Vec::new()
     }
 
     /// Tells whoever draws the handles and the menu that they changed.
@@ -1847,7 +1912,8 @@ impl WindowSelectionState {
 
     /// Returns whether a drag or a participant-local selection is active.
     pub fn has_selection(&self, cx: &App) -> bool {
-        self.snapshot().is_some()
+        self.parked_scroll_selection().is_some()
+            || self.snapshot().is_some()
             || self.participants.borrow().values().any(|registration| {
                 registration
                     .participant
@@ -1879,6 +1945,7 @@ impl WindowSelectionState {
     }
 
     fn prepare_for_mouse_down(&mut self, extend: bool, cx: &mut App) -> Vec<ClearHandler> {
+        self.scroll_selection = None;
         let pending_extension_anchor = extend.then(|| self.anchor.clone()).flatten();
         let unit = extend.then(|| self.unit.take()).flatten();
         if !extend {
@@ -2554,6 +2621,27 @@ impl WindowSelectionState {
 
         let participants = self.participants.borrow();
         let registration = participants.get(&id)?;
+        if let Some(selection) = self.parked_scroll_selection() {
+            let geometry = &registration.registration;
+            let ScrollProjection {
+                id: previous,
+                mut snapshot,
+                origin,
+            } = *selection
+                .projections
+                .get(&ScrollParticipant::of(id, geometry))?;
+            for endpoint in [&mut snapshot.anchor, &mut snapshot.cursor] {
+                if endpoint.entity_id == Some(previous) {
+                    endpoint.entity_id = Some(id);
+                }
+            }
+            let delta = geometry.bounds.origin + geometry.scroll_offset - origin;
+            if let Some(points) = &mut snapshot.window_points {
+                points.anchor += delta;
+                points.cursor += delta;
+            }
+            return Some(snapshot);
+        }
         (registration.registration.scope == self.active_scope
             && self.participates(id, registration)
             && self.single_participant().is_none_or(|single| single == id))
@@ -2563,6 +2651,12 @@ impl WindowSelectionState {
             snapshot.coverage = self.coverage_for(id);
             snapshot
         })
+    }
+
+    fn parked_scroll_selection(&self) -> Option<&ScrollSelection> {
+        self.scroll_selection
+            .as_ref()
+            .filter(|selection| selection.parked && selection.owner.upgrade().is_some())
     }
 
     fn changed_snapshots(
@@ -2869,8 +2963,68 @@ impl TextSelection {
         let Some(state) = live_text_selection_state(window, cx) else {
             return String::new();
         };
+        if let Some(selection) = state.read(cx).parked_scroll_selection() {
+            return selection.text.clone();
+        }
         let items = state.read(cx).copy_items(cx);
         resolve_copy_items(items, cx)
+    }
+
+    /// Preserve a finished pointer selection when a virtual list scrolls its
+    /// endpoints out of view. Call before applying the wheel delta. The focus
+    /// entity must be retained only while that list is mounted in this window.
+    pub fn preserve_on_scroll(
+        owner: &WeakEntity<FocusHandle>,
+        viewport: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let Some(state) = WindowSelectionState::existing(window, cx) else {
+            return;
+        };
+        let current = state.read(cx);
+        if current.scroll_selection.is_some() || current.is_selecting || current.touch.active {
+            return;
+        }
+        let Some(points) = current
+            .snapshot()
+            .and_then(|snapshot| snapshot.window_points)
+        else {
+            return;
+        };
+        if !viewport.contains(&points.anchor) && !viewport.contains(&points.cursor) {
+            return;
+        }
+        let projections = current
+            .participants
+            .borrow()
+            .iter()
+            .filter_map(|(&id, registration)| {
+                let participant = registration.participant.upgrade()?;
+                let snapshot = participant.read(cx).snapshot?;
+                let geometry = &registration.registration;
+                Some((
+                    ScrollParticipant::of(id, geometry),
+                    ScrollProjection {
+                        id,
+                        snapshot,
+                        origin: geometry.bounds.origin + geometry.scroll_offset,
+                    },
+                ))
+            })
+            .collect();
+        let items = current.copy_items(cx);
+        let text = resolve_copy_items(items, cx);
+        if !text.is_empty() {
+            state.update(cx, |state, _| {
+                state.scroll_selection = Some(ScrollSelection {
+                    owner: owner.clone(),
+                    text,
+                    projections,
+                    parked: false,
+                });
+            });
+        }
     }
 
     /// Returns whether the window has a geometry selection or any participant
@@ -3203,10 +3357,17 @@ fn schedule_selection_frame(
             let stale = state
                 .read(cx)
                 .stale_participants(state.read(cx).layer_painted.get());
+            let owner_departed = state
+                .read(cx)
+                .scroll_selection
+                .as_ref()
+                .is_some_and(|selection| selection.owner.upgrade().is_none());
             // Retiring an endpoint is a real selection change. Ordinary
             // frame publication does not write the shared window entity.
-            let mut handlers = if state.read(cx).endpoint_departed(&stale) {
+            let mut handlers = if owner_departed {
                 state.update(cx, |state, cx| state.clear_state(cx))
+            } else if state.read(cx).endpoint_departed(&stale) {
+                state.update(cx, |state, cx| state.park_scroll_selection(window, cx))
             } else {
                 Vec::new()
             };
@@ -4208,6 +4369,61 @@ mod tests {
             selection_state.end(cx);
             assert!(!selection_state.is_selecting());
         });
+    }
+
+    #[gpui::test]
+    fn wheel_selection_survives_a_recreated_row_until_the_next_press(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, cx| WindowSelectionView {
+            selection: TextSelectionHandle::new("unused", cx),
+        });
+        window
+            .update(cx, |_, window, cx| {
+                let state = WindowSelectionState::ensure(window, cx);
+                let owner = cx.new(|cx| cx.focus_handle());
+                let key = window.with_global_id("wheel-row".into(), |key, _| key.clone());
+                let registration = |y| {
+                    let bounds = Bounds::new(point(px(0.), px(y)), size(px(50.), px(20.)));
+                    TextSelectionRegistration::new(
+                        Hitbox {
+                            id: HitboxId::placeholder(),
+                            bounds,
+                            content_mask: ContentMask { bounds },
+                            behavior: HitboxBehavior::Normal,
+                        },
+                        bounds,
+                    )
+                    .with_scroll_key(Some(&key))
+                    .with_text_bounds(vec![bounds])
+                };
+                let original = TextSelectionHandle::new("selected row", cx);
+                state.update(cx, |state, cx| {
+                    state.register_participant(original.clone(), registration(0.), cx);
+                    state.begin(point(px(1.), px(2.)), false, cx);
+                    state.update(point(px(8.), px(2.)), cx);
+                    state.end(cx);
+                });
+                let viewport = Bounds::new(point(px(0.), px(0.)), size(px(80.), px(80.)));
+                TextSelection::preserve_on_scroll(&owner.downgrade(), viewport, window, cx);
+                state.update(cx, |state, cx| {
+                    assert!(state.park_scroll_selection(window, cx).is_empty());
+                    state
+                        .participants
+                        .borrow_mut()
+                        .remove(&original.entity_id());
+                });
+                assert_eq!(TextSelection::selected_text(window, cx), "selected row");
+
+                let recreated = TextSelectionHandle::new("selected row", cx);
+                state.update(cx, |state, cx| {
+                    state.register_participant(recreated.clone(), registration(30.), cx);
+                    let selection = state.participant_snapshot(recreated.entity_id()).unwrap();
+                    assert_eq!(selection.anchor().entity_id(), Some(recreated.entity_id()));
+                    assert_eq!(selection.window_points().unwrap().anchor().y, px(32.));
+                    state.prepare_for_mouse_down(false, cx);
+                });
+                assert!(!TextSelection::has_selection(window, cx));
+            })
+            .unwrap();
     }
 
     #[gpui::test]
