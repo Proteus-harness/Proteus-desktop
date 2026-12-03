@@ -11,6 +11,7 @@ use proteus_contracts::app_protocol::{
     AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool,
 };
 use proteus_contracts::domain::{Event, ImageRef, MessageId, ThreadId, ToolResult};
+use serde::Deserialize;
 use serde_json::Value;
 
 const MAX_SUBAGENT_TOOLS: usize = 64;
@@ -740,7 +741,7 @@ fn install_tool_result(tool: &mut AppTranscriptTool, ok: bool, text: String, met
     if let Some(terminal) = tool
         .metadata
         .get("tool_terminal")
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .and_then(|value| Deserialize::deserialize(value).ok())
     {
         tool.terminal = Some(terminal);
     }

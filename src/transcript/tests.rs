@@ -89,6 +89,11 @@ fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
             terminal: terminal.clone(),
         },
     );
+    let replacement = proteus_contracts::contracts::ToolTerminalRef {
+        id: Uuid::from_u128(3),
+        title: "replacement 🦀".into(),
+        tty: true,
+    };
     for ok in [false, true] {
         for error in [None, Some(String::new()), Some("cancelled 🦀".to_owned())] {
             for output in ["", "stdout\nwith output"] {
@@ -114,10 +119,16 @@ fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
                         },
                     ],
                 ] {
-                    for metadata in [
-                        serde_json::Value::Null,
-                        serde_json::json!({"tool_terminal": terminal, "other": [1, 2, 3]}),
-                        serde_json::json!({"tool_terminal": {"invalid": true}}),
+                    for (metadata, expected_terminal) in [
+                        (serde_json::Value::Null, &terminal),
+                        (
+                            serde_json::json!({"tool_terminal": replacement, "other": [1, 2, 3]}),
+                            &replacement,
+                        ),
+                        (
+                            serde_json::json!({"tool_terminal": {"invalid": true}}),
+                            &terminal,
+                        ),
                     ] {
                         let result = ToolResult::new(
                             "call".into(),
@@ -125,7 +136,7 @@ fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
                             output.into(),
                             content.clone(),
                             error.clone(),
-                            metadata,
+                            metadata.clone(),
                         );
                         let mut borrowed = initial.clone();
                         let mut owned = initial.clone();
@@ -137,6 +148,8 @@ fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
                         );
                         let actual = owned.entries()[0].tool.as_deref().unwrap();
                         assert_eq!(actual.result.as_deref(), Some(expected.as_str()));
+                        assert_eq!(actual.terminal.as_ref(), Some(expected_terminal));
+                        assert_eq!(actual.metadata, metadata);
                         assert_eq!(
                             serde_json::to_vec(actual).unwrap(),
                             serde_json::to_vec(borrowed.entries()[0].tool.as_deref().unwrap())

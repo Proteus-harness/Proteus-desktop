@@ -21,19 +21,12 @@ pub struct Context {
 pub struct State {
     pub connected: bool,
     // Session configuration is immutable after acceptance by a chat.
-    #[serde(serialize_with = "serialize_config")]
+    #[serde(serialize_with = "serialize_shared")]
     pub config: Option<Arc<ConfigSummary>>,
     pub context: Option<Context>,
     pub execution: AppExecutionState,
     pub pending: Option<AppPendingRequests>,
     pub activity: Option<AppSessionActivity>,
-}
-
-fn serialize_config<S: Serializer>(
-    config: &Option<Arc<ConfigSummary>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    config.as_deref().serialize(serializer)
 }
 
 #[derive(Clone, Debug, Serialize)]
