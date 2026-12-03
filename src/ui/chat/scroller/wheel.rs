@@ -5,23 +5,18 @@
 //! whole unmeasured page. Replay the requested pixels between real layouts.
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{ListOffset, ListState, Pixels, px};
+use gpui_kit::{ListState, Pixels, px};
 
 #[derive(Default)]
 pub(super) struct WheelScroll {
-    pub(super) painted: Rc<Cell<Option<ListOffset>>>,
-    anchor: Option<ListOffset>,
+    pub(super) layout_ready: Rc<Cell<bool>>,
     remaining: Pixels,
 }
 
 impl WheelScroll {
-    /// Called after the native list's bubble handler, so nested scroll areas
-    /// retain first refusal. Undo its estimated movement before replaying it.
-    pub(super) fn push(&mut self, delta: Pixels, list: &ListState) {
-        if let Some(top) = self.painted.get().or(self.anchor) {
-            list.scroll_to(top);
-            self.remaining -= delta;
-        }
+    /// Accumulate wheel input without changing the list until the next frame.
+    pub(super) fn push(&mut self, delta: Pixels) {
+        self.remaining -= delta;
     }
 
     /// At most one step per layout. Toward newer rows, a large burst may
@@ -34,7 +29,7 @@ impl WheelScroll {
         overdraw: Pixels,
         forward_room: Pixels,
     ) -> bool {
-        if self.remaining != px(0.) && self.painted.take().is_some() {
+        if self.remaining != px(0.) && self.layout_ready.replace(false) {
             let normal = overdraw / 2.;
             let forward = (self.remaining / 2.)
                 .min(forward_room)
@@ -43,21 +38,17 @@ impl WheelScroll {
             let distance = self.remaining.clamp(-normal, forward);
             self.remaining -= distance;
             list.scroll_by(distance);
-            self.anchor = Some(list.logical_scroll_top());
         }
         self.remaining != px(0.)
     }
 
-    pub(super) fn invalidate(&mut self, list: &ListState) {
-        // Keep the splice-adjusted anchor for input arriving before layout,
-        // but do not replay against its new, still unmeasured neighbours.
-        self.anchor = Some(list.logical_scroll_top());
-        self.painted.set(None);
+    pub(super) fn invalidate(&mut self) {
+        self.layout_ready.set(false);
     }
 
-    pub(super) fn clear(&mut self, list: &ListState) {
+    pub(super) fn clear(&mut self) {
         self.remaining = px(0.);
-        self.invalidate(list);
+        self.invalidate();
     }
 }
 
