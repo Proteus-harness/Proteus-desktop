@@ -112,23 +112,23 @@ impl Chat {
             self.send_codex(window, cx);
             return;
         }
+        if !self.session.connected || self.attachments_loading {
+            return;
+        }
         let draft_source = self.composer.read(cx).text();
         let draft_text = match draft_source.as_str() {
             Some(text) => text.to_owned(),
             None => String::from(draft_source),
         };
-        let text = draft_text.trim().to_owned();
-        if (text.is_empty() && self.attachments.is_empty())
-            || !self.session.connected
-            || self.attachments_loading
-        {
+        let text = draft_text.trim();
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
         self.attachment_generation = self.attachment_generation.wrapping_add(1);
         let draft = std::mem::take(&mut self.attachments);
         let request = SendRequest {
             id: Some(format!("run-{}", uuid::Uuid::new_v4().simple())),
-            text: text.clone(),
+            text: text.to_owned(),
             images: Vec::new(),
             options: RunOptions::default(),
             session_dir: self.session.dir.clone(),
@@ -142,7 +142,7 @@ impl Chat {
             .unwrap_or_default();
         self.session.feedback.begin_with_names(
             request_id.clone(),
-            text.clone(),
+            request.text.clone(),
             draft.image_names(),
             queued,
         );
