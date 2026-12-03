@@ -27,9 +27,14 @@ def options(args):
     return config, application + after if separator else application
 
 
-def check_backend_modules(backend, base, explicit):
+def check_backend_modules(backend, base, explicit, *, path):
+    # Backend::launch prepends the selected executable's parent before spawn.
+    parent = str(backend.parent)
+    if os.pathsep in parent:
+        raise SystemExit(f"Cannot add backend directory to PATH: {parent}")
+    path = os.pathsep.join((parent, path))
     if not explicit:
-        require_modules(base)
+        require_modules(base, path=path)
         return
     # An explicit alias of the base executable still selects the base runtime.
     try:
@@ -37,7 +42,7 @@ def check_backend_modules(backend, base, explicit):
     except (OSError, RuntimeError):
         base_backend = None
     if backend == base_backend:
-        require_modules(base)
+        require_modules(base, path=path)
         return
 
     # Match the Native module inventory's layout for an independent backend.
@@ -51,7 +56,7 @@ def check_backend_modules(backend, base, explicit):
         return
     except OSError as error:
         raise SystemExit(f"Cannot inspect module metadata in {modules}: {error}") from error
-    require_modules(root)
+    require_modules(root, path=path)
 
 
 def uses_local_backend(application):
@@ -80,7 +85,7 @@ def main(args):
         if backend is None:
             raise SystemExit(f"Ready Proteus backend not found. {hint}")
         env["PROTEUS_BIN"] = str(backend)
-        check_backend_modules(backend, base, explicit=override is not None)
+        check_backend_modules(backend, base, explicit=override is not None, path=env["PATH"])
     if config.build_extensions:
         extensions = resolve("extensions")
         subprocess.run([sys.executable, str(extensions / "package.py"), "--dev"], check=True, env=env)

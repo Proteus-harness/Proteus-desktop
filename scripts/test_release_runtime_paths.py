@@ -202,7 +202,10 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.runner.main(["/workspace", "--config", "profile"]), 0)
         self.run.assert_not_called()
         self.sources.resolve.assert_not_called()
-        self.runtime.require_modules.assert_called_once_with(Path("/synthetic/desktop/build/Proteus"))
+        base = Path("/synthetic/desktop/build/Proteus")
+        self.runtime.require_modules.assert_called_once_with(
+            base, path=os.pathsep.join(("/ready", str(base / "bin"), "/synthetic/bin")),
+        )
         call = self.call.call_args
         self.assertEqual(call.args[0], ["cargo", "run", "--locked", "-p", "proteus-native", "--", "/workspace", "--config", "profile"])
         self.assertEqual(call.kwargs["env"]["PROTEUS_BIN"], "/ready/proteus")
@@ -347,6 +350,35 @@ class RunCliTests(unittest.TestCase):
                 binary(root / "bin/selected-module")
                 self.assert_reached_cargo(self.invoke(backend, ("/workspace", "--config", "profile")),
                                      backend, "/workspace", "--config", "profile")
+
+    def test_bare_module_commands_follow_the_launched_backend_search_path(self):
+        base_backend = binary(self.base / "bin/proteus")
+        base_worker = binary(self.base / "bin/proteus-fixture-module")
+        package(self.base, "share/modules", "module.json", base_worker.name)
+        external = self.root / "installed"
+        external_backend = binary(external / "bin/proteus")
+        external_worker = binary(external / "bin/proteus-external-fixture-module")
+        package(external, "share/modules", "module.json", external_worker.name)
+        for override, backend, worker in (
+            (None, base_backend, base_worker),
+            ("proteus", base_backend, base_worker),
+            (external_backend, external_backend, external_worker),
+        ):
+            with self.subTest(override=override):
+                self.assert_reached_cargo(self.invoke(override), backend)
+                worker.chmod(0o644)
+                self.assert_blocked(self.invoke(override), f"missing executable {worker.name}")
+                worker.chmod(0o755)
+        external_worker.unlink()
+        self.assert_blocked(self.invoke(external_backend), f"missing executable {external_worker.name}")
+
+    @unittest.skipUnless(os.name == "posix", "native backend PATH assembly is Unix-specific")
+    def test_backend_directory_containing_path_separator_is_rejected(self):
+        external = self.root / f"installed{os.pathsep}with-separator"
+        backend = binary(external / "bin/proteus")
+        package(external, "share/modules", "module.json", "bin/proteus-fixture-module")
+        binary(external / "bin/proteus-fixture-module")
+        self.assert_blocked(self.invoke(backend), "Cannot add backend directory to PATH")
 
     def test_broken_selected_inventory_is_not_replaced_by_a_healthy_base(self):
         package(self.base, "share/modules", "module.json", "bin/base-module")
