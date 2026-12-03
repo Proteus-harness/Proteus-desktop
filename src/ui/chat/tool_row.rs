@@ -9,7 +9,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use proteus_contracts::contracts::ToolTerminalRef;
 use serde_json::Value;
-use std::{collections::HashSet, fmt};
+use std::{collections::HashSet, fmt, sync::Arc};
 
 use super::Chat;
 use crate::tool_display::{self, ArgumentValue, PlanStep, StepStatus};
@@ -17,6 +17,9 @@ use crate::ui::fade::faded;
 use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Hint as _, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
+
+mod patch_stats;
+pub(super) use patch_stats::PatchStats;
 
 /// Lines of a long block shown until the user asks for all of them.
 const PEEK_LINES: usize = 12;
@@ -106,48 +109,19 @@ pub(super) fn is_running(status: &str) -> bool {
     matches!(status, "running" | "approved")
 }
 
-fn line_with_name(
-    tool: &AppTranscriptTool,
-    name: impl IntoElement,
-    connected: bool,
-    cx: &App,
-) -> Div {
-    let stats = (tool.name == tool_display::APPLY_PATCH)
-        .then(|| tool_display::patch_text(tool_args(tool)))
-        .flatten()
-        .and_then(tool_display::patch_line_stats);
-    h_flex()
-        .gap_2()
-        .text_sm()
-        .min_w_0()
-        .child(status_icon(&tool.status, connected))
-        .child(name)
-        .children(
-            stats
-                .filter(|stats| *stats != (0, 0))
-                .map(|stats| diff_stats(stats, cx)),
-        )
-}
-
-fn diff_stats((added, removed): (usize, usize), cx: &App) -> Div {
-    crate::ui::diff::stat(added, removed, cx)
-}
-
 pub(super) fn render_tool(
+    chat: &Chat,
     key: u64,
-    tool: &AppTranscriptTool,
+    tool: &Arc<AppTranscriptTool>,
     expanded: bool,
-    full: Option<&HashSet<BlockPart>>,
-    diff: Option<Entity<crate::ui::diff::DiffView>>,
     external_clip: bool,
-    connected: bool,
-    terminal_supported: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
+    let diff = chat.tool_diffs.get(&key).map(|diff| diff.view.clone());
     let muted = cx.theme().chat_secondary_foreground;
     let fold = Fold {
         key,
-        full,
+        full: chat.full_blocks.get(&key),
         clip: external_clip
             || crate::ui::motion::moving(
                 &super::thread::reveal_key(cx.entity_id(), key),
@@ -180,7 +154,18 @@ pub(super) fn render_tool(
         key,
         tool.call_id.clone(),
     );
-    let header = line_with_name(tool, name, connected, cx)
+    let header = h_flex()
+        .gap_2()
+        .text_sm()
+        .min_w_0()
+        .child(status_icon(&tool.status, chat.session.connected))
+        .child(name)
+        .children(
+            chat.patch_stats
+                .get(key, tool)
+                .filter(|stats| *stats != (0, 0))
+                .map(|(added, removed)| crate::ui::diff::stat(added, removed, cx)),
+        )
         .id(row_id("tool", key))
         .chat_disclosure(cx)
         .children(
@@ -197,7 +182,9 @@ pub(super) fn render_tool(
                 }),
         )
         .when_some(
-            terminal_supported.then(|| tool.terminal.clone()).flatten(),
+            chat.supports_core()
+                .then(|| tool.terminal.clone())
+                .flatten(),
             |header, terminal| {
                 header.child(
                     kit::button(row_id("tool-terminal", key))

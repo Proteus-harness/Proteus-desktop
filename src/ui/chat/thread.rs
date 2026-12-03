@@ -23,7 +23,7 @@ use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
 
 pub(super) struct PreparedDiff {
-    view: Entity<crate::ui::diff::DiffView>,
+    pub(super) view: Entity<crate::ui::diff::DiffView>,
     // Transcript updates go through Arc::make_mut. A weak reference detects a
     // changed payload without keeping its arguments and result alive.
     source: Weak<AppTranscriptTool>,
@@ -301,19 +301,9 @@ impl Chat {
                 };
                 render_subagent(entry.key, &agent, self.session.connected, cx)
             }
-            (_, Role::System, Some(tool), _) => render_tool(
-                entry.key,
-                tool,
-                expanded,
-                self.full_blocks.get(&entry.key),
-                self.tool_diffs
-                    .get(&entry.key)
-                    .map(|diff| diff.view.clone()),
-                false,
-                self.session.connected,
-                self.supports_core(),
-                cx,
-            ),
+            (_, Role::System, Some(tool), _) => {
+                render_tool(self, entry.key, tool, expanded, false, cx)
+            }
             (_, Role::System, None, Some(agent)) => {
                 render_subagent(entry.key, agent, self.session.connected, cx)
             }
@@ -395,19 +385,7 @@ impl Chat {
         for (n, entry) in entries[run].iter().enumerate() {
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
-                render_tool(
-                    entry.key,
-                    tool,
-                    expanded,
-                    self.full_blocks.get(&entry.key),
-                    self.tool_diffs
-                        .get(&entry.key)
-                        .map(|diff| diff.view.clone()),
-                    moving_at.is_some(),
-                    self.session.connected,
-                    self.supports_core(),
-                    cx,
-                )
+                render_tool(self, entry.key, tool, expanded, moving_at.is_some(), cx)
             } else {
                 super::reasoning::render(
                     entry,

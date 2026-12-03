@@ -194,6 +194,7 @@ pub(super) struct Chat {
     full_blocks: HashMap<u64, HashSet<tool_row::BlockPart>>,
     /// Shared diff state survives folding and virtualized chat rows.
     tool_diffs: HashMap<u64, thread::PreparedDiff>,
+    patch_stats: tool_row::PatchStats,
     /// Folded tool runs the user opened, by the key of their first row.
     open_chains: HashSet<u64>,
     /// Rows pushed by live events, for enter motion.
@@ -445,6 +446,7 @@ impl Chat {
             expanded: HashSet::new(),
             full_blocks: HashMap::new(),
             tool_diffs: HashMap::new(),
+            patch_stats: tool_row::PatchStats::default(),
             open_chains: HashSet::new(),
             fresh_rows: Recent::default(),
             stamp_tail: None,
