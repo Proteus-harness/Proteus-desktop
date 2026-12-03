@@ -1,6 +1,7 @@
 """Toolchain preparation tests without network or a native compiler."""
 import hashlib
 import io
+import json
 from pathlib import Path
 import tarfile
 import tempfile
@@ -113,10 +114,86 @@ class TerminalToolchainTests(unittest.TestCase):
             cached.unlink()
             self.assertFalse(tools.receipt_valid(receipt, specification))
 
+    def warm_toolchain(self, root, zig, environment):
+        zig.parent.mkdir(parents=True, exist_ok=True)
+        zig.write_text(f"#!/bin/sh\n[ \"$1\" = version ] || exit 19\nprintf '%s\\n' {tools.ZIG_VERSION!r}\n")
+        zig.chmod(0o755)
+        report = root / "build/tools/ghostty-toolchain.json"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        specification = {
+            "zig": str(zig), "version": tools.ZIG_VERSION, "packages": tools.PACKAGES,
+            "cache_context": {
+                key: environment.get(key)
+                for key in ("ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_PKG_DIR", "XDG_CACHE_HOME", "HOME")
+            },
+        }
+        report.write_text(json.dumps({
+            "specification": specification,
+            "files": {str(zig): tools.fingerprint(zig)},
+        }))
+
+    def test_already_absolute_candidate_needs_one_version_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            zig = root / "bin/zig"
+            environment = {"PATH": str(zig.parent)}
+            self.warm_toolchain(root, zig, environment)
+            for selection in ({}, {"ZIG": str(zig)}):
+                with self.subTest(explicit=bool(selection)), \
+                     patch.object(tools, "_version", wraps=tools._version) as version:
+                    prepared = tools.prepare(root, environment | selection)
+                    self.assertEqual(prepared["ZIG"], str(zig))
+                self.assertEqual([call.args[0] for call in version.call_args_list], [str(zig)])
+
+    def test_symlink_candidate_still_validates_the_selected_absolute_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            zig = root / "bin/zig"
+            alias = root / "configured-zig"
+            environment = {"ZIG": str(alias)}
+            self.warm_toolchain(root, zig, environment)
+            alias.symlink_to(zig.relative_to(root))
+            with patch.object(tools, "_version", wraps=tools._version) as version:
+                prepared = tools.prepare(root, environment)
+            self.assertEqual(prepared["ZIG"], str(zig))
+            self.assertEqual([call.args[0] for call in version.call_args_list], [str(alias), str(zig)])
+            with patch.object(tools, "_version", side_effect=[tools.ZIG_VERSION, "0.16.0"]):
+                with self.assertRaisesRegex(RuntimeError, "Expected Zig 0.17.0"):
+                    tools.prepare(root, environment)
+
+    def test_incompatible_path_tool_rechecks_the_download_fallback_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            discovered = root / "bin/zig"
+            discovered.parent.mkdir()
+            discovered.touch(mode=0o755)
+            fallback = root / f"build/tools/zig-x86_64-linux-{tools.ZIG_VERSION}/zig"
+            environment = {"PATH": str(discovered.parent)}
+            self.warm_toolchain(root, fallback, environment)
+            with (
+                patch.object(tools.platform, "system", return_value="Linux"),
+                patch.object(tools.platform, "machine", return_value="x86_64"),
+                patch.object(tools, "download") as download,
+                patch.object(tools, "_version", side_effect=["0.16.0", "0.16.0"]) as version,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Expected Zig 0.17.0"):
+                    tools.prepare(root, environment)
+            download.assert_called_once_with(
+                tools.ZIG_URL, fallback.parent.with_name(f"{fallback.parent.name}.tar.xz"), tools.ZIG_SHA256,
+            )
+            self.assertEqual(
+                [call.args[0] for call in version.call_args_list],
+                [str(discovered), str(fallback)],
+            )
+
     def test_explicit_toolchain_is_authoritative(self):
-        with patch.object(tools, "_version", return_value="0.16.0"), patch.object(tools, "download") as download:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(tools, "_version", return_value="0.16.0"),
+            patch.object(tools, "download") as download,
+        ):
             with self.assertRaisesRegex(RuntimeError, "ZIG must be version 0.17.0"):
-                tools.prepare(Path.cwd(), {"ZIG": "/custom/zig"})
+                tools.prepare(Path(directory), {"ZIG": "/custom/zig"})
             download.assert_not_called()
 
 

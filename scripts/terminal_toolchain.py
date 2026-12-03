@@ -129,10 +129,14 @@ def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = N
     tools = root / "build/tools"
     explicit = environment.get("ZIG")
     zig = explicit or shutil.which("zig", path=environment.get("PATH"))
-    if explicit and _version(explicit, environment) != ZIG_VERSION:
-        raise RuntimeError(f"ZIG must be version {ZIG_VERSION}: {explicit}")
-    if zig and _version(zig, environment) != ZIG_VERSION:
-        zig = None
+    verified = None
+    if zig:
+        if _version(zig, environment) == ZIG_VERSION:
+            verified = zig
+        elif explicit:
+            raise RuntimeError(f"ZIG must be version {ZIG_VERSION}: {explicit}")
+        else:
+            zig = None
     if not zig:
         if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
             raise RuntimeError(f"Install Zig {ZIG_VERSION} and set ZIG for this platform")
@@ -144,7 +148,9 @@ def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = N
                 source.extractall(tools, filter="data")
         zig = str(binary)
     zig = str(Path(shutil.which(zig, path=environment.get("PATH")) or zig).resolve())
-    if _version(zig, environment) != ZIG_VERSION:
+    # A different absolute invocation can resolve an alias or symlink. It,
+    # and any downloaded fallback, still need their own version check.
+    if zig != verified and _version(zig, environment) != ZIG_VERSION:
         raise RuntimeError(f"Expected Zig {ZIG_VERSION}: {zig}")
     environment["ZIG"] = zig
     report = tools / "ghostty-toolchain.json"
