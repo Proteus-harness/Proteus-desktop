@@ -18,7 +18,7 @@ def options(args):
     if "--" in before:
         index = before.index("--")
         before, after, separator = before[:index], before[index + 1:], True
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--base", type=Path, default=ROOT / "build/Proteus",
                         help="existing portable runtime (default: build/Proteus)")
     parser.add_argument("--build-extensions", action="store_true",

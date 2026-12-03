@@ -276,6 +276,17 @@ class RunTests(unittest.TestCase):
             self.runner.main(["--agent", "codex"])
         self.call.assert_not_called()
 
+    def test_argument_prefixes_are_forwarded_without_selecting_other_runtime_or_building(self):
+        args = ["/workspace", "--build", "--bas=/other", "--config", "profile"]
+        self.assertEqual(self.runner.main(args), 0)
+        self.sources.resolve.assert_not_called()
+        self.run.assert_not_called()
+        self.runtime.require_extensions.assert_called_once()
+        self.assertEqual(self.runtime.require_extensions.call_args.args[0],
+                         Path("/synthetic/desktop/build/Proteus/share/extensions"))
+        self.assertEqual(self.call.call_args.args[0],
+                         ["cargo", "run", "--locked", "-p", "proteus-native", "--", *args])
+
     def test_wrapper_flags_after_delimiter_are_application_arguments(self):
         self.runner.main(["--", "--build-extensions", "--base", "/other"])
         self.sources.resolve.assert_not_called()
