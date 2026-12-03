@@ -642,3 +642,203 @@ fn document_renderer_preserves_global_format_priority_with_one_catalog_pass() {
     assert_eq!(first_document_renderer("missing", entries()), None);
     assert_eq!(visited.get(), 4);
 }
+
+#[::core::prelude::v1::test]
+fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
+    use super::*;
+    use crate::declarative::widget::{Direction, Gap, Node};
+    use crate::ui::layout_readiness::{Observation, observe};
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let visual = app.add_empty_window();
+    let (outer, outer_runtime, child, child_runtime) = visual.update(|window, cx| {
+        let payload = |source: &str| Content {
+            language: "disclosure-inert-fixture-language".into(),
+            source: source.into(),
+            context: serde_json::Value::Null,
+            source_revision: Some(0),
+        };
+        let (outer, outer_runtime) = unstarted_content(payload("outer"), window, cx);
+        let (child, child_runtime) =
+            unstarted_content(payload("nested source waiting for a renderer"), window, cx);
+        (outer, outer_runtime, child, child_runtime)
+    });
+    // Both runtimes attached while startup was held. Clear the errors so the
+    // unstarted child follows the real pending branch, not the error fallback.
+    outer_runtime.update(visual, |runtime, _| runtime.error = None);
+    child_runtime.update(visual, |runtime, _| runtime.error = None);
+    let (surface, root, preview) = visual.update(|window, cx| {
+        let surface = outer.update(cx, |outer, _| {
+            outer.body = true;
+            outer.rendered.clone()
+        });
+        let (root, preview) = surface.update(cx, |surface, cx| {
+            let visible = Node::Disclosure {
+                id: "details".into(),
+                label: "Details".into(),
+                open: true,
+                children: vec![Node::Content {
+                    id: "delayed".into(),
+                    language: "disclosure-inert-fixture-language".into(),
+                    source: "nested source waiting for a renderer".into(),
+                }],
+            };
+            // One more occurrence of the same wire id, under a closed parent.
+            // Its preparation cannot reparent the first occurrence's gate.
+            let preview = visible.clone();
+            let root = Rc::new(Node::Stack {
+                direction: Direction::Column,
+                gap: Gap::None,
+                transition: None,
+                children: vec![
+                    visible,
+                    Node::Disclosure {
+                        id: "hidden".into(),
+                        label: "Another section".into(),
+                        open: false,
+                        children: vec![Node::Disclosure {
+                            id: "details".into(),
+                            label: "Repeated id".into(),
+                            open: true,
+                            children: vec![],
+                        }],
+                    },
+                ],
+            });
+            let shared = Rc::new(Node::Stack {
+                direction: Direction::Column,
+                gap: Gap::None,
+                transition: None,
+                children: vec![
+                    preview.clone(),
+                    Node::Disclosure {
+                        id: "hidden".into(),
+                        label: "Shared leaf under another branch".into(),
+                        open: false,
+                        children: vec![preview.clone()],
+                    },
+                ],
+            });
+            surface.show(shared.clone(), 0, Default::default(), cx);
+            surface.prepare(window, cx);
+            // Substitute a real inert child without modifying the catalog. The
+            // same production preparation binds its parent readiness.
+            surface.fields.contents.get_mut("delayed").unwrap().view = Some(child.clone());
+            surface.prepare_fields(&shared, window, cx);
+            (root, preview)
+        });
+        (surface, root, preview)
+    });
+    visual.update(|_, cx| {
+        let outer = outer.read(cx);
+        let child = child.read(cx);
+        assert!(outer.rendered.read(cx).ready(cx), "outer tree is accepted");
+        assert!(
+            child.rendered.read(cx).layout_pending(cx),
+            "child is still pending"
+        );
+    });
+    let draw = |visual: &mut ::gpui::VisualTestContext, previous: Observation| {
+        let height = Rc::new(Cell::new(None));
+        let capture = height.clone();
+        let (_, observation) = observe(previous, || {
+            visual.draw(
+                point(px(0.), px(0.)),
+                size(
+                    AvailableSpace::Definite(px(600.)),
+                    AvailableSpace::MinContent,
+                ),
+                |window, cx| {
+                    let body =
+                        outer.update(cx, |outer, cx| outer.render(window, cx).into_any_element());
+                    div()
+                        .child(body)
+                        .on_prepaint(move |bounds, _, _| {
+                            capture.set(Some(bounds.size.height));
+                        })
+                        .into_any_element()
+                },
+            );
+        });
+        (observation, height.get().expect("native row was measured"))
+    };
+    let (shared, _) = draw(visual, Observation::default());
+    assert!(
+        !shared.is_ready(),
+        "a visible shared leaf cannot inherit the later hidden branch's gate"
+    );
+    visual.update(|window, cx| {
+        surface.update(cx, |surface, cx| {
+            surface.show(root.clone(), 0, Default::default(), cx);
+            surface.prepare(window, cx);
+        });
+    });
+    let (open, open_height) = draw(visual, Observation::default());
+    assert!(
+        !open.is_ready(),
+        "the open child must actually be observed as pending"
+    );
+    surface.update(visual, |surface, cx| {
+        surface.fields.disclosures.insert("details".into(), false);
+        assert!(surface.fields.contents["delayed"].view.is_some());
+        // The drag-preview path calls node() on deep-cloned widget nodes.
+        let _ = surface.node(&preview, "preview", cx);
+        cx.notify();
+    });
+    assert!(
+        !open.is_ready(),
+        "a copied preview cannot hide the real occurrence"
+    );
+    let Node::Stack { children, .. } = root.as_ref() else {
+        unreachable!();
+    };
+    surface.update(visual, |surface, _| {
+        // Pass an exact closing-frame input to the same gate that controls
+        // mounting in render; avoid depending on how fast the OS draws.
+        assert!(surface.disclosure_mounted(&children[0], false, true));
+    });
+    assert!(!open.is_ready(), "the moving child still participates");
+    let (carried, carried_height) = draw(visual, open);
+    let (clean, collapsed_height) = draw(visual, Observation::default());
+    assert!(
+        open_height > collapsed_height,
+        "the child occupied real native layout"
+    );
+    assert_eq!(
+        carried_height, collapsed_height,
+        "identical collapsed layouts"
+    );
+    assert!(
+        clean.is_ready(),
+        "the collapsed frame has no visible pending content"
+    );
+    assert!(
+        carried.is_ready(),
+        "the same collapsed frame must settle even with the previously measured child retained"
+    );
+    surface.update(visual, |surface, cx| {
+        surface.fields.disclosures.insert("details".into(), true);
+        cx.notify();
+    });
+    let (reopened, reopened_height) = draw(visual, carried);
+    assert!(
+        !reopened.is_ready(),
+        "the child is still pending when reopened"
+    );
+    assert_eq!(reopened_height, open_height);
+
+    // A previous frame can retain the child even after a root replacement.
+    surface.update(visual, |surface, cx| {
+        surface.show(Node::Divider {}, 0, Default::default(), cx);
+    });
+    let (replaced, _) = draw(visual, reopened);
+    assert!(
+        replaced.is_ready(),
+        "retired occurrence no longer controls layout"
+    );
+    visual.update(|_, cx| assert!(child.read(cx).rendered.read(cx).layout_pending(cx)));
+}

@@ -6,9 +6,10 @@ use super::tree::{Layout, Tree};
 use super::widget_action::WidgetAction;
 use super::{terminal::TerminalView, view::DeclarativeView};
 use crate::declarative::widget::Node;
+use crate::ui::layout_readiness::Token;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
 use gpui_kit::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(super) mod textarea;
@@ -122,6 +123,14 @@ pub(super) struct Fields {
     pub rich_text: HashMap<String, super::rich_text::RichText>,
     pub contents: HashMap<String, super::rich_text::Content>,
     pub disclosures: HashMap<String, bool>,
+    /// Only nodes borrowed from the current accepted tree may change these
+    /// gates. The address is an identity key, never dereferenced; copied drag
+    /// previews and distinct occurrences with the same wire id cannot alias.
+    pub disclosure_layout: HashMap<*const Node, Token>,
+    // The wire permits duplicate leaf ids; those native entities are shared
+    // between occurrences and cannot belong to only one visibility branch.
+    shared_rich_text: HashSet<String>,
+    shared_content: HashSet<String>,
     pub inputs: HashMap<String, TextInput>,
     pub codes: HashMap<String, Code>,
     pub terminals: HashMap<String, Entity<TerminalView>>,
@@ -145,13 +154,20 @@ impl Fields {
 
 impl DeclarativeView {
     pub(super) fn prune_fields(&mut self, root: &Node) {
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashSet::new();
+        self.fields.shared_rich_text.clear();
+        self.fields.shared_content.clear();
+        let tracks_layout = self.layout_owner.is_some();
         root.visit(&mut |node| match node {
             Node::RichText { id, .. } => {
-                ids.insert((11, id.clone()));
+                if !ids.insert((11, id.clone())) && tracks_layout {
+                    self.fields.shared_rich_text.insert(id.clone());
+                }
             }
             Node::Content { id, .. } => {
-                ids.insert((12, id.clone()));
+                if !ids.insert((12, id.clone())) && tracks_layout {
+                    self.fields.shared_content.insert(id.clone());
+                }
             }
             Node::Input { id, .. } => {
                 ids.insert((0, id.clone()));
@@ -233,35 +249,62 @@ impl DeclarativeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prepare_fields_in(node, self.settings_page(), window, cx);
+        self.fields.disclosure_layout.clear();
+        let layout_parent = self.layout_owner.clone();
+        self.prepare_fields_in(
+            node,
+            self.settings_page(),
+            layout_parent.as_ref(),
+            window,
+            cx,
+        );
     }
 
     fn prepare_fields_in(
         &mut self,
         node: &Node,
         settings: bool,
+        layout_parent: Option<&Token>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match node {
-            Node::SettingRow { control, .. } => self.prepare_fields_in(control, true, window, cx),
+            Node::SettingRow { control, .. } => {
+                self.prepare_fields_in(control, true, layout_parent, window, cx)
+            }
             Node::PanelEditor { children } => {
                 for child in children {
-                    self.prepare_fields_in(child, false, window, cx);
+                    self.prepare_fields_in(child, false, layout_parent, window, cx);
                 }
             }
             Node::RichText { id, html, inlines } => {
-                self.prepare_rich_text(id, html, inlines, window, cx)
+                let root;
+                let parent = if self.fields.shared_rich_text.contains(id) {
+                    root = self.layout_owner.clone();
+                    root.as_ref()
+                } else {
+                    layout_parent
+                };
+                self.prepare_rich_text(id, html, inlines, parent, window, cx);
             }
             Node::Content {
                 id,
                 language,
                 source,
-            } => self.prepare_content(id, language, source, window, cx),
+            } => {
+                let root;
+                let parent = if self.fields.shared_content.contains(id) {
+                    root = self.layout_owner.clone();
+                    root.as_ref()
+                } else {
+                    layout_parent
+                };
+                self.prepare_content(id, language, source, parent, window, cx);
+            }
             Node::Sortable { items, .. } => {
                 for item in items {
                     for child in &item.children {
-                        self.prepare_fields_in(child, settings, window, cx);
+                        self.prepare_fields_in(child, settings, layout_parent, window, cx);
                     }
                 }
             }
@@ -330,8 +373,17 @@ impl DeclarativeView {
                 id, open, children, ..
             } => {
                 self.fields.disclosures.entry(id.clone()).or_insert(*open);
+                let branch = layout_parent.map(|parent| {
+                    let gate = Token::branch();
+                    let linked = gate.set_parent(parent);
+                    debug_assert!(linked);
+                    self.fields
+                        .disclosure_layout
+                        .insert(std::ptr::from_ref(node), gate.clone());
+                    gate
+                });
                 for child in children {
-                    self.prepare_fields_in(child, settings, window, cx);
+                    self.prepare_fields_in(child, settings, branch.as_ref(), window, cx);
                 }
             }
             Node::Diff {
@@ -657,13 +709,13 @@ impl DeclarativeView {
             | Node::Bar { children, .. }
             | Node::Split { children, .. } => {
                 for child in children {
-                    self.prepare_fields_in(child, settings, window, cx);
+                    self.prepare_fields_in(child, settings, layout_parent, window, cx);
                 }
             }
             Node::Tabs { tabs, .. } => {
                 for tab in tabs {
                     for child in &tab.children {
-                        self.prepare_fields_in(child, settings, window, cx);
+                        self.prepare_fields_in(child, settings, layout_parent, window, cx);
                     }
                 }
             }

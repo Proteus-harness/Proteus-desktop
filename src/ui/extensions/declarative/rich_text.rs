@@ -92,6 +92,7 @@ impl DeclarativeView {
         id: &str,
         html: &Arc<String>,
         inlines: &[crate::declarative::widget::InlineContent],
+        layout_parent: Option<&crate::ui::layout_readiness::Token>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -102,15 +103,8 @@ impl DeclarativeView {
             .remove(id)
             .unwrap_or_else(|| RichText::new(html, self.is_embedded_content(), cx));
         text.set_html(html, cx);
-        text.slots.sync(
-            id,
-            inlines,
-            host,
-            self.layout_owner.as_ref(),
-            &text.state,
-            window,
-            cx,
-        );
+        text.slots
+            .sync(id, inlines, host, layout_parent, &text.state, window, cx);
         self.fields.rich_text.insert(id.into(), text);
     }
 
@@ -119,6 +113,7 @@ impl DeclarativeView {
         id: &str,
         language: &str,
         source: &str,
+        layout_parent: Option<&crate::ui::layout_readiness::Token>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -134,7 +129,7 @@ impl DeclarativeView {
         {
             if let Some(view) = &content.view {
                 view.update(cx, |view, cx| {
-                    view.set_layout_parent(self.layout_owner.as_ref());
+                    view.set_layout_parent(layout_parent);
                     view.set_source(language, source, cx);
                 });
             } else if let Some(fallback) = &content.fallback {
@@ -154,7 +149,7 @@ impl DeclarativeView {
             )
         });
         if let Some(view) = &view {
-            view.read(cx).set_layout_parent(self.layout_owner.as_ref());
+            view.read(cx).set_layout_parent(layout_parent);
         }
         let changed = view
             .as_ref()

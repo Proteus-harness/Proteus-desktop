@@ -174,7 +174,7 @@ impl Element for MeasuredRow {
             .get(self.index)
             .cloned()
             .unwrap_or_default();
-        let (natural, observation) = crate::ui::layout_readiness::observe(&previous, || {
+        let (natural, observation) = crate::ui::layout_readiness::observe(previous, || {
             self.child.layout_as_root(
                 size(
                     AvailableSpace::Definite(self.width.get()),
@@ -351,7 +351,7 @@ mod readiness_tests {
         }));
         let token = Token::default();
         measurements.readiness[1] =
-            crate::ui::layout_readiness::observe(&Default::default(), || track(&token)).1;
+            crate::ui::layout_readiness::observe(Default::default(), || track(&token)).1;
         measurements.set_range(Some(HistoryRange {
             start: 21,
             rows: 2,

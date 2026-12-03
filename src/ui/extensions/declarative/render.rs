@@ -22,6 +22,14 @@ use crate::ui::prefs;
 mod table;
 
 impl DeclarativeView {
+    pub(super) fn disclosure_mounted(&self, node: &Node, open: bool, moving: bool) -> bool {
+        let mounted = open || moving;
+        if let Some(gate) = self.fields.disclosure_layout.get(&std::ptr::from_ref(node)) {
+            gate.set_descendants_active(mounted);
+        }
+        mounted
+    }
+
     /// `path` is the position in the tree; it keys element ids and the
     /// selected tab, so they survive a new tree of the same shape.
     pub(super) fn node(&self, node: &Node, path: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -122,7 +130,8 @@ impl DeclarativeView {
                 // The motion helper takes an immutable App, but building the subtree
                 // needs the mutable view context. Use one instant for both decisions.
                 let at = std::time::Instant::now();
-                let body = if opened || crate::ui::motion::moving_at(&key, opened, at, cx) {
+                let moving = !opened && crate::ui::motion::moving_at(&key, opened, at, cx);
+                let body = if self.disclosure_mounted(node, opened, moving) {
                     let inset = cx
                         .theme()
                         .radius

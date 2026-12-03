@@ -11,13 +11,29 @@ use std::{
 struct Readiness {
     ready: Cell<bool>,
     descendants_active: Cell<bool>,
-    parent: RefCell<Weak<Readiness>>,
+    parent: RefCell<Parent>,
+    branch: bool,
+}
+
+#[derive(Default)]
+struct Parent {
+    readiness: Weak<Readiness>,
+    branch: bool,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Token(Rc<Readiness>);
 
 impl Token {
+    /// An occurrence in an accepted tree owns this visibility gate. Dropping
+    /// the occurrence also hides any of its still-retained descendants.
+    pub(crate) fn branch() -> Self {
+        Self(Rc::new(Readiness {
+            branch: true,
+            ..Readiness::default()
+        }))
+    }
+
     pub(crate) fn set_ready(&self, ready: bool) {
         self.0.ready.set(ready);
     }
@@ -35,23 +51,33 @@ impl Token {
             if Rc::ptr_eq(&self.0, &current) {
                 return false;
             }
-            ancestor = current.parent.borrow().upgrade();
+            ancestor = current.parent.borrow().readiness.upgrade();
         }
-        *self.0.parent.borrow_mut() = Rc::downgrade(&parent.0);
+        *self.0.parent.borrow_mut() = Parent {
+            readiness: Rc::downgrade(&parent.0),
+            branch: parent.0.branch,
+        };
         true
     }
 }
 
 impl Readiness {
+    fn owner(&self) -> (Option<Rc<Self>>, bool) {
+        let parent = self.parent.borrow();
+        let owner = parent.readiness.upgrade();
+        let retired = parent.branch && owner.is_none();
+        (owner, retired)
+    }
+
     fn effective_ready(&self) -> bool {
-        let mut ancestor = self.parent.borrow().upgrade();
+        let (mut ancestor, mut retired) = self.owner();
         while let Some(current) = ancestor {
             if !current.descendants_active.get() {
                 return true;
             }
-            ancestor = current.parent.borrow().upgrade();
+            (ancestor, retired) = current.owner();
         }
-        self.ready.get()
+        retired || self.ready.get()
     }
 }
 
@@ -84,8 +110,7 @@ struct Scope {
 }
 
 impl Scope {
-    fn new(previous: &Observation) -> Self {
-        let mut observation = previous.clone();
+    fn new(mut observation: Observation) -> Self {
         observation.tokens.retain(|token| token.strong_count() > 0);
         // Anonymous markers belong to this layout only. Retained asynchronous
         // state is represented by the independently updated tokens instead.
@@ -123,7 +148,7 @@ impl Drop for Scope {
 
 /// Run a layout, retaining live tokens from its previous cached layout.
 /// The guard also restores the enclosing scope if the layout unwinds.
-pub(crate) fn observe<T>(previous: &Observation, layout: impl FnOnce() -> T) -> (T, Observation) {
+pub(crate) fn observe<T>(previous: Observation, layout: impl FnOnce() -> T) -> (T, Observation) {
     let scope = Scope::new(previous);
     let result = layout();
     (result, scope.finish())
@@ -159,12 +184,11 @@ mod tests {
     #[::core::prelude::v1::test]
     fn nested_pending_content_reaches_its_parent_without_tainting_later_layouts() {
         pending();
-        let empty = Observation::default();
-        let (value, clean) = observe(&empty, || 7);
+        let (value, clean) = observe(Observation::default(), || 7);
         assert_eq!(value, 7);
         assert!(clean.is_ready());
-        let ((value, inner), outer) = observe(&empty, || {
-            observe(&empty, || {
+        let ((value, inner), outer) = observe(clean, || {
+            observe(Observation::default(), || {
                 pending();
                 9
             })
@@ -172,32 +196,31 @@ mod tests {
         assert_eq!(value, 9);
         assert!(!inner.is_ready());
         assert!(!outer.is_ready());
-        assert!(observe(&outer, || ()).1.is_ready());
+        assert!(observe(outer, || ()).1.is_ready());
     }
 
     #[::core::prelude::v1::test]
     fn cached_layout_rechecks_live_readiness_without_retaining_the_view() {
         let token = Token::default();
-        let (_, first) = observe(&Observation::default(), || track(&token));
+        let (_, first) = observe(Observation::default(), || track(&token));
         assert!(!first.is_ready());
         token.set_ready(true);
         assert!(first.is_ready());
-        let (_, cached) = observe(&first, || ());
+        let (_, cached) = observe(first, || ());
         token.set_ready(false);
         assert!(!cached.is_ready());
         drop(token);
         assert!(cached.is_ready());
-        let (_, pruned) = observe(&cached, || ());
+        let (_, pruned) = observe(cached, || ());
         assert!(pruned.tokens.is_empty());
     }
 
     #[::core::prelude::v1::test]
     fn tokens_are_deduplicated_and_propagated_to_every_enclosing_scope() {
         let token = Token::default();
-        let empty = Observation::default();
-        let (_, outer) = observe(&empty, || {
+        let (_, outer) = observe(Observation::default(), || {
             track(&token);
-            let (_, inner) = observe(&empty, || {
+            let (_, inner) = observe(Observation::default(), || {
                 track(&token);
                 track(&token);
             });
@@ -221,7 +244,7 @@ mod tests {
         parent.set_descendants_active(true);
         child.set_ready(true);
         child.set_descendants_active(true);
-        let (_, observation) = observe(&Observation::default(), || {
+        let (_, observation) = observe(Observation::default(), || {
             track(&parent);
             track(&child);
             track(&grandchild);
@@ -250,8 +273,39 @@ mod tests {
         let weak_parent = Rc::downgrade(&parent.0);
         drop(parent);
         assert!(weak_parent.upgrade().is_none());
-        let (_, observation) = observe(&Observation::default(), || track(&child));
+        let (_, observation) = observe(Observation::default(), || track(&child));
         assert!(!observation.is_ready());
+        child.set_ready(true);
+        assert!(observation.is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn retiring_a_branch_only_hides_its_child_until_rebound() {
+        let old = Token::branch();
+        let child = Token::default();
+        let sibling = Token::default();
+        old.set_descendants_active(true);
+        assert!(child.set_parent(&old));
+        let (_, observation) = observe(Observation::default(), || {
+            track(&child);
+            track(&sibling);
+        });
+        assert!(!observation.is_ready());
+        drop(old);
+        assert!(!observation.is_ready(), "the sibling is still pending");
+        sibling.set_ready(true);
+        assert!(
+            observation.is_ready(),
+            "the retained child left the accepted tree"
+        );
+
+        let next = Token::branch();
+        next.set_descendants_active(true);
+        assert!(child.set_parent(&next));
+        assert!(
+            !observation.is_ready(),
+            "the rebound child participates again"
+        );
         child.set_ready(true);
         assert!(observation.is_ready());
     }
@@ -264,7 +318,7 @@ mod tests {
         assert!(hidden_child.set_parent(&source_parent));
         source_parent.set_ready(true);
         source_parent.set_descendants_active(false);
-        let (_, observation) = observe(&Observation::default(), || {
+        let (_, observation) = observe(Observation::default(), || {
             track(&sibling);
             track(&source_parent);
             track(&hidden_child);
@@ -280,18 +334,17 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn unwinding_a_nested_layout_restores_the_stack_and_keeps_outer_pending() {
-        let empty = Observation::default();
-        let (_, outer) = observe(&empty, || {
+        let (_, outer) = observe(Observation::default(), || {
             let failed = std::panic::catch_unwind(|| {
-                observe(&Observation::default(), || {
+                observe(Observation::default(), || {
                     pending();
                     panic!("synthetic layout failure");
                 });
             });
             assert!(failed.is_err());
-            assert!(observe(&Observation::default(), || ()).1.is_ready());
+            assert!(observe(Observation::default(), || ()).1.is_ready());
         });
         assert!(!outer.is_ready());
-        assert!(observe(&empty, || ()).1.is_ready());
+        assert!(observe(Observation::default(), || ()).1.is_ready());
     }
 }
