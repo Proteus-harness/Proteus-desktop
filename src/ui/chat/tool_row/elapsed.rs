@@ -95,7 +95,7 @@ impl Render for ElapsedView {
             .when(age >= SHOW_AFTER, |label| {
                 label
                     .pl_2()
-                    .text_xs()
+                    .text_sm()
                     .text_color(cx.theme().chat_secondary_foreground)
                     .child(faded(format!("Команда выполняется {} с", age.as_secs())))
             })

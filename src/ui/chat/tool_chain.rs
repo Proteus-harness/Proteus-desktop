@@ -127,6 +127,7 @@ pub(super) fn render_chain_header(
     let weak = cx.entity().downgrade();
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
+        .font_family(cx.theme().font_family.clone())
         .gap_2()
         .text_sm()
         .min_w_0()

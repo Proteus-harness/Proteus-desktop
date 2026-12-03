@@ -159,6 +159,7 @@ pub(super) fn render_tool(
     );
     let header = h_flex()
         .gap_2()
+        .font_family(cx.theme().font_family.clone())
         .text_sm()
         .min_w_0()
         .child(status_icon(&tool.status, chat.session.connected))
