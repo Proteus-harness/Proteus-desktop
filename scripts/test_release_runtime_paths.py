@@ -92,6 +92,26 @@ class ReadyTests(unittest.TestCase):
         manifest.write_text(json.dumps(spec))
         runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
 
+    def test_ready_preflight_accepts_named_features_in_the_protocol(self):
+        native = self.root / "native"
+        source = native / "src/declarative/protocol.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text(
+            'pub const PROTOCOL: u32 = 4;\n'
+            'pub const PANEL_VISIBILITY: &str = "surfaces.panel.visibility.v1";\n'
+            'pub const UNUSED: &str = "future.v1";\n'
+            'pub const FEATURES: &[&str] = &["supported.v1", PANEL_VISIBILITY];\n'
+        )
+        folder = package(self.root)
+        binary(folder / "bin/sample")
+        (folder / "extension.json").write_text(json.dumps({
+            "command": ["bin/sample"], "protocol": 4,
+            "required_features": ["surfaces.panel.visibility.v1"],
+        }))
+        runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
+        self.assertEqual(runtime.desktop_compatibility(native)["desktop_features"],
+                         ["supported.v1", "surfaces.panel.visibility.v1"])
+
 
     def test_ready_preflight_reuses_each_manifest_and_keeps_feature_precedence(self):
         native = self.root / "native"

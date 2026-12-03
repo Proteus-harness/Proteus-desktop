@@ -13,9 +13,21 @@ def desktop_compatibility(native):
     if not protocol:
         raise SystemExit("Cannot determine Desktop extension protocol")
     features = re.search(r'pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.S)
+    supported = set()
+    if features:
+        named = dict(re.findall(r'^\s*(?:pub )?const (\w+): &str = "([^"\n]+)";', source, re.M))
+        entries = re.sub(r'//[^\n]*', '', features[1])
+        for entry in filter(None, map(str.strip, entries.split(","))):
+            literal = re.fullmatch(r'"([^"\n]+)"', entry)
+            if literal:
+                supported.add(literal[1])
+            elif entry in named:
+                supported.add(named[entry])
+            else:
+                raise SystemExit(f"Cannot determine Desktop extension feature: {entry}")
     return {
         "desktop_protocol": int(protocol[1]),
-        "desktop_features": sorted(set(re.findall(r'"([^"\n]+)"', features[1]))) if features else [],
+        "desktop_features": sorted(supported),
     }
 
 
