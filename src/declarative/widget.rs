@@ -82,7 +82,8 @@ pub enum Node {
     Select {
         id: String,
         label: String,
-        options: Vec<super::graph::Choice>,
+        #[serde(deserialize_with = "shared_vec")]
+        options: Arc<Vec<super::graph::Choice>>,
         action: String,
     },
     Graph {
@@ -93,7 +94,7 @@ pub enum Node {
     },
     Tree {
         id: String,
-        #[serde(deserialize_with = "tree_rows")]
+        #[serde(deserialize_with = "shared_vec")]
         rows: Arc<Vec<super::tree::Row>>,
         action: String,
         /// Pixels per depth level.
@@ -351,7 +352,7 @@ pub enum Node {
     },
     Table {
         columns: Vec<String>,
-        #[serde(deserialize_with = "table_rows")]
+        #[serde(deserialize_with = "shared_vec")]
         rows: Arc<Vec<Vec<String>>>,
         #[serde(default)]
         filterable: bool,
@@ -562,10 +563,10 @@ pub struct PickerChoice {
     pub group: Option<String>,
 }
 
-/// Decode the original required array, then share its row storage with the native tree.
-fn tree_rows<'de, D: serde::Deserializer<'de>>(
+/// Decode the original required array into storage shared by native views.
+fn shared_vec<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
-) -> std::result::Result<Arc<Vec<super::tree::Row>>, D::Error> {
+) -> std::result::Result<Arc<Vec<T>>, D::Error> {
     Vec::deserialize(d).map(Arc::new)
 }
 
@@ -612,12 +613,6 @@ fn rich_html<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<std::sync::Arc<String>, D::Error> {
     String::deserialize(d).map(std::sync::Arc::new)
-}
-
-fn table_rows<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Arc<Vec<Vec<String>>>, D::Error> {
-    Vec::<Vec<String>>::deserialize(d).map(Arc::new)
 }
 
 impl Node {

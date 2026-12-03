@@ -1,5 +1,7 @@
 //! Native rendering of the widget tree an extension sends.
 
+use std::sync::Arc;
+
 use crate::ui::kit::Frame as _;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::PopupMenu;
@@ -156,7 +158,9 @@ impl DeclarativeView {
                 options,
                 action,
             } => {
-                let (options, action, this) = (options.clone(), action.clone(), cx.weak_entity());
+                // The deferred popup keeps this render's options without copying their values.
+                let (options, action, this) =
+                    (Arc::clone(options), action.clone(), cx.weak_entity());
                 crate::ui::context::menu_button(
                     ElementId::Name(format!("select-menu-{id}").into()),
                     kit::button(ElementId::Name(format!("select-{id}").into()))

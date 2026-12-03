@@ -8,6 +8,46 @@ fn parse(value: Value) -> Result<Node> {
 }
 
 #[test]
+fn select_shares_its_decoded_options_without_sharing_a_new_revision() {
+    let mut wire = json!({
+        "type": "select",
+        "id": "model",
+        "label": "Модель",
+        "options": [
+            {"label": "Первая", "value": {"provider": "a", "parts": [1, null]}, "selected": true},
+            {"label": "Вторая", "value": "b", "selected": false}
+        ],
+        "action": "set_model"
+    });
+    let node = parse(wire.clone()).unwrap();
+    let Node::Select { options, .. } = &node else {
+        panic!("expected select")
+    };
+    let popup_options = Arc::clone(options);
+    assert!(Arc::ptr_eq(options, &popup_options));
+    drop(node);
+
+    wire["options"][0]["selected"] = json!(false);
+    let Node::Select { options: new, .. } = parse(wire.clone()).unwrap() else {
+        panic!("expected new select")
+    };
+    assert!(!Arc::ptr_eq(&popup_options, &new));
+    assert!(!new[0].selected);
+    assert!(popup_options[0].selected);
+    assert_eq!(popup_options[0].label, "Первая");
+    assert_eq!(
+        popup_options[0].value,
+        json!({"provider": "a", "parts": [1, null]})
+    );
+    assert_eq!(popup_options[1].value, "b");
+
+    wire["options"][0]["extra"] = json!(true);
+    assert!(parse(wire.clone()).is_err());
+    wire.as_object_mut().unwrap().remove("options");
+    assert!(parse(wire).is_err());
+}
+
+#[test]
 fn table_filter_is_optional_and_boolean() {
     let mut table = json!({"type":"table","columns":["Name"],"rows":[["example"]]});
     assert!(matches!(
