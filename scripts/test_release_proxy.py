@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ASSETS = Path(__file__).resolve().parent / "portable"
 spec = importlib.util.spec_from_file_location("system_proxy", ASSETS / "system_proxy.py")
@@ -45,6 +45,21 @@ class PortableProxyTests(unittest.TestCase):
             self.assertNotIn("ALL_PROXY", env)
             values[(proxy.SCHEMA + ".https", "port")] = 0
             self.assertEqual(proxy.environment({})["HTTPS_PROXY"], "http://http.invalid:8080")
+
+    def test_absent_hosts_do_not_query_unused_ports(self):
+        http = proxy.SCHEMA + ".http"
+        https = proxy.SCHEMA + ".https"
+        for host, expected in [("http.invalid", "http://http.invalid:8080"), ("", None)]:
+            with self.subTest(host=host):
+                values = {(proxy.SCHEMA, "mode"): "manual",
+                          (proxy.SCHEMA, "use-same-proxy"): False,
+                          (http, "host"): host, (http, "port"): 8080}
+                with self.settings(values) as settings:
+                    env = proxy.environment({})
+                self.assertEqual(env.get("HTTPS_PROXY"), expected)
+                self.assertNotIn(call(https, "port"), settings.call_args_list)
+                self.assertEqual(call(http, "port") in settings.call_args_list, bool(host))
+                self.assertEqual(call(http, "use-authentication") in settings.call_args_list, bool(host))
 
     def test_explicit_environment_takes_precedence(self):
         with patch.object(proxy, "setting") as setting:

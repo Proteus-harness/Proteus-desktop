@@ -23,8 +23,11 @@ def setting(schema, key):
 
 def endpoint(kind):
     schema = SCHEMA + "." + kind
-    host, port = setting(schema, "host"), setting(schema, "port")
-    if not host or not isinstance(port, int) or not 0 < port <= 65535:
+    host = setting(schema, "host")
+    if not host:
+        return None
+    port = setting(schema, "port")
+    if not isinstance(port, int) or not 0 < port <= 65535:
         return None
     if ":" in host and not host.startswith("["):
         host = "[" + host + "]"
