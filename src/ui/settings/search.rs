@@ -59,6 +59,7 @@ impl Hit {
 struct Finder {
     terms: Vec<String>,
     hits: Vec<(u8, Hit)>,
+    retained_by_rank: [usize; 4],
 }
 
 impl Finder {
@@ -66,6 +67,7 @@ impl Finder {
         Self {
             terms: query.split_whitespace().map(str::to_lowercase).collect(),
             hits: Vec::new(),
+            retained_by_rank: [0; 4],
         }
     }
 
@@ -97,7 +99,13 @@ impl Finder {
         } else {
             2
         };
-        self.hits.push((rank, hit));
+        // Later ties cannot displace earlier hits of the same rank. Keep
+        // discovery order here: field groups retarget their own appended hits.
+        let retained = &mut self.retained_by_rank[usize::from(rank)];
+        if *retained < LIMIT {
+            *retained += 1;
+            self.hits.push((rank, hit));
+        }
     }
 
     fn finish(mut self) -> Vec<Hit> {
@@ -521,14 +529,19 @@ mod tests {
     #[::core::prelude::v1::test]
     fn exact_title_remains_visible_among_many_prefix_matches() {
         let mut finder = Finder::new("  ШРИФТ   ЧАТА  ");
-        for i in 0..LIMIT {
+        for i in 0..LIMIT * 4 {
             finder.add(Hit::new(format!("Шрифт чата {i}"), "", PageId::Chat), &[]);
         }
         finder.add(Hit::new("Шрифт чата", "", PageId::Chat), &[]);
+        assert_eq!(finder.hits.len(), LIMIT + 1);
         let hits = finder.finish();
         assert_eq!(hits.len(), LIMIT);
         assert_eq!(hits[0].title, "Шрифт чата");
         assert_eq!(hits[1].title, "Шрифт чата 0");
+        assert_eq!(
+            hits.last().unwrap().title,
+            format!("Шрифт чата {}", LIMIT - 2)
+        );
     }
 
     #[::core::prelude::v1::test]
