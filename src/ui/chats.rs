@@ -67,9 +67,14 @@ impl Workspace {
         for dir in resumed {
             self.insert_chat(dir, window, cx);
         }
-        let chats: Vec<String> = dirs.iter().map(|dir| tabs::chat(dir)).collect();
+        let restored: std::collections::HashSet<_> =
+            dirs.iter().map(|dir| dir.to_string_lossy()).collect();
         self.update_tabs(cx, |layout| {
-            layout.retain(|id| tabs::chat_dir(id).is_none() || chats.iter().any(|chat| chat == id))
+            // Compare the exact text used by tabs::chat, not normalized Paths.
+            layout.retain(|id| {
+                tabs::chat_dir(id)
+                    .is_none_or(|dir| restored.contains(dir.to_string_lossy().as_ref()))
+            })
         });
     }
 
