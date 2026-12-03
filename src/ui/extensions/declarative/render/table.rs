@@ -52,7 +52,11 @@ impl Filterable {
 impl RenderOnce for Filterable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let input = self.input(window, cx);
-        let query = input.read(cx).value().trim().to_lowercase();
+        let source = input.read(cx).text();
+        let query = match source.as_str() {
+            Some(text) => text.trim().to_lowercase(),
+            None => String::from(source).trim().to_lowercase(),
+        };
         let mut rows = self
             .rows
             .iter()
@@ -84,7 +88,20 @@ impl RenderOnce for Filterable {
 }
 
 fn row_matches(row: &[String], query: &str) -> bool {
-    query.is_empty() || row.iter().any(|cell| cell.to_lowercase().contains(query))
+    query.is_empty()
+        || row.iter().any(|cell| {
+            // Avoid a second full scan of long text. Short IDs, counts and
+            // paths often need no case mapping at all.
+            if cell.len() <= 128
+                && cell
+                    .bytes()
+                    .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+            {
+                cell.contains(query)
+            } else {
+                cell.to_lowercase().contains(query)
+            }
+        })
 }
 
 pub(super) fn render<'a>(
@@ -126,5 +143,7 @@ mod tests {
         assert!(row_matches(&row, "grep"));
         assert!(row_matches(&row, "поиск"));
         assert!(!row_matches(&row, "read_file"));
+        assert!(row_matches(&["ΟΣ".into()], "ος"));
+        assert!(!row_matches(&["ΟΣ".into()], "οσ"));
     }
 }
