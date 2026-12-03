@@ -34,12 +34,24 @@ impl TabMotion {
         if !animate {
             return;
         }
+        let before = old.panes();
+        let after = new.panes();
+        // Selection, focus and resize do not open or close tabs. Do not
+        // search the whole layout for each tab if the strips are unchanged.
+        if before.len() == after.len()
+            && before
+                .iter()
+                .zip(&after)
+                .all(|(a, b)| a.id == b.id && a.tabs == b.tabs)
+        {
+            return;
+        }
         let swapped = |pane: PaneId, index: usize| {
             let was = old.pane(pane).and_then(|pane| pane.tabs.get(index));
             let is = new.pane(pane).and_then(|pane| pane.tabs.get(index));
             matches!((was, is), (Some(was), Some(is)) if !new.contains(was) && !old.contains(is))
         };
-        for pane in new.panes() {
+        for pane in after {
             for (index, tab) in pane.tabs.iter().enumerate() {
                 if !old.contains(tab) {
                     self.leaving.retain(|leaving| leaving.id != *tab);
@@ -49,7 +61,7 @@ impl TabMotion {
                 }
             }
         }
-        for pane in old.panes() {
+        for pane in before {
             if new.pane(pane.id).is_none() {
                 continue;
             }
@@ -294,6 +306,34 @@ mod tests {
         next.open_preview("files:c.rs", |_| false);
         motion.record(&new, &next, true);
         assert!(motion.entering("files:c.rs", Instant::now()).is_some());
+    }
+
+    #[test]
+    fn changing_selection_keeps_pending_tab_motion() {
+        let mut old = TabLayout::default();
+        old.open("files:kept.rs", |_| false);
+        old.open("files:closed.rs", |_| false);
+        let mut next = old.clone();
+        next.close("files:closed.rs");
+        next.open("files:opened.rs", |_| false);
+        // Two different slots prevent the preview-replacement rule.
+        next.move_tab("files:opened.rs", PaneId(0), Some("files:kept.rs"));
+        let mut motion = TabMotion::default();
+        motion.record(&old, &next, true);
+        let now = Instant::now();
+        let age = motion.entering["files:opened.rs"].age(now);
+        let leaving_age = motion.leaving[0].tween.age(now);
+        assert_eq!(motion.leaving[0].id, "files:closed.rs");
+
+        let previous = next.clone();
+        next.activate(PaneId(0), "files:kept.rs");
+        assert_ne!(next.active(PaneId(0)), previous.active(PaneId(0)));
+        motion.record(&previous, &next, true);
+        assert_eq!(motion.leaving.len(), 1);
+        assert_eq!(motion.leaving[0].id, "files:closed.rs");
+        assert_eq!(motion.entering.len(), 1);
+        assert_eq!(motion.entering["files:opened.rs"].age(now), age);
+        assert_eq!(motion.leaving[0].tween.age(now), leaving_age);
     }
 
     #[test]
