@@ -2859,8 +2859,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             && !event.modifiers.platform
             && !crate::GlobalState::is_touch_press(cx)
         {
-            // The surrounding selection owns this drag and its Copy action.
-            window.blur(cx);
+            // Keep a keyboard focus path for Copy. The surrounding document
+            // still handles the drag and its selected text.
+            self.focus(window, cx);
             return;
         }
         // A tap asks for the virtual keyboard. Focus alone does not when it
@@ -3327,7 +3328,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         text
     }
 
-    pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document_selection.is_some() && crate::TextSelection::has_selection(window, cx) {
+            cx.propagate();
+            return;
+        }
         if !self.is_copyable() {
             return;
         }
