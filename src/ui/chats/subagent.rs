@@ -187,8 +187,7 @@ impl Workspace {
         if self.spaces.active_root() != Some(target.owner.as_str()) {
             return None;
         }
-        let source = self.subagent_source(&target, cx);
-        let child = self.subagent_thread(&target, cx);
+        let (source, child) = self.subagent_document_state(&target, cx);
         if let Some(surface) = self.documents.get(id) {
             if let Ok(chat) = surface.view.clone().downcast::<Chat>() {
                 chat.update(cx, |chat, cx| {
@@ -245,8 +244,7 @@ impl Workspace {
             if target.parent != parent && !(force && target.owner == parent) {
                 continue;
             }
-            let source = self.subagent_source(target, cx);
-            let child = self.subagent_thread(target, cx);
+            let (source, child) = self.subagent_document_state(target, cx);
             let visible =
                 self.settings.is_none() && self.layout.visible().any(|visible| visible == id);
             view.update(cx, |chat, cx| {
@@ -287,36 +285,6 @@ impl Workspace {
                 )
             });
         }
-    }
-
-    fn subagent_thread(&self, target: &Target, cx: &App) -> Option<String> {
-        let parent = self.subagent_parent(&target.parent, cx)?;
-        parent
-            .read(cx)
-            .session
-            .transcript
-            .entries()
-            .iter()
-            .rev()
-            .find_map(|entry| {
-                entry
-                    .subagent
-                    .as_ref()
-                    .filter(|agent| agent.session.as_ref() == Some(&target.session))
-                    .map(|agent| agent.child_thread_id.clone())
-                    .or_else(|| {
-                        let tool = entry.tool.as_ref()?;
-                        (crate::transcript::subagent::task_session(tool).as_ref()
-                            == Some(&target.session))
-                        .then(|| {
-                            tool.metadata
-                                .get("child_thread_id")?
-                                .as_str()
-                                .map(str::to_owned)
-                        })
-                        .flatten()
-                    })
-            })
     }
 
     fn subagent_parent(&self, parent: &str, cx: &App) -> Option<Entity<Chat>> {
@@ -389,7 +357,11 @@ impl Workspace {
         }
     }
 
-    fn subagent_source(&self, target: &Target, cx: &App) -> Option<String> {
+    fn subagent_document_state(
+        &self,
+        target: &Target,
+        cx: &App,
+    ) -> (Option<String>, Option<String>) {
         let activity = || {
             self.sessions
                 .iter()
@@ -401,40 +373,48 @@ impl Workspace {
                 .map(|activity| activity_source(activity.status).to_owned())
         };
         let Some(parent_chat) = self.subagent_parent(&target.parent, cx) else {
-            return activity();
+            return (activity(), None);
         };
-        // Inspect only lifecycle/status metadata. Token deltas and copied
-        // tool output never cause repeated journal-index rebuilds.
         let entries = parent_chat.read(cx).session.transcript.entries();
-        let lifecycle = entries
-            .iter()
-            .rev()
-            .find_map(|entry| {
-                entry.subagent.as_ref().and_then(|agent| {
-                    agent
-                        .session
-                        .as_ref()
-                        .filter(|bound| *bound == &target.session)
-                        .map(|_| crate::transcript::subagent::status(&agent.status).to_owned())
-                })
-            })
-            .or_else(|| {
-                entries.iter().rev().find_map(|entry| {
-                    let tool = entry.tool.as_ref()?;
-                    crate::transcript::subagent::task_session(tool)
-                        .filter(|bound| bound == &target.session)
-                        .map(|_| crate::transcript::subagent::task_status(tool).to_owned())
-                })
-            });
-        if lifecycle
-            .as_deref()
-            .is_some_and(|status| matches!(status, "completed" | "failed" | "cancelled"))
-        {
-            lifecycle
+        let Some((child, lifecycle)) = document_binding(entries, &target.session) else {
+            return (activity(), None);
+        };
+        let source = if matches!(lifecycle, "completed" | "failed" | "cancelled") {
+            lifecycle.to_owned()
         } else {
-            activity().or(lifecycle)
+            activity().unwrap_or_else(|| lifecycle.to_owned())
+        };
+        (Some(source), Some(child.to_owned()))
+    }
+}
+
+/// Thread identity follows the newest matching row. For status, a live child's
+/// lifecycle outranks even a newer task acknowledgement.
+fn document_binding<'a>(
+    entries: &'a [crate::transcript::Entry],
+    session: &AppSubagentSession,
+) -> Option<(&'a str, &'a str)> {
+    use crate::transcript::subagent::{status, task_session, task_status};
+    let mut newest_task = None;
+    for entry in entries.iter().rev() {
+        if let Some(agent) = &entry.subagent
+            && agent.session.as_ref() == Some(session)
+        {
+            let child = newest_task.map_or(agent.child_thread_id.as_str(), |(id, _)| id);
+            return Some((child, status(&agent.status)));
+        }
+        if newest_task.is_none()
+            && let Some(tool) = &entry.tool
+            && task_session(tool).as_ref() == Some(session)
+            && let Some(child) = tool
+                .metadata
+                .get("child_thread_id")
+                .and_then(|id| id.as_str())
+        {
+            newest_task = Some((child, task_status(tool)));
         }
     }
+    newest_task
 }
 
 fn activity_source(
@@ -453,6 +433,60 @@ fn activity_source(
 mod tests {
     use super::*;
     use crate::tabs;
+
+    #[::core::prelude::v1::test]
+    fn newer_task_supplies_identity_without_masking_child_lifecycle() {
+        use crate::transcript::{Entry, Role};
+        use serde_json::json;
+        let child = AppSubagentSession {
+            session_id: uuid::Uuid::from_u128(2),
+            session_dir: "/saved/child".into(),
+        };
+        let mut row = Entry {
+            key: 1,
+            message_id: None,
+            role: Role::System,
+            text: "".into(),
+            images: vec![],
+            tool: None,
+            subagent: None,
+            streaming: false,
+            time: None,
+        };
+        row.tool = Some(std::sync::Arc::new(
+            serde_json::from_value(json!({
+                "call_id":"fixture","name":"task","args":{},"status":"errored",
+                "metadata":{"tool":"task","child_thread_id":"task-id","subagent_session":child},
+            }))
+            .unwrap(),
+        ));
+        let task = row.clone();
+        row.tool = None;
+        row.subagent = Some(std::sync::Arc::new(
+            serde_json::from_value(json!({
+                "child_thread_id":"live-id","session":child,"role":"child",
+                "status":"done","tools":[],
+            }))
+            .unwrap(),
+        ));
+        assert_eq!(
+            document_binding(std::slice::from_ref(&task), &child),
+            Some(("task-id", "failed"))
+        );
+        assert_eq!(
+            document_binding(&[row.clone(), task.clone()], &child),
+            Some(("task-id", "completed"))
+        );
+        assert_eq!(
+            document_binding(&[task, row.clone()], &child),
+            Some(("live-id", "completed"))
+        );
+        let other = AppSubagentSession {
+            session_dir: "/saved/other".into(),
+            ..child
+        };
+        assert_eq!(document_binding(&[row], &other), None);
+    }
 
     #[::core::prelude::v1::test]
     fn sidebar_child_uses_catalog_identity_without_guessing_a_task_thread() {
