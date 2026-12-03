@@ -152,6 +152,7 @@ pub(super) struct ChatListView {
     chat: WeakEntity<Chat>,
     scroller: Entity<ChatScroller>,
     row_context: RowContext,
+    timeline: super::timeline::Timeline,
     footer: FooterState,
     running: bool,
     _scroll: Subscription,
@@ -168,6 +169,7 @@ impl ChatListView {
             chat,
             scroller,
             row_context: RowContext::default(),
+            timeline: super::timeline::Timeline::default(),
             footer: FooterState::default(),
             running: false,
             _scroll: scroll,
@@ -181,11 +183,15 @@ impl Render for ChatListView {
             return Empty.into_any_element();
         };
         motion::drive_owned(window, cx);
+        let timeline = self
+            .timeline
+            .render(&chat, self.scroller.read(cx), window, cx);
         let renderer = super::thread::thread_renderer(chat.clone(), Instant::now());
         let thinking = self.footer.thinking;
         ChatList::new("thread", self.scroller.clone(), renderer)
             .scrollbar(false)
             .step_on_frame()
+            .overlay(timeline)
             .row_context(self.row_context.clone())
             .footer(self.footer.clone(), move |_, cx| {
                 chat.read(cx)

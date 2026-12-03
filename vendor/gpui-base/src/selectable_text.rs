@@ -24,6 +24,7 @@ pub struct SelectableText {
     text: SharedString,
     styled_text: StyledText,
     document_order: u64,
+    paint_order: bool,
     text_style: Option<TextStyleRefinement>,
     selection_color: Option<Hsla>,
 }
@@ -58,6 +59,7 @@ impl SelectableText {
             styled_text: StyledText::new(text.clone()),
             text,
             document_order: 0,
+            paint_order: false,
             text_style: None,
             selection_color: None,
         }
@@ -66,6 +68,12 @@ impl SelectableText {
     /// Places this run in reading order among the others sharing its handle.
     pub fn document_order(mut self, order: u64) -> Self {
         self.document_order = order;
+        self
+    }
+
+    /// Use the same document ordering as sibling rich text views.
+    pub fn in_paint_order(mut self) -> Self {
+        self.paint_order = true;
         self
     }
 
@@ -80,6 +88,29 @@ impl SelectableText {
     pub fn selection_color(mut self, color: Hsla) -> Self {
         self.selection_color = Some(color);
         self
+    }
+
+    fn register_selection(
+        &self,
+        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
+        handle: &TextSelectionHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let registration = TextSelectionRegistration::new(hitbox, bounds)
+            .with_document_order(self.document_order)
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(handle, window, cx);
+        handle.register(
+            if self.paint_order {
+                registration.in_paint_order()
+            } else {
+                registration
+            },
+            window,
+            cx,
+        );
     }
 
     fn paint_selection(
@@ -147,7 +178,7 @@ impl IntoElement for SelectableText {
 
 impl Element for SelectableText {
     type RequestLayoutState = TextSelectionHandle;
-    type PrepaintState = smallvec::SmallVec<[Hitbox; 1]>;
+    type PrepaintState = (Option<Hitbox>, smallvec::SmallVec<[Hitbox; 1]>);
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -225,19 +256,21 @@ impl Element for SelectableText {
         self.styled_text
             .prepaint(global_id, inspector_id, bounds, &mut (), window, cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
-            .with_document_order(self.document_order)
-            .with_text_bounds(vec![bounds])
-            .with_rendered_element(handle, window, cx);
-        handle.register(registration, window, cx);
-        text_cursor_bounds(
+        let paint_order_hitbox = if self.paint_order {
+            Some(hitbox)
+        } else {
+            self.register_selection(hitbox, bounds, handle, window, cx);
+            None
+        };
+        let text_hitboxes = text_cursor_bounds(
             self.styled_text.layout(),
             window.text_style().text_align,
             window.content_mask().bounds,
         )
         .into_iter()
         .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
-        .collect()
+        .collect();
+        (paint_order_hitbox, text_hitboxes)
     }
 
     fn paint(
@@ -246,10 +279,13 @@ impl Element for SelectableText {
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         handle: &mut Self::RequestLayoutState,
-        text_hitboxes: &mut Self::PrepaintState,
+        (hitbox, text_hitboxes): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(hitbox) = hitbox.take() {
+            self.register_selection(hitbox, bounds, handle, window, cx);
+        }
         for hitbox in text_hitboxes {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }

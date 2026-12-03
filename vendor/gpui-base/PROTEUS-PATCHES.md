@@ -13,6 +13,9 @@ The upstream source and manifest are retained under Apache-2.0.
 Image-only text paragraphs honor both authored width and height, matching
 inline images and Zed's Markdown image layout.
 
+Tooltip requests can align to the start of their anchor while retaining the
+shared side flipping and viewport clamping. The default remains centered.
+
 The shared input engine rebinds window focus, blur and activation listeners when
 an existing Input/Textarea/Editor entity moves to another native window. Its
 text, selections, undo manager and language state remain in the same entity.
@@ -35,6 +38,10 @@ tables scope their surface, rows, cells and intrinsic probes separately, so
 spanless cells cannot substitute another cell's items or one-shot element.
 The existing bounded width cache remains shared only for compatible inputs;
 repeated width probes of the same request reuse its key by Rc identity.
+
+Chat content opts into selection across rich-text table cells. Embedded code
+previews join adjacent prose in paint order and copy the selected source range
+using their native text layout.
 
 Spanless HTML paragraphs use their retained paragraph-state identity for native
 element IDs. Separate paragraphs therefore retain separate text fragments,

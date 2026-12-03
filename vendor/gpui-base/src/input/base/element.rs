@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 use std::{ops::Range, rc::Rc};
 
 use crate::{
-    Scrollbar,
+    Scrollbar, TextSelectionRegistration,
     input::{RopeExt as _, blink_cursor::CURSOR_WIDTH, display_map::LineLayout},
     text::cursor::{aligned_row_left, clipped_text_row},
 };
@@ -3329,6 +3329,21 @@ impl<M: InputModeKind> Element for TextElement<M> {
         let focused = focus_handle.is_focused(window);
         let bounds = prepaint.bounds;
         let text_align = prepaint.last_layout.text_align;
+        if let Some(selection) = self.state.read(cx).document_selection.clone() {
+            let registration =
+                TextSelectionRegistration::new(prepaint.hitbox.clone(), input_bounds)
+                    .in_paint_order()
+                    .with_scroll_offset(bounds.origin - input_bounds.origin)
+                    .with_text_bounds(
+                        prepaint
+                            .text_cursor_hitboxes
+                            .iter()
+                            .map(|hitbox| hitbox.bounds)
+                            .collect(),
+                    )
+                    .with_rendered_element(&selection, window, cx);
+            selection.register(registration, window, cx);
+        }
 
         window.handle_input(
             &focus_handle,
@@ -3445,6 +3460,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
             }
 
             for path in prepaint.selection_paths.drain(..) {
+                window.paint_path(path, editor_style.selection);
+            }
+            if let Some(range) =
+                self.state
+                    .read(cx)
+                    .document_selection_range(bounds, &prepaint.last_layout, cx)
+                && let Some(path) = Self::layout_match_range(range, &prepaint.last_layout, &bounds)
+            {
                 window.paint_path(path, editor_style.selection);
             }
 
@@ -3989,6 +4012,70 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
         }
+    }
+
+    struct CodeSelectionHarness(Entity<EditorState>);
+
+    impl Render for CodeSelectionHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .w(px(260.))
+                .child(crate::TextSelectionLayer)
+                .child(
+                    div()
+                        .debug_selector(|| "before-code".into())
+                        .child(crate::SelectableText::new("before", "Before").in_paint_order()),
+                )
+                .child(div().h(px(64.)).child(self.0.clone()))
+                .child(
+                    div()
+                        .debug_selector(|| "after-code".into())
+                        .child(crate::SelectableText::new("after", "After").in_paint_order()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn readonly_code_joins_the_surrounding_document_selection(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            CodeSelectionHarness(cx.new(|cx| {
+                let mut editor = EditorState::new(window, cx)
+                    .readonly(true)
+                    .show_trailing_empty_line(false)
+                    .default_value("let alpha = 1;\nlet beta = 2;");
+                editor.enable_document_selection(cx);
+                editor
+            }))
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        let before = cx.debug_bounds("before-code").unwrap();
+        let after = cx.debug_bounds("after-code").unwrap();
+        let end = point(after.right() - px(1.), after.center().y);
+        let start = point(before.left() + px(0.1), before.center().y);
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
+        let copied = cx.update(crate::TextSelection::selected_text);
+        assert_eq!(
+            copied.split_whitespace().collect::<Vec<_>>().join(" "),
+            "Before let alpha = 1; let beta = 2; After",
+        );
+        let code = root.read_with(cx, |root, cx| {
+            root.0.read(cx).range_to_bounds(&(4..5)).unwrap()
+        });
+        let start = point(code.left() + px(0.1), code.center().y);
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
+        let copied = cx.update(crate::TextSelection::selected_text);
+        assert_eq!(
+            copied.split_whitespace().collect::<Vec<_>>().join(" "),
+            "alpha = 1; let beta = 2; After",
+        );
     }
 
     fn decoration_editor(

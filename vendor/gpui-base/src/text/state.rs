@@ -114,6 +114,7 @@ pub struct TextViewState {
 
     pub(super) selectable: bool,
     pub(super) selection_format: SelectionFormat,
+    pub(super) select_across_table_cells: bool,
     pub(super) scrollable: bool,
     pub(super) max_lines: Option<usize>,
     /// Line spans reported by `Inline` during prepaint (collected only while
@@ -220,6 +221,7 @@ impl TextViewState {
             select_all: false,
             selectable: false,
             selection_format: SelectionFormat::default(),
+            select_across_table_cells: false,
             scrollable: false,
             max_lines: None,
             line_spans: Arc::default(),
@@ -305,6 +307,12 @@ impl TextViewState {
     ) {
         self.selection_format = selection_format;
         cx.notify();
+    }
+
+    /// Let a selection that starts in a table cell extend to surrounding text.
+    pub fn select_across_table_cells(mut self, enabled: bool) -> Self {
+        self.select_across_table_cells = enabled;
+        self
     }
 
     /// Set whether the text view scrolls internally, default false.

@@ -81,6 +81,9 @@ pub(super) struct ChatScroller {
     dirty: bool,
     /// Size of the viewport on the last layout.
     size: Option<gpui_kit::Size<Pixels>>,
+    /// Which row identities the gutter was built against. Wheel/layout
+    /// notifications leave this unchanged.
+    turn_revision: u64,
     hold: Option<Hold>,
     tail: TailFloor,
     wheel: WheelScroll,
@@ -164,6 +167,7 @@ impl ChatScroller {
             frame_step_window: None,
             dirty: false,
             size: None,
+            turn_revision: 0,
             hold: None,
             tail: TailFloor::default(),
             wheel: WheelScroll::default(),
@@ -343,6 +347,7 @@ impl ChatScroller {
             self.scrollbar.invalidate(0..total);
         }
         self.list.splice(range, count);
+        self.turn_revision = self.turn_revision.wrapping_add(1);
         self.history_edges = (false, false);
         self.last_offset = None;
         if whole && self.following {
@@ -399,6 +404,14 @@ impl ChatScroller {
         start..end.max(start.saturating_add(1)).min(self.row_count())
     }
 
+    pub(super) fn timeline_position(&self) -> (Option<Pixels>, usize, u64) {
+        (
+            self.size.map(|size| size.height),
+            self.list.logical_scroll_top().item_ix,
+            self.turn_revision,
+        )
+    }
+
     fn page_edges(&self) -> (bool, bool) {
         const PREFETCH_ROWS: usize = 8;
         // Folded rows can put both document edges in one viewport. Only
@@ -453,17 +466,42 @@ impl ChatScroller {
     }
 
     pub(super) fn scroll_to_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
+        self.prepare_jump(cx);
+        self.scrollbar.scroll_to(target);
+        // Resident positions also supersede any older page request.
+        cx.emit(HistorySeek(target));
+        self.changed(cx);
+    }
+
+    pub(super) fn jump_to_loaded_row(
+        &mut self,
+        row: usize,
+        ordinal: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if row >= self.row_count() {
+            return;
+        }
+        if let Some(row) = ordinal.filter(|_| self.scrollbar.has_document_range()) {
+            self.scroll_to_history(ScrollTarget { row, fraction: 0. }, cx);
+            return;
+        }
+        self.prepare_jump(cx);
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
+        self.changed(cx);
+    }
+
+    fn prepare_jump(&mut self, cx: &mut Context<Self>) {
         self.stop_middle(cx);
         self.following = false;
         self.scroll_direction = None;
         self.hold = None;
         self.clear_tail();
         self.last_offset = None;
-        self.scrollbar.scroll_to(target);
         self.wheel.clear();
-        // Resident positions also supersede any older page request.
-        cx.emit(HistorySeek(target));
-        self.changed(cx);
     }
 
     pub(super) fn history_ready(&mut self, cx: &mut Context<Self>) {
@@ -497,6 +535,8 @@ impl ChatScroller {
         if range.start > range.end || range.end > self.row_count() {
             return;
         }
+        // External providers can update a resident row's role in place.
+        self.turn_revision = self.turn_revision.wrapping_add(1);
         // Native remeasurement retains the previous item size as a hint.
         // Keep the completed layout's wheel credit: repeated content replies
         // must not postpone every queued step until all renderers fall idle.
@@ -585,7 +625,10 @@ impl ChatScroller {
     ) {
         let old_width = self.size.map(|previous| previous.width);
         let width_changed = old_width != Some(size.width);
-        if self.keep_end(size) {
+        let height_changed = self
+            .size
+            .is_none_or(|previous| previous.height != size.height);
+        if self.keep_end(size) || height_changed {
             cx.notify();
         }
         let resizing = width_changed
@@ -864,6 +907,7 @@ pub(super) struct ChatList {
     render_row: RenderRow,
     row_context: RowContext,
     footer: Option<(FooterState, RenderFooter)>,
+    overlay: Option<AnyElement>,
     running: bool,
     scrollbar: bool,
     step_on_frame: bool,
@@ -881,6 +925,7 @@ impl ChatList {
             render_row: Box::new(render_row),
             row_context: RowContext::default(),
             footer: None,
+            overlay: None,
             running: false,
             scrollbar: true,
             step_on_frame: false,
@@ -898,6 +943,11 @@ impl ChatList {
 
     pub(super) fn row_context(mut self, context: RowContext) -> Self {
         self.row_context = context;
+        self
+    }
+
+    pub(super) fn overlay(mut self, overlay: Option<AnyElement>) -> Self {
+        self.overlay = overlay;
         self
     }
 
@@ -1122,6 +1172,7 @@ impl RenderOnce for ChatList {
             .when(scrolled_up, |this| {
                 this.child(footer::edge_fade(cx.theme().background))
             })
+            .children(self.overlay)
             .when_some(jump, |this, jump| {
                 this.child(
                     h_flex()

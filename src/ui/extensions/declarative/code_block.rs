@@ -108,7 +108,8 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> Shell<F> {
 
 impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shell<F> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // Keep the language and action slots readable even for an empty fence.
+        let named = !self.language.trim().is_empty();
+        let header = named || self.disclosure.is_some() || self.controls.is_some();
         // These are the same text_xs and xsmall icon sizes as the header below.
         let font = window.text_style().font();
         let font_size = rems(0.75).to_pixels(window.rem_size());
@@ -130,7 +131,7 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
             .minimum_disclosure_label
             .as_ref()
             .map(|label| measure_label(label) + rems(0.75 + 0.25).to_pixels(window.rem_size()));
-        let label = if self.width.is_some() {
+        let label = if named && self.width.is_some() {
             measure_label(&self.language)
         } else {
             px(0.)
@@ -138,11 +139,12 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
         let width = self.width.as_ref().map(|width| {
             let disclosure =
                 disclosure_width.map(|width| width + rems(0.25).to_pixels(window.rem_size()));
-            let actions = if self.controls.is_some() { 52. } else { 28. };
+            let copy_action = if named { 28. } else { 0. };
+            let preview_action = if self.controls.is_some() { 24. } else { 0. };
             fit_width(
                 width.measure(&self.copy_id, window, cx),
                 label
-                    + rems(actions / 16.).to_pixels(window.rem_size())
+                    + rems((copy_action + preview_action) / 16.).to_pixels(window.rem_size())
                     + disclosure.unwrap_or(px(0.)),
                 window,
             )
@@ -159,7 +161,7 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
             .bg(cx.theme().muted)
             .overflow_hidden()
             .gap_0p5()
-            .child(
+            .children(header.then(|| {
                 h_flex()
                     .w_full()
                     .min_w_0()
@@ -167,13 +169,15 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
                     .px_1p5()
                     .py_0p5()
                     .gap_1()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::ui::fade::faded(self.language)),
-                    )
+                    .when(named, |header| {
+                        header.child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(crate::ui::fade::faded(self.language)),
+                        )
+                    })
                     .child(div().flex_1())
                     .children(self.disclosure.map(|disclosure| {
                         div()
@@ -181,13 +185,23 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
                             .when_some(disclosure_width, |slot, width| slot.w(width))
                             .child(disclosure)
                     }))
-                    .child(HoverCopy {
-                        id: self.copy_id,
-                        copy_source: self.copy_source,
+                    .when(named, |header| {
+                        header.child(HoverCopy {
+                            id: self.copy_id,
+                            copy_source: self.copy_source,
+                        })
                     })
-                    .children(self.controls),
+                    .children(self.controls)
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px_1p5()
+                    .pb_1p5()
+                    .when(!header, |body| body.pt_1p5())
+                    .child(self.body),
             )
-            .child(div().w_full().min_w_0().px_1p5().pb_1p5().child(self.body))
             // Native child paint (Editor and source fades included) only
             // has a rectangular content mask. Keep the surface's corners
             // clear without changing layout or installing an input layer.
@@ -253,7 +267,7 @@ pub(super) fn source(id: impl Into<ElementId>, text: SharedString, cx: &App) -> 
 }
 
 pub(super) fn body_source(text: SharedString) -> gpui_kit::base::SelectableText {
-    gpui_kit::base::SelectableText::new("content-source-text", text)
+    gpui_kit::base::SelectableText::new("content-source-text", text).in_paint_order()
 }
 
 fn source_body(id: ElementId, text: SharedString, _: &App) -> AnyElement {
@@ -317,11 +331,9 @@ fn source_view(
                 .text_size(cx.theme().mono_font_size)
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
-                .child(
-                    div()
-                        .flex_none()
-                        .child(gpui_kit::base::SelectableText::new("source-text", text)),
-                ),
+                .child(div().flex_none().child(
+                    gpui_kit::base::SelectableText::new("source-text", text).in_paint_order(),
+                )),
         )
         .child(super::code_geometry::source_fades(
             handle.clone(),

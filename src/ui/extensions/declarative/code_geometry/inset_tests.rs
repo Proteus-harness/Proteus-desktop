@@ -1,7 +1,7 @@
 //! Pixel-budget regression independent of the mock text system's glyph widths.
 use super::super::code_block;
 use super::*;
-use ::gpui::TestAppContext;
+use ::gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::base::ElementExt as _;
 use std::{cell::Cell, rc::Rc};
 
@@ -76,4 +76,51 @@ fn fitted_shell_preserves_fractional_content_after_each_inset_is_snapped() {
             }
         }
     }
+}
+
+fn fence_body(cx: &mut VisualTestContext, language: &str, disclosure: bool) -> Bounds<Pixels> {
+    let measured = Rc::new(Cell::new(Bounds::default()));
+    let body = measured.clone();
+    cx.draw(point(px(0.), px(0.)), size(px(800.), px(200.)), |_, cx| {
+        let shell = code_block::shell(
+            "fence-header-copy",
+            language,
+            |_, _| "source".into(),
+            None,
+            div()
+                .w_full()
+                .h(px(18.))
+                .on_prepaint(move |bounds, _, _| body.set(bounds))
+                .into_any_element(),
+            cx,
+        )
+        .fit(Width::Preview(10.));
+        if disclosure {
+            shell.disclosure(div().h(px(18.)).into_any_element(), "Показать больше")
+        } else {
+            shell
+        }
+        .into_any_element()
+    });
+    measured.get()
+}
+
+#[::core::prelude::v1::test]
+fn unnamed_fence_yields_header_space_without_removing_disclosure() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let mut cx = app.add_empty_window();
+    let unnamed = fence_body(&mut cx, "", false);
+    let blank = fence_body(&mut cx, " \t", false);
+    let named = fence_body(&mut cx, "unknown-language", false);
+    let expandable = fence_body(&mut cx, "", true);
+
+    assert!(unnamed.size.width > px(0.));
+    assert_eq!(unnamed, blank);
+    assert!(unnamed.top() < named.top());
+    assert!(unnamed.size.width < named.size.width);
+    assert!(unnamed.top() < expandable.top());
 }

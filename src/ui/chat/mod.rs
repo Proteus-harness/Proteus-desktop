@@ -32,6 +32,7 @@ mod stamp;
 mod stream_batch;
 pub(in crate::ui) use stream_batch::yield_after_batch;
 mod thread;
+mod timeline;
 mod tool_chain;
 mod tool_hint;
 pub(super) mod tool_row;

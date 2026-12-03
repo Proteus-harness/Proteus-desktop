@@ -165,6 +165,10 @@ impl DeclarativeView {
         self.surface == SurfaceKind::Document
     }
 
+    pub(super) fn is_embedded_content(&self) -> bool {
+        self.surface == SurfaceKind::Content
+    }
+
     pub(super) fn host(&self, cx: &App) -> Option<crate::ui::extensions::Host> {
         self.runtime.read(cx).host_for(&self.view).cloned()
     }

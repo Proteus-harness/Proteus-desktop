@@ -11,7 +11,7 @@ use std::{
 };
 
 use gpui_kit::base::{
-    ElementExt as _, Placement, TooltipOverlay, TooltipRequest, TooltipTransition,
+    Align, ElementExt as _, Placement, TooltipOverlay, TooltipRequest, TooltipTransition,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -177,7 +177,7 @@ fn show(
     update(cx, window, move |overlay, window, cx| {
         let request = TooltipRequest::new(trigger, move |window, cx| build(window, cx));
         let request = match placement {
-            Some(side) => request.with_placement(side),
+            Some(side) => request.with_placement(side).with_alignment(Align::Start),
             None => request,
         };
         // Both focus and hover use the existing dwell and animation.

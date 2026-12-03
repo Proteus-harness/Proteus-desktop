@@ -60,10 +60,10 @@ impl Plain {
                 .min_w_0()
                 .text_size(cx.theme().mono_font_size)
                 .line_height(relative(1.5))
-                .child(SelectableText::new(
-                    SharedString::from(format!("plain-code-text-{id}")),
-                    text,
-                ))
+                .child(
+                    SelectableText::new(SharedString::from(format!("plain-code-text-{id}")), text)
+                        .in_paint_order(),
+                )
         };
         let disclosure = long.then(|| {
             let toggle_id = id.to_owned();

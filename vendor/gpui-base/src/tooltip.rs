@@ -7,7 +7,7 @@ use gpui::{
     px,
 };
 
-use crate::{Placement, Positioner};
+use crate::{Align, Placement, Positioner};
 
 const TOOLTIP_PRIORITY: usize = 200;
 const WINDOW_MARGIN: Pixels = px(4.);
@@ -119,6 +119,7 @@ pub struct TooltipRequest {
     build: TooltipBuilder,
     trigger_bounds: Bounds<Pixels>,
     preferred_placement: Option<Placement>,
+    align: Align,
     show_delay: Option<Duration>,
 }
 
@@ -131,6 +132,7 @@ impl TooltipRequest {
             build: Rc::new(build),
             trigger_bounds,
             preferred_placement: None,
+            align: Align::Center,
             show_delay: None,
         }
     }
@@ -138,6 +140,12 @@ impl TooltipRequest {
     /// Prefers a side for the tooltip, falling back when it does not fit.
     pub fn with_placement(mut self, placement: Placement) -> Self {
         self.preferred_placement = Some(placement);
+        self
+    }
+
+    /// Aligns the tooltip to the trigger along the chosen side.
+    pub fn with_alignment(mut self, align: Align) -> Self {
+        self.align = align;
         self
     }
 
@@ -317,6 +325,7 @@ impl Render for TooltipOverlay {
         let rendered = (self.renderer)(view, transition, window, cx);
         deferred(
             TooltipPositioner::new(content.trigger_bounds)
+                .align(content.align)
                 .when_some(content.preferred_placement, |this, placement| {
                     this.placement(placement)
                 })
@@ -340,6 +349,11 @@ impl TooltipPositioner {
 
     pub fn placement(mut self, placement: Placement) -> Self {
         self.0 = self.0.placement(placement);
+        self
+    }
+
+    fn align(mut self, align: Align) -> Self {
+        self.0 = self.0.align(align);
         self
     }
 }

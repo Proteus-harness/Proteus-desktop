@@ -232,7 +232,9 @@ impl Element for TableCellElement {
     ) {
         // Prepaint runs for the whole window before any text paints, so the
         // cell that holds the anchor is known to all text, in every view.
-        if let Some(view) = GlobalState::global(cx).text_view_state() {
+        if let Some(view) = GlobalState::global(cx).text_view_state()
+            && !view.read(cx).select_across_table_cells
+        {
             view.read(cx)
                 .selection_adapter
                 .record_table_cell(bounds, cx);

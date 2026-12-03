@@ -492,6 +492,7 @@ impl DeclarativeView {
                     return;
                 }
                 let line_numbers = super::code_block::line_numbers(language, *wrap);
+                let select_in_chat = *embedded && self.is_embedded_content();
                 // Capture before creating/resetting a provider. A concurrent
                 // grammar registration must still be noticed on the next root.
                 let syntax_revision =
@@ -520,6 +521,9 @@ impl DeclarativeView {
                                 .soft_wrap(*wrap && !*embedded)
                                 .scroll_beyond_last_line(if *embedded { Some(0) } else { None });
                             editor.set_readonly(true, cx);
+                            if select_in_chat {
+                                editor.enable_document_selection(cx);
+                            }
                             editor
                         });
                         self.fields.codes.insert(

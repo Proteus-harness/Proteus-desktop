@@ -1879,6 +1879,48 @@ mod tests {
         assert_eq!(copied.trim(), "Cell A");
     }
 
+    #[gpui::test]
+    fn table_drag_can_extend_across_cells_and_rows(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|_, cx| TableSelectionTestRoot {
+            text_view: cx.new(|cx| {
+                TextViewState::markdown(
+                    "| Header 1 | Header 2 |\n| --- | --- |\n| Cell A | Cell B |\n| Cell C | Cell D |",
+                    cx,
+                )
+                .select_across_table_cells(true)
+            }),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let cells = root.read_with(cx, |root, cx| {
+            root.text_view.read(cx).selection_adapter.text_bounds()
+        });
+        let [_, _, a, b, _, d] = cells[..] else {
+            panic!("expected two header cells and four data cells, got {cells:?}");
+        };
+        let start = point(a.left() + px(0.1), a.center().y);
+        let second_cell = point(b.right() - px(0.1), b.center().y);
+        let second_row = point(d.right() - px(0.1), d.center().y);
+        for (anchor, cursor, expected) in [
+            (start, second_cell, &["Cell A", "Cell B"][..]),
+            (
+                second_row,
+                start,
+                &["Cell A", "Cell B", "Cell C", "Cell D"][..],
+            ),
+        ] {
+            cx.simulate_mouse_down(anchor, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(cursor, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(cursor, MouseButton::Left, Modifiers::default());
+            let copied = cx.update(crate::TextSelection::selected_text);
+            for cell in expected {
+                assert!(copied.contains(cell), "{cell} not in {copied:?}");
+            }
+        }
+    }
+
     struct CellSelectionTestRoot {
         text_view: Entity<TextViewState>,
         scrollable: bool,

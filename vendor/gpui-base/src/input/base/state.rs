@@ -43,6 +43,7 @@ use crate::input::{
     InputExtras as _, Position, RopeExt as _, element::RIGHT_MARGIN, layout::LastLayout,
 };
 use crate::overscroll::Overscroll;
+use crate::text_selection::{TextSelectionCoverage, TextSelectionEvent, TextSelectionHandle};
 use crate::{AutoScroll, StepAction, TestSupportExt as _};
 
 pub(super) const EDITOR_ELEMENT_ID: &str = "input-state";
@@ -456,6 +457,7 @@ pub struct InputBaseState<M: InputModeKind> {
     ///
     /// Always contains at least one selection where index 0 is the active cursor.
     pub(super) selections: Selections,
+    pub(super) document_selection: Option<TextSelectionHandle>,
     /// Range for save the selected word, use to keep word range when drag move.
     pub(super) selected_word_range: Option<CursorSelection>,
     /// The marked range is the temporary insert text on IME typing.
@@ -1027,6 +1029,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             number_max: None,
             mode: LayoutMode::default(),
             last_layout: None,
+            document_selection: None,
             prepaint_caret_geometry: None,
             last_bounds: None,
             revealed_viewport: None,
@@ -1494,8 +1497,83 @@ impl<M: InputModeKind> InputBaseState<M> {
             M::hide_context_menu(self, cx);
             M::clear_inline_completion(self, cx);
             self.search_session.replace_mode = false;
+        } else {
+            self.document_selection = None;
         }
         cx.notify();
+    }
+
+    /// Let a read-only code preview join the surrounding text's selection.
+    pub fn enable_document_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.readonly || self.document_selection.is_some() {
+            return;
+        }
+        let selection = TextSelectionHandle::new(String::new(), cx);
+        let editor = cx.weak_entity();
+        selection
+            .subscribe(
+                move |event, cx| {
+                    if matches!(event, TextSelectionEvent::SelectionChanged(_)) {
+                        cx.notify(editor.entity_id());
+                    }
+                },
+                cx,
+            )
+            .detach();
+        let editor = cx.weak_entity();
+        selection.copy_with(
+            move |cx| {
+                let Some(editor) = editor.upgrade() else {
+                    return String::new();
+                };
+                let editor = editor.read(cx);
+                editor
+                    .last_bounds
+                    .zip(editor.last_layout.as_ref())
+                    .and_then(|(bounds, layout)| {
+                        editor.document_selection_range(bounds, layout, cx)
+                    })
+                    .map_or_else(String::new, |range| editor.text.slice(range).to_string())
+            },
+            cx,
+        );
+        self.document_selection = Some(selection);
+        cx.notify();
+    }
+
+    pub(super) fn document_selection_range(
+        &self,
+        bounds: Bounds<Pixels>,
+        layout: &LastLayout,
+        cx: &App,
+    ) -> Option<Range<usize>> {
+        let selection = self.document_selection.as_ref()?;
+        let snapshot = selection.snapshot(cx)?;
+        let anchor = snapshot.anchor();
+        let cursor = snapshot.cursor();
+        let offset = |endpoint: crate::TextSelectionEndpoint| {
+            self.resolve_mouse_position_in(
+                endpoint.content_point() + bounds.origin,
+                &bounds,
+                layout,
+            )
+            .0
+        };
+        let local_endpoint = if anchor.entity_id() == Some(selection.entity_id()) {
+            anchor
+        } else {
+            cursor
+        };
+
+        Some(match snapshot.coverage() {
+            TextSelectionCoverage::Full => 0..self.text.len(),
+            TextSelectionCoverage::FromStart => 0..offset(local_endpoint),
+            TextSelectionCoverage::ToEnd => offset(local_endpoint)..self.text.len(),
+            TextSelectionCoverage::Bounded => {
+                let (anchor, cursor) = (offset(anchor), offset(cursor));
+                anchor.min(cursor)..anchor.max(cursor)
+            }
+        })
     }
 
     /// Returns true if the user is allowed to change the text.
@@ -2772,6 +2850,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         if window.default_prevented() {
             return;
         }
+        if self.readonly
+            && self.document_selection.is_some()
+            && event.button == MouseButton::Left
+            && event.click_count == 1
+            && !event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.platform
+            && !crate::GlobalState::is_touch_press(cx)
+        {
+            // The surrounding selection owns this drag and its Copy action.
+            window.blur(cx);
+            return;
+        }
         // A tap asks for the virtual keyboard. Focus alone does not when it
         // moves from another input, or stays here, after the user hid it.
         if event.button == MouseButton::Left
@@ -3719,6 +3810,15 @@ impl<M: InputModeKind> InputBaseState<M> {
             return (0, false, 0);
         };
 
+        self.resolve_mouse_position_in(position, bounds, last_layout)
+    }
+
+    fn resolve_mouse_position_in(
+        &self,
+        position: Point<Pixels>,
+        bounds: &Bounds<Pixels>,
+        last_layout: &LastLayout,
+    ) -> (usize, bool, usize) {
         let line_height = last_layout.line_height;
         let line_number_width = last_layout.line_number_width;
 

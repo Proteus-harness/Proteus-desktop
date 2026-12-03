@@ -19,8 +19,16 @@ impl RichText {
         self.state.read(cx).is_ready()
     }
 
-    fn new(html: &Arc<String>, cx: &mut Context<DeclarativeView>) -> Self {
-        let state = cx.new(|cx| TextViewState::html(html.as_str(), cx).scrollable(false));
+    fn new(
+        html: &Arc<String>,
+        select_across_table_cells: bool,
+        cx: &mut Context<DeclarativeView>,
+    ) -> Self {
+        let state = cx.new(|cx| {
+            TextViewState::html(html.as_str(), cx)
+                .scrollable(false)
+                .select_across_table_cells(select_across_table_cells)
+        });
         let changed = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             state,
@@ -92,7 +100,7 @@ impl DeclarativeView {
             .fields
             .rich_text
             .remove(id)
-            .unwrap_or_else(|| RichText::new(html, cx));
+            .unwrap_or_else(|| RichText::new(html, self.is_embedded_content(), cx));
         text.set_html(html, cx);
         text.slots.sync(
             id,
