@@ -2,10 +2,12 @@
 //! that commands and extensions address, and the session list around them.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::*;
+use proteus_contracts::app_protocol::AppSessionSummary;
 
 use super::chat::{Chat, ChatEvent, ComposerExtras, ComposerSlot};
 use super::extensions::{HostEvent, OpenDocument};
@@ -583,11 +585,10 @@ impl Workspace {
     /// Existing scopes compare their resolved folder before sending anything.
     pub(super) fn set_sessions(
         &mut self,
-        sessions: Vec<proteus_contracts::app_protocol::AppSessionSummary>,
+        sessions: Vec<AppSessionSummary>,
         cx: &mut Context<Self>,
     ) {
-        self.session_projects
-            .retain(|dir, _| !sessions.iter().any(|summary| summary.session_dir == *dir));
+        forget_catalogued_projects(&mut self.session_projects, &sessions);
         self.sessions
             .retain(|summary| matches!(summary.key, ChatKey::Codex(_)));
         self.sessions
@@ -707,5 +708,58 @@ impl Workspace {
         for chat in self.chats.values() {
             chat.view.update(cx, |chat, cx| chat.load_config(cx));
         }
+    }
+}
+
+/// The catalogue owns listed workspaces; keep overrides for unlisted live chats.
+fn forget_catalogued_projects(
+    projects: &mut HashMap<PathBuf, PathBuf>,
+    sessions: &[AppSessionSummary],
+) {
+    for summary in sessions {
+        if projects.is_empty() {
+            break;
+        }
+        projects.remove(&summary.session_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppSessionSummary, HashMap, PathBuf, forget_catalogued_projects};
+    use proteus_contracts::domain::new_session_id;
+
+    #[test]
+    fn catalog_prunes_only_project_overrides_owned_by_listed_sessions() {
+        let listed = PathBuf::from("/sessions/listed");
+        let live = PathBuf::from("/sessions/unlisted-live");
+        let fallback = PathBuf::from("/workspace/fallback");
+        let mut projects = HashMap::from([
+            (listed.clone(), fallback.clone()),
+            (live.clone(), fallback.clone()),
+        ]);
+        let summary = |dir| {
+            AppSessionSummary::new(
+                dir,
+                new_session_id(),
+                "/workspace/current".into(),
+                0,
+                None,
+                None,
+            )
+        };
+        forget_catalogued_projects(&mut projects, &[]);
+        assert_eq!(projects.len(), 2);
+        forget_catalogued_projects(
+            &mut projects,
+            &[
+                summary(listed.clone()),
+                summary(listed),
+                summary("/sessions/another".into()),
+            ],
+        );
+        assert_eq!(projects, HashMap::from([(live.clone(), fallback)]));
+        forget_catalogued_projects(&mut projects, &[summary(live)]);
+        assert!(projects.is_empty());
     }
 }
