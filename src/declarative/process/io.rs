@@ -14,11 +14,14 @@ use super::budget::{Budget, Permit};
 pub(super) const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub(super) const MAX_LOG_LINE: usize = 8 * 1024;
 
-pub(super) fn read_frame(
+/// Decode while the bytes are borrowed or locally owned. The parsed result
+/// cannot borrow the pipe buffer, and the permit still follows delivery.
+pub(super) fn read_frame<T>(
     reader: &mut impl BufRead,
     incoming: &Arc<Budget>,
     closed: &AtomicBool,
-) -> Result<Option<(Vec<u8>, Permit)>> {
+    decode: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<(T, Permit)>> {
     // Waiting for an idle child's first bytes holds only BufReader's fixed 8KiB
     // buffer. Reserve room for a complete frame before growing the line: partial
     // frames from different children cannot deadlock each other at the byte cap.
@@ -33,12 +36,18 @@ pub(super) fn read_frame(
             // Preserve the previous reader's acceptance of a final JSON line
             // without a newline; it is still checked by the protocol parser.
             permit.shrink(output.len());
-            return Ok(Some((output, permit)));
+            return Ok(Some((decode(&output), permit)));
         }
         let newline = available.iter().position(|byte| *byte == b'\n');
         let content = newline.unwrap_or(available.len());
         if output.len().saturating_add(content) > MAX_FRAME {
             bail!("сообщение расширения превышает лимит 16 МиБ");
+        }
+        if output.is_empty() && newline.is_some() {
+            permit.shrink(content + 1);
+            let result = decode(&available[..content]);
+            reader.consume(content + 1);
+            return Ok(Some((result, permit)));
         }
         // `Vec`'s geometric growth would reserve up to twice the frame budget.
         if output.capacity() < output.len() + content {
@@ -50,7 +59,7 @@ pub(super) fn read_frame(
         reader.consume(newline.map_or(content, |index| index + 1));
         if newline.is_some() {
             permit.shrink(output.len() + 1);
-            return Ok(Some((output, permit)));
+            return Ok(Some((decode(&output), permit)));
         }
     }
 }

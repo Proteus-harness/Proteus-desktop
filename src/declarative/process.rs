@@ -261,18 +261,20 @@ impl Process {
             thread::spawn(move || {
                 let mut stdout = BufReader::new(stdout);
                 loop {
-                    match io::read_frame(&mut stdout, &state.incoming, &state.closed) {
-                        Ok(Some((bytes, reservation))) => {
-                            let line = String::from_utf8_lossy(&bytes);
-                            if line.trim().is_empty() {
+                    match io::read_frame(&mut stdout, &state.incoming, &state.closed, |bytes| {
+                        let line = String::from_utf8_lossy(bytes);
+                        if line.trim().is_empty() {
+                            return None;
+                        }
+                        Some(match protocol::parse(line.trim_end_matches('\r')) {
+                            Ok(message) => Signal::Message(message),
+                            Err(error) => Signal::Invalid(format!("{error:#}")),
+                        })
+                    }) {
+                        Ok(Some((signal, reservation))) => {
+                            let Some(signal) = signal else {
                                 continue;
-                            }
-                            let signal = match protocol::parse(line.trim_end_matches('\r')) {
-                                Ok(message) => Signal::Message(message),
-                                Err(error) => Signal::Invalid(format!("{error:#}")),
                             };
-                            // Drop encoded bytes before delivering the parsed representation.
-                            drop(bytes);
                             if state
                                 .messages
                                 .send_blocking(Delivery {

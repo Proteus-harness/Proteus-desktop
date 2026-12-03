@@ -65,13 +65,43 @@ fn action(sequence: u64, bytes: usize) -> Outgoing {
     }
 }
 
+fn read_frame_bytes(
+    reader: &mut impl std::io::BufRead,
+    incoming: &Arc<Budget>,
+    closed: &AtomicBool,
+) -> Result<Option<(Vec<u8>, Permit)>> {
+    io::read_frame(reader, incoming, closed, <[u8]>::to_vec)
+}
+
+#[test]
+fn framing_borrows_a_contiguous_line_and_keeps_its_permit() {
+    use std::io::BufRead as _;
+
+    let source = b"{}\r\n[]";
+    let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
+    let closed = AtomicBool::new(false);
+    let mut reader = BufReader::new(source.as_slice());
+    let start = reader.fill_buf().unwrap().as_ptr();
+    let ((), permit) = io::read_frame(&mut reader, &incoming, &closed, |bytes| {
+        assert_eq!(bytes.as_ptr(), start);
+        assert_eq!(bytes, b"{}\r");
+        assert_eq!(incoming.usage(), (1, 4));
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(incoming.usage(), (1, 4));
+    assert_eq!(reader.fill_buf().unwrap(), b"[]");
+    drop(permit);
+    assert_eq!(incoming.usage(), (0, 0));
+}
+
 #[test]
 fn framing_reassembles_utf8_json_across_single_byte_chunks() {
     let source = "{\"type\":\"clipboard\",\"text\":\"кофе ☕😀\\nготово\"}\n";
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
     let closed = AtomicBool::new(false);
     let mut reader = BufReader::with_capacity(1, source.as_bytes());
-    let (bytes, permit) = io::read_frame(&mut reader, &incoming, &closed)
+    let (bytes, permit) = read_frame_bytes(&mut reader, &incoming, &closed)
         .unwrap()
         .unwrap();
     assert_eq!(incoming.usage(), (1, source.len()));
@@ -83,7 +113,7 @@ fn framing_reassembles_utf8_json_across_single_byte_chunks() {
     drop((bytes, permit));
     assert_eq!(incoming.usage(), (0, 0));
     assert!(
-        io::read_frame(&mut reader, &incoming, &closed)
+        read_frame_bytes(&mut reader, &incoming, &closed)
             .unwrap()
             .is_none()
     );
@@ -96,7 +126,7 @@ fn framing_accepts_a_complete_final_json_message_without_line_feed() {
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
     let closed = AtomicBool::new(false);
     let mut reader = BufReader::with_capacity(3, source.as_slice());
-    let (bytes, permit) = io::read_frame(&mut reader, &incoming, &closed)
+    let (bytes, permit) = read_frame_bytes(&mut reader, &incoming, &closed)
         .unwrap()
         .unwrap();
     assert_eq!(incoming.usage(), (1, source.len()));
@@ -107,7 +137,7 @@ fn framing_accepts_a_complete_final_json_message_without_line_feed() {
     ));
     drop((bytes, permit));
     assert!(
-        io::read_frame(&mut reader, &incoming, &closed)
+        read_frame_bytes(&mut reader, &incoming, &closed)
             .unwrap()
             .is_none()
     );
@@ -126,7 +156,7 @@ fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
         // Odd-sized chunks exercise the byte boundary independently from
         // both the frame limit and BufReader's ordinary power-of-two size.
         let mut reader = BufReader::with_capacity(8191, source.as_slice());
-        let result = io::read_frame(&mut reader, &incoming, &closed);
+        let result = read_frame_bytes(&mut reader, &incoming, &closed);
         if extra == 0 {
             let (bytes, permit) = result.unwrap().unwrap();
             assert_eq!(bytes.len(), io::MAX_FRAME);
@@ -134,7 +164,7 @@ fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
             assert!(bytes.ends_with(b"\"}"));
             drop((bytes, permit));
             assert!(
-                io::read_frame(&mut reader, &incoming, &closed)
+                read_frame_bytes(&mut reader, &incoming, &closed)
                     .unwrap()
                     .is_none()
             );
@@ -154,13 +184,13 @@ fn framing_closed_transport_still_reports_empty_eof_before_reserving() {
     let closed = AtomicBool::new(true);
     let mut empty = std::io::Cursor::new(b"");
     assert!(
-        io::read_frame(&mut empty, &incoming, &closed)
+        read_frame_bytes(&mut empty, &incoming, &closed)
             .unwrap()
             .is_none()
     );
 
     let mut frame = std::io::Cursor::new(b"{}\n");
-    let Err(error) = io::read_frame(&mut frame, &incoming, &closed) else {
+    let Err(error) = read_frame_bytes(&mut frame, &incoming, &closed) else {
         panic!("closed transport must reject a nonempty frame");
     };
     assert_eq!(error.to_string(), "транспорт расширения закрыт");
