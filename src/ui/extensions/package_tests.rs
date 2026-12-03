@@ -1,4 +1,22 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+fn finish_when_packages_idle(
+    cx: &::gpui::TestAppContext,
+    id: &str,
+    receipt: &RemovedExtension,
+) -> bool {
+    // Publication is process-wide even though test package paths are unique.
+    // Like the real async owner, retry only a busy publication lock.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(applied) = cx.update(|cx| finish_removal(id, receipt, cx)).unwrap() {
+            return applied;
+        }
+        assert!(Instant::now() < deadline, "package publication stayed busy");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 #[::core::prelude::v1::test]
 fn old_removal_cannot_disable_a_replacement_before_its_registry_rescan() {
@@ -22,7 +40,9 @@ fn old_removal_cannot_disable_a_replacement_before_its_registry_rescan() {
             prefs.extensions.order.push(id.into());
             prefs.extensions.pinned.push(id.into());
         });
-        assert_eq!(finish_removal(id, &receipt, cx).unwrap(), Some(false));
+    });
+    assert!(!finish_when_packages_idle(&cx, id, &receipt));
+    cx.update(|cx| {
         assert!(!prefs::visual(cx).extensions.is_enabled(id));
         assert!(
             prefs::current(cx)
@@ -66,7 +86,9 @@ fn native_removal_publication_preserves_visual_choices_after_rechecking() {
                 .any(|known| known == id)
         );
         drop(guard);
-        assert_eq!(finish_removal(id, &receipt, cx).unwrap(), Some(true));
+    });
+    assert!(finish_when_packages_idle(&cx, id, &receipt));
+    cx.update(|cx| {
         assert!(
             prefs::visual(cx)
                 .extensions
