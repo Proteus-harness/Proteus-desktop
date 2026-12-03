@@ -7,39 +7,32 @@ import subprocess
 import sys
 
 
-_LINE_ENDS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _OUTPUT_CHUNK = 64 * 1024
 
 
 def _output_lines(output):
-    """Split bounded batches, slicing unusually long lines only once."""
+    """Split LF-delimited Cargo JSON in bounded batches.
+
+    Unicode line separators can occur inside JSON strings. Find the next LF
+    directly for oversized events to avoid copying intermediate fragments.
+    """
     start = 0
     size = len(output)
-    while start + _OUTPUT_CHUNK < size:
-        limit = start + _OUTPUT_CHUNK
-        end = output.rfind("\n", start, limit) + 1
-        if end:
-            yield from output[start:end].splitlines()
-            start = end
+    while start < size:
+        limit = min(start + _OUTPUT_CHUNK, size)
+        end = output.rfind("\n", start, limit)
+        if end != -1:
+            for line in output[start:end].split("\n"):
+                yield line.removesuffix("\r")
+            start = end + 1
             continue
-        # Scan oversized lines or unusual separators using short fragments.
-        scan = begin = start
-        while scan < size:
-            stop = min(scan + _OUTPUT_CHUNK, size)
-            if output.startswith("\r\n", stop - 1):
-                stop += 1  # Keep CRLF together across the scan boundary.
-            for fragment in output[scan:stop].splitlines(keepends=True):
-                scan += len(fragment)
-                if fragment[-1] in _LINE_ENDS:
-                    separator = 2 if fragment.endswith("\r\n") else 1
-                    yield output[start:scan - separator]
-                    start = scan
-            if start != begin:
-                break
-        else:
+        end = output.find("\n", limit)
+        if end == -1:
             yield output[start:]
             return
-    yield from output[start:].splitlines()
+        line_end = end - 1 if output[end - 1] == "\r" else end
+        yield output[start:line_end]
+        start = end + 1
 
 
 def existing_binary(cwd, profile, binary):

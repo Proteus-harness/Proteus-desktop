@@ -156,6 +156,21 @@ class CargoBinaryTests(unittest.TestCase):
         self.assertEqual(self.invoke([diagnostic, self.artifact()]), self.output)
         self.assertEqual(self.stderr.getvalue(), "warning: test fixture\n")
 
+    def test_diagnostic_unicode_separators_are_not_cargo_record_boundaries(self):
+        # Cargo emits these characters as UTF-8, not as line endings.
+        separators = "\u0085\u2028\u2029"
+        for padding in ("", "x" * cargo_binary._OUTPUT_CHUNK):
+            with self.subTest(length=len(padding)):
+                warning = f"warning: {padding}{separators}\n"
+                records = [
+                    {"reason": "compiler-message", "message": {"rendered": warning}},
+                    self.artifact(),
+                    {"reason": "build-finished", "success": True},
+                ]
+                stdout = "\r\n".join(json.dumps(record, ensure_ascii=False) for record in records)
+                self.assertEqual(self.invoke([], raw=stdout), self.output)
+                self.assertEqual(self.stderr.getvalue(), warning)
+
     def test_malformed_stdout_is_forwarded_and_rejected(self):
         with self.assertRaisesRegex(SystemExit, "exactly one"):
             self.invoke([], raw="not JSON\n" + json.dumps(self.artifact()) + "\n")
