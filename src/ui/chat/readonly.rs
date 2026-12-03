@@ -2,6 +2,8 @@
 //! Zed conversation_view::load_subagent_session supplies the lazy/deduplicated
 //! navigation pattern; Proteus reads its existing journal page API instead.
 //! Composer suppression follows Zed conversation_view/thread_view.rs::render_message_editor.
+use std::rc::Rc;
+
 #[cfg(test)]
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::*;
@@ -50,7 +52,9 @@ impl Target {
 }
 
 pub(super) struct Binding {
-    pub target: Target,
+    target: Target,
+    // The document's identity is independent of later learned task metadata.
+    document: Rc<str>,
     pub focus: FocusHandle,
     loaded: bool,
     dirty: bool,
@@ -83,6 +87,7 @@ impl Chat {
         );
         let child_thread_id = target.child_thread_id.clone();
         chat.readonly = Some(Binding {
+            document: target.id().into(),
             target,
             focus: cx.focus_handle(),
             loaded: false,
@@ -213,16 +218,16 @@ impl Chat {
             self.schedule_readonly_refresh(cx);
             return;
         }
-        let target = binding.target.clone();
         let Some(api) = self.api.clone() else {
             return;
         };
         let Some(request) = self.begin_history_request(true) else {
             return;
         };
-        self.readonly.as_mut().unwrap().dirty = false;
-        let document = target.id();
-        let dir = target.session.session_dir;
+        let binding = self.readonly.as_mut().unwrap();
+        binding.dirty = false;
+        let document = Rc::clone(&binding.document);
+        let dir = binding.target.session.session_dir.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -287,11 +292,10 @@ impl Chat {
                     return;
                 };
                 binding.refresh_pending = false;
-                let document = binding.target.id();
                 let visible = this.workspace.upgrade().is_some_and(|workspace| {
                     workspace
                         .read(cx)
-                        .document_visible(&document, cx.entity_id())
+                        .document_visible(&binding.document, cx.entity_id())
                 });
                 if visible && binding.refreshing() {
                     binding.dirty = true;
@@ -454,8 +458,9 @@ mod tests {
                 )
             })
         });
-        chat.update(&mut cx, |chat, cx| {
+        let document = chat.update(&mut cx, |chat, cx| {
             chat.readonly.as_mut().unwrap().dirty = false;
+            let document = chat.readonly.as_ref().unwrap().document.clone();
             chat.readonly_thread_bound(Some("actual-task".into()));
             chat.readonly_thread_bound(None);
             assert_eq!(chat.readonly_child_thread_id(), Some("actual-task"));
@@ -463,9 +468,43 @@ mod tests {
                 chat.readonly_target().unwrap().child_thread_id.is_none(),
                 "learning task identity must not change the persisted document id"
             );
+            let binding = chat.readonly.as_ref().unwrap();
+            assert_eq!(&*binding.document, binding.target.id());
+            assert!(Rc::ptr_eq(&binding.document, &document));
             chat.schedule_readonly_refresh(cx);
             chat.schedule_readonly_refresh(cx);
             assert!(chat.readonly.as_ref().unwrap().refresh_pending);
+            document
+        });
+        let destination = cx.add_empty_window();
+        let replacement = destination.update(|window, cx| {
+            let (api, target) = chat.update(cx, |chat, cx| {
+                chat.rehost(
+                    WeakEntity::new_invalid(),
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                );
+                let binding = chat.readonly.as_ref().unwrap();
+                assert!(Rc::ptr_eq(&binding.document, &document));
+                (chat.api.clone().unwrap(), binding.target.clone())
+            });
+            cx.new(|cx| {
+                Chat::saved_subagent(
+                    api,
+                    WeakEntity::new_invalid(),
+                    target,
+                    None,
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            })
+        });
+        replacement.update(&mut cx, |chat, _| {
+            let replacement = &chat.readonly.as_ref().unwrap().document;
+            assert_eq!(replacement, &document);
+            assert!(!Rc::ptr_eq(replacement, &document));
         });
         cx.run_until_parked();
         cx.executor()
