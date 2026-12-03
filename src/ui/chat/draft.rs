@@ -45,7 +45,7 @@ impl Chat {
         self.attachment_generation = self.attachment_generation.wrapping_add(1);
         if self.has_draft(cx) {
             self.saved_drafts.push(SavedDraft::new(
-                self.composer.read(cx).value().to_string(),
+                String::from(self.composer.read(cx).text()),
                 std::mem::take(&mut self.attachments),
             ));
         }
