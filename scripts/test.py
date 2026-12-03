@@ -88,9 +88,10 @@ def conformance_args(args):
 def explicit_selection(args):
     """Cargo owns package/manifest selection; never widen an explicit request."""
     before = args[:args.index("--")] if "--" in args else args
-    return any(arg in ("-p", "--package", "--workspace", "--all", "--manifest-path")
+    # Cargo accepts clusters such as -vp and -rqp=package: q/r/v take no value.
+    return any(arg in ("--package", "--workspace", "--all", "--manifest-path")
                or arg.startswith(("--package=", "--manifest-path="))
-               or arg.startswith("-p") and not arg.startswith("--")
+               or arg.startswith("-") and arg[1:].lstrip("qrv").startswith("p")
                for arg in before)
 
 

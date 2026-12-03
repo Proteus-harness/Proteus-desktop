@@ -234,6 +234,9 @@ class RunnerTests(unittest.TestCase):
         for args in (["-p", "proteus-diff", "--workspace"],
                      ["-p", "proteus-tabs", "-p", "proteus-native"],
                      ["-p", "proteus-tabs", "--release"],
+                     ["-vp", "proteus-tabs"],
+                     ["-qpproteus-tabs"],
+                     ["-rqp=proteus-tabs"],
                      ["--package=proteus-client-common", "--profile", "release"],
                      ["--manifest-path", "/selected/Cargo.toml"],
                      ["-p", "proteus-diff", "--features", "chosen"],
@@ -246,11 +249,16 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(runner.subprocess.call.call_args.args[0],
                                  ["cargo", "test", "--locked", *args])
 
-    def test_libtest_filter_does_not_become_a_cargo_package_selection(self):
-        runner = load_runner()
-        runner.main(["--", "-p", "proteus-tabs"])
-        self.assertEqual(runner.subprocess.call.call_args.args[0],
-                         ["cargo", "test", "--locked", "--workspace", "--", "-p", "proteus-tabs"])
+    def test_nonselection_flags_do_not_override_the_workspace_default(self):
+        for args in (["--", "-p", "proteus-tabs"],
+                     ["--", "-vp", "proteus-tabs"],
+                     ["-vFpreset"],
+                     ["-vj2"]):
+            with self.subTest(args=args):
+                runner = load_runner()
+                self.assertEqual(runner.main(args), 0)
+                self.assertEqual(runner.subprocess.call.call_args.args[0],
+                                 ["cargo", "test", "--locked", "--workspace", *args])
 
     def test_root_license_failure_blocks_both_paths(self):
         for args in ([], ["-p", "proteus-tabs"]):
