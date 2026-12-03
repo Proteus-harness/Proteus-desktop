@@ -339,10 +339,9 @@ impl History {
         {
             return Some(self.accept_first_older(live, page, visible));
         }
-        let window = self.archive.get_or_insert_with(|| HistoryWindow {
-            start: self.cursor.as_ref().unwrap().before,
-            transcript: live.clone(),
-        });
+        // Only an adjacent older page can leave the live view. Other pages
+        // must already have an archive to extend.
+        let window = self.archive.as_mut()?;
         let (change, visible) = match direction {
             Direction::Older if requested.before == window.start => {
                 let count = page.messages.len();

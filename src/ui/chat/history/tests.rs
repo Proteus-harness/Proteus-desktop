@@ -183,6 +183,41 @@ fn return_to_tail_invalidates_an_in_flight_page_without_poisoning_next_request()
 }
 
 #[test]
+fn stray_pages_cannot_detach_the_live_view() {
+    for (direction, start, end) in [(Direction::Older, 800, 850), (Direction::Newer, 1000, 1050)] {
+        let (mut history, mut live) = fixture();
+        let requested = cursor("first", end);
+        let mut stray = page(start, end);
+        stray.total = stray.total.max(end);
+        assert!(
+            history
+                .accept_page(&live, direction, &requested, stray, 0..2)
+                .is_none(),
+            "{direction:?} page has no adjacent archive"
+        );
+        assert!(!history.archived());
+
+        live.push_user(None, "still in the live view", vec![]);
+        let displayed = history.displayed(&live).entries();
+        assert_eq!(
+            displayed.last().unwrap().text.as_ref(),
+            "still in the live view"
+        );
+
+        let requested = history.request(Direction::Older, &live).unwrap();
+        let mut adjacent = page(900, 950);
+        adjacent.total = 1001;
+        assert!(
+            history
+                .accept_page(&live, Direction::Older, &requested, adjacent, 0..2)
+                .is_some()
+        );
+        assert_eq!(history.range(&live).unwrap().start, 900);
+        assert_eq!(history.displayed(&live).entries().len(), 101);
+    }
+}
+
+#[test]
 fn pages_move_both_ways_without_retaining_the_entire_visited_history() {
     let (mut history, live) = fixture();
     // Visit the whole fixture upward; all fetched data remains recoverable on disk.
