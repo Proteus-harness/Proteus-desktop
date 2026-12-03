@@ -305,6 +305,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         release = load("_compatibility_metadata", "release_metadata.py")
         paths = load("_compatibility_paths", "runtime_paths.py")
         release.command = lambda *args: "synthetic"
+        release.source_record = lambda *args: {"commit": "synthetic", "dirty": False}
         release.version = lambda *args: "1.0.0"
         folder = self.portable.PORTABLE / "share/extensions"
         extension_files(folder, required=[FEATURE])

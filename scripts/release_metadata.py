@@ -26,11 +26,27 @@ def version(desktop):
 
 
 def source_record(name, root):
-    dirty = bool(command(["git", "status", "--porcelain", "--untracked-files=normal"], root))
+    status = subprocess.check_output(
+        ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
+         "--untracked-files=normal", "-z"], cwd=root,
+    )
+    revision = None
+    prefix = b"# branch.oid "
+    offset = 0
+    # Only the initial headers can report HEAD. In particular, a renamed
+    # filename can itself look like a header after the first status record.
+    while status.startswith(b"# ", offset):
+        end = status.index(b"\0", offset)
+        if status.startswith(prefix, offset):
+            revision = status[offset + len(prefix):end].decode("ascii")
+        offset = end + 1
+    if revision in (None, "(initial)"):
+        # Keep the original error when there is no committed HEAD.
+        revision = command(["git", "rev-parse", "HEAD"], root)
     return {
         "repository": f"https://github.com/Proteus-harness/{name}.git",
-        "commit": command(["git", "rev-parse", "HEAD"], root),
-        "dirty": dirty,
+        "commit": revision,
+        "dirty": offset < len(status),
     }
 
 
