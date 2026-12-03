@@ -152,6 +152,52 @@ fn reference(id: &str) -> ImageRef {
 }
 
 #[::core::prelude::v1::test]
+fn real_owner_changes_release_thumbnails_without_a_text_row_sweep() {
+    for (mode, id) in [
+        (0, "cleared-owner"),
+        (1, "closed-owner"),
+        (2, "resized-owner"),
+    ] {
+        let mut images = SentImages::default();
+        let mut slot = retry_slot(id, Stored::Waiting);
+        let key = slot.key.clone();
+        let bitmap = SHARED.with(|shared| {
+            let preview = decode::Preview {
+                image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(1, 1),
+                )])),
+                pixels: 1,
+            };
+            Arc::downgrade(&shared.borrow_mut().cache.insert(
+                key.clone(),
+                preview,
+                &slot.owner,
+                None,
+            ))
+        });
+        slot.state = Stored::Ready(bitmap.clone());
+        images.by_id.insert(id.into(), slot);
+        assert!(
+            images
+                .missing(&[], key.connection, &key.dir, key.edge)
+                .is_empty()
+        );
+        assert!(bitmap.upgrade().is_some());
+        match mode {
+            0 => images.retain(&[]),
+            1 => drop(images),
+            _ => {
+                assert_eq!(
+                    images.missing(&[reference(id)], key.connection, &key.dir, key.edge + 1),
+                    [id]
+                );
+            }
+        }
+        assert!(bitmap.upgrade().is_none(), "{id}");
+    }
+}
+
+#[::core::prelude::v1::test]
 fn failure_before_reconnect_is_rearmed_only_for_the_next_demanded_render() {
     let id = "rearm-existing-failure";
     let mut images = SentImages::default();

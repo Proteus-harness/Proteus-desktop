@@ -111,6 +111,10 @@ impl SentImages {
         dir: &std::path::Path,
         edge: u32,
     ) -> Vec<String> {
+        // Text-only rows do not change any thumbnail owner.
+        if images.is_empty() {
+            return Vec::new();
+        }
         let mut missing = Vec::new();
         for image in images {
             if self.by_id.get(&image.id).is_some_and(|slot| {
