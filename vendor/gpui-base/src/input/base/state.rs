@@ -3330,7 +3330,14 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
         if self.document_selection.is_some() && crate::TextSelection::has_selection(window, cx) {
-            cx.propagate();
+            // Resolving the document selection reads the mounted code editor
+            // as one of its participants. Finish this editor update first.
+            window.defer(cx, |window, cx| {
+                let text = crate::TextSelection::selected_text(window, cx);
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            });
             return;
         }
         if !self.is_copyable() {

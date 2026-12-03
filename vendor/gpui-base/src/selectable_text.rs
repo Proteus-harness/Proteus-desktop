@@ -418,7 +418,7 @@ mod tests {
                                 let bounds =
                                     Bounds::new(point(px(10.), px(20.)), size(px(240.), px(120.)));
                                 let mut handle = TextSelectionHandle::new(text, cx);
-                                let rows =
+                                let (_, rows) =
                                     element.prepaint(None, None, bounds, &mut handle, window, cx);
                                 let line_height = element.styled_text.layout().line_height();
                                 assert_eq!(rows.len(), 2, "a blank line must not receive IBeam");
@@ -436,7 +436,7 @@ mod tests {
                                     point(rows[1].left() + px(1.), rows[1].top() + px(1.)),
                                     size(px(2.), line_height - px(2.)),
                                 );
-                                let clipped = window.with_content_mask(
+                                let (_, clipped) = window.with_content_mask(
                                     Some(gpui::ContentMask { bounds: mask }),
                                     |window| {
                                         element.prepaint(
