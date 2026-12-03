@@ -18,9 +18,12 @@ const MARK_HEIGHT: f32 = 12.;
 const TOP_INSET: f32 = 16.;
 const MAX_MARKS: usize = 64;
 
-#[derive(Default)]
 pub(super) struct Timeline {
+    chat: WeakEntity<Chat>,
+    scroller: Entity<ChatScroller>,
     built_for: Option<u64>,
+    height: Option<Pixels>,
+    active: Range<usize>,
     marks: Vec<Mark>,
 }
 
@@ -30,46 +33,24 @@ struct Mark {
 }
 
 impl Timeline {
-    pub(super) fn render(
-        &mut self,
-        chat: &Entity<Chat>,
-        scroller: &ChatScroller,
-        window: &Window,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let (height, revision) = scroller.timeline_position();
-        let height = height.unwrap_or(window.viewport_size().height);
-        let room = prefs::unscaled(height, window) - TOP_INSET * 2.;
-        let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
-        self.update(revision, chat.read(cx).display_transcript().entries());
-        if capacity.min(self.marks.len()) < 2 {
-            return None;
+    pub(super) fn new(chat: WeakEntity<Chat>, scroller: Entity<ChatScroller>) -> Self {
+        Self {
+            chat,
+            scroller,
+            built_for: None,
+            height: None,
+            active: 0..0,
+            marks: Vec::new(),
         }
+    }
 
-        let active = visible_marks(&self.marks, scroller.visible_rows());
-        let weak = chat.downgrade();
-        Some(
-            v_flex()
-                .absolute()
-                .left_1()
-                .top(prefs::scaled(TOP_INSET))
-                .bottom(prefs::scaled(TOP_INSET))
-                .w_4()
-                .justify_center()
-                .overflow_hidden()
-                .children(
-                    display_marks(self.marks.len(), capacity, active.clone()).map(|turn| {
-                        marker(
-                            &weak,
-                            self.marks[turn].key,
-                            turn,
-                            active.contains(&turn),
-                            cx,
-                        )
-                    }),
-                )
-                .into_any_element(),
-        )
+    pub(super) fn viewport_changed(&self, cx: &App) -> bool {
+        let scroller = self.scroller.read(cx);
+        let (height, revision) = scroller.timeline_position();
+        self.built_for != Some(revision)
+            || self.height != height
+            || self.marks.len() >= 2
+                && self.active != visible_marks(&self.marks, scroller.visible_rows())
     }
 
     fn update(&mut self, revision: u64, entries: &[Entry]) {
@@ -88,6 +69,48 @@ impl Timeline {
                     key: entry.key,
                 }),
         );
+    }
+}
+
+impl Render for Timeline {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(chat) = self.chat.upgrade() else {
+            return Empty.into_any_element();
+        };
+        let scroller = self.scroller.read(cx);
+        let (height, revision) = scroller.timeline_position();
+        let visible = scroller.visible_rows();
+        self.update(revision, chat.read(cx).display_transcript().entries());
+        self.height = height;
+        self.active = visible_marks(&self.marks, visible);
+
+        let room = prefs::unscaled(height.unwrap_or(window.viewport_size().height), window)
+            - TOP_INSET * 2.;
+        let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
+        if capacity.min(self.marks.len()) < 2 {
+            return Empty.into_any_element();
+        }
+
+        v_flex()
+            .absolute()
+            .left_1()
+            .top(prefs::scaled(TOP_INSET))
+            .bottom(prefs::scaled(TOP_INSET))
+            .w_4()
+            .justify_center()
+            .overflow_hidden()
+            .children(
+                display_marks(self.marks.len(), capacity, self.active.clone()).map(|turn| {
+                    marker(
+                        &self.chat,
+                        self.marks[turn].key,
+                        turn,
+                        self.active.contains(&turn),
+                        cx,
+                    )
+                }),
+            )
+            .into_any_element()
     }
 }
 

@@ -903,7 +903,7 @@ pub(super) struct ChatList {
     render_row: RenderRow,
     row_context: RowContext,
     footer: Option<(FooterState, RenderFooter)>,
-    overlay: Option<AnyElement>,
+    timeline: Option<Entity<super::timeline::Timeline>>,
     running: bool,
     scrollbar: bool,
     step_on_frame: bool,
@@ -921,7 +921,7 @@ impl ChatList {
             render_row: Box::new(render_row),
             row_context: RowContext::default(),
             footer: None,
-            overlay: None,
+            timeline: None,
             running: false,
             scrollbar: true,
             step_on_frame: false,
@@ -942,8 +942,8 @@ impl ChatList {
         self
     }
 
-    pub(super) fn overlay(mut self, overlay: Option<AnyElement>) -> Self {
-        self.overlay = overlay;
+    pub(super) fn timeline(mut self, timeline: Entity<super::timeline::Timeline>) -> Self {
+        self.timeline = Some(timeline);
         self
     }
 
@@ -1059,6 +1059,7 @@ impl RenderOnce for ChatList {
         let press = self.state.clone();
         let laid_out_scrollbar = scrollbar.clone();
         let laid_out_scroller = self.state.downgrade();
+        let laid_out_timeline = self.timeline.clone();
         let viewport_origin = list_state.viewport_bounds().origin;
         let jump = self.state.update(cx, |state, cx| {
             let status = jump::JumpStatus::new(self.running, state.footer.thinking, scrolled_up);
@@ -1145,6 +1146,14 @@ impl RenderOnce for ChatList {
                             move |_, window, cx| {
                                 layout_ready.set(true);
                                 let settle_seek = laid_out_scrollbar.did_layout();
+                                if let Some(timeline) = &laid_out_timeline
+                                    && timeline.read(cx).viewport_changed(cx)
+                                {
+                                    let timeline = timeline.clone();
+                                    window.defer(cx, move |_, cx| {
+                                        timeline.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
                                 // Read row bounds after layout so the list owner can
                                 // reuse its rows for scroll-only frames.
                                 let jump_visibility = laid_out_scroller
@@ -1187,7 +1196,7 @@ impl RenderOnce for ChatList {
             .when(scrolled_up, |this| {
                 this.child(footer::edge_fade(cx.theme().background))
             })
-            .children(self.overlay)
+            .children(self.timeline)
             .when_some(jump, |this, jump| {
                 this.child(
                     h_flex()
