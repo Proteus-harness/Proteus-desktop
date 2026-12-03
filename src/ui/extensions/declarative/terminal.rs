@@ -303,18 +303,17 @@ impl Render for TerminalView {
         let rendered = match self.state.terminal() {
             None => base,
             Some(terminal) => {
-                let mut screen = terminal.snapshot(palette);
-                if !matches!(self.state, State::Running(_)) {
-                    // Unfocused live terminals show an outline cursor; an
-                    // exited process has no cursor at all.
-                    screen.cursor = None;
-                }
+                let screen = terminal.snapshot(palette);
+                let running = matches!(self.state, State::Running(_));
+                // Unfocused live terminals show an outline cursor; an
+                // exited process has no cursor at all.
+                let cursor = if running { screen.cursor } else { None };
                 base.child(cells::screen(
                     &screen,
                     cell,
                     foreground,
-                    matches!(self.state, State::Running(_)) && self.focus.is_focused(window),
-                    screen.cursor,
+                    running && self.focus.is_focused(window),
+                    cursor,
                 ))
             }
         };

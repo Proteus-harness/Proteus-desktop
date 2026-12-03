@@ -1,6 +1,9 @@
 use super::*;
 
-fn wait_screen(term: &super::super::Terminal, mut done: impl FnMut(&Screen) -> bool) -> Screen {
+fn wait_screen(
+    term: &super::super::Terminal,
+    mut done: impl FnMut(&Screen) -> bool,
+) -> Arc<Screen> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let screen = term.snapshot(Base::DEFAULT);
@@ -28,7 +31,8 @@ fn ghostty_pty_output_resize_scroll_and_reap() {
     spawned
         .terminal
         .write(b"printf '\\033[2J\\033[H'; printf 'ghostty-pty-ok\\n'\r".to_vec());
-    wait_screen(&spawned.terminal, |s| s.text().contains("ghostty-pty-ok"));
+    let first = wait_screen(&spawned.terminal, |s| s.text().contains("ghostty-pty-ok"));
+    let original = first.as_ref().clone();
     spawned.terminal.resize(Grid::new(55, 7));
     spawned
         .terminal
@@ -50,6 +54,7 @@ fn ghostty_pty_output_resize_scroll_and_reap() {
     wait_screen(&spawned.terminal, |s| {
         s.scrolled == 0 && s.text().contains("returned-to-bottom")
     });
+    assert_eq!(*first, original);
     let signals = spawned.signals;
     drop(spawned.terminal);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -152,12 +157,12 @@ fn input_admission_counts_bytes_before_queueing() {
     wake.set_nonblocking(true).unwrap();
     let shared = Arc::new(Shared {
         view: Mutex::new(View {
-            screen: Screen {
+            screen: Arc::new(Screen {
                 columns: 2,
                 rows: vec![vec![]],
                 cursor: None,
                 scrolled: 0,
-            },
+            }),
             base: Base::DEFAULT,
             grid: Grid::new(2, 1),
             scroll: 0,
@@ -509,12 +514,19 @@ fn check_retained_shell_exit(rows: usize, shrunk_rows: usize, hold: bool) {
         shrunk.text()
     );
     assert_eq!(shrunk.cursor, None);
+    assert!(Arc::ptr_eq(
+        &shrunk,
+        &spawned.terminal.snapshot(Base::DEFAULT)
+    ));
     spawned.terminal.scroll(80);
     let scrolled = wait_screen(&spawned.terminal, |screen| {
         screen.scrolled > 0 && !screen.text().contains("FINAL_EOF_OUTPUT")
     });
     assert!(scrolled.text().contains("exit-row-"));
     assert_eq!(scrolled.cursor, None);
+    assert!(!Arc::ptr_eq(&shrunk, &scrolled));
+    assert_eq!(shrunk.scrolled, 0);
+    assert!(shrunk.text().contains("FINAL_EOF_OUTPUT"));
     spawned.terminal.resize(Grid::new(45, 7));
     let resized = wait_screen(&spawned.terminal, |screen| {
         screen.columns == 45 && screen.rows.len() == 7
@@ -525,6 +537,7 @@ fn check_retained_shell_exit(rows: usize, shrunk_rows: usize, hold: bool) {
         "resize jumped out of the selected history"
     );
     assert!(!resized.text().contains("FINAL_EOF_OUTPUT"));
+    let before_theme = resized.as_ref().clone();
     let changed_base = Base {
         foreground: [1, 230, 23],
         background: [20, 30, 40],
@@ -540,6 +553,8 @@ fn check_retained_shell_exit(rows: usize, shrunk_rows: usize, hold: bool) {
             .any(|run| run.style.foreground == changed_base.foreground)
         {
             assert_eq!(screen.cursor, None);
+            assert!(!Arc::ptr_eq(&screen, &resized));
+            assert_eq!(*resized, before_theme);
             break;
         }
         assert!(

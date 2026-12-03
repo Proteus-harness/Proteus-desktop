@@ -1,4 +1,4 @@
-//! Ghostty owns parsing on one thread; the UI only clones a visible frame.
+//! Ghostty owns parsing on one thread; the UI shares its immutable visible frame.
 //!
 //! PTY descriptors, process lifecycle and resize use portable-pty. There is
 //! no Alacritty emulator or raw-output replay buffer in this implementation.
@@ -32,7 +32,7 @@ const READ_CHUNK: usize = 16 * 1024;
 const FRAME_TIME: Duration = Duration::from_millis(16);
 
 struct View {
-    screen: Screen,
+    screen: Arc<Screen>,
     base: Base,
     grid: Grid,
     scroll: i32,
@@ -102,12 +102,12 @@ impl Terminal {
         let (redraw_tx, redraw) = async_channel::bounded(1);
         let shared = Arc::new(Shared {
             view: Mutex::new(View {
-                screen: Screen {
+                screen: Arc::new(Screen {
                     columns: grid.columns,
                     rows: vec![Vec::new(); grid.rows],
                     cursor: None,
                     scrolled: 0,
-                },
+                }),
                 base,
                 grid,
                 scroll: 0,
@@ -241,10 +241,10 @@ impl Terminal {
         self.shared.frame_credit.store(true, Ordering::Release);
         self.wake();
     }
-    pub fn snapshot(&self, base: Base) -> Screen {
+    pub fn snapshot(&self, base: Base) -> Arc<Screen> {
         let mut view = self.shared.view.lock().unwrap();
         view.base = base;
-        let screen = view.screen.clone();
+        let screen = Arc::clone(&view.screen);
         drop(view);
         self.shared.frame_credit.store(true, Ordering::Release);
         self.wake();
@@ -482,6 +482,7 @@ fn run(
             if eof || process.is_none() {
                 screen.cursor = None;
             }
+            let screen = Arc::new(screen);
             let old = std::mem::replace(&mut shared.view.lock().unwrap().screen, screen);
             drop(old);
             let _ = redraw.try_send(());

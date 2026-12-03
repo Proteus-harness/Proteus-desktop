@@ -12,6 +12,7 @@ pub use display::{Display, SpawnedDisplay};
 pub use keys::{Key, encode};
 pub use screen::{Base, Run, Screen};
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
@@ -122,9 +123,9 @@ impl Terminal {
             Self::Ghostty(term) => term.scroll(lines),
         }
     }
-    pub fn snapshot(&self, base: Base) -> Screen {
+    pub fn snapshot(&self, base: Base) -> Arc<Screen> {
         match self {
-            Self::Alacritty(term) => term.snapshot(base),
+            Self::Alacritty(term) => Arc::new(term.snapshot(base)),
             #[cfg(all(feature = "ghostty-vt", unix))]
             Self::Ghostty(term) => term.snapshot(base),
         }
