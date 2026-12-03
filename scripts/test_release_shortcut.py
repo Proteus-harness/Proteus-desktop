@@ -47,9 +47,11 @@ class ShortcutTests(unittest.TestCase):
             default.write_text('model = "restored"\n[modules]\ncontext = "simple"\n')
             helper = Path(__file__).with_name("settings-migration.py")
             (base / "share/settings-migration.py").write_bytes(helper.read_bytes())
-            (base / "share/system_proxy.py").write_text(
-                "import os, sys\nprint(os.environ['PROTEUS_CONFIG_HOME'])\nprint(len(sys.argv[2:]))\n"
-            )
+            (base / "share/system_proxy.py").write_bytes(source.with_name("system_proxy.py").read_bytes())
+            (base / "bin").mkdir()
+            binary = base / "bin/proteus-native"
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$PROTEUS_CONFIG_HOME" "$#"\n')
+            binary.chmod(0o755)
 
             env = {**os.environ, "XDG_CONFIG_HOME": str(config.parent),
                    "XDG_STATE_HOME": str(base / "state")}
@@ -62,6 +64,27 @@ class ShortcutTests(unittest.TestCase):
             updated = tomllib.loads(default.read_text())
             self.assertEqual(updated["model"], "restored")
             self.assertEqual(updated["modules"], {"context": "simple", "session_storage": "jsonl"})
+
+            default.write_text('model = "restored again"\n')
+            result = subprocess.run(["sh", str(launcher), "--choose-workspace"], env=env,
+                                    check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.splitlines(), [str(config), "1"])
+            self.assertEqual(default.read_text(), 'model = "restored again"\n')
+
+            result = subprocess.run(["sh", str(launcher)], env={**env, "PROTEUS_CONFIG_PATH": ""},
+                                    check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.splitlines(), [str(config), "0"])
+            self.assertEqual(default.read_text(), 'model = "restored again"\n')
+
+            result = subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.splitlines(), [str(config), "0"])
+            self.assertEqual(tomllib.loads(default.read_text())["modules"]["session_storage"], "jsonl")
+
+            default.write_text('[broken\n')
+            result = subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.splitlines(), [str(config), "0"])
+            self.assertIn("Expected ']'", result.stderr)
+            self.assertEqual(default.read_text(), '[broken\n')
 
 
 if __name__ == "__main__":

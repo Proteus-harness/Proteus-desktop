@@ -74,6 +74,7 @@ class PortableProxyTests(unittest.TestCase):
             for relative in ("proteus-native", "system_proxy.py"):
                 target = portable / ("share" if relative.endswith(".py") else "") / relative
                 shutil.copy2(ASSETS / relative, target)
+            shutil.copy2(ASSETS.parent / "settings-migration.py", portable / "share")
             binary = portable / "bin/proteus-native"
             binary.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
                               "print(json.dumps({'args':sys.argv[1:],'proxy':os.environ.get('HTTPS_PROXY'),"

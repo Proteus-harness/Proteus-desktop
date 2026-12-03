@@ -605,7 +605,7 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
     print(f'Previous files backed up at {backup}')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('export', 'restore', 'upgrade-storage', 'upgrade-startup', 'upgrade-stock-tool-policies'))
     parser.add_argument('archive', type=Path, nargs='?', metavar='ARCHIVE_OR_PROFILE')
@@ -613,7 +613,7 @@ def main():
     parser.add_argument('--agent-config', type=Path)
     parser.add_argument('--desktop-config', type=Path)
     parser.add_argument('--dry-run', action='store_true', help='show changes without writing')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.operation in ('export', 'restore') and args.archive is None:
         parser.error('export and restore require an archive path')
     if args.dry_run and args.operation == 'export':

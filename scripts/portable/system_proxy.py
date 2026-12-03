@@ -1,4 +1,4 @@
-"""Prepare proxy settings for a desktop-menu launch."""
+"""Prepare the default profile and proxy settings for a portable launch."""
 import ast
 import os
 import subprocess
@@ -58,5 +58,26 @@ def environment(inherited):
     return result
 
 
+def upgrade_startup(profile):
+    from contextlib import redirect_stdout
+    from pathlib import Path
+    import runpy
+
+    try:
+        helper = Path(__file__).with_name("settings-migration.py")
+        with open(os.devnull, "w") as output, redirect_stdout(output):
+            runpy.run_path(str(helper))["main"](["upgrade-startup", profile])
+    except SystemExit:
+        # Validation errors are already on stderr. The backend can still start.
+        pass
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
+
 if __name__ == "__main__":
-    os.execvpe(sys.argv[1], sys.argv[1:], environment(os.environ))
+    command = sys.argv[1:]
+    if command[0] == "--upgrade-startup":
+        upgrade_startup(command[1])
+        command = command[2:]
+    os.execvpe(command[0], command, environment(os.environ))
