@@ -155,7 +155,7 @@ pub(super) struct ChatListView {
     chat: WeakEntity<Chat>,
     scroller: Entity<ChatScroller>,
     row_context: RowContext,
-    timeline: Entity<super::timeline::Timeline>,
+    pub(super) timeline: Entity<super::timeline::Timeline>,
     footer: FooterState,
     running: bool,
     _scroll: Subscription,

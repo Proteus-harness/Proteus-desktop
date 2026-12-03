@@ -25,8 +25,7 @@ const MAX_MARKS: usize = 64;
 pub(super) struct Timeline {
     chat: WeakEntity<Chat>,
     scroller: Entity<ChatScroller>,
-    requested: Option<IndexRequest>,
-    loading: bool,
+    attempt: Option<IndexAttempt>,
     index: Option<SavedTurns>,
     built_for: Option<(u64, Option<HistoryRange>)>,
     height: Option<Pixels>,
@@ -40,6 +39,22 @@ struct IndexRequest {
     connection: u64,
     session: PathBuf,
     revision: String,
+}
+
+enum IndexAttempt {
+    Loading {
+        request: IndexRequest,
+        retry_if_failed: bool,
+    },
+    Failed(IndexRequest),
+}
+
+impl IndexAttempt {
+    fn request(&self) -> &IndexRequest {
+        match self {
+            Self::Loading { request, .. } | Self::Failed(request) => request,
+        }
+    }
 }
 
 struct SavedTurns {
@@ -60,8 +75,7 @@ impl Timeline {
         Self {
             chat,
             scroller,
-            requested: None,
-            loading: false,
+            attempt: None,
             index: None,
             built_for: None,
             height: None,
@@ -95,29 +109,48 @@ impl Timeline {
                 index.session == chat.session.dir && index.turns.revision == *revision
             })
             || self
-                .requested
+                .attempt
                 .as_ref()
-                .is_some_and(|last| last.matches(chat, api, revision))
+                .is_some_and(|attempt| attempt.request().matches(chat, api, revision))
         {
             return None;
         }
         Some((api, revision))
     }
 
-    fn request_index(&mut self, chat: &Entity<Chat>, cx: &mut Context<Self>) {
-        let chat = chat.read(cx);
-        let Some((api, revision)) = self.index_source(chat) else {
-            return;
-        };
+    fn begin_index(&mut self, chat: &Chat) -> Option<(Api, IndexRequest)> {
+        let (api, revision) = self.index_source(chat)?;
         let request = IndexRequest {
             connection: api.connection_id(),
             session: chat.session.dir.clone(),
             revision: revision.to_owned(),
         };
-        self.requested = Some(request.clone());
-        self.loading = true;
+        self.attempt = Some(IndexAttempt::Loading {
+            request: request.clone(),
+            retry_if_failed: false,
+        });
         self.built_for = None;
-        let api = api.clone();
+        Some((api.clone(), request))
+    }
+
+    pub(super) fn rearm_after_reconnect(&mut self, cx: &mut Context<Self>) {
+        // Keep the in-flight request useful; a successful result needs no retry.
+        match &mut self.attempt {
+            Some(IndexAttempt::Loading {
+                retry_if_failed, ..
+            }) => *retry_if_failed = true,
+            Some(IndexAttempt::Failed(_)) => {
+                self.attempt = None;
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    fn request_index(&mut self, chat: &Entity<Chat>, cx: &mut Context<Self>) {
+        let Some((api, request)) = self.begin_index(chat.read(cx)) else {
+            return;
+        };
         let dir = request.session.clone();
         let revision = request.revision.clone();
         cx.spawn(async move |timeline, cx| {
@@ -126,30 +159,51 @@ impl Timeline {
                 .spawn(async move { api.history_turns(&dir, &revision) })
                 .await;
             timeline
-                .update(cx, |this, cx| {
-                    if this.requested.as_ref() != Some(&request) {
-                        return;
-                    }
-                    this.loading = false;
-                    this.built_for = None;
-                    if let Some(chat) = this.chat.upgrade() {
-                        let chat = chat.read(cx);
-                        if let (Some(api), Some(cursor), Ok(turns)) =
-                            (&chat.api, chat.history.turn_cursor(), result)
-                            && request.matches(chat, api, &cursor.revision)
-                            && valid_index(&turns, &request.revision, cursor.before)
-                        {
-                            this.index = Some(SavedTurns {
-                                session: request.session,
-                                turns,
-                            });
-                        }
-                    }
-                    cx.notify();
-                })
+                .update(cx, |this, cx| this.finish_index(request, result, cx))
                 .ok();
         })
         .detach();
+    }
+
+    fn finish_index(
+        &mut self,
+        request: IndexRequest,
+        result: anyhow::Result<AppTranscriptTurns>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(IndexAttempt::Loading {
+            request: current,
+            retry_if_failed,
+        }) = &self.attempt
+        else {
+            return;
+        };
+        if current != &request {
+            return;
+        }
+        let retry_if_failed = *retry_if_failed;
+        let turns = self.chat.upgrade().and_then(|chat| {
+            let chat = chat.read(cx);
+            let api = chat.api.as_ref()?;
+            let cursor = chat.history.turn_cursor()?;
+            let turns = result.ok()?;
+            (request.matches(chat, api, &cursor.revision)
+                && valid_index(&turns, &request.revision, cursor.before))
+            .then_some(turns)
+        });
+        self.built_for = None;
+        self.attempt = None;
+        if let Some(turns) = turns {
+            self.index = Some(SavedTurns {
+                session: request.session,
+                turns,
+            });
+        } else if !retry_if_failed {
+            // An unavailable old endpoint (or a failed retry) falls back to
+            // resident turns without making another request on each render.
+            self.attempt = Some(IndexAttempt::Failed(request));
+        }
+        cx.notify();
     }
 
     fn update(&mut self, revision: u64, range: Option<HistoryRange>, chat: &Chat) {
@@ -189,7 +243,9 @@ impl Timeline {
                 .extend(user_rows(entries, start).filter(|&row| (end..live_start).contains(&row)));
             self.resident
                 .extend(user_rows(live, live_start).filter(|&row| row >= end));
-        } else if !self.loading || chat.history.turn_cursor().is_none() {
+        } else if !matches!(self.attempt, Some(IndexAttempt::Loading { .. }))
+            || chat.history.turn_cursor().is_none()
+        {
             // Older Core versions have no turn index. Preserve navigation
             // through the rows they did provide.
             self.resident.extend(user_rows(entries, start));
@@ -470,6 +526,126 @@ fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, cx: &App) -> Div
 #[cfg(test)]
 mod tests {
     use super::{AppTranscriptTurns, TurnRows, display_marks, sample, valid_index, visible_marks};
+
+    #[::core::prelude::v1::test]
+    fn turn_index_only_retries_on_stream_recovery() {
+        use ::gpui::TestAppContext;
+        use gpui_kit::*;
+        use proteus_contracts::app_protocol::{AppTranscriptMessage, AppTranscriptPage};
+
+        use super::{Api, Chat};
+        use crate::connection::PumpItem;
+        use crate::ui::chat::Session;
+
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let window = app.add_empty_window();
+        let chat = window.update(|window, cx| {
+            cx.new(|cx| {
+                Chat::base(
+                    Some(Api::new("http://127.0.0.1:1", "unused")),
+                    WeakEntity::new_invalid(),
+                    Session::new("/synthetic/turn-index-retry".into()),
+                    std::rc::Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            })
+        });
+        let timeline = chat.update(&mut app, |chat, cx| {
+            chat.apply_saved_tail(
+                AppTranscriptPage {
+                    revision: "saved".into(),
+                    start: 1,
+                    total: 2,
+                    base: None,
+                    messages: vec![AppTranscriptMessage {
+                        message_id: None,
+                        role: "assistant".into(),
+                        text: "saved reply".into(),
+                        timestamp_ms: None,
+                        phase: None,
+                        images: vec![],
+                        tool: None,
+                        subagent: None,
+                        streaming: false,
+                    }],
+                },
+                cx,
+            );
+            chat.thread_view.read(cx).timeline.clone()
+        });
+        let stream = |app: &mut TestAppContext, item| {
+            chat.update(app, |chat, cx| {
+                // Keep stream events real but don't launch config HTTP.
+                let api = chat.api.take();
+                chat.apply(item, cx);
+                chat.api = api;
+            });
+        };
+        let begin = |app: &mut TestAppContext| {
+            // Enter the same attempt state as a render, without HTTP or timers.
+            timeline.update(app, |this, cx| {
+                this.begin_index(chat.read(cx)).map(|(_, key)| key)
+            })
+        };
+        let fail = |app: &mut TestAppContext, key| {
+            timeline.update(app, |this, cx| {
+                this.finish_index(key, Err(anyhow::anyhow!("endpoint unavailable")), cx);
+            });
+        };
+        let disconnect = |app: &mut TestAppContext| {
+            stream(app, PumpItem::Disconnected("fixture disconnect".into()));
+        };
+
+        let first = begin(&mut app).unwrap();
+        fail(&mut app, first);
+        stream(&mut app, PumpItem::Connected); // initial connection
+        assert!(begin(&mut app).is_none());
+        disconnect(&mut app);
+        assert!(begin(&mut app).is_none());
+        stream(&mut app, PumpItem::Connected);
+        let second = begin(&mut app).unwrap();
+
+        disconnect(&mut app);
+        stream(&mut app, PumpItem::Connected); // request still in flight
+        assert!(begin(&mut app).is_none(), "must not issue a duplicate");
+        fail(&mut app, second);
+        let third = begin(&mut app).unwrap();
+        stream(&mut app, PumpItem::Connected); // duplicate, not a recovery
+        fail(&mut app, third);
+        for _ in 0..3 {
+            assert!(
+                begin(&mut app).is_none(),
+                "do not retry at rendering cadence"
+            );
+        }
+
+        disconnect(&mut app);
+        stream(&mut app, PumpItem::Connected);
+        let fourth = begin(&mut app).unwrap();
+        disconnect(&mut app);
+        stream(&mut app, PumpItem::Connected);
+        timeline.update(&mut app, |this, cx| {
+            this.finish_index(
+                fourth,
+                Ok(AppTranscriptTurns {
+                    revision: "saved".into(),
+                    total: 2,
+                    user_rows: vec![0],
+                }),
+                cx,
+            );
+            assert_eq!(this.index.as_ref().unwrap().turns.user_rows, [0]);
+        });
+        assert!(
+            begin(&mut app).is_none(),
+            "successful in-flight result needs no retry"
+        );
+    }
 
     #[test]
     fn all_visible_turns_light_even_when_the_first_prompt_is_above_the_view() {

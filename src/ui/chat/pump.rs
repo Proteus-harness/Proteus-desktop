@@ -96,6 +96,8 @@ impl Chat {
                 session.stream_connected();
                 if reconnecting {
                     self.sent_images.rearm_after_reconnect();
+                    let timeline = self.thread_view.read(cx).timeline.clone();
+                    timeline.update(cx, |timeline, cx| timeline.rearm_after_reconnect(cx));
                     self.load_config(cx);
                 }
                 cx.emit(ChatEvent::state_changed());
