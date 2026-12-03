@@ -18,6 +18,7 @@ use crate::ui::tip::{Tip as _, TooltipAnchor};
 use crate::ui::workspace::Workspace;
 use crate::ui::{format, motion, prefs, reorder};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::Placement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -92,7 +93,7 @@ impl Workspace {
         let details = details(summary, live);
         let tooltip_lines = OnceCell::new();
         let last_change = summary.updated_at_ms;
-        let anchor = TooltipAnchor::default();
+        let anchor = TooltipAnchor::default().with_placement(Placement::Right);
         let caption_height = kit::compact_row_line_height();
         let hover_background = theme.sidebar.blend(if selected {
             *theme.tokens.sidebar_accent
@@ -206,7 +207,8 @@ impl Workspace {
                     .text_sm()
                     .line_height(caption_height)
                     .child(
-                        crate::ui::fade::caption("session-caption", title.clone()).anchor(anchor),
+                        crate::ui::fade::caption("session-caption", title.clone())
+                            .anchor(anchor.clone()),
                     )
                     .child(actions())
                     .into_any_element(),
@@ -247,7 +249,7 @@ impl Workspace {
                     this.select_session(dir.clone(), event.click_count(), window, cx)
                 }
             }))
-            .tip_element(move |_, cx| {
+            .tip_element_at(anchor, move |_, cx| {
                 let muted = cx.theme().muted_foreground;
                 let last_change = last_change.map(|timestamp| {
                     format!("Последнее действие: {}", format::relative_age(timestamp))

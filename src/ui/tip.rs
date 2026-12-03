@@ -10,7 +10,9 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::base::{ElementExt as _, TooltipOverlay, TooltipRequest, TooltipTransition};
+use gpui_kit::base::{
+    ElementExt as _, Placement, TooltipOverlay, TooltipRequest, TooltipTransition,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
@@ -51,11 +53,19 @@ impl TooltipContent {
 /// Bounds of the complete control that owns a nested caption's tooltip.
 /// The parent measures itself once; children may use that same stable anchor.
 #[derive(Clone, Default)]
-pub(crate) struct TooltipAnchor(Rc<Cell<Bounds<Pixels>>>);
+pub(crate) struct TooltipAnchor {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    placement: Option<Placement>,
+}
 
 impl TooltipAnchor {
+    pub(crate) fn with_placement(mut self, placement: Placement) -> Self {
+        self.placement = Some(placement);
+        self
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
-        self.0.get()
+        self.bounds.get()
     }
 }
 
@@ -157,9 +167,19 @@ fn focus_owns(window: &Window) -> bool {
     })
 }
 
-fn show(trigger: Bounds<Pixels>, build: TooltipBuilder, window: &mut Window, cx: &mut App) {
+fn show(
+    trigger: Bounds<Pixels>,
+    placement: Option<Placement>,
+    build: TooltipBuilder,
+    window: &mut Window,
+    cx: &mut App,
+) {
     update(cx, window, move |overlay, window, cx| {
         let request = TooltipRequest::new(trigger, move |window, cx| build(window, cx));
+        let request = match placement {
+            Some(side) => request.with_placement(side),
+            None => request,
+        };
         // Both focus and hover use the existing dwell and animation.
         overlay.hide(cx);
         overlay.request_show(request, window, cx);
@@ -204,7 +224,7 @@ fn focused(
         }),
     );
     match build {
-        Some(build) => show(trigger, build, window, cx),
+        Some(build) => show(trigger, anchor.placement, build, window, cx),
         None => update(cx, window, |overlay, _, cx| overlay.hide(cx)),
     }
 }
@@ -277,7 +297,7 @@ fn update(
 pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
     /// Measures this control for tooltips requested by a caption inside it.
     fn tip_anchor(self, anchor: TooltipAnchor) -> Self {
-        self.on_prepaint(move |rect, _, _| anchor.0.set(rect))
+        self.on_prepaint(move |rect, _, _| anchor.bounds.set(rect))
     }
 
     /// Shows `build` beside this element while the pointer rests on it. A
@@ -363,7 +383,7 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
             }
             let build = hovered.then(|| resolve(window, cx)).flatten();
             match build {
-                Some(build) => show(trigger, build, window, cx),
+                Some(build) => show(trigger, anchor.placement, build, window, cx),
                 None if hovered => update(cx, window, |overlay, _, cx| overlay.hide(cx)),
                 None => update(cx, window, |overlay, window, cx| {
                     overlay.request_hide(window, cx)
@@ -432,8 +452,17 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         self,
         body: impl Fn(&mut Window, &mut App) -> E + 'static,
     ) -> Self {
+        let anchor = TooltipAnchor::default();
+        self.tip_anchor(anchor.clone()).tip_element_at(anchor, body)
+    }
+
+    fn tip_element_at<E: IntoElement>(
+        self,
+        anchor: TooltipAnchor,
+        body: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
         let body = Rc::new(body);
-        self.tip(move |window, cx| {
+        self.tip_at(anchor, move |window, cx| {
             let body = body.clone();
             Tooltip::element(move |window, cx| {
                 div()
