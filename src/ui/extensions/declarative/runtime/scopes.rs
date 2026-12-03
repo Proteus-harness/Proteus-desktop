@@ -415,21 +415,17 @@ impl Runtime {
         }
     }
 
-    pub(super) fn content_context_for(
-        &self,
-        window: AnyWindowHandle,
-        cx: &App,
-    ) -> serde_json::Value {
+    pub(super) fn content_theme_for(window: AnyWindowHandle, cx: &App) -> serde_json::Value {
         let theme = cx
             .window_global::<gpui_kit::component::Theme>(window.window_id())
             .unwrap_or_else(|| cx.theme());
-        serde_json::json!({"theme": {
+        serde_json::json!({
             "foreground": theme.foreground.to_hex(), "background": theme.background.to_hex(),
             "muted": theme.muted_foreground.to_hex(), "border": theme.border.to_hex(),
             "accent": theme.primary.to_hex(), "danger": theme.danger.to_hex(),
             "surface": theme.muted.to_hex(), "surface_alt": theme.group_box.to_hex(),
             "font_family": theme.font_family.to_string(), "font_family_mono": theme.mono_font_family.to_string(),
             "radius": f32::from(theme.radius), "radius_lg": f32::from(theme.radius_lg),
-        }})
+        })
     }
 }

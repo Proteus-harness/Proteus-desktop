@@ -334,11 +334,9 @@ impl Runtime {
         if self.process.is_none() {
             return;
         }
-        let Some(window) = self.views.get(view).map(|attached| attached.window) else {
+        let Some(attached) = self.views.get_mut(view) else {
             return;
         };
-        let theme = self.content_context_for(window, cx);
-        let attached = self.views.get_mut(view).expect("attached view");
         if attached.surface == SurfaceKind::Content && self.content_ack.waiting() {
             // The retained desired payload is sufficient. Ready readmits all
             // content views after every earlier legacy response was drained.
@@ -354,12 +352,15 @@ impl Runtime {
             })
             .flatten();
         let latest = attached.content.as_deref();
+        let window = attached.window;
+        // The queue may discard this render attempt. Build appearance only
+        // for a payload that will actually carry it.
         let materialize = || {
             latest.cloned().map(|mut content| {
                 if !content.context.is_object() {
                     content.context = serde_json::json!({});
                 }
-                content.context["theme"] = theme["theme"].clone();
+                content.context["theme"] = Self::content_theme_for(window, cx);
                 content
             })
         };
@@ -370,7 +371,10 @@ impl Runtime {
             Some(Content {
                 language: String::new(),
                 source: "".into(),
-                context: theme.clone(),
+                context: serde_json::Value::Object(serde_json::Map::from_iter([(
+                    "theme".into(),
+                    Self::content_theme_for(window, cx),
+                )])),
                 source_revision: None,
             })
         } else if attached.surface == SurfaceKind::Content {

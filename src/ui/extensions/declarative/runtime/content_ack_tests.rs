@@ -39,7 +39,7 @@ fn source(revision: u64) -> Arc<Content> {
     Arc::new(Content {
         language: "markdown".into(),
         source: format!("source {revision}").into(),
-        context: json!({}),
+        context: json!({"custom": "preserved", "theme": "replaced"}),
         source_revision: Some(revision),
     })
 }
@@ -99,6 +99,10 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["type"], "render");
     assert!(rows[0].get("render_request_id").is_none());
+    let context = rows[0]["content"]["context"].clone();
+    assert_eq!(context["custom"], "preserved");
+    assert!(context["theme"]["foreground"].is_string());
+    assert!(context["theme"]["radius"].is_number());
     assert_eq!(rows[1]["type"], "enable_content_render_ack");
     let nonce = rows[1]["nonce"].as_str().unwrap();
     runtime.update(&mut cx, |runtime, cx| {
@@ -123,6 +127,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
     let rows = scratch.received(3);
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2]["content"]["source_revision"], 200);
+    assert_eq!(rows[2]["content"]["context"], context);
     let first_id = rows[2]["render_request_id"].as_str().unwrap();
     runtime.update(&mut cx, |runtime, cx| {
         // Same-source invalidation is pending while several roots arrive.
@@ -168,6 +173,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
     });
     let rows = scratch.received(4);
     assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3]["content"]["context"], context);
     let second_id = rows[3]["render_request_id"].as_str().unwrap();
     assert_ne!(first_id, second_id);
     runtime.update(&mut cx, |runtime, cx| {
