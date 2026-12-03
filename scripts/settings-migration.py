@@ -576,6 +576,7 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
 
     backup = state_dir / 'Proteus-settings-backups' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     backup.mkdir(parents=True, mode=0o700)
+    manifest_draft = backup / '.manifest.json.next'
     written = []
     try:
         for index, (destination, data) in enumerate(prepared):
@@ -593,14 +594,37 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
             finally:
                 Path(temporary).unlink(missing_ok=True)
             written.append((destination, saved if existed else None))
+        manifest = {str(saved): str(path) for path, saved in written if saved}
+        manifest_draft.write_text(json.dumps(manifest, indent=2) + '\n')
+        os.replace(manifest_draft, backup / 'manifest.json')
     except BaseException:
+        try:
+            manifest_draft.unlink(missing_ok=True)
+        except OSError:
+            # Cleanup must not stop the existing rollback. The draft was not published.
+            pass
+        import errno
+
         for destination, saved in reversed(written):
-            if saved:
-                os.replace(saved, destination)
-            else:
+            if not saved:
                 destination.unlink()
+                continue
+            try:
+                os.replace(saved, destination)
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                # State and config may live on different mounts. Reserve a
+                # private sibling, then publish it on the destination mount.
+                descriptor, temporary = tempfile.mkstemp(prefix='.settings-', dir=destination.parent)
+                try:
+                    os.close(descriptor)
+                    shutil.copy2(saved, temporary)
+                    os.replace(temporary, destination)
+                finally:
+                    Path(temporary).unlink(missing_ok=True)
+                # Keep the state-side backup available for manual recovery.
         raise
-    (backup / 'manifest.json').write_text(json.dumps({str(saved): str(path) for path, saved in written if saved}, indent=2) + '\n')
     print(f'{past} {len(prepared)} settings files')
     print(f'Previous files backed up at {backup}')
 

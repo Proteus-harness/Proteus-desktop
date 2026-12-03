@@ -1,4 +1,5 @@
 """Settings transfer must survive home changes without exporting account state."""
+import errno
 import io
 import json
 import os
@@ -219,9 +220,77 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertIn(str(target_profile), prefs['visual_configs']['bindings'])
         saved = list((self.target / '.local/state/Proteus-settings-backups').glob('*/0'))
         self.assertEqual(saved[0].read_text(), 'model = "previous"\n')
+        backup = saved[0].parent
+        self.assertEqual((backup / 'manifest.json').read_bytes(), (
+            json.dumps({str(saved[0]): str(target_profile)}, indent=2) + '\n'
+        ).encode())
+        self.assertFalse((backup / '.manifest.json.next').exists())
         result = self.run_script('restore', home=self.target)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Restored 0', result.stdout)
+
+    def test_backup_manifest_failure_rolls_back_replaced_and_new_settings(self):
+        apply_settings = runpy.run_path(str(SCRIPT))['apply_settings']
+        existing = self.root / 'destination/existing.toml'
+        created = existing.with_name('new.toml')
+        existing.parent.mkdir()
+        previous = b'model = "previous"\n'
+        existing.write_bytes(previous)
+        changed = b'model = "changed"\n'
+        added = b'model = "fixture"\n'
+
+        write_text = Path.write_text
+
+        def fail_backup_manifest(path, *_args, **_kwargs):
+            self.assertIn('Proteus-settings-backups', path.parts)
+            self.assertEqual(existing.read_bytes(), changed)
+            self.assertEqual(created.read_bytes(), added)
+            write_text(path, '{"partial":')
+            raise OSError('synthetic backup manifest write failure')
+
+        state = self.root / 'state'
+        with patch.object(Path, 'write_text', fail_backup_manifest):
+            with self.assertRaisesRegex(OSError, 'synthetic backup manifest write failure'):
+                apply_settings(state, {existing: changed, created: added}, False)
+        self.assertEqual(existing.read_bytes(), previous)
+        self.assertFalse(created.exists())
+        self.assertEqual(list((state / 'Proteus-settings-backups').glob('*/*')), [])
+
+    def test_rollback_restores_profiles_when_backup_rename_crosses_devices(self):
+        apply_settings = runpy.run_path(str(SCRIPT))['apply_settings']
+        state = self.root / 'state'
+        profiles = self.root / 'profiles'
+        profiles.mkdir()
+        first, created, last = (profiles / f'{name}.toml' for name in ('first', 'created', 'last'))
+        previous = {first: b'model = "first"\n', last: b'model = "last"\n'}
+        changed = b'model = "changed"\n'
+        for path, data in previous.items():
+            path.write_bytes(data)
+        real_replace = os.replace
+        cross_device_attempts = []
+        original = OSError('synthetic manifest publication failure')
+
+        def replace(source, target):
+            source, target = Path(source), Path(target)
+            if target.name == 'manifest.json':
+                self.assertTrue(all(path.read_bytes() == changed for path in (first, created, last)))
+                raise original
+            if source.is_relative_to(state) and target.parent == profiles:
+                cross_device_attempts.append(target)
+                raise OSError(errno.EXDEV, 'synthetic cross-device rollback')
+            return real_replace(source, target)
+
+        with patch.object(os, 'replace', replace), self.assertRaises(OSError) as error:
+            apply_settings(state, dict.fromkeys((first, created, last), changed), False)
+        self.assertIs(error.exception, original)
+        self.assertEqual(cross_device_attempts, [last, first])
+        self.assertEqual({path: path.read_bytes() for path in previous}, previous)
+        self.assertFalse(created.exists())
+        self.assertEqual(set(profiles.iterdir()), {first, last})
+        backups = list((state / 'Proteus-settings-backups').glob('*/*'))
+        self.assertEqual({path.name: path.read_bytes() for path in backups},
+                         {'0': previous[first], '2': previous[last]})
+        self.assertTrue(all(path.stat().st_mode & 0o777 == 0o600 for path in previous))
 
     def test_export_preferences_removes_window_state_and_preserves_portable_json(self):
         self.preference.write_text(
