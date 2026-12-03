@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use super::super::SettingsView;
+use super::super::{SettingsView, context::Profile};
 use crate::catalog::install::ZipImport;
 
 impl SettingsView {
@@ -49,14 +49,10 @@ impl SettingsView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let cwd = if packages.iter().any(|package| package.path.is_relative()) {
-                        let profile = profile.context(
-                            "Для относительных папок пакетов нужен открытый чат Proteus",
-                        )?;
-                        Some(PathBuf::from(profile.api.config(&profile.dir)?.cwd))
-                    } else {
-                        None
-                    };
+                    let cwd = import_workspace(
+                        packages.iter().any(|package| package.path.is_relative()),
+                        profile.as_ref(),
+                    )?;
                     crate::catalog::install::import_zip(
                         &crate::catalog::Locations::local()?,
                         &archive,
@@ -113,6 +109,20 @@ impl SettingsView {
     }
 }
 
+fn import_workspace(
+    relative_packages: bool,
+    profile: Option<&Profile>,
+) -> anyhow::Result<Option<PathBuf>> {
+    if !relative_packages {
+        return Ok(None);
+    }
+    let profile = profile.context("Для относительных папок пакетов нужен открытый чат Proteus")?;
+    // Resolving a path does not need remote provider discovery.
+    Ok(Some(PathBuf::from(
+        profile.api.local_config(&profile.dir)?.cwd,
+    )))
+}
+
 /// Адаптировано из Zed: crates/workspace/src/workspace.rs (prepare_to_close).
 /// Use the client's existing alert surface for the explicit replacement choice.
 fn confirm_replacement(
@@ -147,4 +157,57 @@ fn confirm_replacement(
             })
     });
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathBuf, Profile, import_workspace};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    #[test]
+    fn zip_import_uses_local_config_for_the_addressed_profile_only() {
+        assert_eq!(import_workspace(false, None).unwrap(), None);
+        assert!(import_workspace(true, None).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(
+                request.starts_with("GET /config/local?session_dir="),
+                "{request}"
+            );
+            assert!(request.contains("selected-chat"), "{request}");
+            loop {
+                let mut header = String::new();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header == "\r\n" {
+                    break;
+                }
+            }
+            let summary = proteus_contracts::app_protocol::config::ConfigSummary {
+                cwd: "/fixture/actual-workspace".into(),
+                ..Default::default()
+            };
+            let body = serde_json::to_string(&summary).unwrap();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let profile = Profile {
+            api: crate::api::Api::new(&origin, "fixture"),
+            dir: PathBuf::from("/fixture/selected-chat"),
+        };
+        assert_eq!(
+            import_workspace(true, Some(&profile)).unwrap(),
+            Some(PathBuf::from("/fixture/actual-workspace"))
+        );
+        server.join().unwrap();
+    }
 }
