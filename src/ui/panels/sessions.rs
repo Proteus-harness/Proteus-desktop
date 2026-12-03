@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,6 +17,7 @@ use super::session_list::{ItemId, LayoutSlot, OrderGroup, branch_key};
 use super::session_row::Look;
 use crate::sessions::{Row, View};
 use crate::ui::chrome::folder_name;
+use crate::ui::context::RightClickMenu as _;
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
@@ -567,6 +569,8 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let path = path.to_path_buf();
+        let project = path.clone();
+        let workspace = cx.weak_entity();
         h_flex()
             .id(("session-project", gi))
             .group("project-row")
@@ -607,36 +611,18 @@ impl Workspace {
                     .group_hover("project-row", |add| add.visible())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        h_flex()
-                            .gap_0p5()
-                            .child(
-                                kit::button(("session-project-open", gi))
-                                    .icon(Lucide::FolderOpen)
-                                    .quiet(cx)
-                                    .xsmall()
-                                    .tip_text("Открыть проект")
-                                    .on_click(cx.listener({
-                                        let path = path.clone();
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.open_project(path.clone(), window, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                kit::button(("session-project-new", gi))
-                                    .icon(Lucide::SquarePen)
-                                    .quiet(cx)
-                                    .xsmall()
-                                    .tip_text("Новый чат в этом проекте")
-                                    .on_click(cx.listener({
-                                        let path = path.clone();
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.new_chat_in(path.clone(), window, cx);
-                                        }
-                                    })),
-                            ),
+                        kit::button(("session-project-new", gi))
+                            .icon(Lucide::SquarePen)
+                            .quiet(cx)
+                            .xsmall()
+                            .tip_text("Новый чат в этом проекте")
+                            .on_click(cx.listener({
+                                let path = path.clone();
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.new_chat_in(path.clone(), window, cx);
+                                }
+                            })),
                     ),
             )
             .tip_text(path.display().to_string())
@@ -651,6 +637,17 @@ impl Workspace {
                 }
                 cx.notify();
             }))
+            .right_click_menu(move |menu, _, _| {
+                let (workspace, project) = (workspace.clone(), project.clone());
+                menu.item(PopupMenuItem::new("Открыть последний чат").on_click(
+                    move |_, window, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.open_project(project.clone(), window, cx);
+                        });
+                    },
+                ))
+            })
+            .trigger_style(StyleRefinement::default().w_full())
     }
 
     fn render_more(
