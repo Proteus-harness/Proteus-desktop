@@ -187,9 +187,12 @@ fn preview(value: &Value, limit: usize) -> String {
             self.nodes -= 1;
             match value {
                 Value::String(text) => {
-                    let clipped: String = text.chars().take(self.remaining).collect();
-                    self.push(&serde_json::to_string(&clipped).unwrap_or_default());
-                    if clipped.len() < text.len() {
+                    let end = text
+                        .char_indices()
+                        .nth(self.remaining)
+                        .map_or(text.len(), |(byte, _)| byte);
+                    self.push(&serde_json::to_string(&text[..end]).unwrap_or_default());
+                    if end < text.len() {
                         self.push("…");
                     }
                 }
