@@ -92,22 +92,29 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
     }
 
     let offset = direct + 1;
-    if new.is_sorted_by_key(|row| row.key) {
-        let lowest = new[0].key;
-        let highest = new[new.len() - 1].key;
-        tail.iter().enumerate().find_map(|(a, row)| {
-            if !(lowest..=highest).contains(&row.key) {
-                return None;
-            }
+    let ordered = new.is_sorted_by_key(|row| row.key);
+    let (lowest, highest) = if ordered {
+        (new[0].key, new[new.len() - 1].key)
+    } else {
+        // Prepended history and late reasoning can leave keys out of order.
+        // Ignore old rows that cannot occur in this window, even then.
+        new.iter().fold((u64::MAX, 0), |(low, high), row| {
+            (low.min(row.key), high.max(row.key))
+        })
+    };
+    tail.iter().enumerate().find_map(|(a, row)| {
+        if !(lowest..=highest).contains(&row.key) {
+            return None;
+        }
+        let b = if ordered {
             // A binary-search hit alone need not be the first duplicate.
             let b = new.partition_point(|next| next.key < row.key);
-            (new[b].key == row.key).then_some((a + offset, b))
-        })
-    } else {
-        tail.iter()
-            .enumerate()
-            .find_map(|(a, row)| position(row).map(|b| (a + offset, b)))
-    }
+            (new[b].key == row.key).then_some(b)
+        } else {
+            position(row)
+        }?;
+        Some((a + offset, b))
+    })
 }
 
 /// Keep the common rows measured, so GPUI's logical anchor survives eviction.
