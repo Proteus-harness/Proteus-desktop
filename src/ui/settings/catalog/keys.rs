@@ -6,7 +6,6 @@ use gpui_kit::*;
 
 use super::super::SettingsView;
 use super::items::Status;
-use crate::catalog::{Source, schema::Entry};
 use crate::ui::prefs;
 
 /// The whole page, the search included.
@@ -87,47 +86,37 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.catalogs.focus, cx);
-        if self.catalog_cursor(&self.catalog_shown(cx)).is_none() {
-            self.step_catalog(1, cx);
-        }
-    }
-
-    /// Entries as the list or the overview shows them.
-    fn catalog_shown(&self, cx: &App) -> Vec<(Source, Entry)> {
-        let items = self.catalog_items(&prefs::current(cx).catalogs.installed);
-        self.catalog_listed(&items)
-            .into_iter()
-            .map(|item| (item.source.clone(), item.entry.clone()))
-            .collect()
-    }
-
-    fn catalog_cursor(&self, shown: &[(Source, Entry)]) -> Option<usize> {
-        let (source, id) = self.catalogs.selected.as_ref()?;
-        shown
-            .iter()
-            .position(|(old, entry)| old == source && entry.id == *id)
+        self.step_catalog(0, cx);
     }
 
     /// Moves the selection by `offset` rows; `isize::MIN`/`MAX` jump to the ends.
+    /// Zero keeps the current row, or picks the first if focus is entering the list.
     fn step_catalog(&mut self, offset: isize, cx: &mut Context<Self>) {
-        let shown = self.catalog_shown(cx);
+        let items = self.catalog_items(&prefs::current(cx).catalogs.installed);
+        let shown = self.catalog_listed(&items);
         let Some(last) = shown.len().checked_sub(1) else {
             return;
         };
-        let next = match (self.catalog_cursor(&shown), offset) {
+        let cursor = self.catalogs.selected.as_ref().and_then(|(source, id)| {
+            shown
+                .iter()
+                .position(|item| item.key() == (source, id.as_str()))
+        });
+        let next = match (cursor, offset) {
             (_, isize::MIN) => 0,
             (_, isize::MAX) => last,
             (Some(at), offset) => at.saturating_add_signed(offset).min(last),
-            (None, offset) if offset > 0 => 0,
+            (None, offset) if offset >= 0 => 0,
             (None, _) => last,
         };
-        if self.catalog_cursor(&shown) == Some(next) {
+        if cursor == Some(next) {
             return;
         }
+        let item = shown[next];
+        let (source, entry) = (item.source.clone(), item.entry.clone());
         self.catalogs
             .scroll
             .scroll_to_item(next, ScrollStrategy::Nearest);
-        let (source, entry) = shown[next].clone();
         self.select_catalog_entry(source, entry, cx);
     }
 

@@ -96,7 +96,7 @@ fn git_refresh_keeps_last_good_checkout_and_reports_bad_entries() {
         &source,
         first.revision.as_deref(),
         &[demo.clone()],
-        || schema::readme(&first, &first.entries[0]),
+        || schema::readme(&first.root, &first.entries[0]),
     )
     .unwrap();
     assert!(readme.is_some());
@@ -129,7 +129,7 @@ fn git_refresh_keeps_last_good_checkout_and_reports_bad_entries() {
     );
     assert!(
         git::with_files(&cache, &source, second.revision.as_deref(), &[demo], || {
-            schema::readme(&second, &second.entries[0])
+            schema::readme(&second.root, &second.entries[0])
         })
         .unwrap()
         .is_none()
@@ -431,7 +431,7 @@ fn repository_without_index_lists_agent_skills_as_installable_entries() {
     let files = [pdf.path.join("README.md"), pdf.path.join("SKILL.md")];
     assert_eq!(
         git::with_files(cache, &source, catalog.revision.as_deref(), &files, || {
-            schema::readme(&catalog, pdf)
+            schema::readme(&catalog.root, pdf)
         })
         .unwrap()
         .as_deref(),

@@ -260,19 +260,19 @@ pub fn read(root: &Path, name: &str, trees: &BTreeMap<String, String>) -> Result
 }
 
 /// README.md of the entry; a skill without one shows its instructions.
-pub fn readme(catalog: &Catalog, entry: &Entry) -> Result<Option<String>> {
-    let dir = directory(&catalog.root, entry)?;
+pub fn readme(root: &Path, entry: &Entry) -> Result<Option<String>> {
+    let dir = directory(root, entry)?;
     let skill = entry.kind == Kind::Skill && !dir.join("README.md").exists();
     let mut path = dir.join(if skill { "SKILL.md" } else { "README.md" });
     if !path.exists()
         && let Some(source) = &entry.source
     {
-        path = catalog.root.join(&source.path).join("README.md");
+        path = root.join(&source.path).join("README.md");
     }
     if !path.exists() {
         return Ok(None);
     }
-    let text = read_document(&catalog.root, &path)?;
+    let text = read_document(root, &path)?;
     Ok(Some(if skill {
         super::skills::body(&text).to_owned()
     } else {

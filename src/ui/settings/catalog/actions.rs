@@ -227,7 +227,8 @@ impl SettingsView {
         let Some((_, catalog)) = self.catalogs.loaded.iter().find(|(old, _)| *old == source) else {
             return;
         };
-        let catalog = catalog.clone();
+        let root = catalog.root.clone();
+        let revision = catalog.revision.clone();
         self.catalogs.selected = Some((source.clone(), entry.id.clone()));
         self.catalogs.closing = None;
         self.catalogs.readme = None;
@@ -246,9 +247,9 @@ impl SettingsView {
                     git::with_files(
                         &Locations::local()?.cache,
                         &task,
-                        catalog.revision.as_deref(),
+                        revision.as_deref(),
                         &files,
-                        || schema::readme(&catalog, &entry),
+                        || schema::readme(&root, &entry),
                     )
                 })
                 .await;
