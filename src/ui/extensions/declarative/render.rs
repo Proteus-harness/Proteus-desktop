@@ -624,6 +624,12 @@ impl DeclarativeView {
             Node::Progress { value, max, label } => {
                 let theme = cx.theme();
                 let fraction = (value / max).clamp(0., 1.) as f32;
+                let fill = readable_on(
+                    theme.progress_bar,
+                    &[theme.background.blend(theme.muted)],
+                    theme.foreground,
+                    3.,
+                );
                 v_flex()
                     .gap_1()
                     .when_some(label.clone(), |progress, label| {
@@ -637,13 +643,12 @@ impl DeclarativeView {
                         )
                     })
                     .child(
-                        div().h_1p5().w_full().rounded_full().bg(theme.muted).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(theme.primary)
-                                .w(relative(fraction)),
-                        ),
+                        div()
+                            .h_1p5()
+                            .w_full()
+                            .rounded_full()
+                            .bg(theme.muted)
+                            .child(div().h_full().rounded_full().bg(fill).w(relative(fraction))),
                     )
                     .into_any_element()
             }
@@ -716,15 +721,16 @@ impl DeclarativeView {
                 .into_any_element(),
             Node::Button { .. } => super::button::button(node, path, Fit::Normal, cx),
             Node::Badge { label, tone } => {
-                let color = tone_color(*tone, cx);
+                let colors =
+                    crate::ui::theme::tone_surface(super::tone::icon_tone(*tone), 0.08, cx.theme());
                 div()
                     .px_1p5()
                     .rounded(cx.theme().radius / 2.)
                     .border_1()
                     .border_color(cx.theme().transparent)
-                    .bg(color.opacity(0.08))
+                    .bg(colors.fill)
                     .text_xs()
-                    .text_color(color)
+                    .text_color(colors.ink)
                     .child(label.clone())
                     .into_any_element()
             }

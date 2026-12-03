@@ -2,7 +2,7 @@ use super::{Remote, Target, cells};
 use crate::ui::{kit, kit::ButtonLabel as _, workspace::Workspace};
 use crate::{
     api::Api,
-    terminal::{Base, Display, Grid, Key},
+    terminal::{Display, Grid, Key},
 };
 use gpui_kit::Size;
 use gpui_kit::component::*;
@@ -38,6 +38,7 @@ impl Remote {
             workspace,
             focus,
             display: None,
+            palette: Default::default(),
             area: Rc::default(),
             grid,
             remote_grid: None,
@@ -61,7 +62,7 @@ impl Remote {
             _tasks: vec![],
             _intercept: intercept,
         };
-        match Display::new(grid) {
+        match Display::new(grid, view.palette.resolve(cx.theme())) {
             Ok(spawned) => view.connect(spawned, cx),
             Err(_) => view.error = Some("Не удалось запустить отображение терминала".into()),
         }
@@ -132,6 +133,7 @@ impl Render for Remote {
         let theme = cx.theme();
         let (background, foreground, muted) =
             (theme.background, theme.foreground, theme.muted_foreground);
+        let palette = self.palette.resolve(theme);
         let family = theme.mono_font_family.clone();
         let size = theme.mono_font_size;
         let cell = cells::cell_size(&font(family.clone()), size, window);
@@ -148,12 +150,10 @@ impl Render for Remote {
         )
         .absolute()
         .size_full();
-        let screen = self.display.as_ref().map(|display| {
-            display.snapshot(Base {
-                foreground: cells::rgb_bytes(foreground),
-                background: cells::rgb_bytes(background),
-            })
-        });
+        let screen = self
+            .display
+            .as_ref()
+            .map(|display| display.snapshot(palette));
         let state = if self.finished {
             self.exit_code.map_or_else(
                 || "Процесс завершён".to_owned(),

@@ -52,17 +52,20 @@ pub enum Terminal {
 }
 
 impl Terminal {
-    pub fn spawn(cwd: &Path, grid: Grid) -> Result<Spawned> {
+    pub fn spawn(cwd: &Path, grid: Grid, base: Base) -> Result<Spawned> {
         let grid = Grid::new(grid.columns, grid.rows);
         let engine = selected_engine();
         match engine.as_str() {
             "ghostty" => {
                 #[cfg(all(feature = "ghostty-vt", unix))]
                 {
-                    return ghostty::Terminal::spawn(cwd, grid);
+                    return ghostty::Terminal::spawn(cwd, grid, base);
                 }
                 #[cfg(not(all(feature = "ghostty-vt", unix)))]
-                anyhow::bail!("Эта сборка не содержит движок Ghostty");
+                {
+                    let _ = base;
+                    anyhow::bail!("Эта сборка не содержит движок Ghostty");
+                }
             }
             "alacritty" => {}
             other => anyhow::bail!("Неизвестный движок терминала: {other}"),
@@ -176,17 +179,13 @@ mod tests {
     #[test]
     fn shell_output_reaches_the_screen() {
         let dir = std::env::temp_dir();
-        let spawned = Terminal::spawn(&dir, Grid::new(40, 6)).expect("spawn");
+        let spawned = Terminal::spawn(&dir, Grid::new(40, 6), Base::DEFAULT).expect("spawn");
         spawned
             .terminal
             .write(b"printf 'proteus-%s\\n' terminal\r".to_vec());
-        let base = Base {
-            foreground: [200, 200, 200],
-            background: [0, 0, 0],
-        };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let screen = spawned.terminal.snapshot(base);
+            let screen = spawned.terminal.snapshot(Base::DEFAULT);
             if screen.text().contains("proteus-terminal") {
                 break;
             }

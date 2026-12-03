@@ -3,6 +3,7 @@
 //! Native viewer of one exact tool-owned process; it never owns that process.
 pub(in crate::ui) mod cells;
 mod io;
+pub(in crate::ui) mod palette;
 mod pending;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,7 @@ pub(super) struct Remote {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
     display: Option<Display>,
+    palette: palette::Palette,
     area: Rc<Cell<Option<Size<Pixels>>>>,
     grid: Grid,
     remote_grid: Option<Grid>,

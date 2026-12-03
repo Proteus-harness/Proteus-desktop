@@ -4,11 +4,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 pub(in crate::ui) const PADDING: f32 = 8.;
 const LINE_HEIGHT: f32 = 1.3;
-pub(in crate::ui) fn rgb_bytes(color: Hsla) -> [u8; 3] {
-    let color = color.to_rgb();
-    [color.r, color.g, color.b].map(|value| (value * 255.).round() as u8)
-}
-
 fn color([r, g, b]: [u8; 3]) -> Hsla {
     rgb(u32::from_be_bytes([0, r, g, b])).into()
 }

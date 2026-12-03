@@ -89,13 +89,23 @@ pub(super) fn fill(
         let danger = item.danger && !item.disabled;
         let row = if item.selected {
             crate::ui::selection::menu_option_with_color(item.label.clone(), true, move |theme| {
-                danger.then_some(theme.danger)
+                danger.then(|| {
+                    crate::ui::theme::glyph_color_on(
+                        IconTone::Danger,
+                        theme.popover.blend(theme.sidebar_accent),
+                        theme,
+                    )
+                })
             })
         } else if danger {
             let label = item.label.clone();
             PopupMenuItem::element(move |_, cx| {
                 div()
-                    .text_color(crate::ui::theme::danger_text(cx.theme()))
+                    .text_color(crate::ui::theme::glyph_color_on(
+                        IconTone::Danger,
+                        cx.theme().popover,
+                        cx.theme(),
+                    ))
                     .child(label.clone())
             })
         } else {

@@ -131,8 +131,8 @@ fn problem(text: String, tone: Tone, cx: &App) -> AnyElement {
     let theme = cx.theme();
     note(text, cx)
         .text_color(match tone {
-            Tone::Danger => theme.danger,
-            _ => theme.warning,
+            Tone::Danger => crate::ui::theme::danger_text(theme),
+            _ => crate::ui::theme::warning_text(theme),
         })
         .into_any_element()
 }

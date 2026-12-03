@@ -113,13 +113,7 @@ impl Stepper {
     pub(super) fn pill(&self, count: usize, shown: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let corner = theme.radius;
-        let colors = Colors {
-            rest: theme.foreground.opacity(0.1),
-            fill: theme.primary,
-            tick_on: gpui_kit::white().opacity(0.45),
-            tick_off: theme.foreground.opacity(0.3),
-            thumb: gpui_kit::white(),
-        };
+        let colors = Colors::from_theme(theme);
         let track = self.track.clone();
         let thumb = self.thumb.clone();
         let this = cx.entity().downgrade();
@@ -176,6 +170,27 @@ struct Colors {
     tick_on: Hsla,
     tick_off: Hsla,
     thumb: Hsla,
+}
+
+impl Colors {
+    fn from_theme(theme: &Theme) -> Self {
+        let window = if theme.is_dark() { black() } else { white() };
+        let surface = window.blend(theme.background).blend(theme.popover);
+        let rest = surface.blend(theme.foreground.opacity(0.1));
+        let fill = rest.blend(readable_on(theme.slider_bar, &[rest], theme.foreground, 3.));
+        Self {
+            rest,
+            fill,
+            tick_on: readable_on(theme.slider_thumb.opacity(0.6), &[fill], surface, 3.),
+            tick_off: readable_on(
+                theme.muted_foreground.opacity(0.65),
+                &[rest],
+                theme.foreground,
+                3.,
+            ),
+            thumb: readable_on(theme.slider_thumb, &[fill], surface, 3.),
+        }
+    }
 }
 
 /// Where the thumb is drawn: it slides toward the chosen step over a few
@@ -302,6 +317,24 @@ mod tests {
         assert!(stepper.sync_options(&reordered[..2], 0));
         assert_eq!(stepper.scrub, None);
         assert_eq!(stepper.selected, 0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn theme_stepper_marks_contrast_against_the_track_they_are_drawn_on() {
+        let mut theme = Theme::default();
+        for (surface, foreground) in [(rgb(0x212121), white()), (rgb(0xeeeeee), black())] {
+            theme.background = surface.into();
+            theme.popover = surface.into();
+            theme.foreground = foreground;
+            theme.muted_foreground = surface.into();
+            theme.slider_bar = foreground;
+            theme.slider_thumb = foreground;
+            let colors = Colors::from_theme(&theme);
+            assert!(contrast_ratio(colors.fill, colors.rest) >= 3.);
+            assert!(contrast_ratio(colors.thumb, colors.fill) >= 3.);
+            assert!(contrast_ratio(colors.tick_on, colors.fill) >= 3.);
+            assert!(contrast_ratio(colors.tick_off, colors.rest) >= 3.);
+        }
     }
 
     #[::core::prelude::v1::test]

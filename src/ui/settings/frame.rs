@@ -237,14 +237,15 @@ impl SettingsView {
             return None;
         }
         let theme = cx.theme();
+        let colors = crate::ui::theme::tone_surface(IconTone::Warning, 0.08, theme);
         Some(
             v_flex()
                 .gap_1p5()
                 .px_4()
                 .py_3()
                 .surface_frame(cx)
-                .border_color(theme.warning.opacity(0.4))
-                .bg(theme.warning.opacity(0.08))
+                .border_color(crate::ui::theme::tone_border(IconTone::Warning, theme))
+                .bg(colors.fill)
                 .children(snapshot.warnings.iter().map(|warning| {
                     h_flex()
                         .gap_2()
@@ -255,7 +256,7 @@ impl SettingsView {
                                 .small()
                                 .flex_none()
                                 .mt_0p5()
-                                .tone(IconTone::Warning),
+                                .tone(IconTone::Custom(colors.ink)),
                         )
                         .child(div().flex_1().min_w_0().child(warning.message.clone()))
                 }))
@@ -273,11 +274,17 @@ impl SettingsView {
                 theme.muted_foreground,
             )
         } else if let Some(feedback) = self.feedback.as_ref().filter(|feedback| feedback.error) {
-            (feedback.text.to_string(), theme.danger)
+            (
+                feedback.text.to_string(),
+                crate::ui::theme::danger_text(theme),
+            )
         } else if let Some(conflict) = &self.catalog_conflict {
-            (conflict.to_string(), theme.danger)
+            (conflict.to_string(), crate::ui::theme::danger_text(theme))
         } else if self.has_errors() {
-            ("Исправьте отмеченные значения".to_string(), theme.danger)
+            (
+                "Исправьте отмеченные значения".to_string(),
+                crate::ui::theme::danger_text(theme),
+            )
         } else if dirty {
             let areas = snapshot
                 .map(|snapshot| area_labels(snapshot, &self.draft.areas(&self.baseline)))
@@ -287,7 +294,10 @@ impl SettingsView {
                 theme.foreground,
             )
         } else if let Some(feedback) = &self.feedback {
-            (feedback.text.to_string(), theme.success)
+            (
+                feedback.text.to_string(),
+                crate::ui::theme::success_text(theme),
+            )
         } else {
             ("Изменений нет".to_string(), theme.muted_foreground)
         };

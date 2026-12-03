@@ -20,6 +20,7 @@ use std::{
 };
 
 mod color;
+mod contrast;
 mod mono_font;
 mod motion;
 mod registry;
@@ -28,6 +29,7 @@ mod system_font;
 mod theme_color;
 
 pub use color::*;
+pub use contrast::{contrast_ratio, readable_on};
 pub use motion::*;
 pub use registry::*;
 pub use schema::*;

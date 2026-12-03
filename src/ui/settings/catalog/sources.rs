@@ -167,7 +167,11 @@ fn sources(view: &Entity<SettingsView>, cx: &App) -> AnyElement {
         .children(this.catalogs.message.as_ref().map(|(error, text)| {
             div()
                 .text_xs()
-                .text_color(if *error { theme.danger } else { theme.success })
+                .text_color(if *error {
+                    crate::ui::theme::danger_text(theme)
+                } else {
+                    crate::ui::theme::success_text(theme)
+                })
                 .child(text.clone())
         }))
         .into_any_element()

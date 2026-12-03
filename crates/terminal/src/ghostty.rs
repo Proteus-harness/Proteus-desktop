@@ -30,10 +30,6 @@ use super::{Base, Grid, Screen, Signal, Spawned, paste_bytes};
 const INPUT_LIMIT: usize = 1024 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
 const FRAME_TIME: Duration = Duration::from_millis(16);
-const BASE: Base = Base {
-    foreground: [200; 3],
-    background: [0; 3],
-};
 
 struct View {
     screen: Screen,
@@ -74,11 +70,11 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn spawn(cwd: &Path, grid: Grid) -> Result<Spawned> {
-        Self::spawn_shell(cwd, grid, None)
+    pub fn spawn(cwd: &Path, grid: Grid, base: Base) -> Result<Spawned> {
+        Self::spawn_shell(cwd, grid, None, base)
     }
 
-    fn spawn_shell(cwd: &Path, grid: Grid, shell: Option<&str>) -> Result<Spawned> {
+    fn spawn_shell(cwd: &Path, grid: Grid, shell: Option<&str>, base: Base) -> Result<Spawned> {
         let pair = native_pty_system()
             .openpty(size(grid))
             .context("не удалось открыть PTY")?;
@@ -112,7 +108,7 @@ impl Terminal {
                     cursor: None,
                     scrolled: 0,
                 },
-                base: BASE,
+                base,
                 grid,
                 scroll: 0,
                 bottom: false,
@@ -282,8 +278,11 @@ fn run(
     ready: mpsc::SyncSender<Result<(), String>>,
 ) -> Result<()> {
     let init = || -> Result<_> {
-        let grid = shared.view.lock().unwrap().grid;
-        let vt = configured_vt(grid, BASE)?;
+        let (grid, base) = {
+            let view = shared.view.lock().unwrap();
+            (view.grid, view.base)
+        };
+        let vt = configured_vt(grid, base)?;
         let fd = process
             .master
             .as_raw_fd()
@@ -293,9 +292,9 @@ fn run(
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error().into());
         }
-        Ok((vt, RenderState::new()?, fd, grid))
+        Ok((vt, RenderState::new()?, fd, grid, base))
     };
-    let (mut vt, mut render, fd, mut grid) = match init() {
+    let (mut vt, mut render, fd, mut grid, mut base) = match init() {
         Ok(value) => {
             let _ = ready.send(Ok(()));
             value
@@ -312,7 +311,6 @@ fn run(
     let mut reply_bytes = 0usize;
     let mut read = [0u8; READ_CHUNK];
     let mut dirty = true;
-    let mut base = BASE;
     let mut held = false;
     let mut held_since = Instant::now();
     let mut last_frame = Instant::now() - FRAME_TIME;
@@ -371,9 +369,8 @@ fn run(
             dirty = true;
         }
         if base != wanted_base {
+            set_default_colors(&mut vt, wanted_base, Some(base))?;
             base = wanted_base;
-            vt.set_default_fg_color(Some(rgb(base.foreground)))?;
-            vt.set_default_bg_color(Some(rgb(base.background)))?;
             dirty = true;
         }
         if bottom {
@@ -568,11 +565,7 @@ pub(super) fn configured_vt(grid: Grid, base: Base) -> Result<Vt> {
         max_scrollback: 8 * 1024 * 1024,
     })?;
     vt.resize(grid.columns as u16, grid.rows as u16, 1, 1)?;
-    vt.set_default_fg_color(Some(rgb(base.foreground)))?;
-    vt.set_default_bg_color(Some(rgb(base.background)))?;
-    vt.set_default_color_palette(Some(ghostty_vt::style::Palette(std::array::from_fn(|i| {
-        rgb(super::alacritty_screen::indexed(i as u8))
-    }))))?;
+    set_default_colors(&mut vt, base, None)?;
     vt.set_scrollback_max_lines(Some(10_000))?;
     vt.set_apc_max_bytes(Some(64 * 1024))?;
     vt.set_clipboard_write_max_bytes(Some(0))?;
@@ -580,6 +573,21 @@ pub(super) fn configured_vt(grid: Grid, base: Base) -> Result<Vt> {
     vt.set_glyph_protocol_enabled(false)?;
     vt.set_xtversion(Some("Proteus Ghostty".into()));
     Ok(vt)
+}
+
+fn set_default_colors(vt: &mut Vt, base: Base, previous: Option<Base>) -> Result<()> {
+    if previous.is_none_or(|old| old.foreground != base.foreground) {
+        vt.set_default_fg_color(Some(rgb(base.foreground)))?;
+    }
+    if previous.is_none_or(|old| old.background != base.background) {
+        vt.set_default_bg_color(Some(rgb(base.background)))?;
+    }
+    if previous.is_none_or(|old| old.ansi != base.ansi) {
+        vt.set_default_color_palette(Some(ghostty_vt::style::Palette(std::array::from_fn(|i| {
+            rgb(base.indexed(i as u8))
+        }))))?;
+    }
+    Ok(())
 }
 
 fn rgb([r, g, b]: [u8; 3]) -> ghostty_vt::style::RgbColor {

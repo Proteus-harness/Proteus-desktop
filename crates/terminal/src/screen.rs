@@ -1,10 +1,49 @@
 //! Immutable visible-screen contract, independent of the VT engine.
 
-/// The host theme's default colors; cells without an explicit color use them.
+/// The host theme's default colors and its ANSI 0–15 palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Base {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
+    pub ansi: [[u8; 3]; 16],
+}
+
+impl Base {
+    /// The default for callers without a host theme.
+    pub const DEFAULT: Self = Self {
+        foreground: [200; 3],
+        background: [0; 3],
+        ansi: [
+            [0x1d, 0x1f, 0x21],
+            [0xcc, 0x66, 0x66],
+            [0xa3, 0xbe, 0x8c],
+            [0xe5, 0xc0, 0x7b],
+            [0x61, 0xaf, 0xef],
+            [0xc6, 0x78, 0xdd],
+            [0x56, 0xb6, 0xc2],
+            [0xc5, 0xc8, 0xc6],
+            [0x66, 0x66, 0x66],
+            [0xf0, 0x7a, 0x7a],
+            [0xb9, 0xd8, 0x9d],
+            [0xf3, 0xd4, 0x93],
+            [0x82, 0xc4, 0xff],
+            [0xd9, 0x9c, 0xee],
+            [0x7d, 0xd6, 0xe0],
+            [0xff, 0xff, 0xff],
+        ],
+    };
+
+    pub(crate) fn indexed(&self, index: u8) -> [u8; 3] {
+        match index {
+            0..=15 => self.ansi[index as usize],
+            16..=231 => {
+                let value = index - 16;
+                let level = |step: u8| if step == 0 { 0 } else { 55 + step * 40 };
+                [level(value / 36), level(value / 6 % 6), level(value % 6)]
+            }
+            _ => [8 + (index - 232) * 10; 3],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

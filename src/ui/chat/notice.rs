@@ -12,7 +12,7 @@ use proteus_contracts::app_protocol::AppRunStatus;
 
 use super::Chat;
 use crate::ui::kit::Hint as _;
-use crate::ui::{kit, motion, prefs};
+use crate::ui::{kit, motion, prefs, theme as colors};
 
 const SHOWN: Duration = Duration::from_secs(4);
 const PER_CHAR: Duration = Duration::from_millis(40);
@@ -214,10 +214,16 @@ impl Chat {
     fn notice_row(&self, kind: Kind, message: &Message, cx: &mut Context<Self>) -> AnyElement {
         let text = message.text.clone();
         let theme = cx.theme();
-        let (color, border) = match kind {
-            Kind::Info => (theme.muted_foreground, theme.transparent),
-            Kind::Error => (theme.danger, theme.danger.opacity(0.4)),
-            Kind::CancelPending => (theme.warning, theme.warning.opacity(0.4)),
+        let tone = match kind {
+            Kind::Info => IconTone::Muted,
+            Kind::Error => IconTone::Danger,
+            Kind::CancelPending => IconTone::Warning,
+        };
+        let color = colors::glyph_color_on(tone, theme.popover, theme);
+        let border = if matches!(kind, Kind::Info) {
+            theme.transparent
+        } else {
+            colors::tone_border(tone, theme)
         };
         let note = h_flex()
             .id(kind.id())

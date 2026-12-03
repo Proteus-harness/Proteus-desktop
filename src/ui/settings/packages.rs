@@ -129,12 +129,12 @@ impl SettingsView {
             state
                 .error
                 .iter()
-                .map(|error| (theme.danger, error.clone()))
+                .map(|error| (crate::ui::theme::danger_text(theme), error.clone()))
                 .chain(
                     state
                         .warnings
                         .iter()
-                        .map(|warning| (theme.warning, warning.clone())),
+                        .map(|warning| (crate::ui::theme::warning_text(theme), warning.clone())),
                 )
         });
         let target = package.path.clone();

@@ -416,13 +416,23 @@ impl SettingsView {
             .into_any_element(),
         ];
         let mut parts = self.preferences_problem(cx);
-        parts.extend(cx.global::<ThemeProblems>().0.iter().map(|problem| {
+        let theme_problems = cx.global::<ThemeProblems>();
+        parts.extend(theme_problems.unreadable.iter().map(|problem| {
             div()
                 .text_sm()
                 .text_color(crate::ui::theme::danger_text(cx.theme()))
                 .child(format!("Тема не прочитана: {problem}"))
                 .into_any_element()
         }));
+        if let Some(problem) = theme_problems.contrast(cx.theme().theme_name()) {
+            parts.push(
+                div()
+                    .text_sm()
+                    .text_color(crate::ui::theme::warning_text(cx.theme()))
+                    .child(problem)
+                    .into_any_element(),
+            );
+        }
         parts.extend([
             section("Тема", None, None, card(themes, cx), cx).into_any_element(),
             section("Шрифт и масштаб", None, None, card(typography, cx), cx).into_any_element(),

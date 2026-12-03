@@ -3,7 +3,7 @@ use super::*;
 fn wait_screen(term: &super::super::Terminal, mut done: impl FnMut(&Screen) -> bool) -> Screen {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let screen = term.snapshot(BASE);
+        let screen = term.snapshot(Base::DEFAULT);
         if done(&screen) {
             return screen;
         }
@@ -22,6 +22,7 @@ fn ghostty_pty_output_resize_scroll_and_reap() {
         &std::env::current_dir().unwrap(),
         Grid::new(40, 5),
         Some("/bin/sh"),
+        Base::DEFAULT,
     )
     .unwrap();
     spawned
@@ -74,8 +75,9 @@ fn with_vt(f: impl FnOnce(&mut Vt, &mut dyn FnMut(&Vt) -> Screen)) {
     let mut render = RenderState::new().unwrap();
     let mut rows = ghostty_vt::render::RowIterator::new().unwrap();
     let mut cells = ghostty_vt::render::CellIterator::new().unwrap();
-    let mut frame =
-        |vt: &Vt| snapshot::snapshot(vt, &mut render, &mut rows, &mut cells, BASE).unwrap();
+    let mut frame = |vt: &Vt| {
+        snapshot::snapshot(vt, &mut render, &mut rows, &mut cells, Base::DEFAULT).unwrap()
+    };
     f(&mut vt, &mut frame);
 }
 
@@ -156,7 +158,7 @@ fn input_admission_counts_bytes_before_queueing() {
                 cursor: None,
                 scrolled: 0,
             },
-            base: BASE,
+            base: Base::DEFAULT,
             grid: Grid::new(2, 1),
             scroll: 0,
             bottom: false,
@@ -236,6 +238,7 @@ fn rejecting_large_paste_keeps_the_shell_alive() {
         &std::env::current_dir().unwrap(),
         Grid::new(40, 5),
         Some("/bin/sh"),
+        Base::DEFAULT,
     )
     .unwrap();
     spawned.terminal.paste(&"x".repeat(INPUT_LIMIT));
@@ -273,7 +276,8 @@ fn dropping_terminal_reaps_background_jobs_with_another_process_group() {
                 .as_nanos()
         ));
     std::fs::create_dir_all(&root).unwrap();
-    let spawned = Terminal::spawn_shell(&root, Grid::new(60, 5), Some("/bin/sh")).unwrap();
+    let spawned =
+        Terminal::spawn_shell(&root, Grid::new(60, 5), Some("/bin/sh"), Base::DEFAULT).unwrap();
     spawned.terminal.write(
         b"(trap '' HUP; exec sleep 60) & echo $! > child.pid; printf 'job-started\\n'\r".to_vec(),
     );
@@ -329,6 +333,7 @@ fn hidden_terminal_keeps_parsing_and_publishes_on_the_next_frame_credit() {
         &std::env::current_dir().unwrap(),
         Grid::new(60, 5),
         Some("/bin/sh"),
+        Base::DEFAULT,
     )
     .unwrap();
     spawned.terminal.write(
@@ -363,7 +368,8 @@ fn exited_shell_cleans_reparented_jobs_in_its_owned_pty_session() {
                 .as_nanos()
         ));
     std::fs::create_dir_all(&root).unwrap();
-    let spawned = Terminal::spawn_shell(&root, Grid::new(60, 5), Some("/bin/sh")).unwrap();
+    let spawned =
+        Terminal::spawn_shell(&root, Grid::new(60, 5), Some("/bin/sh"), Base::DEFAULT).unwrap();
     spawned.terminal.write(b"(trap '' HUP; echo ready > job.ready; exec sleep 60) </dev/null >/dev/null 2>&1 & echo $! > child.pid; while [ ! -f job.ready ]; do :; done; exit\r".to_vec());
     let deadline = Instant::now() + Duration::from_secs(5);
     while !root.join("child.pid").exists() {
@@ -418,7 +424,8 @@ fn check_retained_shell_exit(rows: usize, shrunk_rows: usize, hold: bool) {
                 .as_nanos()
         ));
     std::fs::create_dir_all(&root).unwrap();
-    let mut spawned = Terminal::spawn_shell(&root, Grid::new(60, rows), Some("/bin/sh")).unwrap();
+    let mut spawned =
+        Terminal::spawn_shell(&root, Grid::new(60, rows), Some("/bin/sh"), Base::DEFAULT).unwrap();
     let super::super::Terminal::Ghostty(terminal) = &spawned.terminal else {
         unreachable!()
     };
@@ -521,6 +528,7 @@ fn check_retained_shell_exit(rows: usize, shrunk_rows: usize, hold: bool) {
     let changed_base = Base {
         foreground: [1, 230, 23],
         background: [20, 30, 40],
+        ..Base::DEFAULT
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

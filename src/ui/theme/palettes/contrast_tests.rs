@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::{Theme, ThemeSet};
 use gpui_kit::{Hsla, Rgba};
 
-use super::super::surface_palette::SurfacePalette;
+use super::super::palette::Palette;
 use super::tests::{expected_color, sources};
 
 const MINIMUM: f64 = 4.5;
@@ -143,7 +143,7 @@ fn assert_readable(theme: &str, role: &str, foreground: Hsla, fill: Rgba) {
     );
 }
 
-fn projected_themes() -> impl Iterator<Item = Theme> {
+fn palette() -> Palette {
     use crate::preferences::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME};
 
     let builtins: ThemeSet = serde_json::from_str(super::super::BUNDLED).unwrap();
@@ -157,13 +157,17 @@ fn projected_themes() -> impl Iterator<Item = Theme> {
                 .clone(),
         )
     };
-    let policy = SurfacePalette::new(&base(DEFAULT_DARK_THEME), &base(DEFAULT_LIGHT_THEME));
+    Palette::new(&base(DEFAULT_DARK_THEME), &base(DEFAULT_LIGHT_THEME))
+}
+
+fn effective_themes() -> impl Iterator<Item = Theme> {
+    let palette = palette();
     sources()
         .flat_map(|source| serde_json::from_str::<ThemeSet>(source).unwrap().themes)
         .map(move |config| {
             let mut theme = Theme::default();
             theme.apply_config(&Rc::new(config));
-            policy.apply(&mut theme);
+            palette.apply(&mut theme);
             theme
         })
 }
@@ -480,7 +484,7 @@ fn custom_chat_caption_role_is_optional_and_does_not_change_settings_labels() {
 #[::core::prelude::v1::test]
 fn tool_and_navigation_glyphs_are_readable_in_each_bundled_palette() {
     use gpui_kit::component::IconTone::{Danger, Muted, Normal, Selected, Success, Warning};
-    for theme in projected_themes() {
+    for theme in effective_themes() {
         for tone in [Normal, Muted, Selected, Success, Warning, Danger] {
             let ink = super::super::icons::color(tone, &theme);
             for surface in [theme.background, theme.sidebar] {
@@ -496,8 +500,8 @@ fn tool_and_navigation_glyphs_are_readable_in_each_bundled_palette() {
 }
 
 #[::core::prelude::v1::test]
-fn shared_ink_is_readable_on_selected_builtin_surfaces() {
-    for theme in projected_themes() {
+fn final_colors_are_readable_on_their_actual_builtin_surfaces() {
+    for theme in effective_themes() {
         let name = theme.theme_name();
         for (surface, fill) in surfaces(&theme) {
             assert_readable(name, &format!("normal/{surface}"), theme.foreground, fill);
@@ -514,7 +518,60 @@ fn shared_ink_is_readable_on_selected_builtin_surfaces() {
             theme.chat_secondary_foreground,
             theme.background.into(),
         );
+        let backdrop = theme.background.into();
+        let input = composite(theme.input_background().into(), backdrop);
+        let sidebar = composite(theme.sidebar.into(), backdrop);
+        let active_tab = composite(theme.tab_active.into(), sidebar);
+        let selected = composite(theme.sidebar_accent.into(), sidebar);
+        let input_hover = composite(theme.panel_header_hover.into(), input);
+        let input_active = composite(theme.list_active.into(), input);
+        for (role, ink, fill) in [
+            ("input label", theme.foreground, input),
+            ("input placeholder", theme.muted_foreground, input),
+            ("selector hover", theme.foreground, input_hover),
+            ("selector pressed", theme.foreground, input_active),
+            ("inactive tab", theme.tab_foreground, sidebar),
+            ("active tab", theme.tab_foreground, active_tab),
+            (
+                "hovered tab",
+                theme.tab_foreground,
+                composite(theme.list_hover.into(), sidebar),
+            ),
+            ("selected sidebar label", theme.sidebar_foreground, selected),
+            ("selected muted label", theme.muted_foreground, selected),
+        ] {
+            assert_readable(name, role, ink, fill);
+        }
+        for (surface, fill) in surfaces(&theme) {
+            assert_readable(name, &format!("link/{surface}"), theme.link, fill);
+            assert_readable(
+                name,
+                &format!("hovered link/{surface}"),
+                theme.link_hover,
+                fill,
+            );
+            assert_readable(
+                name,
+                &format!("active link/{surface}"),
+                theme.link_active,
+                fill,
+            );
+        }
         for (role, ink, fills) in [
+            (
+                "default button",
+                theme.button_foreground,
+                [theme.button, theme.button_hover, theme.button_active],
+            ),
+            (
+                "secondary button",
+                theme.button_secondary_foreground,
+                [
+                    theme.button_secondary,
+                    theme.button_secondary_hover,
+                    theme.button_secondary_active,
+                ],
+            ),
             (
                 "primary button",
                 theme.button_primary_foreground,
@@ -567,63 +624,115 @@ fn shared_ink_is_readable_on_selected_builtin_surfaces() {
                 }
             }
         }
-        for (state, fill) in [
-            ("normal", theme.primary),
-            ("hover", theme.primary_hover),
-            ("active", theme.primary_active),
-        ] {
-            let ratio = contrast(theme.primary_foreground, fill.into());
-            assert!(
-                ratio >= 3.,
-                "{name}: check mark/{state} contrast {ratio:.4}:1"
-            );
-        }
     }
 }
 
 #[::core::prelude::v1::test]
-fn changing_palettes_preserves_shared_roles_within_each_mode() {
-    let themes: Vec<_> = projected_themes().collect();
-    for (claude, other) in [
-        ("Claude Light", "Ayu Light"),
-        ("Claude Dark", "Proteus Graphite"),
+fn readable_authored_roles_survive_theme_resolution() {
+    let mut themes: Vec<_> = effective_themes().collect();
+    let mut theme = |name: &str| {
+        let index = themes
+            .iter()
+            .position(|theme| theme.theme_name() == name)
+            .unwrap();
+        themes.swap_remove(index)
+    };
+    let gruvbox = theme("Gruvbox Dark");
+    assert_eq!(gruvbox.foreground, expected_color("#ebdbb2"));
+    assert_eq!(gruvbox.highlight_theme.name, "Gruvbox Dark");
+    let frappe = theme("Catppuccin Frappe");
+    assert_eq!(frappe.muted_foreground, expected_color("#c6d0f5"));
+    assert_eq!(frappe.highlight_theme.name, "Catppuccin Frappe");
+    assert_ne!(gruvbox.highlight_theme.style, frappe.highlight_theme.style);
+
+    let solarized = theme("Solarized Dark");
+    assert_eq!(solarized.button_primary, expected_color("#0d667d"));
+    assert_eq!(
+        solarized.button_primary_foreground,
+        expected_color("#fdf6e3")
+    );
+}
+
+#[::core::prelude::v1::test]
+fn failed_pressed_state_is_repaired_without_replacing_the_valid_primary_pair() {
+    use gpui_kit::component::ThemeConfig;
+
+    let config: ThemeConfig = serde_json::from_value(serde_json::json!({
+        "name": "Primary button fixture",
+        "mode": "dark",
+        "colors": {
+            "button.primary.background": "#264e62",
+            "button.primary.hover.background": "#30586c",
+            "button.primary.active.background": "#5195b7",
+            "button.primary.foreground": "#fdf6e3"
+        }
+    }))
+    .unwrap();
+    let mut theme = Theme::default();
+    let config = Rc::new(config);
+    theme.apply_config(&config);
+    let authored = theme.tokens;
+    assert!(
+        contrast(
+            theme.button_primary_foreground,
+            theme.button_primary_active.into()
+        ) < MINIMUM
+    );
+    let palette = palette();
+    let issues = palette.issues(&config);
+    let primary = issues
+        .iter()
+        .find(|issue| issue.role == "button.primary")
+        .unwrap();
+    assert!(primary.repaired && f64::from(primary.ratio) < MINIMUM);
+    palette.apply(&mut theme);
+    assert_eq!(theme.tokens.button_primary, authored.button_primary);
+    assert_eq!(
+        theme.tokens.button_primary_hover,
+        authored.button_primary_hover
+    );
+    assert_eq!(
+        theme.tokens.button_primary_foreground,
+        authored.button_primary_foreground
+    );
+    assert_ne!(
+        theme.tokens.button_primary_active,
+        authored.button_primary_active
+    );
+    assert_eq!(
+        theme.tokens.button_primary_active.color,
+        theme.button_primary_active
+    );
+    assert_readable(
+        theme.theme_name(),
+        "pressed button",
+        theme.button_primary_foreground,
+        theme.button_primary_active.into(),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn sparse_themes_use_mode_highlighting_and_keep_compatible_authored_colors() {
+    use gpui_kit::component::ThemeConfig;
+
+    let palette = palette();
+    let mut theme = Theme::default();
+    for (mode, source, ink, link, default) in [
+        ("light", "#ffffee", "#392312", "#354529", "Proteus Light"),
+        ("dark", "#132211", "#ddeeff", "#dde0aa", "Proteus Graphite"),
     ] {
-        let find = |name: &str| {
-            themes
-                .iter()
-                .find(|theme| theme.theme_name() == name)
-                .unwrap()
-        };
-        let claude = find(claude);
-        let other = find(other);
-        assert_eq!(claude.mode, other.mode);
-        assert_ne!(claude.background, other.background);
-        assert_ne!(claude.group_box, other.group_box);
-        assert_ne!(claude.button_primary, other.button_primary);
-        assert_eq!(claude.tokens.border, other.tokens.border);
-        assert_eq!(claude.tokens.input, other.tokens.input);
-        assert_eq!(claude.tokens.foreground, other.tokens.foreground);
-        assert_eq!(
-            claude.tokens.muted_foreground,
-            other.tokens.muted_foreground
-        );
-        assert_eq!(
-            claude.tokens.primary_foreground,
-            other.tokens.primary_foreground
-        );
-        assert_eq!(claude.tokens.primary, other.tokens.primary);
-        assert_eq!(claude.tokens.success, other.tokens.success);
-        assert_eq!(claude.tokens.danger, other.tokens.danger);
-        assert_eq!(claude.tokens.warning, other.tokens.warning);
-        assert_eq!(claude.tokens.link, other.tokens.link);
-        assert_eq!(claude.tokens.ring, other.tokens.ring);
-        assert_eq!(
-            claude.tokens.switch_thumb_unchecked,
-            other.tokens.switch_thumb_unchecked
-        );
-        assert!(std::sync::Arc::ptr_eq(
-            &claude.highlight_theme,
-            &other.highlight_theme
-        ));
+        let config: ThemeConfig = serde_json::from_value(serde_json::json!({
+            "name": "Custom theme",
+            "mode": mode,
+            "colors": {"background": source, "foreground": ink, "link": link}
+        }))
+        .unwrap();
+        theme.apply_config(&Rc::new(config));
+        palette.apply(&mut theme);
+        assert_eq!(theme.background, expected_color(source));
+        assert_eq!(theme.foreground, expected_color(ink));
+        assert_eq!(theme.link, expected_color(link));
+        assert_eq!(theme.highlight_theme.name, default);
+        assert_eq!(theme.highlight_theme.appearance, theme.mode);
     }
 }

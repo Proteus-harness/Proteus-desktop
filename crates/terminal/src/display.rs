@@ -20,10 +20,6 @@ const QUEUE_BYTES: usize = 1024 * 1024;
 const COMMANDS: usize = 64;
 const INPUT_CHUNK: usize = 16 * 1024;
 const FRAME_TIME: Duration = Duration::from_millis(16);
-const BASE: Base = Base {
-    foreground: [200; 3],
-    background: [0; 3],
-};
 
 pub struct SpawnedDisplay {
     pub display: Display,
@@ -105,10 +101,10 @@ pub struct Display {
     signals: async_channel::Sender<Signal>,
 }
 impl Display {
-    pub fn new(grid: Grid) -> Result<SpawnedDisplay> {
-        Self::with_engine(grid, &crate::selected_engine())
+    pub fn new(grid: Grid, base: Base) -> Result<SpawnedDisplay> {
+        Self::with_engine(grid, base, &crate::selected_engine())
     }
-    fn with_engine(grid: Grid, engine: &str) -> Result<SpawnedDisplay> {
+    fn with_engine(grid: Grid, base: Base, engine: &str) -> Result<SpawnedDisplay> {
         let grid = Grid::new(grid.columns, grid.rows);
         let shared = Arc::new(Shared {
             view: Mutex::new(View {
@@ -118,7 +114,7 @@ impl Display {
                     cursor: None,
                     scrolled: 0,
                 }),
-                base: BASE,
+                base,
                 grid,
                 scroll: 0,
             }),
@@ -295,8 +291,11 @@ fn run(
     input: async_channel::Sender<Vec<u8>>,
     ready: mpsc::SyncSender<Result<(), String>>,
 ) -> Result<()> {
-    let mut grid = shared.view.lock().unwrap().grid;
-    let mut engine = match Engine::new(name, grid, BASE, signals.clone()) {
+    let (mut grid, mut base) = {
+        let view = shared.view.lock().unwrap();
+        (view.grid, view.base)
+    };
+    let mut engine = match Engine::new(name, grid, base, signals.clone()) {
         Ok(engine) => {
             let _ = ready.send(Ok(()));
             engine
@@ -306,7 +305,6 @@ fn run(
             return Err(error);
         }
     };
-    let mut base = BASE;
     let mut dirty = true;
     let mut last_frame = Instant::now() - FRAME_TIME;
     loop {

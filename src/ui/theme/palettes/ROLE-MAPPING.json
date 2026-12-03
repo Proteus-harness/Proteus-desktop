@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "scope": "Builtin JSON only; custom themes are never projected or rewritten at runtime. Explicit adaptations cover structural surfaces, readable labels and neutral secondary control states. All other colors and complete syntax/highlight payloads remain unchanged from the import. Chat-only secondary operational captions use a separate authored role; settings labels retain their stronger muted foreground.",
+  "scope": "Builtin JSON only. Explicit adaptations cover structural surfaces, readable labels and neutral secondary control states. Other source colors and complete syntax/highlight payloads remain unchanged in the imported files. At runtime both builtins and custom themes keep their authored palettes, with contrast adjustments to failing content and button pairs after resolving their surfaces. Theme files are never rewritten.",
   "fields": {
     "chrome": [
       "title_bar.background",

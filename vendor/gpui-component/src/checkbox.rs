@@ -1,14 +1,14 @@
 use std::{rc::Rc, time::Duration};
 
 use crate::{
-    ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, icon::IconNamed,
-    text::Text, tooltip::ComponentTooltip, v_flex,
+    ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, Theme,
+    icon::IconNamed, readable_on, text::Text, tooltip::ComponentTooltip, v_flex,
 };
 use crate::{StyleSized as _, StyledExt as _, ThemeStyled as _};
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative, rems, svg,
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, black,
+    div, prelude::FluentBuilder as _, px, relative, rems, svg, white,
 };
 use gpui_base::{CheckboxIndicator, spring};
 
@@ -181,11 +181,41 @@ impl Sizable for Checkbox {
     }
 }
 
+/// A control boundary carries information that decorative borders do not.
+/// Both checkboxes and radio buttons use the same palette for the indicator.
+pub(crate) fn indicator_colors(theme: &Theme, checked: bool, disabled: bool) -> (Hsla, Hsla) {
+    let window = if theme.is_dark() { black() } else { white() };
+    let base = window.blend(theme.background);
+    let input = theme.input_background();
+    let backgrounds = [
+        base,
+        base.blend(theme.group_box),
+        base.blend(theme.group_box).blend(theme.accordion),
+        base.blend(theme.sidebar),
+        base.blend(theme.popover),
+        base.blend(input),
+    ];
+    if checked {
+        let fill = readable_on(theme.primary, &backgrounds[..5], theme.foreground, 3.);
+        let fill = if disabled { fill.opacity(0.5) } else { fill };
+        (fill, fill)
+    } else {
+        let outline = readable_on(theme.input, &backgrounds, theme.foreground, 3.);
+        let outline = if disabled {
+            outline.opacity(0.5)
+        } else {
+            outline
+        };
+        (outline, input)
+    }
+}
+
 pub(crate) fn checkbox_check_icon(
     id: ElementId,
     size: Size,
     checked: bool,
     disabled: bool,
+    fill: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -199,12 +229,6 @@ pub(crate) fn checkbox_check_icon(
         window,
         cx,
     );
-    let color = if disabled {
-        cx.theme().primary_foreground.opacity(0.5)
-    } else {
-        cx.theme().primary_foreground
-    };
-
     svg()
         .absolute()
         .top_px()
@@ -216,9 +240,18 @@ pub(crate) fn checkbox_check_icon(
             Size::Large => this.size_3p5(),
             _ => this.size_3(),
         })
-        .text_color(color)
         .when(opacity > 0., |this| {
-            this.path(IconName::Check.path()).opacity(opacity)
+            let theme = cx.theme();
+            let color = readable_on(
+                theme.primary_foreground,
+                &[theme.background.blend(fill)],
+                theme.foreground,
+                3.,
+            );
+            let color = if disabled { color.opacity(0.5) } else { color };
+            this.path(IconName::Check.path())
+                .opacity(opacity)
+                .text_color(color)
         })
 }
 
@@ -245,13 +278,7 @@ impl RenderOnce for Checkbox {
             .clone();
         let is_focused = focus_handle.is_focused(window);
 
-        let unchecked_border = cx.theme().input;
-        let checked_color = cx.theme().primary;
-        let disabled_indicator_color = if checked {
-            checked_color.opacity(0.5)
-        } else {
-            unchecked_border.opacity(0.5)
-        };
+        let (outline, fill) = indicator_colors(cx.theme(), checked, self.disabled);
         let radius = cx.theme().radius.min(px(4.));
         let disabled_text_color = cx.theme().muted_foreground;
         let instance_style = self.style.clone();
@@ -302,28 +329,14 @@ impl RenderOnce for Checkbox {
                     .flex_shrink_0()
                     .border_1()
                     .rounded(radius)
-                    .when(!checked, |this| {
-                        this.bg(cx.theme().input_background())
-                            .when(!self.disabled, |this| this.border_color(unchecked_border))
-                    })
-                    .styles(|styles| {
-                        styles
-                            .checked(|style| {
-                                style
-                                    .border_color(checked_color)
-                                    .bg(cx.theme().tokens.primary)
-                            })
-                            .disabled(|style| {
-                                style
-                                    .border_color(disabled_indicator_color)
-                                    .when(checked, |style| style.bg(disabled_indicator_color))
-                            })
-                    })
+                    .border_color(outline)
+                    .bg(fill)
                     .child(checkbox_check_icon(
                         self.id,
                         self.size,
                         checked,
                         self.disabled,
+                        fill,
                         window,
                         cx,
                     )),
@@ -372,6 +385,24 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn indicator_outline_remains_distinct_from_the_card_and_input_fill() {
+        let mut theme = Theme::default();
+        theme.background = gpui::rgb(0x1d1d1d).into();
+        theme.group_box = gpui::rgb(0x282828).into();
+        theme.accordion = gpui::rgb(0x303030).into();
+        theme.popover = gpui::rgb(0x323232).into();
+        theme.sidebar = gpui::rgb(0x181818).into();
+        theme.input_background = gpui::rgb(0x3c3c3c).into();
+        theme.input = gpui::rgb(0x343434).into();
+        theme.foreground = gpui::rgb(0xdfdfdf).into();
+        let (outline, fill) = indicator_colors(&theme, false, false);
+        assert_eq!(fill, theme.input_background());
+        for background in [theme.group_box, theme.accordion, fill] {
+            assert!(crate::contrast_ratio(outline, background) >= 3.);
+        }
+    }
 
     #[test]
     fn an_explicit_accessibility_label_replaces_the_visible_one() {

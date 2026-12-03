@@ -65,6 +65,7 @@ impl Chat {
             return None;
         }
         let theme = cx.theme();
+        let warning = crate::ui::theme::tone_surface(IconTone::Warning, 0.12, theme);
         let can_restart = self.core_connection().filter(|_| {
             self.backend_stopped
                 && self
@@ -82,9 +83,9 @@ impl Chat {
                 .justify_between()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(theme.warning.opacity(0.4))
-                .bg(theme.warning.opacity(0.12))
-                .text_color(crate::ui::theme::warning_text(theme))
+                .border_color(crate::ui::theme::tone_border(IconTone::Warning, theme))
+                .bg(warning.fill)
+                .text_color(warning.ink)
                 .text_sm()
                 .child(if self.restarting_backend {
                     "Запускаю агента…"

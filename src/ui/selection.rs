@@ -52,7 +52,7 @@ pub(crate) fn menu_option(label: impl Into<SharedString>, selected: bool) -> Pop
 pub(crate) fn menu_option_with_color(
     label: impl Into<SharedString>,
     selected: bool,
-    foreground: impl Fn(&ThemeColor) -> Option<Hsla> + 'static,
+    foreground: impl Fn(&Theme) -> Option<Hsla> + 'static,
 ) -> PopupMenuItem {
     let label = label.into();
     PopupMenuItem::element(move |window, cx| {

@@ -329,27 +329,22 @@ pub(super) enum Tone {
 
 pub(super) fn chip(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
     let theme = cx.theme();
-    let color = match tone {
-        Tone::Muted => theme.muted_foreground,
-        Tone::Accent => theme.primary,
-        Tone::Success => theme.success,
-        Tone::Warning => theme.warning,
-        Tone::Danger => theme.danger,
+    let tone = match tone {
+        Tone::Muted => IconTone::Muted,
+        Tone::Accent => IconTone::Accent,
+        Tone::Success => IconTone::Success,
+        Tone::Warning => IconTone::Warning,
+        Tone::Danger => IconTone::Danger,
     };
-    let ink = match tone {
-        Tone::Success => crate::ui::theme::success_text(theme),
-        Tone::Warning => crate::ui::theme::warning_text(theme),
-        Tone::Danger => crate::ui::theme::danger_text(theme),
-        _ => color,
-    };
+    let colors = crate::ui::theme::tone_surface(tone, 0.1, theme);
     div()
         .flex_none()
         .px_1p5()
         .py(px(1.))
         .rounded(theme.radius / 2.)
         .text_xs()
-        .text_color(ink)
-        .bg(color.opacity(0.1))
+        .text_color(colors.ink)
+        .bg(colors.fill)
         .child(text.into())
 }
 
@@ -378,22 +373,37 @@ pub(super) fn radio_card(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
+    let background = theme.background;
+    let indicator = if selected {
+        readable_on(
+            theme.primary,
+            &[background.blend(kit::surface_selected(cx))],
+            theme.foreground,
+            3.,
+        )
+    } else {
+        readable_on(
+            theme.input,
+            &[
+                background.blend(theme.group_box),
+                background.blend(kit::surface_hover(cx)),
+            ],
+            theme.foreground,
+            3.,
+        )
+    };
     let dot = div()
         .mt(px(2.))
         .size(prefs::scaled(16.))
         .flex_none()
         .rounded_full()
         .border_1()
-        .border_color(if selected {
-            theme.primary
-        } else {
-            theme.border
-        })
+        .border_color(indicator)
         .flex()
         .items_center()
         .justify_center()
         .when(selected, |dot| {
-            dot.child(div().size(px(8.)).rounded_full().bg(theme.primary))
+            dot.child(div().size(px(8.)).rounded_full().bg(indicator))
         });
     h_flex()
         .id(id)

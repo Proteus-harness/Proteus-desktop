@@ -25,19 +25,15 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "10000".into())
         .parse()?;
     let start = Instant::now();
-    let spawned = Terminal::spawn(&std::env::current_dir()?, Grid::new(100, 30))?;
+    let spawned = Terminal::spawn(&std::env::current_dir()?, Grid::new(100, 30), Base::DEFAULT)?;
     let spawned_ms = start.elapsed().as_secs_f64() * 1000.;
     let command = format!(
         "awk 'BEGIN {{ for(i=0;i<{lines};i++) printf \"\\033[32mrow-%06d\\033[0m ASCII кириллица 界 emoji🙂 0123456789abcdefghijklmnopqrstuvwxyz\\n\",i; print \"REPLAY_DONE\" }}'\r"
     );
     spawned.terminal.write(command.into_bytes());
-    let base = Base {
-        foreground: [200; 3],
-        background: [0; 3],
-    };
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        let screen = spawned.terminal.snapshot(base);
+        let screen = spawned.terminal.snapshot(Base::DEFAULT);
         if screen.rows.iter().any(|row| {
             row.iter()
                 .map(|run| run.text.as_str())

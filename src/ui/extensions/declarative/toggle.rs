@@ -15,8 +15,17 @@ pub(super) fn checkbox(id: impl Into<ElementId>, state: Check, cx: &App) -> Stat
     let id = id.into();
     let theme = cx.theme();
     let group = SharedString::from(format!("check-{id}"));
-    let (border, mark) = (theme.border, theme.primary);
-    let hover = border.opacity(0.7);
+    let sidebar = theme.background.blend(theme.sidebar);
+    let surface = sidebar.blend(theme.secondary);
+    let surroundings = [
+        sidebar,
+        sidebar.blend(theme.sidebar_accent),
+        sidebar.blend(theme.list_hover),
+        surface,
+    ];
+    let mark = readable_on(theme.primary, &[surface], theme.foreground, 3.);
+    let outline = readable_on(theme.input, &surroundings, theme.foreground, 3.);
+    let selected_outline = readable_on(mark, &surroundings, theme.foreground, 3.);
     let icon = match state {
         Check::On => Some(Lucide::Check),
         Check::Mixed => Some(Lucide::Minus),
@@ -36,13 +45,13 @@ pub(super) fn checkbox(id: impl Into<ElementId>, state: Check, cx: &App) -> Stat
                 .size(prefs::scaled(16.))
                 .rounded(px(3.))
                 .border_1()
-                .border_color(border)
+                .border_color(outline)
                 .bg(theme.secondary)
                 .when(state != Check::Off, |check| {
-                    check.border_color(mark.opacity(0.6))
+                    check.border_color(selected_outline)
                 })
-                .group_hover(group, move |check| check.border_color(hover))
-                .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(mark))),
+                .group_hover(group, move |check| check.border_color(selected_outline))
+                .children(icon.map(|icon| Icon::new(icon).xsmall().tone(IconTone::Custom(mark)))),
         )
 }
 

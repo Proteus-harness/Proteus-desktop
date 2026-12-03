@@ -1,8 +1,12 @@
 use std::{rc::Rc, time::Duration};
 
 use crate::{
-    ActiveTheme, AxisExt, Sizable, Size, StyledExt, checkbox::checkbox_check_icon, h_flex,
-    text::Text, tooltip::ComponentTooltip, v_flex,
+    ActiveTheme, AxisExt, Sizable, Size, StyledExt,
+    checkbox::{checkbox_check_icon, indicator_colors},
+    h_flex,
+    text::Text,
+    tooltip::ComponentTooltip,
+    v_flex,
 };
 use crate::{StyleSized as _, ThemeStyled as _};
 use gpui::{
@@ -190,16 +194,7 @@ impl RenderOnce for Radio {
             .clone()
             .or_else(|| self.label.as_ref().map(|label| label.get_text(cx)));
 
-        let (border_color, bg) = if checked {
-            (cx.theme().primary, cx.theme().primary)
-        } else {
-            (cx.theme().input, cx.theme().input.opacity(0.5))
-        };
-        let (border_color, bg) = if disabled {
-            (border_color.opacity(0.5), bg.opacity(0.5))
-        } else {
-            (border_color, bg)
-        };
+        let (outline, fill) = indicator_colors(cx.theme(), checked, disabled);
 
         self.base
             .id(self.id.clone())
@@ -238,14 +233,10 @@ impl RenderOnce for Radio {
                     .flex_shrink_0()
                     .rounded_full_style(cx)
                     .border_1()
-                    .border_color(border_color)
-                    .map(|this| match self.checked {
-                        false => this.bg(cx.theme().input_background()),
-                        true if disabled => this.bg(bg),
-                        true => this.bg(cx.theme().tokens.primary),
-                    })
+                    .border_color(outline)
+                    .bg(fill)
                     .child(checkbox_check_icon(
-                        self.id, self.size, checked, disabled, window, cx,
+                        self.id, self.size, checked, disabled, fill, window, cx,
                     )),
             )
             .when(!self.children.is_empty() || self.label.is_some(), |this| {

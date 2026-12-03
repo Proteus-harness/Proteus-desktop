@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) struct Engine {
     vt: Terminal,
+    base: Base,
     render: RenderState,
     rows: ghostty_vt::render::RowIterator,
     cells: ghostty_vt::render::CellIterator,
@@ -22,6 +23,7 @@ impl Engine {
         let activity = vt.compression_activity()?;
         Ok(Self {
             vt,
+            base,
             render: RenderState::new()?,
             rows: ghostty_vt::render::RowIterator::new()?,
             cells: ghostty_vt::render::CellIterator::new()?,
@@ -66,10 +68,8 @@ impl Engine {
         Ok(())
     }
     pub(crate) fn set_base(&mut self, base: Base) -> Result<()> {
-        self.vt
-            .set_default_fg_color(Some(super::rgb(base.foreground)))?;
-        self.vt
-            .set_default_bg_color(Some(super::rgb(base.background)))?;
+        super::set_default_colors(&mut self.vt, base, Some(self.base))?;
+        self.base = base;
         Ok(())
     }
     pub(crate) fn scroll(&mut self, lines: Option<i32>) {

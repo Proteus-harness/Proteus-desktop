@@ -1,15 +1,21 @@
-//! Surface palettes: the bundled Proteus set and the user's theme files in
+//! Color themes: the bundled Proteus set and the user's theme files in
 //! `<config>/dev.proteus.native/themes/*.json` (the gpui-kit theme format),
-//! read once at start. Each appearance shares its own non-surface colors.
+//! read once at start. The selected theme is resolved once when applied.
 
 mod fonts;
 mod icons;
-pub(in crate::ui) use icons::{color as glyph_color, danger_text, success_text, warning_text};
+pub(in crate::ui) use icons::{
+    color as glyph_color, color_on as glyph_color_on, danger_text, success_text, tone_border,
+    tone_surface, warning_text,
+};
 mod interaction;
+mod palette;
 mod palettes;
-mod surface_palette;
 
-use std::rc::Rc;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
@@ -18,11 +24,20 @@ use crate::preferences::{self, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeNam
 
 const BUNDLED: &str = include_str!("proteus.json");
 
-/// Theme files that could not be read; shown on the appearance page.
+/// Custom theme diagnostics shown on the appearance page.
 #[derive(Default)]
-pub struct ThemeProblems(pub Vec<String>);
+pub struct ThemeProblems {
+    pub unreadable: Vec<String>,
+    contrast: HashMap<SharedString, SharedString>,
+}
 
 impl Global for ThemeProblems {}
+
+impl ThemeProblems {
+    pub fn contrast(&self, theme_name: &SharedString) -> Option<SharedString> {
+        self.contrast.get(theme_name).cloned()
+    }
+}
 
 pub(super) fn init(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
@@ -30,16 +45,14 @@ pub(super) fn init(cx: &mut App) {
         .load_themes_from_str(BUNDLED)
         .expect("bundled themes are valid");
     let themes = registry.themes();
-    let palette = surface_palette::SurfacePalette::new(
-        &themes[DEFAULT_DARK_THEME],
-        &themes[DEFAULT_LIGHT_THEME],
-    );
+    let palette = palette::Palette::new(&themes[DEFAULT_DARK_THEME], &themes[DEFAULT_LIGHT_THEME]);
     for source in palettes::BUNDLED {
         registry
             .load_themes_from_str(source)
             .expect("bundled palettes are valid");
     }
-    let mut problems = Vec::new();
+    let mut problems = ThemeProblems::default();
+    let builtin: HashSet<_> = registry.themes().keys().cloned().collect();
     if let Some(dir) = preferences::config_dir().map(|dir| dir.join("themes"))
         && let Ok(entries) = std::fs::read_dir(&dir)
     {
@@ -53,7 +66,17 @@ pub(super) fn init(cx: &mut App) {
                 .map_err(anyhow::Error::from)
                 .and_then(|text| registry.load_themes_from_str(&text));
             if let Err(error) = loaded {
-                problems.push(format!("{}: {error:#}", file.display()));
+                problems
+                    .unreadable
+                    .push(format!("{}: {error:#}", file.display()));
+            }
+        }
+    }
+    for (name, config) in registry.themes() {
+        if !builtin.contains(name) {
+            let mut issues = palette.issues(config);
+            if let Some(message) = contrast_message(&mut issues) {
+                problems.contrast.insert(name.clone(), message.into());
             }
         }
     }
@@ -62,10 +85,38 @@ pub(super) fn init(cx: &mut App) {
             palette.apply(theme);
         },
     )));
-    cx.set_global(ThemeProblems(problems));
+    cx.set_global(problems);
     cx.set_global(gpui_kit::component::IconColorPolicy(icons::color));
     fonts::init(cx);
     interaction::install(cx);
+}
+
+fn contrast_message(issues: &mut [palette::ContrastIssue]) -> Option<String> {
+    if issues.is_empty() {
+        return None;
+    }
+    issues.sort_unstable_by(|a, b| {
+        a.repaired
+            .cmp(&b.repaired)
+            .then_with(|| a.ratio.total_cmp(&b.ratio))
+    });
+    let roles = issues
+        .iter()
+        .take(3)
+        .map(|issue| format!("{} ({:.2}:1)", issue.role, issue.ratio))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if issues.len() > 3 {
+        format!(" и ещё {}", issues.len() - 3)
+    } else {
+        String::new()
+    };
+    let status = if issues[0].repaired {
+        "Скорректирован контраст"
+    } else {
+        "Требует проверки контраста"
+    };
+    Some(format!("{status}: {roles}{more}"))
 }
 
 pub(super) fn project_interactions(cx: &mut App) {

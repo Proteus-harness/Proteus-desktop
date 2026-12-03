@@ -18,7 +18,10 @@ use gpui_kit::*;
 use crate::terminal::{Base, Grid, Key, Signal, Terminal};
 use crate::ui::kit;
 
-use crate::ui::terminal::cells::{self, PADDING, cell_size, rgb_bytes};
+use crate::ui::terminal::{
+    cells::{self, PADDING, cell_size},
+    palette::Palette,
+};
 
 enum State {
     Waiting,
@@ -55,6 +58,7 @@ pub(super) struct TerminalView {
     focus: FocusHandle,
     cwd: Option<PathBuf>,
     state: State,
+    palette: Palette,
     notice: Option<String>,
     area: Rc<Cell<Option<Size<Pixels>>>>,
     scroll_rest: f32,
@@ -82,6 +86,7 @@ impl TerminalView {
             focus,
             cwd: Some(cwd),
             state: State::Waiting,
+            palette: Palette::default(),
             notice: None,
             area: Rc::default(),
             scroll_rest: 0.,
@@ -104,11 +109,11 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn start(&mut self, grid: Grid, cx: &mut Context<Self>) {
+    fn start(&mut self, grid: Grid, colors: Base, cx: &mut Context<Self>) {
         let Some(cwd) = self.cwd.clone() else {
             return;
         };
-        let spawned = match Terminal::spawn(&cwd, grid) {
+        let spawned = match Terminal::spawn(&cwd, grid, colors) {
             Ok(spawned) => spawned,
             Err(error) => {
                 self.state = State::Failed(format!("{error:#}"), None);
@@ -206,7 +211,7 @@ impl TerminalView {
     }
 
     /// Fits the grid to the measured area; starts the shell once it is known.
-    fn fit(&mut self, cell: Size<Pixels>, cx: &mut Context<Self>) {
+    fn fit(&mut self, cell: Size<Pixels>, colors: Base, cx: &mut Context<Self>) {
         let Some(area) = self.area.get() else {
             return;
         };
@@ -217,7 +222,7 @@ impl TerminalView {
             State::Running(terminal)
             | State::Failed(_, Some(terminal))
             | State::Exited(Some(terminal)) => terminal.resize(grid),
-            State::Waiting => self.start(grid, cx),
+            State::Waiting => self.start(grid, colors, cx),
             State::Failed(_, None) | State::Exited(None) => {}
         }
     }
@@ -237,8 +242,9 @@ impl Render for TerminalView {
         let background = theme.background;
         let foreground = theme.foreground;
         let muted = theme.muted_foreground;
+        let palette = self.palette.resolve(theme);
         let cell = cell_size(&font(family.clone()), size, window);
-        self.fit(cell, cx);
+        self.fit(cell, palette, cx);
 
         let area = self.area.clone();
         let view = cx.entity_id();
@@ -297,10 +303,7 @@ impl Render for TerminalView {
         let rendered = match self.state.terminal() {
             None => base,
             Some(terminal) => {
-                let mut screen = terminal.snapshot(Base {
-                    foreground: rgb_bytes(foreground),
-                    background: rgb_bytes(background),
-                });
+                let mut screen = terminal.snapshot(palette);
                 if !matches!(self.state, State::Running(_)) {
                     // Unfocused live terminals show an outline cursor; an
                     // exited process has no cursor at all.
