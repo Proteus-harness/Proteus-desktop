@@ -1,6 +1,6 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/message_queue.rs
 // (failed sends retain their complete content instead of replacing new input).
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 use gpui_kit::*;
 
@@ -11,7 +11,8 @@ use super::attachments::Attachments;
 pub(super) struct SavedDraft {
     pub id: String,
     // Keep one existing buffer shared by any live Copy closures.
-    pub text: Rc<String>,
+    text: Rc<String>,
+    caption: OnceCell<SharedString>,
     pub attachments: Attachments,
 }
 
@@ -20,8 +21,20 @@ impl SavedDraft {
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
             text: Rc::new(text),
+            caption: OnceCell::new(),
             attachments,
         }
+    }
+
+    pub(super) fn text(&self) -> &Rc<String> {
+        &self.text
+    }
+
+    /// The retained text does not change while the composer redraws.
+    pub(super) fn caption(&self) -> SharedString {
+        self.caption
+            .get_or_init(|| crate::ui::format::clip(&self.text, 200).into())
+            .clone()
     }
 }
 
@@ -55,5 +68,22 @@ impl Chat {
             state.focus(window, cx);
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn saved_caption_is_bounded_without_truncating_the_draft() {
+        let line = "я🦀".repeat(125);
+        let original = format!("   \n\t\r\n  {line}  \nmore text");
+        let draft = SavedDraft::new(original.clone(), Attachments::default());
+        let expected = "я🦀".repeat(100);
+
+        assert_eq!(draft.caption().as_ref(), expected);
+        assert_eq!(draft.caption().as_ref(), expected);
+        assert_eq!(draft.text().as_str(), original);
     }
 }

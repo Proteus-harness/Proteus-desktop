@@ -310,7 +310,7 @@ impl Render for SendButton {
 fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl IntoElement {
     let theme = cx.theme();
     let restore_id = draft.id.clone();
-    let copy = Rc::clone(&draft.text);
+    let copy = Rc::clone(draft.text());
     let images = draft.attachments.len();
     h_flex()
         .gap_2()
@@ -326,12 +326,7 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
                 .text_color(theme.muted_foreground)
                 .child("Черновик"),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(faded(format::clip(&draft.text, 200))),
-        )
+        .child(div().flex_1().min_w_0().child(faded(draft.caption())))
         .when(images > 0, |row| {
             row.child(
                 div()
@@ -345,7 +340,7 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
                 "Копировать текст черновика",
                 move |_| Some(copy.as_ref().clone()),
             )
-            .disabled(draft.text.is_empty()),
+            .disabled(draft.text().is_empty()),
         )
         .child(
             kit::button(SharedString::from(format!("restore-draft-{}", draft.id)))
