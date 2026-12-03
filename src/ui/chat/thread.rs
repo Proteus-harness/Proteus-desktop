@@ -247,11 +247,13 @@ impl Chat {
         }
         let body = match (head_chain, &entry.role, &entry.tool, &entry.subagent) {
             (Some(chain), _, _, _) => {
-                let tools = entries[chain.rows.clone()]
-                    .iter()
-                    .filter_map(|entry| entry.tool.as_deref());
-                let header =
-                    render_chain_header(chain.key, tools, chain.open, self.session.connected, cx);
+                let header = render_chain_header(
+                    chain.key,
+                    &entries[chain.rows.clone()],
+                    chain.open,
+                    self.session.connected,
+                    cx,
+                );
                 let members = if let Some(reveal) = &chain.moving {
                     let run = self.render_run(chain.rows.clone(), Some(frame_at), cx);
                     motion::reveal_at(reveal.clone(), chain.open, frame_at, cx, || run)
@@ -301,9 +303,7 @@ impl Chat {
                 };
                 render_subagent(entry.key, &agent, self.session.connected, cx)
             }
-            (_, Role::System, Some(tool), _) => {
-                render_tool(self, entry.key, tool, expanded, false, cx)
-            }
+            (_, Role::System, Some(tool), _) => render_tool(self, entry, tool, expanded, false, cx),
             (_, Role::System, None, Some(agent)) => {
                 render_subagent(entry.key, agent, self.session.connected, cx)
             }
@@ -389,7 +389,7 @@ impl Chat {
         for (n, entry) in entries[run].iter().enumerate() {
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
-                render_tool(self, entry.key, tool, expanded, moving_at.is_some(), cx)
+                render_tool(self, entry, tool, expanded, moving_at.is_some(), cx)
             } else {
                 super::reasoning::render(
                     entry,

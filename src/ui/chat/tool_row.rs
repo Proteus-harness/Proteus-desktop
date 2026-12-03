@@ -18,7 +18,9 @@ use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Hint as _, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
 
+mod elapsed;
 mod patch_stats;
+pub(super) use elapsed::CommandElapsed;
 pub(super) use patch_stats::PatchStats;
 
 /// Lines of a long block shown until the user asks for all of them.
@@ -111,12 +113,13 @@ pub(super) fn is_running(status: &str) -> bool {
 
 pub(super) fn render_tool(
     chat: &Chat,
-    key: u64,
+    entry: &crate::transcript::Entry,
     tool: &Arc<AppTranscriptTool>,
     expanded: bool,
     external_clip: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
+    let key = entry.key;
     let diff = chat.tool_diffs.get(&key).map(|diff| diff.view.clone());
     let muted = cx.theme().chat_secondary_foreground;
     let fold = Fold {
@@ -159,7 +162,12 @@ pub(super) fn render_tool(
         .text_sm()
         .min_w_0()
         .child(status_icon(&tool.status, chat.session.connected))
-        .child(name)
+        .child(
+            h_flex()
+                .min_w_0()
+                .child(name)
+                .children(CommandElapsed::for_entry(entry, chat.session.connected)),
+        )
         .children(
             chat.patch_stats
                 .get(key, tool)

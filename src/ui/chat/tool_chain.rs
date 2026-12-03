@@ -5,11 +5,10 @@ use std::ops::Range;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use proteus_contracts::app_protocol::AppTranscriptTool;
 
 use super::Chat;
-use super::tool_row::status_icon;
-use crate::transcript::{affected_rows, tool_chain};
+use super::tool_row::{CommandElapsed, status_icon};
+use crate::transcript::{Entry, affected_rows, tool_chain};
 use crate::ui::fade::faded;
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
@@ -104,9 +103,9 @@ fn trace_geometry(
     );
 }
 
-pub(super) fn render_chain_header<'a>(
+pub(super) fn render_chain_header(
     head: u64,
-    tools: impl IntoIterator<Item = &'a AppTranscriptTool>,
+    entries: &[Entry],
     open: bool,
     connected: bool,
     cx: &mut Context<Chat>,
@@ -117,7 +116,14 @@ pub(super) fn render_chain_header<'a>(
         count,
         status,
         labels,
-    } = summary::summarize(tools);
+    } = summary::summarize(entries.iter().filter_map(|entry| entry.tool.as_deref()));
+    let elapsed = (!open && connected)
+        .then(|| {
+            entries
+                .iter()
+                .find_map(|entry| CommandElapsed::for_entry(entry, connected))
+        })
+        .flatten();
     let weak = cx.entity().downgrade();
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
@@ -126,7 +132,12 @@ pub(super) fn render_chain_header<'a>(
         .min_w_0()
         .chat_disclosure(cx)
         .child(status_icon(status, connected))
-        .child(div().flex_none().child(format!("Инструменты · {}", count)))
+        .child(
+            h_flex()
+                .min_w_0()
+                .child(div().flex_none().child(format!("Инструменты · {}", count)))
+                .children(elapsed),
+        )
         .child(
             h_flex()
                 .min_w_0()
