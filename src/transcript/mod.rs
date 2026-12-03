@@ -328,7 +328,7 @@ impl Transcript {
                 ..
             } => self.push_user(Some(*message_id), text, images.clone()),
             Event::ToolCallRequested { call } => {
-                let prepare_tool = || AppTranscriptTool {
+                self.request_tool(thread_id, || AppTranscriptTool {
                     terminal: None,
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -337,39 +337,7 @@ impl Transcript {
                     status: "running".to_owned(),
                     result: None,
                     metadata: Value::Null,
-                };
-                if let Some(index) = self.subagent_index(thread_id) {
-                    let subagent = self.entries[index]
-                        .subagent
-                        .as_mut()
-                        .expect("subagent entry");
-                    if subagent.status != "running" {
-                        return Change::None;
-                    }
-                    if subagent.tools.len() < MAX_SUBAGENT_TOOLS {
-                        let tool = prepare_tool();
-                        Arc::make_mut(subagent).tools.push(tool);
-                    }
-                    return Change::Updated(index);
-                }
-                if !self.is_turn_thread(thread_id) {
-                    return Change::None;
-                }
-                let tool = prepare_tool();
-                self.stop_streaming();
-                let key = self.allocate_key();
-                self.entries.push(Entry {
-                    key,
-                    message_id: None,
-                    role: Role::System,
-                    text: "".into(),
-                    images: Vec::new(),
-                    tool: Some(Arc::new(tool)),
-                    subagent: None,
-                    streaming: false,
-                    time: None,
-                });
-                Change::Pushed
+                })
             }
             Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
                 tool.effective_args = Some(call.args.clone());
@@ -470,11 +438,26 @@ impl Transcript {
         }
     }
 
-    /// The live pump owns each decoded event. Move a finished tool's payload
-    /// into its row instead of cloning it immediately before dropping the
+    /// The live pump owns each decoded event. Move tool arguments and results
+    /// into their rows instead of cloning them immediately before dropping the
     /// event. Other events retain the same borrowed fold and routing rules.
     pub fn apply_runtime_owned(&mut self, thread_id: ThreadId, event: Event) -> Change {
         match event {
+            Event::ToolCallRequested { call } => {
+                self.request_tool(thread_id, || AppTranscriptTool {
+                    terminal: None,
+                    call_id: call.id,
+                    name: call.name,
+                    args: call.args,
+                    effective_args: None,
+                    status: "running".to_owned(),
+                    result: None,
+                    metadata: Value::Null,
+                })
+            }
+            Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
+                tool.effective_args = Some(call.args);
+            }),
             Event::ToolFinished { mut result } => {
                 let call_id = std::mem::take(&mut result.call_id);
                 self.update_tool(thread_id, &call_id, |tool| finish_tool_owned(tool, result))
@@ -552,6 +535,45 @@ impl Transcript {
                 .as_ref()
                 .is_some_and(|subagent| subagent.child_thread_id == thread)
         })
+    }
+
+    fn request_tool(
+        &mut self,
+        thread_id: ThreadId,
+        prepare_tool: impl FnOnce() -> AppTranscriptTool,
+    ) -> Change {
+        if let Some(index) = self.subagent_index(thread_id) {
+            let subagent = self.entries[index]
+                .subagent
+                .as_mut()
+                .expect("subagent entry");
+            if subagent.status != "running" {
+                return Change::None;
+            }
+            if subagent.tools.len() < MAX_SUBAGENT_TOOLS {
+                let tool = prepare_tool();
+                Arc::make_mut(subagent).tools.push(tool);
+            }
+            return Change::Updated(index);
+        }
+        if !self.is_turn_thread(thread_id) {
+            return Change::None;
+        }
+        let tool = prepare_tool();
+        self.stop_streaming();
+        let key = self.allocate_key();
+        self.entries.push(Entry {
+            key,
+            message_id: None,
+            role: Role::System,
+            text: "".into(),
+            images: Vec::new(),
+            tool: Some(Arc::new(tool)),
+            subagent: None,
+            streaming: false,
+            time: None,
+        });
+        Change::Pushed
     }
 
     fn update_tool(
@@ -805,3 +827,6 @@ pub(crate) use chains::{tool_chain_key, tool_run};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod owned_tool_call_tests;
