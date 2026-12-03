@@ -4,9 +4,11 @@
 use proteus_tabs::ChatKey;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::HoverCard;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
@@ -265,7 +267,8 @@ impl Workspace {
         };
         // A closing archive keeps its rows until the reveal ends.
         let archive_moving = layout.moving(ARCHIVE, self.show_archived, cx);
-        let listing = prefs::current(cx).sessions.arrange(
+        let preferences = prefs::current(cx);
+        let mut listing = preferences.sessions.arrange(
             &self.sessions,
             &View {
                 archived: self.show_archived || archive_moving,
@@ -273,6 +276,11 @@ impl Workspace {
                 active: current.as_ref(),
             },
         );
+        if !preferences.pinned_projects.is_empty() {
+            listing
+                .projects
+                .sort_by_key(|project| !preferences.pinned_projects.contains(project.path));
+        }
         let mut items = Vec::new();
         if !listing.pinned.is_empty() {
             items.push(Item::new(Content::Heading("Закреплённые")));
@@ -571,7 +579,10 @@ impl Workspace {
         let path = path.to_path_buf();
         let project = path.clone();
         let workspace = cx.weak_entity();
-        h_flex()
+        let pinned = prefs::current(cx).pinned_projects.contains(&path);
+        let card_path = path.clone();
+        let card_workspace = workspace.clone();
+        let row = h_flex()
             .id(("session-project", gi))
             .group("project-row")
             .relative()
@@ -603,6 +614,9 @@ impl Workspace {
                 .flex_none(),
             )
             .child(div().flex_1().min_w_0().child(faded(folder_name(&path))))
+            .when(pinned, |row| {
+                row.child(Icon::new(Lucide::Pin).xsmall().tone(IconTone::Muted))
+            })
             .child(
                 div()
                     .absolute()
@@ -625,7 +639,6 @@ impl Workspace {
                             })),
                     ),
             )
-            .tip_text(path.display().to_string())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let collapsed = &mut this.session_list.collapsed;
                 let open = collapsed.remove(&path);
@@ -647,7 +660,12 @@ impl Workspace {
                     },
                 ))
             })
-            .trigger_style(StyleRefinement::default().w_full())
+            .trigger_style(StyleRefinement::default().w_full());
+        HoverCard::new(ElementId::Path(Arc::from(card_path.as_path())))
+            .anchor(Anchor::LeftCenter)
+            .w_full()
+            .trigger(row)
+            .content(move |_, _, cx| project_card(&card_path, &card_workspace, cx))
     }
 
     fn render_more(
@@ -725,6 +743,78 @@ impl Workspace {
                 cx.notify();
             }))
     }
+}
+
+fn project_card(path: &Path, workspace: &WeakEntity<Workspace>, cx: &App) -> Stateful<Div> {
+    let preferences = prefs::current(cx);
+    let pinned = preferences.pinned_projects.contains(path);
+    let (count, has_more) = workspace
+        .read_with(cx, |workspace, _| {
+            let count = workspace
+                .sessions
+                .iter()
+                .filter(|session| {
+                    session.workspace_path == path
+                        && session.parent.is_none()
+                        && !preferences.sessions.get(&session.key).archived
+                })
+                .count();
+            let has_more = workspace
+                .codex_catalogs
+                .get(path)
+                .is_some_and(|cursor| cursor.has_more());
+            (count, has_more)
+        })
+        .unwrap_or_default();
+    let count = crate::settings::catalog::plural(count, "чат", "чата", "чатов");
+    let pin = kit::button("pin-session-project")
+        .icon(if pinned { Lucide::PinOff } else { Lucide::Pin })
+        .quiet(cx)
+        .xsmall()
+        .tip_text(if pinned {
+            "Открепить проект"
+        } else {
+            "Закрепить проект"
+        })
+        .on_click({
+            let path = path.to_path_buf();
+            move |_, _, cx| {
+                cx.stop_propagation();
+                prefs::update(cx, |preferences| {
+                    if !preferences.pinned_projects.remove(&path) {
+                        preferences.pinned_projects.insert(path.clone());
+                    }
+                });
+                cx.refresh_windows();
+            }
+        });
+    kit::popup_surface(cx)
+        .id("session-project-card")
+        .occlude()
+        .tab_group()
+        .max_w(rems(22.))
+        .min_w(rems(12.))
+        .p_2()
+        .text_sm()
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().min_w_0().flex_1().child(folder_name(path)))
+                .child(pin),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .pt_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(if has_more {
+                    format!("Загружено: {count}")
+                } else {
+                    count
+                })
+                .child(div().whitespace_normal().child(path.display().to_string())),
+        )
 }
 
 /// Motion keys of a project folder's chats and of its chats past the first.

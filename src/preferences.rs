@@ -1,6 +1,6 @@
 //! Client preferences stored on this device, independent of agent profiles.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,8 @@ pub struct Preferences {
     pub tabs: ChatSpaces,
     pub tabs_workspace: Option<TabWorkspace>,
     pub sessions: SessionMarks,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pinned_projects: BTreeSet<PathBuf>,
     pub recent: RecentWorkspaces,
     pub shortcuts: Shortcuts,
     pub visual_configs: VisualConfigRegistry,
@@ -862,6 +864,28 @@ mod tests {
         let explicit: Preferences =
             serde_json::from_str(r#"{"extensions":{"disabled":[]}}"#).unwrap();
         assert!(explicit.extensions.is_enabled("analysis"));
+    }
+
+    #[test]
+    fn project_pins_default_to_empty_and_survive_reopen() {
+        use std::path::{Path, PathBuf};
+
+        let path = Path::new("fixture.json");
+        let mut preferences = super::parse("{}", path).unwrap();
+        assert!(preferences.pinned_projects.is_empty());
+        assert!(
+            serde_json::to_value(&preferences)
+                .unwrap()
+                .get("pinned_projects")
+                .is_none()
+        );
+
+        preferences
+            .pinned_projects
+            .insert(PathBuf::from("/workspace/Проект"));
+        let saved = serde_json::to_string(&preferences).unwrap();
+        let reopened = super::parse(&saved, path).unwrap();
+        assert_eq!(reopened.pinned_projects, preferences.pinned_projects);
     }
 
     #[test]
