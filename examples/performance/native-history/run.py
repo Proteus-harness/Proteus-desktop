@@ -87,20 +87,41 @@ roles = []
 '''
 
 
+def startup_record(line):
+    prefix = 'PROTEUS_STARTUP '
+    if prefix in line:
+        try:
+            value = json.loads(line.split(prefix, 1)[1])
+            return value['stage'], value
+        except (ValueError, KeyError):
+            pass
+    return None
+
+
+def observe_readiness(log, stage):
+    """Scan only complete new records; the writer may still be appending."""
+    while line := log.readline():
+        if not line.endswith(b'\n'):
+            log.seek(-len(line), os.SEEK_CUR)
+            break
+        record = startup_record(line.decode(errors='replace'))
+        if record is not None and record[0] == stage:
+            return True
+    return False
+
+
 def traces(path):
     result = {}
     windows = []
+    prefix = 'PROTEUS_HISTORY '
     for line in path.read_text(errors='replace').splitlines():
-        for prefix, destination in [('PROTEUS_STARTUP ', result), ('PROTEUS_HISTORY ', windows)]:
-            if prefix not in line:
-                continue
+        record = startup_record(line)
+        if record is not None:
+            result.setdefault(*record)
+        if prefix in line:
             try:
-                value = json.loads(line.split(prefix, 1)[1])
-                if isinstance(destination, list):
-                    destination.append(value)
-                else:
-                    destination.setdefault(value['stage'], value)
-            except (ValueError, KeyError):
+                windows.append(json.loads(line.split(prefix, 1)[1]))
+            except ValueError:
                 pass
     return result, windows
 
@@ -238,7 +259,7 @@ def run_case(args, case, workspace, config, restart, expected):
     samples = []
     started = time.monotonic()
     ready_at = None
-    with log.open('w') as error:
+    with log.open('w') as error, log.open('rb') as startup:
         process = subprocess.Popen([str(args.native), str(workspace), '--config', str(config)],
                                    env=environment, stdout=error, stderr=error, start_new_session=True)
         try:
@@ -258,7 +279,7 @@ def run_case(args, case, workspace, config, restart, expected):
             try:
                 while True:
                     assert process.poll() is None, log.read_text(errors='replace')[-4000:]
-                    if ready_at is None and f'chat.transcript.{args.readiness}' in traces(log)[0]:
+                    if ready_at is None and observe_readiness(startup, f'chat.transcript.{args.readiness}'):
                         ready_at = time.monotonic()
                         recorder.mark('settle', external_readiness_observed_s=ready_at-started)
                     if ready_at is not None and time.monotonic()-ready_at >= args.settle:

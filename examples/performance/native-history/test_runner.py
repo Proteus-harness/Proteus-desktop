@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 import unittest
 import tomllib
 
-from run import process_group, canonical_files, validate_canonical, profile, storage_binary, idle_cpu, idle_medians
+from run import (process_group, canonical_files, validate_canonical, profile, storage_binary,
+                 idle_cpu, idle_medians, observe_readiness, traces)
 
 
 class ProcessGroups(unittest.TestCase):
@@ -80,6 +81,42 @@ class ProcessGroups(unittest.TestCase):
             self.assertEqual(group({'exe': unknown, 'argv': [str(core)], 'name': 'proteus'}), 'other')
         self.assertEqual(group({'name': 'node'}), 'extensions')
         self.assertEqual(group({'exe': str(extensions / 'deep/old/proteus')}), 'extensions')
+
+
+class ReadinessPolling(unittest.TestCase):
+    def test_reads_only_new_complete_lines_and_preserves_final_trace(self):
+        stage = 'chat.transcript.layout'
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'native.log'
+            path.write_bytes(
+                b'backend noise\nPROTEUS_STARTUP malformed\n'
+                b'PROTEUS_STARTUP {"stage":"backend.ready","elapsed_ms":2}\r\n'
+                b'PROTEUS_HISTORY {"payload_bytes":250}\n'
+            )
+            with path.open('rb') as log, path.open('ab') as append:
+                self.assertFalse(observe_readiness(log, stage))
+                end = log.tell()
+                for _ in range(3):
+                    self.assertFalse(observe_readiness(log, stage))
+                    self.assertEqual(log.tell(), end)
+                append.write(b'PROTEUS_STARTUP {"stage":"chat.transcript.')
+                append.flush()
+                self.assertFalse(observe_readiness(log, stage))
+                self.assertEqual(log.tell(), end)
+                append.write(b'layout","elapsed_ms":8}')
+                append.flush()
+                self.assertFalse(observe_readiness(log, stage))
+                self.assertEqual(log.tell(), end)
+                append.write(b'\n')
+                append.flush()
+                self.assertTrue(observe_readiness(log, stage))
+            append_event = b'PROTEUS_STARTUP {"stage":"chat.transcript.layout","elapsed_ms":9}\n'
+            with path.open('ab') as append:
+                append.write(append_event)
+            stages, windows = traces(path)
+            self.assertEqual(stages[stage]['elapsed_ms'], 8)
+            self.assertEqual(stages['backend.ready']['elapsed_ms'], 2)
+            self.assertEqual(windows, [{'payload_bytes': 250}])
 
 
 class IdleMemory(unittest.TestCase):
