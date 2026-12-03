@@ -128,7 +128,9 @@ impl Transcript {
                 entry
             } else {
                 let mut entry = self.entry_from_with_text(message, role, None);
-                entry.time = entry.time.or_else(|| local_time_of(&mut local_rows, &entry));
+                entry.time = entry
+                    .time
+                    .or_else(|| local_time_of(&mut local_rows, &entry));
                 entry
             };
             entries.push(entry);
@@ -335,16 +337,22 @@ impl Transcript {
                     result: None,
                     metadata: Value::Null,
                 };
-                if let Some(index) = self.running_subagent(thread_id) {
+                if let Some(index) = self.subagent_index(thread_id) {
                     let subagent = self.entries[index]
                         .subagent
                         .as_mut()
                         .expect("subagent entry");
+                    if subagent.status != "running" {
+                        return Change::None;
+                    }
                     if subagent.tools.len() < MAX_SUBAGENT_TOOLS {
                         let tool = prepare_tool();
                         Arc::make_mut(subagent).tools.push(tool);
                     }
                     return Change::Updated(index);
+                }
+                if !self.is_turn_thread(thread_id) {
+                    return Change::None;
                 }
                 let tool = prepare_tool();
                 self.stop_streaming();
@@ -362,20 +370,26 @@ impl Transcript {
                 });
                 Change::Pushed
             }
-            Event::ToolCallResolved { call } => self.update_tool(&call.id, |tool| {
+            Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
                 tool.effective_args = Some(call.args.clone());
             }),
-            Event::ToolTerminalBound { call_id, terminal } => self.update_tool(call_id, |tool| {
-                tool.terminal = Some(terminal.clone());
-            }),
-            Event::ApprovalRequested { call_id, .. } => self.update_tool(call_id, |tool| {
-                tool.status = "waiting_approval".to_owned();
-            }),
-            Event::ApprovalResolved { call_id, approved } => self.update_tool(call_id, |tool| {
-                tool.status = if *approved { "approved" } else { "denied" }.to_owned();
-            }),
+            Event::ToolTerminalBound { call_id, terminal } => {
+                self.update_tool(thread_id, call_id, |tool| {
+                    tool.terminal = Some(terminal.clone());
+                })
+            }
+            Event::ApprovalRequested { call_id, .. } => {
+                self.update_tool(thread_id, call_id, |tool| {
+                    tool.status = "waiting_approval".to_owned();
+                })
+            }
+            Event::ApprovalResolved { call_id, approved } => {
+                self.update_tool(thread_id, call_id, |tool| {
+                    tool.status = if *approved { "approved" } else { "denied" }.to_owned();
+                })
+            }
             Event::ToolFinished { result } => {
-                self.update_tool(&result.call_id, |tool| finish_tool(tool, result))
+                self.update_tool(thread_id, &result.call_id, |tool| finish_tool(tool, result))
             }
             Event::SubagentStarted {
                 role,
@@ -462,7 +476,7 @@ impl Transcript {
         match event {
             Event::ToolFinished { mut result } => {
                 let call_id = std::mem::take(&mut result.call_id);
-                self.update_tool(&call_id, |tool| finish_tool_owned(tool, result))
+                self.update_tool(thread_id, &call_id, |tool| finish_tool_owned(tool, result))
             }
             event => self.apply_runtime(thread_id, &event),
         }
@@ -526,31 +540,53 @@ impl Transcript {
         Change::Pushed
     }
 
-    fn running_subagent(&self, thread_id: ThreadId) -> Option<usize> {
+    fn subagent_index(&self, thread_id: ThreadId) -> Option<usize> {
+        if self.turn_thread == Some(thread_id) {
+            return None;
+        }
         let thread = thread_id.to_string();
         self.entries.iter().rposition(|entry| {
-            entry.subagent.as_ref().is_some_and(|subagent| {
-                subagent.status == "running" && subagent.child_thread_id == thread
-            })
+            entry
+                .subagent
+                .as_ref()
+                .is_some_and(|subagent| subagent.child_thread_id == thread)
         })
     }
 
     fn update_tool(
         &mut self,
+        thread_id: ThreadId,
         call_id: &str,
         update: impl FnOnce(&mut AppTranscriptTool),
     ) -> Change {
-        for (index, entry) in self.entries.iter_mut().enumerate().rev() {
-            if let Some(tool) = entry.tool.as_mut().filter(|tool| tool.call_id == call_id) {
-                update(Arc::make_mut(tool));
-                return Change::Updated(index);
+        if self.turn_thread != Some(thread_id) {
+            let child = thread_id.to_string();
+            let mut child_has_card = false;
+            for (index, row) in self.entries.iter_mut().enumerate().rev() {
+                let Some(card) = row
+                    .subagent
+                    .as_mut()
+                    .filter(|card| card.child_thread_id == child)
+                else {
+                    continue;
+                };
+                child_has_card = true;
+                if let Some(tool) = card.tools.iter().rposition(|tool| tool.call_id == call_id) {
+                    // Late updates still belong to an existing card after the child ends.
+                    update(&mut Arc::make_mut(card).tools[tool]);
+                    return Change::Updated(index);
+                }
             }
-            if let Some(subagent) = entry.subagent.as_mut()
-                && let Some(tool) = subagent.tools.iter().rposition(|tool| tool.call_id == call_id)
-            {
-                // A reverse lookup must not detach any unrelated progress.
-                update(&mut Arc::make_mut(subagent).tools[tool]);
-                return Change::Updated(index);
+            if child_has_card {
+                return Change::None;
+            }
+        }
+        if self.is_turn_thread(thread_id) {
+            for (index, entry) in self.entries.iter_mut().enumerate().rev() {
+                if let Some(tool) = entry.tool.as_mut().filter(|tool| tool.call_id == call_id) {
+                    update(Arc::make_mut(tool));
+                    return Change::Updated(index);
+                }
             }
         }
         Change::None

@@ -644,4 +644,109 @@ fn full_child_request_does_not_become_a_standalone_tool_or_touch_shared_progress
     );
     let standalone = transcript.entries()[1].tool.as_deref().unwrap();
     assert_eq!(standalone.call_id, "still-standalone");
+    let finish = |id| Event::ToolFinished {
+        result: ToolResult::ok(id, "done"),
+    };
+    assert_eq!(
+        transcript.apply_runtime_owned(child, finish("still-standalone".to_owned())),
+        Change::None
+    );
+    assert_eq!(
+        transcript.entries()[1].tool.as_ref().unwrap().status,
+        "running"
+    );
+    transcript.apply_runtime(
+        root,
+        &Event::SubagentFinished {
+            role: "fixture".into(),
+            status: "done".into(),
+            iterations: 1,
+            child_thread_id: child,
+        },
+    );
+    assert_eq!(
+        transcript.apply_runtime_owned(child, finish("fixture-0".to_owned())),
+        Change::Updated(0)
+    );
+}
+
+#[test]
+fn every_tool_update_is_scoped_to_the_emitting_thread() {
+    let root = Uuid::from_u128(1);
+    let child_a = Uuid::from_u128(2);
+    let child_b = Uuid::from_u128(3);
+    let id = "same";
+    let mut initial = Transcript::default();
+    initial.set_root_thread(Some(root));
+    let ask = |name| Event::ToolCallRequested {
+        call: ToolCall::new(id, name, serde_json::json!({})),
+    };
+    initial.apply_runtime(root, &ask("root"));
+    for child in [child_a, child_b] {
+        initial.apply_runtime(
+            root,
+            &Event::SubagentStarted {
+                role: "test".into(),
+                description: None,
+                child_thread_id: child,
+            },
+        );
+        initial.apply_runtime(child, &ask("child"));
+    }
+    for order in [[root, child_a, child_b], [child_b, root, child_a]] {
+        let mut transcript = initial.clone();
+        let mut borrowed = initial.clone();
+        for thread in order {
+            let key = u64::try_from(thread.as_u128()).unwrap();
+            let terminal = proteus_contracts::contracts::ToolTerminalRef {
+                id: thread,
+                title: key.to_string(),
+                tty: true,
+            };
+            let index = key as usize - 1;
+            for event in [
+                Event::ToolCallResolved {
+                    call: ToolCall::new(id, "fixture", serde_json::json!({"owner": key})),
+                },
+                Event::ToolTerminalBound {
+                    call_id: id.into(),
+                    terminal: terminal.clone(),
+                },
+                Event::ApprovalRequested {
+                    call_id: id.into(),
+                    reason: "fixture".into(),
+                },
+                Event::ApprovalResolved {
+                    call_id: id.into(),
+                    approved: thread != child_a,
+                },
+                Event::ToolFinished {
+                    result: ToolResult::ok(id.into(), key.to_string()),
+                },
+            ] {
+                assert_eq!(
+                    borrowed.apply_runtime(thread, &event),
+                    Change::Updated(index)
+                );
+                assert_eq!(
+                    transcript.apply_runtime_owned(thread, event),
+                    Change::Updated(index)
+                );
+            }
+            let row = &transcript.entries()[index];
+            let tool = row
+                .tool
+                .as_deref()
+                .unwrap_or_else(|| &row.subagent.as_ref().unwrap().tools[0]);
+            assert_eq!(tool.result, Some(key.to_string()));
+            assert_eq!(tool.effective_args, Some(serde_json::json!({"owner": key})));
+            assert_eq!(tool.terminal.as_ref(), Some(&terminal));
+        }
+        // An update with no visible owning row does not find another thread's card.
+        let missing = Uuid::from_u128(4);
+        let event = Event::ToolFinished {
+            result: ToolResult::ok(id.into(), "must not attach"),
+        };
+        assert_eq!(transcript.apply_runtime_owned(missing, event), Change::None);
+    }
 }
