@@ -233,7 +233,8 @@ impl Fold<'_> {
         if !long {
             return build(text.trim_end().to_owned());
         }
-        let preview = format::peek_block(text, PEEK_LINES, PEEK_CHARS);
+        let peek = || format::peek_block(text, PEEK_LINES, PEEK_CHARS);
+        let preview = (!full).then(peek);
         let theme = cx.theme();
         let chat = self.chat.clone();
         let copy_chat = self.chat.clone();
@@ -242,7 +243,7 @@ impl Fold<'_> {
         let key = self.key;
         let label = if full {
             "Свернуть".to_owned()
-        } else if text.len() <= FULL_CHARS {
+        } else if let Some(preview) = preview.as_ref().filter(|_| text.len() <= FULL_CHARS) {
             match text.lines().count().saturating_sub(preview.lines().count()) {
                 0 => "Показать больше".to_owned(),
                 hidden => format!("Показать больше · ещё строк: {hidden}"),
@@ -304,11 +305,14 @@ impl Fold<'_> {
                         full_reveal_key(self.chat.entity_id(), key, &part),
                         full,
                         cx,
-                        div()
-                            .relative()
-                            .overflow_hidden()
-                            .child(build(preview))
-                            .child(bottom_fade(theme.muted)),
+                        || {
+                            let preview = preview.unwrap_or_else(peek);
+                            div()
+                                .relative()
+                                .overflow_hidden()
+                                .child(build(preview))
+                                .child(bottom_fade(theme.muted))
+                        },
                         || build(format::clip_block(text, FULL_LINES, FULL_CHARS)),
                     ))
                     // Reveal clips the full-size child to a rectangular

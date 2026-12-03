@@ -195,49 +195,46 @@ pub(in crate::ui) fn reveal_at(
 /// animates between their heights and reverses from its current position.
 /// The branches have separate element paths, so selection state cannot leak
 /// from the shortened preview into the complete content.
-pub(in crate::ui) fn preview_reveal<E: IntoElement>(
+pub(in crate::ui) fn preview_reveal<P: IntoElement, E: IntoElement>(
     key: impl Into<SharedString>,
     open: bool,
     cx: &App,
-    preview: impl IntoElement,
+    preview: impl FnOnce() -> P,
     content: impl FnOnce() -> E,
 ) -> AnyElement {
     let key = key.into();
-    preview_with_progress(
-        key.clone(),
-        open,
-        progress(&key, open, cx),
-        preview,
-        content,
-    )
+    let progress = progress(&key, open, cx);
+    preview_with_progress(key, open, progress, preview, content)
 }
 
-fn preview_with_progress<E: IntoElement>(
+fn preview_with_progress<P: IntoElement, E: IntoElement>(
     key: SharedString,
     open: bool,
     progress: Option<f32>,
-    preview: impl IntoElement,
+    preview: impl FnOnce() -> P,
     content: impl FnOnce() -> E,
 ) -> AnyElement {
     // Both endpoints are needed while moving, including a closing or reversed
-    // transition. A settled preview never builds, lays out or paints its tail.
-    // Consume the builder now; Reveal retains only the resulting elements.
-    let content = (open || progress.is_some()).then(content);
-    Reveal::preview(
-        ElementId::Name(key),
-        progress,
-        open,
+    // transition. At rest, neither hidden branch needs to be constructed.
+    // Consume the builders now; Reveal retains only the resulting elements.
+    let preview = (!open || progress.is_some()).then(|| {
         div()
             .id("preview")
             .w_full()
-            .child(preview)
-            .into_any_element(),
-        div()
-            .id("content")
-            .w_full()
-            .children(content)
-            .into_any_element(),
-    )
+            .child(preview())
+            .into_any_element()
+    });
+    let content = (open || progress.is_some()).then(content);
+    let content = div()
+        .id("content")
+        .w_full()
+        .children(content)
+        .into_any_element();
+    let id = ElementId::Name(key);
+    match preview {
+        Some(preview) => Reveal::preview(id, progress, open, preview, content),
+        None => Reveal::new(id, None, content),
+    }
     .into_any_element()
 }
 
@@ -308,7 +305,7 @@ mod tests {
         let calls = Cell::new(0);
         let dropped = Rc::new(Cell::new(false));
         let payload = Payload(dropped.clone());
-        let element = preview_with_progress("closed".into(), false, None, div(), || {
+        let element = preview_with_progress("closed".into(), false, None, div, || {
             calls.set(calls.get() + 1);
             drop(payload);
             div()
@@ -324,14 +321,14 @@ mod tests {
     fn collapsed_source_updates_build_only_the_latest_content_when_opened() {
         let built = RefCell::new(Vec::new());
         let mut source = String::from("initial result");
-        let closed = preview_with_progress("updated".into(), false, None, div(), || {
+        let closed = preview_with_progress("updated".into(), false, None, div, || {
             built.borrow_mut().push(source.clone());
             div()
         });
         // The returned element must not keep borrowing the old source.
         source.replace_range(.., "latest result");
         assert!(built.borrow().is_empty());
-        let _open = preview_with_progress("updated".into(), true, None, div(), || {
+        let _open = preview_with_progress("updated".into(), true, None, div, || {
             built.borrow_mut().push(source.clone());
             div()
         });
@@ -340,8 +337,9 @@ mod tests {
     }
 
     #[test]
-    fn open_and_moving_previews_consume_the_full_builder_once() {
+    fn preview_builders_consume_only_the_needed_endpoints_once() {
         for (open, progress) in [
+            (false, None),
             (true, None),
             (true, Some(0.)),
             (true, Some(0.5)),
@@ -350,17 +348,32 @@ mod tests {
             (false, Some(0.5)),
             (false, Some(0.)),
         ] {
-            let calls = Cell::new(0);
+            let previews = Cell::new(0);
+            let contents = Cell::new(0);
             // Moving the value out makes this FnOnce, rather than a reusable
             // closure or a builder stored for a later layout/paint phase.
             let payload = String::from("full content");
-            let element = preview_with_progress("phase".into(), open, progress, div(), || {
-                calls.set(calls.get() + 1);
-                div().child(payload)
-            });
-            assert_eq!(calls.get(), 1, "open={open}, progress={progress:?}");
+            let element = preview_with_progress(
+                "phase".into(),
+                open,
+                progress,
+                || {
+                    previews.set(previews.get() + 1);
+                    div()
+                },
+                || {
+                    contents.set(contents.get() + 1);
+                    div().child(payload)
+                },
+            );
+            let calls = || (previews.get(), contents.get());
+            let expected = (
+                usize::from(!open || progress.is_some()),
+                usize::from(open || progress.is_some()),
+            );
+            assert_eq!(calls(), expected, "open={open}, progress={progress:?}");
             drop(element);
-            assert_eq!(calls.get(), 1);
+            assert_eq!(calls(), expected);
         }
     }
 
@@ -395,7 +408,7 @@ mod tests {
         ] {
             let calls = Cell::new(0);
             let progress = closing.sample(false, reversed_at + elapsed);
-            let _element = preview_with_progress("reversed".into(), false, progress, div(), || {
+            let _element = preview_with_progress("reversed".into(), false, progress, div, || {
                 calls.set(calls.get() + 1);
                 div()
             });

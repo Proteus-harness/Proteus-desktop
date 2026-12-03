@@ -118,7 +118,7 @@ pub(in crate::ui::extensions::declarative) fn render(
         .child(area)
         .into_any_element();
     let body = if open || motion::moving(&key, open, cx) {
-        motion::preview_reveal(key, open, cx, preview, || area)
+        motion::preview_reveal(key, open, cx, || preview, || area)
     } else {
         preview.into_any_element()
     };
