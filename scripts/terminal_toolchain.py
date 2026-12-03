@@ -85,7 +85,8 @@ def flatten_archive(source: Path, destination: Path) -> None:
         return
     temporary = destination.with_name(destination.name + ".partial")
     prefix = None
-    with tarfile.open(source) as archive, tarfile.open(temporary, "w:gz") as output:
+    # This is local input to zig fetch, not the shipped release archive.
+    with tarfile.open(source) as archive, tarfile.open(temporary, "w:gz", compresslevel=6) as output:
         for member in archive:
             if member.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
                 continue
