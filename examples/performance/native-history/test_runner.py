@@ -161,5 +161,45 @@ class IdleCpu(unittest.TestCase):
         self.assertEqual(idle_cpu(samples, 100), (None, None, 0))
 
 
+class FixtureIdentity(unittest.TestCase):
+    def test_seeded_journal_is_bound_to_this_case_and_row_count(self):
+        from run import seeded_journal
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = root / 'config'
+            session = config / 'sessions/workspace/seed'
+            session.mkdir(parents=True)
+            journal = session / 'journal.jsonl'
+            journal.write_bytes(b'synthetic history')
+            self.assertEqual(seeded_journal(config, dict(rows=5, session_dir=str(session)), 5), journal)
+            with self.assertRaisesRegex(ValueError, 'unexpected history row count'):
+                seeded_journal(config, dict(rows=4, session_dir=str(session)), 5)
+            other = root / 'other-case'
+            other.mkdir()
+            (other / 'journal.jsonl').write_bytes(b'other synthetic history')
+            with self.assertRaisesRegex(ValueError, 'outside this benchmark case'):
+                seeded_journal(config, dict(rows=5, session_dir=str(other)), 5)
+
+    def test_second_journal_breaks_single_fixture_evidence(self):
+        from run import require_single_journal, seeded_journal
+
+        with TemporaryDirectory() as directory:
+            config = Path(directory).resolve() / 'config'
+            session = config / 'sessions/workspace/seed'
+            session.mkdir(parents=True)
+            journal = session / 'journal.jsonl'
+            journal.write_bytes(b'synthetic history')
+            seed = dict(rows=5, session_dir=str(session))
+            self.assertEqual(seeded_journal(config, seed, 5), journal)
+            extra = session.with_name('extra') / 'journal.jsonl'
+            extra.parent.mkdir()
+            extra.write_bytes(b'unexpected distinct session')
+            with self.assertRaisesRegex(ValueError, 'only the declared journal'):
+                seeded_journal(config, seed, 5)
+            with self.assertRaisesRegex(ValueError, 'only the declared journal'):
+                require_single_journal(config, journal)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -24,6 +24,25 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def require_single_journal(config, journal):
+    sessions = config / 'sessions'
+    if (sessions.resolve() != sessions or journal.resolve() != journal
+            or not journal.is_file() or list(sessions.rglob('journal.jsonl')) != [journal]):
+        raise ValueError('expected only the declared journal in this benchmark case')
+
+
+def seeded_journal(config, seed, rows):
+    if type(seed['rows']) is not int or seed['rows'] != rows:
+        raise ValueError('typed seeder returned an unexpected history row count')
+    session = Path(seed['session_dir']).resolve()
+    sessions = config / 'sessions'
+    if session == sessions or not session.is_relative_to(sessions):
+        raise ValueError('typed seeder returned a session outside this benchmark case')
+    journal = session / 'journal.jsonl'
+    require_single_journal(config, journal)
+    return journal
+
+
 def canonical_files(root):
     """Re-enumerate the complete durable set, including new/deleted blobs."""
     root = Path(root)
@@ -238,12 +257,11 @@ def idle_medians(rows, keys):
     return result
 
 
-def run_case(args, case, workspace, config, restart, expected):
+def run_case(args, case, workspace, config, restart, expected, journal):
     from proc_sampler import Tree, Recorder
     target = case / ('restart' if restart else 'first')
     target.mkdir()
     log = target / 'native.log'
-    journal = next((case / 'config/sessions').rglob('journal.jsonl'))
     canonical = canonical_files(journal.parent)
     before = canonical['journal.jsonl']
     environment = os.environ.copy()
@@ -316,6 +334,7 @@ def run_case(args, case, workspace, config, restart, expected):
             finally:
                 recorder.mark('teardown')
                 terminate(process, tree)
+    require_single_journal(case / 'config', journal)
     validate_canonical(journal.parent, canonical)
     idle = [row for row in samples if row['phase'] == 'idle']
     assert len(idle) >= 2, 'insufficient steady samples'
@@ -417,8 +436,9 @@ def main():
             seed = subprocess.run(seed_command, env=seed_env, capture_output=True, text=True, check=True)
             seed_info = json.loads(seed.stdout)
             save(case / 'seed.json', seed_info)
+            journal = seeded_journal(case / 'config', seed_info, count)
             verify_command = [sys.executable, str(args.core_source/'examples/performance/history-scale/verify.py'),
-                              'seed', seed_info['session_dir'], str(count), str(args.text_repeats),
+                              'seed', str(journal.parent), str(count), str(args.text_repeats),
                               str(case/'seed-verified.json')]
             if model_rows is not None:
                 verify_command.extend(('--model-history-rows', str(model_rows)))
@@ -432,7 +452,7 @@ def main():
                 raise ValueError('seed verifier returned a different model history count')
             expected.pop('ids')
             for restart in (False, True):
-                result = run_case(args, case, workspace, config, restart, expected)
+                result = run_case(args, case, workspace, config, restart, expected, journal)
                 result.update(messages=count, repeat=repeat)
                 if model_rows is not None:
                     result['model_history_rows'] = expected['model_history_rows']
