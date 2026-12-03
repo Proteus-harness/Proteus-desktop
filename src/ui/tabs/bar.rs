@@ -2,7 +2,7 @@
 //! controls. While a tab is dragged the strip makes room for it where it
 //! would land.
 
-use std::time::Instant;
+use std::{rc::Rc, time::Instant};
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -52,7 +52,8 @@ impl Workspace {
                     .child(div().flex_1().min_w(prefs::scaled(24.)).h_full())
                     .when_some(frame.dragging, |strip, dragging| {
                         let pinned = dragged_state(&dragging, layout).is_some_and(|s| s.pinned);
-                        let (hovered, dropped) = (pane.clone(), pane.clone());
+                        let hovered = Rc::new(pane.clone());
+                        let dropped = hovered.clone();
                         let arrangement = self.tab_arrangement.clone();
                         strip
                             .on_drag_move::<DraggedTab>(move |event, window, _| {
