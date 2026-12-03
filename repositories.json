@@ -1,7 +1,7 @@
 {
   "harness": {
     "url": "https://github.com/Proteus-harness/Proteus-core.git",
-    "rev": "034ca6f2c01e1270d3331ab0b39637baf97bf798",
+    "rev": "5f47abc619b0086c0a09ab52d82eb2e65f59977a",
     "env": "PROTEUS_HARNESS_SOURCE",
     "local": "../Proteus-core",
     "marker": "crates/proteus-core/Cargo.toml"

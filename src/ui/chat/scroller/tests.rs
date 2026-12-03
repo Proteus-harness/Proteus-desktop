@@ -6,6 +6,35 @@ use std::time::{Duration, Instant};
 
 use super::jump::JumpStatus;
 
+#[test]
+fn timeline_counts_only_measured_rows_that_intersect_the_padded_viewport() {
+    let bounds =
+        |top, height| gpui_kit::Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));
+    let viewport = bounds(100., 50.);
+    let rows = [
+        bounds(65., 22.),
+        bounds(90., 8.),
+        bounds(98., 0.),
+        bounds(98., 22.),
+        bounds(120., 0.),
+        bounds(144., 12.),
+    ];
+    let measured = |row| rows.get(row).copied();
+
+    assert_eq!(
+        super::measured_timeline_rows(0..6, viewport, measured),
+        1..4
+    );
+    assert_eq!(
+        super::measured_timeline_rows(0..6, viewport, |_| None),
+        0..0
+    );
+    assert_eq!(
+        super::measured_timeline_rows(0..6, bounds(100., 16.), measured),
+        0..0
+    );
+}
+
 struct DisclosureRows {
     scroller: Entity<ChatScroller>,
     height: std::rc::Rc<std::cell::Cell<gpui_kit::Pixels>>,

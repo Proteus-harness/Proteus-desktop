@@ -15,7 +15,8 @@ use proteus_contracts::app_protocol::http::{
 };
 use proteus_contracts::app_protocol::settings::SessionSettingUpdate;
 use proteus_contracts::app_protocol::{
-    AppBootstrap, AppContextMapSnapshot, AppServerEvent, AppSessionSummary, StdioOutput,
+    AppBootstrap, AppContextMapSnapshot, AppServerEvent, AppSessionSummary, AppTranscriptTurns,
+    StdioOutput,
 };
 use proteus_contracts::contracts::{ApprovalCacheScope, UserInputResponse};
 use proteus_contracts::domain::MessageId;
@@ -121,6 +122,18 @@ impl Api {
                 ("before", &cursor.before.to_string()),
                 ("revision", &cursor.revision),
             ],
+        )
+    }
+
+    pub(crate) fn history_turns(
+        &self,
+        session_dir: &Path,
+        revision: &str,
+    ) -> Result<AppTranscriptTurns> {
+        self.get_with(
+            "/history/turns",
+            Some(session_dir),
+            &[("revision", revision)],
         )
     }
 

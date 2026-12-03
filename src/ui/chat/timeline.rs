@@ -1,13 +1,17 @@
-//! A gutter for jumping between the turns already in the chat's viewport data.
+//! A gutter for jumping between turns in a paged or live chat.
 
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 use gpui_kit::base::{Button, Placement};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use proteus_contracts::app_protocol::AppTranscriptTurns;
 
-use super::{Chat, scroller::ChatScroller};
+use super::{
+    Chat,
+    scroller::{ChatScroller, HistoryRange, ScrollTarget},
+};
+use crate::api::Api;
 use crate::transcript::{Entry, Role};
 use crate::ui::{
     format, prefs,
@@ -21,15 +25,34 @@ const MAX_MARKS: usize = 64;
 pub(super) struct Timeline {
     chat: WeakEntity<Chat>,
     scroller: Entity<ChatScroller>,
-    built_for: Option<u64>,
+    requested: Option<IndexRequest>,
+    loading: bool,
+    index: Option<SavedTurns>,
+    built_for: Option<(u64, Option<HistoryRange>)>,
     height: Option<Pixels>,
     active: Range<usize>,
-    marks: Vec<Mark>,
+    indexed: usize,
+    resident: Vec<usize>,
 }
 
-struct Mark {
-    row: usize,
-    key: u64,
+#[derive(Clone, PartialEq, Eq)]
+struct IndexRequest {
+    connection: u64,
+    session: PathBuf,
+    revision: String,
+}
+
+struct SavedTurns {
+    session: PathBuf,
+    turns: AppTranscriptTurns,
+}
+
+impl IndexRequest {
+    fn matches(&self, chat: &Chat, api: &Api, revision: &str) -> bool {
+        self.connection == api.connection_id()
+            && self.session == chat.session.dir
+            && self.revision == revision
+    }
 }
 
 impl Timeline {
@@ -37,38 +60,150 @@ impl Timeline {
         Self {
             chat,
             scroller,
+            requested: None,
+            loading: false,
+            index: None,
             built_for: None,
             height: None,
             active: 0..0,
-            marks: Vec::new(),
+            indexed: 0,
+            resident: Vec::new(),
         }
     }
 
     pub(super) fn viewport_changed(&self, cx: &App) -> bool {
+        let Some(chat) = self.chat.upgrade() else {
+            return false;
+        };
+        let chat = chat.read(cx);
         let scroller = self.scroller.read(cx);
         let (height, revision) = scroller.timeline_position();
-        self.built_for != Some(revision)
+        let range = document_range(chat);
+        self.built_for != Some((revision, range))
             || self.height != height
-            || self.marks.len() >= 2
-                && self.active != visible_marks(&self.marks, scroller.visible_rows())
+            || self.index_source(chat).is_some()
+            || self.marks().len() >= 2
+                && self.active
+                    != visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
     }
 
-    fn update(&mut self, revision: u64, entries: &[Entry]) {
-        if self.built_for == Some(revision) {
+    fn index_source<'a>(&self, chat: &'a Chat) -> Option<(&'a Api, &'a str)> {
+        let api = chat.api.as_ref()?;
+        let revision = &chat.history.turn_cursor()?.revision;
+        if chat.codex.is_some()
+            || self.index.as_ref().is_some_and(|index| {
+                index.session == chat.session.dir && index.turns.revision == *revision
+            })
+            || self
+                .requested
+                .as_ref()
+                .is_some_and(|last| last.matches(chat, api, revision))
+        {
+            return None;
+        }
+        Some((api, revision))
+    }
+
+    fn request_index(&mut self, chat: &Entity<Chat>, cx: &mut Context<Self>) {
+        let chat = chat.read(cx);
+        let Some((api, revision)) = self.index_source(chat) else {
+            return;
+        };
+        let request = IndexRequest {
+            connection: api.connection_id(),
+            session: chat.session.dir.clone(),
+            revision: revision.to_owned(),
+        };
+        self.requested = Some(request.clone());
+        self.loading = true;
+        self.built_for = None;
+        let api = api.clone();
+        let dir = request.session.clone();
+        let revision = request.revision.clone();
+        cx.spawn(async move |timeline, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.history_turns(&dir, &revision) })
+                .await;
+            timeline
+                .update(cx, |this, cx| {
+                    if this.requested.as_ref() != Some(&request) {
+                        return;
+                    }
+                    this.loading = false;
+                    this.built_for = None;
+                    if let Some(chat) = this.chat.upgrade() {
+                        let chat = chat.read(cx);
+                        if let (Some(api), Some(cursor), Ok(turns)) =
+                            (&chat.api, chat.history.turn_cursor(), result)
+                            && request.matches(chat, api, &cursor.revision)
+                            && valid_index(&turns, &request.revision, cursor.before)
+                        {
+                            this.index = Some(SavedTurns {
+                                session: request.session,
+                                turns,
+                            });
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn update(&mut self, revision: u64, range: Option<HistoryRange>, chat: &Chat) {
+        if self.built_for == Some((revision, range)) {
             return;
         }
-        self.built_for = Some(revision);
-        self.marks.clear();
-        self.marks.extend(
-            entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.role == Role::User)
-                .map(|(row, entry)| Mark {
-                    row,
-                    key: entry.key,
-                }),
-        );
+        self.built_for = Some((revision, range));
+        self.indexed = 0;
+        self.resident.clear();
+
+        let saved = self.index.as_ref().and_then(|index| {
+            let range = range?;
+            let cursor = chat.history.turn_cursor()?;
+            if index.session != chat.session.dir {
+                return None;
+            }
+            let end = if index.turns.revision == cursor.revision {
+                index.turns.total
+            } else {
+                cursor
+                    .base
+                    .as_ref()
+                    .filter(|base| base.revision == index.turns.revision)?
+                    .common_prefix
+            };
+            Some((range, index, end.min(index.turns.total).min(range.total)))
+        });
+        let entries = chat.display_transcript().entries();
+        let start = range.map_or(0, |range| range.start);
+        if let Some((range, index, end)) = saved {
+            self.indexed = index.turns.user_rows.partition_point(|&row| row < end);
+            let live = chat.session.transcript.entries();
+            let live_start = range.total - live.len();
+            // An append can add live rows while the persisted index is fetched.
+            // A still-open archive window may overlap the live tail.
+            self.resident
+                .extend(user_rows(entries, start).filter(|&row| (end..live_start).contains(&row)));
+            self.resident
+                .extend(user_rows(live, live_start).filter(|&row| row >= end));
+        } else if !self.loading || chat.history.turn_cursor().is_none() {
+            // Older Core versions have no turn index. Preserve navigation
+            // through the rows they did provide.
+            self.resident.extend(user_rows(entries, start));
+        }
+    }
+
+    fn marks(&self) -> TurnRows<'_> {
+        TurnRows {
+            saved: self
+                .index
+                .as_ref()
+                .map_or(&[], |index| &index.turns.user_rows[..self.indexed]),
+            resident: &self.resident,
+        }
     }
 }
 
@@ -77,17 +212,21 @@ impl Render for Timeline {
         let Some(chat) = self.chat.upgrade() else {
             return Empty.into_any_element();
         };
+        self.request_index(&chat, cx);
+        let chat = chat.read(cx);
         let scroller = self.scroller.read(cx);
         let (height, revision) = scroller.timeline_position();
-        let visible = scroller.visible_rows();
-        self.update(revision, chat.read(cx).display_transcript().entries());
+        let range = document_range(chat);
+        let visible = offset_rows(scroller.timeline_rows(), range);
+        self.update(revision, range, chat);
         self.height = height;
-        self.active = visible_marks(&self.marks, visible);
+        self.active = visible_marks(self.marks(), visible);
 
         let room = prefs::unscaled(height.unwrap_or(window.viewport_size().height), window)
             - TOP_INSET * 2.;
         let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
-        if capacity.min(self.marks.len()) < 2 {
+        let marks = self.marks();
+        if capacity.min(marks.len()) < 2 {
             return Empty.into_any_element();
         }
 
@@ -100,10 +239,10 @@ impl Render for Timeline {
             .justify_center()
             .overflow_hidden()
             .children(
-                display_marks(self.marks.len(), capacity, self.active.clone()).map(|turn| {
+                display_marks(marks.len(), capacity, self.active.clone()).map(|turn| {
                     marker(
                         &self.chat,
-                        self.marks[turn].key,
+                        marks.at(turn),
                         turn,
                         self.active.contains(&turn),
                         cx,
@@ -114,15 +253,70 @@ impl Render for Timeline {
     }
 }
 
-fn visible_marks(marks: &[Mark], rows: Range<usize>) -> Range<usize> {
+fn valid_index(index: &AppTranscriptTurns, revision: &str, oldest_known_row: usize) -> bool {
+    index.revision == revision
+        && index.total >= oldest_known_row
+        && index.user_rows.last().is_none_or(|&row| row < index.total)
+        && index.user_rows.windows(2).all(|rows| rows[0] < rows[1])
+}
+
+fn document_range(chat: &Chat) -> Option<HistoryRange> {
+    if chat.codex.is_some() {
+        return None;
+    }
+    chat.history.range(&chat.session.transcript)
+}
+
+fn offset_rows(rows: Range<usize>, range: Option<HistoryRange>) -> Range<usize> {
+    let offset = range.map_or(0, |range| range.start);
+    rows.start + offset..rows.end + offset
+}
+
+fn user_rows(entries: &[Entry], start: usize) -> impl Iterator<Item = usize> + '_ {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.role == Role::User)
+        .map(move |(row, _)| start + row)
+}
+
+#[derive(Clone, Copy)]
+struct TurnRows<'a> {
+    saved: &'a [usize],
+    resident: &'a [usize],
+}
+
+impl TurnRows<'_> {
+    fn len(self) -> usize {
+        self.saved.len() + self.resident.len()
+    }
+
+    fn at(self, index: usize) -> usize {
+        self.saved
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| self.resident[index - self.saved.len()])
+    }
+
+    fn partition_point(self, before: impl Fn(&usize) -> bool) -> usize {
+        let saved = self.saved.partition_point(&before);
+        if saved == self.saved.len() {
+            saved + self.resident.partition_point(before)
+        } else {
+            saved
+        }
+    }
+}
+
+fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
     if rows.is_empty() {
         return 0..0;
     }
     // The first visible row may be the reply to a prompt above the viewport.
     let first = marks
-        .partition_point(|mark| mark.row <= rows.start)
+        .partition_point(|&row| row <= rows.start)
         .saturating_sub(1);
-    let end = marks.partition_point(|mark| mark.row < rows.end);
+    let end = marks.partition_point(|&row| row < rows.end);
     first..end
 }
 
@@ -162,10 +356,9 @@ fn sample(index: usize, slots: usize, count: usize) -> usize {
     index * (count - 1) / (slots - 1).max(1)
 }
 
-fn marker(chat: &WeakEntity<Chat>, key: u64, ordinal: usize, active: bool, cx: &App) -> Button {
+fn marker(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, active: bool, cx: &App) -> Button {
     let anchor = TooltipAnchor::default().with_placement(Placement::Right);
     let theme = cx.theme();
-    let hover = theme.muted_foreground;
     let mark_color = if active {
         if theme.mode.is_dark() {
             white()
@@ -175,9 +368,14 @@ fn marker(chat: &WeakEntity<Chat>, key: u64, ordinal: usize, active: bool, cx: &
     } else {
         theme.muted_foreground.opacity(0.6)
     };
+    let hover_color = if active {
+        mark_color
+    } else {
+        theme.muted_foreground
+    };
     let preview_chat = chat.clone();
     let click_chat = chat.clone();
-    Button::new(ElementId::NamedInteger("chat-turn".into(), key))
+    Button::new(ElementId::NamedInteger("chat-turn".into(), row as u64))
         .accessibility_label(format!("К сообщению пользователя {}", ordinal + 1))
         .w_full()
         .h(prefs::scaled(MARK_HEIGHT))
@@ -186,38 +384,56 @@ fn marker(chat: &WeakEntity<Chat>, key: u64, ordinal: usize, active: bool, cx: &
         .cursor_pointer()
         .child(
             div()
+                .relative()
                 .w(prefs::scaled(6.))
                 .h(prefs::scaled(2.))
                 .bg(mark_color)
-                .when(!active, |line| {
-                    line.group_hover("chat-timeline-mark", move |style| style.bg(hover))
-                }),
+                .group_hover("chat-timeline-mark", move |style| style.bg(hover_color))
+                .child(
+                    // Extend the painted line without changing hover layout.
+                    div()
+                        .absolute()
+                        .left(prefs::scaled(6.))
+                        .top_0()
+                        .w(prefs::scaled(4.))
+                        .h_full()
+                        .group_hover("chat-timeline-mark", move |style| style.bg(hover_color)),
+                ),
         )
         .tip_anchor(anchor.clone())
-        .tip_element_at(anchor, move |_, cx| preview(&preview_chat, key, cx))
+        .tip_element_at(anchor, move |_, cx| {
+            preview(&preview_chat, row, ordinal, cx)
+        })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             let _ = click_chat.update(cx, |chat, cx| {
-                let Some(row) = chat.row_of(key) else {
-                    return;
-                };
-                let ordinal = if chat.codex.is_none() {
-                    chat.history
-                        .range(&chat.session.transcript)
-                        .map(|range| range.start + row)
-                } else {
-                    None
-                };
-                chat.scroller
-                    .update(cx, |scroll, cx| scroll.jump_to_loaded_row(row, ordinal, cx));
+                let range = document_range(chat);
+                let loaded = loaded_user_row(chat, row, range);
+                let can_seek = range.is_some_and(|range| {
+                    row < range.total && !(range.start..range.start + range.rows).contains(&row)
+                }) && chat.history.turn_cursor().is_some()
+                    && chat.api.is_some();
+                chat.scroller.update(cx, |scroll, cx| {
+                    if let Some(local) = loaded {
+                        scroll.jump_to_loaded_row(local, range.map(|_| row), cx);
+                    } else if can_seek {
+                        scroll.scroll_to_history(ScrollTarget { row, fraction: 0. }, cx);
+                    }
+                });
             });
         })
 }
 
-fn preview(chat: &WeakEntity<Chat>, key: u64, cx: &App) -> Div {
+fn loaded_user_row(chat: &Chat, row: usize, range: Option<HistoryRange>) -> Option<usize> {
+    let local = row.checked_sub(range.map_or(0, |range| range.start))?;
+    let entry = chat.display_transcript().entries().get(local)?;
+    (entry.role == Role::User).then_some(local)
+}
+
+fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, cx: &App) -> Div {
     let content = chat
         .read_with(cx, |chat, _| {
-            let row = chat.row_of(key)?;
+            let row = loaded_user_row(chat, row, document_range(chat))?;
             let entries = chat.display_transcript().entries();
             let prompt = format::peek_block(&entries[row].text, 2, 112);
             let reply = entries[row + 1..]
@@ -232,9 +448,7 @@ fn preview(chat: &WeakEntity<Chat>, key: u64, cx: &App) -> Div {
         })
         .ok()
         .flatten();
-    let Some((prompt, reply)) = content else {
-        return div();
-    };
+    let (prompt, reply) = content.unwrap_or_default();
     div().max_w(rems(20.)).text_xs().child(
         v_flex()
             .gap_1()
@@ -242,7 +456,7 @@ fn preview(chat: &WeakEntity<Chat>, key: u64, cx: &App) -> Div {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if prompt.is_empty() {
-                        "Сообщение пользователя".to_owned()
+                        format!("Сообщение пользователя {}", ordinal + 1)
                     } else {
                         prompt
                     }),
@@ -255,20 +469,55 @@ fn preview(chat: &WeakEntity<Chat>, key: u64, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mark, display_marks, sample, visible_marks};
+    use super::{AppTranscriptTurns, TurnRows, display_marks, sample, valid_index, visible_marks};
 
     #[test]
     fn all_visible_turns_light_even_when_the_first_prompt_is_above_the_view() {
-        let marks = [2, 7, 11, 17].map(|row| Mark {
-            row,
-            key: row as u64,
-        });
-        assert_eq!(visible_marks(&marks, 6..15), 0..3);
-        assert_eq!(visible_marks(&marks, 7..11), 1..2);
-        assert_eq!(visible_marks(&marks, 1..2), 0..0);
-        assert_eq!(visible_marks(&marks, 20..21), 3..4);
+        let marks = TurnRows {
+            saved: &[2, 7],
+            resident: &[11, 17],
+        };
+        assert_eq!(visible_marks(marks, 6..15), 0..3);
+        assert_eq!(visible_marks(marks, 7..11), 1..2);
+        assert_eq!(visible_marks(marks, 1..2), 0..0);
+        assert_eq!(visible_marks(marks, 20..21), 3..4);
     }
 
+    #[test]
+    fn named_index_stays_complete_when_the_resident_turns_change_pages() {
+        let index = AppTranscriptTurns {
+            revision: "current".into(),
+            total: 121,
+            user_rows: vec![2, 12, 20, 33, 52, 61, 76, 90, 119],
+        };
+        assert!(valid_index(&index, "current", 71));
+        assert!(!valid_index(&index, "other", 71));
+        assert!(!valid_index(&index, "current", 122));
+        let marks = TurnRows {
+            saved: &index.user_rows,
+            resident: &[],
+        };
+        for (rows, expected) in [(71..83, 5..7), (19..30, 1..3), (91..105, 7..8)] {
+            let active = visible_marks(marks, rows);
+            assert_eq!(active, expected);
+            let displayed: Vec<_> = display_marks(marks.len(), 12, active)
+                .map(|turn| marks.at(turn))
+                .collect();
+            assert_eq!(displayed, index.user_rows);
+        }
+    }
+
+    #[test]
+    fn invalid_indices_cannot_supply_history_jump_targets() {
+        for rows in [vec![1, 1], vec![2, 0], vec![4]] {
+            let index = AppTranscriptTurns {
+                revision: "current".into(),
+                total: 4,
+                user_rows: rows,
+            };
+            assert!(!valid_index(&index, "current", 0));
+        }
+    }
     #[test]
     fn crowded_timeline_keeps_both_ends_and_never_duplicates_a_turn() {
         for marks in 2..=64 {

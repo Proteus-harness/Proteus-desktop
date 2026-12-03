@@ -140,6 +140,30 @@ fn newer_edge(start: usize, threshold: usize, mut row_visible: impl FnMut(usize)
     row_visible(last) && (start..last).all(row_visible)
 }
 
+fn measured_timeline_rows(
+    rows: Range<usize>,
+    viewport: Bounds<Pixels>,
+    mut bounds_for_row: impl FnMut(usize) -> Option<Bounds<Pixels>>,
+) -> Range<usize> {
+    if viewport.size.height <= EDGE * 2. {
+        return 0..0;
+    }
+    let mut visible = None::<Range<usize>>;
+    for row in rows {
+        let Some(bounds) = bounds_for_row(row) else {
+            break;
+        };
+        // Native list bounds omit the padding its prepaint adds.
+        if bounds.top() + EDGE >= viewport.bottom() {
+            break;
+        }
+        if bounds.size.height > px(0.) && bounds.bottom() + EDGE > viewport.top() {
+            visible.get_or_insert(row..row).end = row + 1;
+        }
+    }
+    visible.unwrap_or(0..0)
+}
+
 impl ChatScroller {
     pub(super) fn exclude_document_disk(&self, rows: Range<usize>, total: usize) {
         self.scrollbar.exclude_document_disk(rows, total);
@@ -406,6 +430,14 @@ impl ChatScroller {
 
     pub(super) fn timeline_position(&self) -> (Option<Pixels>, u64) {
         (self.size.map(|size| size.height), self.turn_revision)
+    }
+
+    pub(super) fn timeline_rows(&self) -> Range<usize> {
+        let start = self.list.logical_scroll_top().item_ix.min(self.row_count());
+        let viewport = self.list.viewport_bounds();
+        measured_timeline_rows(start..self.row_count(), viewport, |row| {
+            self.list.bounds_for_item(row)
+        })
     }
 
     fn page_edges(&self) -> (bool, bool) {
