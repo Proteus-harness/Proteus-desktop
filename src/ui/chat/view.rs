@@ -220,7 +220,6 @@ impl Chat {
                         .max_w(prefs::chat_width(cx))
                         .max_h(prefs::scaled(176.))
                         .overflow_hidden()
-                        .font_family(prefs::chat_font(cx))
                         .gap_2()
                         .children(receipt.map(|(send, previous)| {
                             let preview = send.preview();

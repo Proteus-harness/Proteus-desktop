@@ -245,11 +245,14 @@ impl RenderOnce for ContextMenu {
             // Measure during layout, through the native view so stateful
             // captions keep their entity scope. Fitting menus need no scroll
             // area (including its padding overflow).
-            let natural = menu.clone().into_any_element().layout_as_root(
-                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                window,
-                cx,
-            );
+            let natural = super::kit::popup_text(cx)
+                .child(menu.clone())
+                .into_any_element()
+                .layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
             if natural.height > max_height {
                 menu.update(cx, |menu, cx| {
                     menu.rebuild(window, cx, |menu, window, cx| {

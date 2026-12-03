@@ -228,6 +228,7 @@ impl Chat {
                 .faded_label(activity.label)
                 .quiet(cx)
                 .xsmall()
+                .px_1()
                 .selected(open)
                 .toggled(open)
                 .max_w(prefs::scaled(240.))

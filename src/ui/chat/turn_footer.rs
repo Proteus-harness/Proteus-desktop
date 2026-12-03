@@ -31,6 +31,7 @@ impl Chat {
         let copied = selected && self.turn_copy.copied;
         h_flex()
             .self_start()
+            .font_family(cx.theme().font_family.clone())
             .h_5()
             .gap_1()
             .items_center()

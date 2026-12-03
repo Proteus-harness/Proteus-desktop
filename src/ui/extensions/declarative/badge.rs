@@ -113,7 +113,7 @@ impl Render for DeclarativeBadge {
                     id: ("badge-face", cx.entity_id()).into(),
                     icon,
                     title: details.title.clone(),
-                    rail,
+                    place,
                     caret_open: (!composer_selector).then_some(open),
                 },
                 cx,
@@ -188,19 +188,18 @@ pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &
         place => place,
     };
     let has_popup = entry.manifest.surfaces.popup.is_some();
-    let rail = place.is_rail();
     let face = render_face(
         face,
         FaceStyle {
             id,
             icon: super::super::icon(entry),
             title: entry.manifest.title.as_str().into(),
-            rail,
+            place,
             caret_open: (!is_composer_selector(has_popup, place, face)).then_some(false),
         },
         cx,
     );
-    resting_badge(rail, cx)
+    resting_badge(place, cx)
         .flex_none()
         .child(face())
         .into_any_element()
@@ -222,7 +221,7 @@ struct FaceStyle {
     id: ElementId,
     icon: IconName,
     title: SharedString,
-    rail: bool,
+    place: BadgePlace,
     caret_open: Option<bool>,
 }
 
@@ -231,10 +230,10 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
         id,
         icon,
         title,
-        rail,
+        place,
         caret_open,
     } = style;
-    let icon_size = icon_size(rail);
+    let icon_size = icon_size(place.is_rail());
     match face {
         Face::Icon { tone, count } => {
             let tone = super::tone::icon_tone(*tone);
@@ -270,10 +269,11 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
         } => {
             let show_icon = *show_icon;
             let caret_open = caret_open.filter(|_| *caret);
-            // Default is ordinary readable text, as in Node::Text.
-            // Only an explicitly muted face inherits the badge tint.
+            // Muted labels use the tint of their strip. Status tones still
+            // come from the extension, including warnings on the composer.
             let color = (!matches!(tone, Tone::Muted)).then(|| super::tone::tone_color(*tone, cx));
             let text = text.clone();
+            let composer = place.is_composer();
             let chevron_color = cx.theme().muted_foreground;
             let animate_chevron = crate::ui::motion::moves(cx);
             Rc::new(move || {
@@ -281,7 +281,14 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
                     .gap_1()
                     .when_some(color, |face, color| face.text_color(color))
                     .children(show_icon.then(|| Icon::new(icon).small()))
-                    .child(text.clone())
+                    .map(|face| {
+                        if composer {
+                            face.max_w(prefs::scaled(240.))
+                                .child(crate::ui::fade::faded(text.clone()))
+                        } else {
+                            face.child(text.clone())
+                        }
+                    })
                     .children(caret_open.map(|open| {
                         crate::ui::motion::menu_chevron(
                             (id.clone(), "chevron"),
@@ -300,7 +307,11 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
         } => {
             let (percent, display) = (*percent, *display);
             let color = if display == RingDisplay::Number {
-                super::tone::tone_color(*tone, cx)
+                if place.is_composer() && *tone == Tone::Muted {
+                    cx.theme().foreground
+                } else {
+                    super::tone::tone_color(*tone, cx)
+                }
             } else {
                 crate::ui::theme::glyph_color(super::tone::icon_tone(*tone), cx.theme())
             };

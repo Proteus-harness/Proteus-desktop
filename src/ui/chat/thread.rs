@@ -312,16 +312,20 @@ impl Chat {
         let body = if entry.role == Role::User {
             body
         } else {
-            div()
-                .id(row_id("message-copy", key))
+            let row = div()
                 .w_full()
                 .when(chain.is_some_and(|chain| ix != chain.rows.start), |row| {
                     row.pl_4()
                 })
-                .child(body)
-                .selection_copy_menu()
-                .w_full()
-                .into_any_element()
+                .child(body);
+            if entry.role == Role::Assistant {
+                row.into_any_element()
+            } else {
+                row.id(row_id("message-copy", key))
+                    .selection_copy_menu()
+                    .w_full()
+                    .into_any_element()
+            }
         };
         #[cfg(debug_assertions)]
         let trace_chain = chain.map(|chain| (chain.key, chain.moving.is_some()));

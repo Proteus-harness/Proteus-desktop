@@ -25,12 +25,18 @@ pub(super) type Face = Rc<dyn Fn() -> AnyElement>;
 pub(in crate::ui) struct DraggedBadge {
     pub id: &'static str,
     face: Face,
+    place: BadgePlace,
 }
 
 impl Render for DraggedBadge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let foreground = cx.theme().foreground;
-        drag::lifted(badge_box().text_color(foreground).child((self.face)()), cx)
+        drag::lifted(
+            badge_box(self.place)
+                .text_color(foreground)
+                .child((self.face)()),
+            cx,
+        )
     }
 }
 
@@ -54,13 +60,7 @@ impl Details {
     }
 }
 
-/// Whether the widget of `id` sits in the rail, where it takes the size of
-/// the rail's own buttons.
-pub(super) fn in_rail(id: &str, cx: &App) -> bool {
-    super::find(id).is_some_and(|entry| super::badge_place(entry, cx).is_rail())
-}
-
-fn badge_box() -> Div {
+fn badge_box(place: BadgePlace) -> Div {
     div()
         .h_7()
         .min_w_7()
@@ -70,14 +70,19 @@ fn badge_box() -> Div {
         .justify_center()
         .gap_1()
         .text_xs()
+        .when(place.is_composer(), |badge| badge.px_0p5().text_sm())
 }
 
-pub(super) fn resting_badge(rail: bool, cx: &App) -> Div {
+pub(super) fn resting_badge(place: BadgePlace, cx: &App) -> Div {
     let theme = cx.theme();
-    badge_box()
-        .when(rail, |badge| badge.size_8().px_0())
+    badge_box(place)
+        .when(place.is_rail(), |badge| badge.size_8().px_0())
         .rounded(theme.radius)
-        .text_color(theme.muted_foreground)
+        .text_color(if place.is_composer() {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
 }
 
 /// What a click on a widget does instead of bringing its panel forward.
@@ -96,7 +101,9 @@ pub(super) fn pressable_badge(
 ) -> impl IntoElement + use<> {
     let id = host.extension();
     let hover = cx.theme().tokens.list_hover;
-    let opens = super::find(id).is_some_and(|entry| entry.manifest.surfaces.panel.is_some());
+    let entry = super::find(id);
+    let opens = entry.is_some_and(|entry| entry.manifest.surfaces.panel.is_some());
+    let place = entry.map_or(BadgePlace::Hidden, |entry| super::badge_place(entry, cx));
     let pinned = prefs::visual(cx).extensions.is_pinned(id);
     let lifted = drag::is_source(&drag_key(id), cx);
     let (click_host, menu_host) = (host.clone(), host.clone());
@@ -104,6 +111,7 @@ pub(super) fn pressable_badge(
     let dragged = DraggedBadge {
         id,
         face: face.clone(),
+        place,
     };
     let press = press.or_else(|| {
         opens.then(|| {
@@ -111,8 +119,7 @@ pub(super) fn pressable_badge(
                 as Press
         })
     });
-    let rail = in_rail(id, cx);
-    resting_badge(rail, cx)
+    resting_badge(place, cx)
         .id(ElementId::Name(format!("badge-{id}").into()))
         .when(highlighted, |badge| badge.bg(hover))
         .when_some(press, |badge, press| {

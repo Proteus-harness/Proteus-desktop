@@ -184,12 +184,18 @@ pub(crate) fn input(state: &gpui_kit::Entity<InputState>) -> Input {
 
 /// Flat surface with clipped child paint for menus and popovers.
 pub(crate) fn popup_surface(cx: &App) -> gpui_kit::Div {
-    use gpui_kit::{Styled as _, div};
-    div()
+    popup_text(cx)
         .bg(cx.theme().popover)
         .text_color(cx.theme().popover_foreground)
         .surface_frame(cx)
         .overflow_hidden()
+}
+
+/// Popups can be anchored inside a message with its own font and size.
+pub(super) fn popup_text(cx: &App) -> gpui_kit::Div {
+    gpui_kit::div()
+        .font_family(cx.theme().font_family.clone())
+        .text_base()
 }
 
 /// Preformatted tool output and request previews share their geometry and

@@ -51,8 +51,10 @@ impl Chat {
                 .hint("Модель Codex", cx)
                 .quiet(cx)
                 .small()
+                .px_1()
+                .max_w(prefs::scaled(240.))
                 .disabled(busy || models.is_empty()),
-            true,
+            false,
             move |menu, _, _| {
                 models.iter().fold(menu, |menu, model| {
                     let chat = chat.clone();
@@ -93,8 +95,9 @@ impl Chat {
                 .hint("Глубина рассуждений", cx)
                 .quiet(cx)
                 .small()
+                .px_1()
                 .disabled(busy || !has_efforts),
-            true,
+            false,
             move |menu, _, _| {
                 let Some(index) = model_index else {
                     return menu;
@@ -141,7 +144,8 @@ impl Chat {
                     .icon(IconName::ListChecks)
                     .faded_label("План")
                     .quiet(cx)
-                    .small(),
+                    .small()
+                    .px_1(),
                 false,
                 move |menu, _, _| {
                     let chat = chat.clone();
