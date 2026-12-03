@@ -527,8 +527,6 @@ pub enum PackState {
 }
 
 pub struct PackSummary {
-    pub enabled: usize,
-    pub total: usize,
     /// Tools a pack switch toggles: runtime-managed ones stay as they are.
     pub switchable: Vec<String>,
     pub state: PackState,
@@ -539,34 +537,20 @@ pub fn pack_summary(
     draft: &Draft,
     pack: &ConfigBuilderToolPack,
 ) -> PackSummary {
-    let switchable: Vec<String> = pack
-        .tools
-        .iter()
-        .filter(|name| !find_tool(snapshot, name).is_some_and(|tool| tool.runtime_managed))
-        .cloned()
-        .collect();
-    let on = switchable
-        .iter()
-        .filter(|name| draft.tools.contains(*name))
-        .count();
+    let mut switchable = Vec::new();
+    let mut on = 0;
+    for name in &pack.tools {
+        if !find_tool(snapshot, name).is_some_and(|tool| tool.runtime_managed) {
+            on += usize::from(draft.tools.contains(name));
+            switchable.push(name.clone());
+        }
+    }
     let state = match on {
         0 => PackState::Off,
         on if on == switchable.len() => PackState::On,
         _ => PackState::Mixed,
     };
-    PackSummary {
-        enabled: pack
-            .tools
-            .iter()
-            .filter(|name| {
-                draft.tools.contains(*name)
-                    || find_tool(snapshot, name).is_some_and(|tool| tool.runtime_managed)
-            })
-            .count(),
-        total: pack.tools.len(),
-        switchable,
-        state,
-    }
+    PackSummary { switchable, state }
 }
 
 /// Russian count with the noun form for 1 / 2–4 / 5+.

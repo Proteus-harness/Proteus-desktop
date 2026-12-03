@@ -272,16 +272,25 @@ fn pack_switch_leaves_runtime_tools_alone() {
         ],
         ..ConfigBuilderSnapshot::default()
     };
-    let pack = ConfigBuilderToolPack {
+    let pack = |names: &[&str]| ConfigBuilderToolPack {
         id: "pack".into(),
-        tools: vec!["grep".into(), "spawn_agent".into(), "shell".into()],
+        tools: names.iter().map(|name| (*name).into()).collect(),
     };
+    let ordinary = pack(&["grep", "spawn_agent", "shell"]);
     let mut draft = Draft::from_snapshot(&snapshot);
     draft.set_tool("grep", true);
-    let summary = pack_summary(&snapshot, &draft, &pack);
+    let summary = pack_summary(&snapshot, &draft, &ordinary);
     assert_eq!(summary.state, PackState::Mixed);
     assert_eq!(summary.switchable, ["grep", "shell"]);
-    assert_eq!((summary.enabled, summary.total), (2, 3));
+    let runtime_only = pack_summary(&snapshot, &draft, &pack(&["spawn_agent"]));
+    assert_eq!(runtime_only.state, PackState::Off);
+    assert!(runtime_only.switchable.is_empty());
+
+    draft.set_tool("removed_tool", true);
+    let repeated = pack(&["removed_tool", "grep", "removed_tool", "spawn_agent"]);
+    let summary = pack_summary(&snapshot, &draft, &repeated);
+    assert_eq!(summary.state, PackState::On);
+    assert_eq!(summary.switchable, ["removed_tool", "grep", "removed_tool"]);
     assert_eq!(plural(3, "пакет", "пакета", "пакетов"), "3 пакета");
     assert_eq!(plural(11, "пакет", "пакета", "пакетов"), "11 пакетов");
 }

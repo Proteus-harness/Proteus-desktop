@@ -159,7 +159,7 @@ impl SettingsView {
         let snapshot = self.snapshot().expect("modules page needs a snapshot");
         let summary = pack_summary(snapshot, &self.draft, pack);
         let key = pack_key(&plugin.id, &pack.id);
-        let switchable = summary.switchable.clone();
+        let switchable = summary.switchable;
         let target = summary.state != PackState::On;
         let switch = kit::switch(hashed_id("pack-switch", &key))
             .checked(summary.state != PackState::Off)
