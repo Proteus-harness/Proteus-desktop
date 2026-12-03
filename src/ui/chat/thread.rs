@@ -72,16 +72,18 @@ impl Chat {
 
     /// Tail settlement can change without a transcript splice (execution or
     /// Codex state). Invalidate just the former/new tail and its folded run.
-    pub(super) fn prepare_turn_stamp(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_turn_stamp(
+        &mut self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         let entries = self.display_transcript().entries();
-        let compact = prefs::visual(cx).view.compact_tools;
-        let tail_row = entries
-            .iter()
-            .rposition(|entry| !stamp::hidden(entries, entry))
-            .map(|row| self.chain_at(row, compact).map_or(row, |chain| chain.start));
+        let visible = stamp::last_visible(entries);
+        let tail_row =
+            visible.map(|row| self.chain_at(row, compact).map_or(row, |chain| chain.start));
         let tail = tail_row.map(|row| (entries[row].key, self.complete_stamp_tail()));
         if self.stamp_tail == tail {
-            return;
+            return visible;
         }
         let previous = self
             .stamp_tail
@@ -93,6 +95,7 @@ impl Chat {
                 .update(cx, |scroller, cx| scroller.remeasure_items(rows, cx));
         }
         self.stamp_tail = tail;
+        visible
     }
 
     pub(super) fn toggle_expanded(&mut self, key: u64, cx: &mut Context<Self>) {

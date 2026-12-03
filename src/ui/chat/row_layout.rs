@@ -33,6 +33,7 @@ pub(super) fn row_context(
     entries: &[Entry],
     compact: bool,
     range: Option<super::scroller::HistoryRange>,
+    last_visible: impl FnOnce(&[Entry]) -> Option<usize>,
 ) -> RowContext {
     let Some(range) = range.filter(|_| !entries.is_empty()) else {
         return RowContext::default();
@@ -54,9 +55,7 @@ pub(super) fn row_context(
         };
         // The footer belongs to the last visible row (or its folded head),
         // even if duplicate child-progress rows form an invisible suffix.
-        if let Some(last) = entries
-            .iter()
-            .rposition(|entry| !super::stamp::hidden(entries, entry))
+        if let Some(last) = last_visible(entries)
             // A footer in the trailing run is already marked incomplete.
             .filter(|row| !context.trailing.contains(row))
         {

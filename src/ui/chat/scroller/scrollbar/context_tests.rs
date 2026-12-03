@@ -1,6 +1,6 @@
 //! Real grouped Chat rows must not rewrite global facts at partial page edges.
 use super::*;
-use crate::ui::chat::{Chat, Session, row_layout};
+use crate::ui::chat::{Chat, Session, row_layout, stamp};
 use ::gpui::{TestAppContext, VisualTestContext};
 use proteus_contracts::app_protocol::{
     AppRun, AppRunStatus, AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool,
@@ -20,6 +20,7 @@ impl Render for GroupedRows {
             self.chat.read(cx).display_transcript().entries(),
             true,
             Some(range),
+            stamp::last_visible,
         );
         let mut render =
             crate::ui::chat::thread::thread_renderer(self.chat.clone(), Instant::now());
@@ -248,6 +249,7 @@ fn clipped_tool_runs_keep_complete_group_facts_on_repeated_native_visits() {
                     chat.read(cx).display_transcript().entries(),
                     true,
                     bar.state.get().range,
+                    stamp::last_visible,
                 );
                 assert_eq!(
                     context.missing(row - rows.start),

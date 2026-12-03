@@ -26,7 +26,8 @@ impl Render for Chat {
             }
         }
         self.prepare_tool_diffs(cx);
-        self.prepare_turn_stamp(cx);
+        let compact_tools = prefs::visual(cx).view.compact_tools;
+        let last_visible = self.prepare_turn_stamp(compact_tools, cx);
         let live = !self.archived();
         let activity = live.then(|| self.session.activity()).flatten();
         let thinking = activity.is_some();
@@ -48,10 +49,12 @@ impl Render for Chat {
             .id("chat-scrollbar")
             .viewport_from_layout()
             .scroll_viewport_from_handle();
+        // This is still the same display transcript used for the stamp above.
         let row_context = super::row_layout::row_context(
             self.display_transcript().entries(),
-            prefs::visual(cx).view.compact_tools,
+            compact_tools,
             self.history.range(&self.session.transcript),
+            |_| last_visible,
         );
         let thread = self.thread_view.read(cx);
         if thread.row_context != row_context

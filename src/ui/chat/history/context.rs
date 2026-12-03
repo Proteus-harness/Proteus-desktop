@@ -53,7 +53,12 @@ impl ContextSeek {
                 ..self.target
             });
         };
-        let context = super::super::row_layout::row_context(entries, compact, Some(range));
+        let context = super::super::row_layout::row_context(
+            entries,
+            compact,
+            Some(range),
+            super::super::stamp::last_visible,
+        );
         let Some(direction) = seek_context(range, self.target).or_else(|| context.missing(row))
         else {
             return ContextStep::Complete;
@@ -204,7 +209,8 @@ mod tests {
             super::super::super::row_layout::row_context(
                 history.displayed(&live).entries(),
                 true,
-                Some(range)
+                Some(range),
+                super::super::super::stamp::last_visible,
             )
             .missing(350 - range.start)
             .is_some(),

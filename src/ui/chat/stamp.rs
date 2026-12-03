@@ -13,6 +13,11 @@ pub(super) fn hidden(entries: &[Entry], entry: &Entry) -> bool {
         .is_some_and(|tool| crate::transcript::subagent::progress_row(entries, tool).is_some())
 }
 
+/// The final visible row, ignoring tool rows represented by child progress.
+pub(super) fn last_visible(entries: &[Entry]) -> Option<usize> {
+    entries.iter().rposition(|entry| !hidden(entries, entry))
+}
+
 /// A footer can exist without a recorded wall-clock timestamp.
 pub(super) struct TurnEnd {
     pub time: Option<i64>,
