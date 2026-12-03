@@ -607,7 +607,7 @@ impl Workspace {
                 .tone(if collapsed {
                     IconTone::Muted
                 } else {
-                    IconTone::Selected
+                    IconTone::Custom(theme.sidebar_foreground)
                 })
                 .small()
                 .flex_none(),

@@ -114,7 +114,7 @@ fn rail_button(
         .child(
             icon.with_size(gpui_kit::component::Size::Medium)
                 .tone(if active {
-                    IconTone::Selected
+                    IconTone::Custom(if theme.mode.is_dark() { white() } else { black() })
                 } else {
                     IconTone::Muted
                 }),
