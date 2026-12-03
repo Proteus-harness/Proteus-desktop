@@ -48,21 +48,19 @@ impl Workspace {
         let root = tabs::chat(session);
         let old = tabs::document(extension, from);
         let new = tabs::document(extension, to);
-        self.spaces.save_active(self.layout.clone());
         let active = self.spaces.active_root() == Some(root.as_str());
         let collision_focused = active
             && (destination_elsewhere || self.layout.contains(&new))
             && self.layout.active(self.layout.focused) == Some(old.as_str());
-        let updated = if destination_elsewhere {
-            self.spaces.retarget_document_to_existing(&root, &old, &new)
-        } else {
-            self.spaces.retarget_document(&root, &old, &new)
-        };
-        if !updated {
-            return;
-        }
         if active {
-            self.layout = self.spaces.active_layout().clone();
+            // The painted layout owns the active pane state. Update it
+            // directly and checkpoint it only once.
+            if destination_elsewhere {
+                self.layout.retarget_document_to_existing(&old, &new);
+            } else {
+                self.layout.retarget_document(&old, &new);
+            }
+            self.spaces.save_active(self.layout.clone());
             if destination_elsewhere {
                 self.documents.remove(&old);
             }
@@ -73,15 +71,26 @@ impl Workspace {
             retarget_map(&mut self.document_titles, &old, &new);
             retarget_history(&mut self.navigation, &old, &new);
             retarget_strips(&mut self.tab_strips, &old, &new);
-        } else if let Some(parked) = self.parked_spaces.get_mut(&Some(root)) {
-            if destination_elsewhere {
-                parked.documents.remove(&old);
-                parked.titles.remove(&old);
+        } else {
+            self.spaces.save_active(self.layout.clone());
+            let updated = if destination_elsewhere {
+                self.spaces.retarget_document_to_existing(&root, &old, &new)
+            } else {
+                self.spaces.retarget_document(&root, &old, &new)
+            };
+            if !updated {
+                return;
             }
-            retarget_map(&mut parked.documents, &old, &new);
-            retarget_map(&mut parked.titles, &old, &new);
-            retarget_history(&mut parked.navigation, &old, &new);
-            retarget_strips(&mut parked.strips, &old, &new);
+            if let Some(parked) = self.parked_spaces.get_mut(&Some(root)) {
+                if destination_elsewhere {
+                    parked.documents.remove(&old);
+                    parked.titles.remove(&old);
+                }
+                retarget_map(&mut parked.documents, &old, &new);
+                retarget_map(&mut parked.titles, &old, &new);
+                retarget_history(&mut parked.navigation, &old, &new);
+                retarget_strips(&mut parked.strips, &old, &new);
+            }
         }
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         if collision_focused && self.settings.is_none() {
@@ -232,6 +241,7 @@ mod tests {
                     Some("fixture:new")
                 );
                 assert!(workspace.layout.contains("other:old"));
+                assert_eq!(workspace.spaces.active_layout(), &workspace.layout);
                 assert_eq!(
                     workspace.navigation.back(|_| true),
                     Some(Destination::Tab("fixture:new".into()))
@@ -280,6 +290,7 @@ mod tests {
                     cx,
                 );
                 assert_eq!(workspace.layout, foreground);
+                assert_eq!(workspace.spaces.active_layout(), &foreground);
                 assert_eq!(
                     workspace.documents["fixture:old"].view.entity_id(),
                     foreground_entity
