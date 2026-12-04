@@ -25,7 +25,8 @@ def version(desktop):
     return value
 
 
-def source_record(name, root):
+def worktree_status(root):
+    """Read the current commit and worktree state together; unborn HEAD has no commit."""
     status = subprocess.check_output(
         ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
          "--untracked-files=normal", "-z"], cwd=root,
@@ -40,13 +41,18 @@ def source_record(name, root):
         if status.startswith(prefix, offset):
             revision = status[offset + len(prefix):end].decode("ascii")
         offset = end + 1
-    if revision in (None, "(initial)"):
+    return (None if revision == "(initial)" else revision), offset < len(status)
+
+
+def source_record(name, root):
+    revision, dirty = worktree_status(root)
+    if revision is None:
         # Keep the original error when there is no committed HEAD.
         revision = command(["git", "rev-parse", "HEAD"], root)
     return {
         "repository": f"https://github.com/Proteus-harness/{name}.git",
         "commit": revision,
-        "dirty": offset < len(status),
+        "dirty": dirty,
     }
 
 

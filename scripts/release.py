@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from component_names import SOURCE_NAMES
-from release_metadata import VERSION_PATTERN, manifest, version
+from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -77,11 +77,12 @@ def package_version(path):
 def check_sources(tag=None):
     source = paths()
     for name, path in {"desktop": ROOT, **source}.items():
-        if git(path, "status", "--porcelain", "--untracked-files=normal"):
+        revision, dirty = worktree_status(path)
+        if dirty:
             raise SystemExit(f"Release source checkout is dirty: {name}")
         if name != "desktop":
             spec = SPECS[name]
-            if git(path, "rev-parse", "HEAD") != spec["rev"]:
+            if (revision or git(path, "rev-parse", "HEAD")) != spec["rev"]:
                 raise SystemExit(f"Release source does not match repositories.json: {name}")
             if not (path / spec["marker"]).is_file():
                 raise SystemExit(f"Missing source marker: {name}")
