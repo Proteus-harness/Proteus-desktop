@@ -733,7 +733,15 @@ impl ChatScroller {
             let _ = weak.update(cx, |state, cx| {
                 if state.frame_step_window == Some(window_id) {
                     state.frame_step_window = None;
-                    match state.step_frame(Instant::now(), cx) {
+                    let now = Instant::now();
+                    let was_following = state.following;
+                    // Produce held-scroll input before consuming it, so this
+                    // frame can use the ordinary offset-only invalidation.
+                    state.step_middle(now, window.is_window_active(), cx);
+                    let follow_changed = state.following != was_following;
+                    let step = state.step_frame(now, cx);
+                    match step {
+                        _ if follow_changed => cx.notify(),
                         FrameStep::Idle => {}
                         FrameStep::Scroll => state.list.notify_scrolled(owner, window, cx),
                         FrameStep::Layout => cx.notify(),
@@ -1019,15 +1027,14 @@ impl RenderOnce for ChatList {
             if let Some(target) = state.scrollbar.take_target() {
                 state.scroll_to_history(target, cx);
             }
-            let now = Instant::now();
-            let middle_active = state.step_middle(now, window.is_window_active(), cx);
-            let running = if let Some(owner) = owner {
+            if let Some(owner) = owner {
                 state.schedule_frame_step(owner, window, cx);
-                false
+                (false, false)
             } else {
-                state.step_frame(now, cx) != FrameStep::Idle
-            };
-            (running, middle_active)
+                let now = Instant::now();
+                let middle_active = state.step_middle(now, window.is_window_active(), cx);
+                (state.step_frame(now, cx) != FrameStep::Idle, middle_active)
+            }
         });
         if running {
             window.request_animation_frame();
