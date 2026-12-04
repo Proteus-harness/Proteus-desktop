@@ -9,6 +9,8 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+from _fixture_source import fixture_code
+
 
 RUNNER_PATH = Path(__file__).with_name("test.py")
 ROOT = Path("/synthetic/desktop")
@@ -36,7 +38,7 @@ def load_runner():
     spec = importlib.util.spec_from_file_location("candidate_runner", RUNNER_PATH)
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, stubs):
-        spec.loader.exec_module(module)
+        exec(fixture_code(RUNNER_PATH), vars(module))
     return module
 
 
