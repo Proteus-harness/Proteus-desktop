@@ -41,8 +41,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         for name, path in roots.items():
             cls.commit(path)
             (path / "ignored-secret.txt").write_text("must never enter source archive")
-            if name != "desktop":
-                cls.revisions[name] = release.git(path, "rev-parse", "HEAD")
+            cls.revisions[name] = release.git(path, "rev-parse", "HEAD")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="proteus-release-test-")
@@ -72,10 +71,14 @@ class ReleaseSourcesTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Release Test", "-c", "user.email=test@example.invalid",
                         "commit", "-qm", "synthetic fixture"], cwd=root, check=True)
 
-    def source_records(self):
-        return {release.SOURCE_NAMES[component]: {"dirty": False, "commit": release.git(root, "rev-parse", "HEAD")}
-                for component, root in (("desktop", self.desktop), ("core", self.source["harness"]),
-                                        ("modules", self.source["modules"]), ("extensions", self.source["extensions"]))}
+    def initial_source_records(self):
+        # These fixtures describe the committed template each test starts from.
+        return {
+            release.SOURCE_NAMES["core" if name == "harness" else name]: {
+                "dirty": False, "commit": revision,
+            }
+            for name, revision in self.revisions.items()
+        }
 
     def test_prepare_fetches_exact_historical_and_non_default_branch_pins(self):
         build = self.desktop / "build"
@@ -224,13 +227,13 @@ class ReleaseSourcesTests(unittest.TestCase):
         target.parent.mkdir()
         target.write_bytes(b"existing archive")
         with self.assertRaises(subprocess.CalledProcessError):
-            release.source_archive({**self.source, "extensions": missing_head}, target, self.source_records())
+            release.source_archive({**self.source, "extensions": missing_head}, target, self.initial_source_records())
         self.assertEqual(target.read_bytes(), b"existing archive")
 
     def release_assets_fixture(self):
         build = self.desktop / "build"
         (build / "Proteus/share/licenses").mkdir(parents=True)
-        record = {"sources": self.source_records(), "version": "0.1.0-alpha.2"}
+        record = {"sources": self.initial_source_records(), "version": "0.1.0-alpha.2"}
         (build / "Proteus/share/release-sources.json").write_text(json.dumps(record))
         (build / "Proteus/share/licenses/README.txt").write_text("licenses")
         archive = build / f"Proteus-0.1.0-alpha.2-linux-{os.uname().machine}.tar.gz"
