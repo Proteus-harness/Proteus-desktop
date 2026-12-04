@@ -15,6 +15,7 @@ from unittest.mock import DEFAULT, patch
 import portable
 import release
 import smoke_portable
+import sources
 from release_metadata import NOTICE_README, VERSION_PATTERN
 
 
@@ -132,6 +133,48 @@ class ReleaseSourcesTests(unittest.TestCase):
                 release.prepare()
             self.assertEqual(release.git(checkout, "remote", "get-url", "origin"), self.desktop.as_uri())
             self.assertFalse(env_file.exists())
+
+    def test_local_fallback_stages_only_the_pinned_tree(self):
+        source = self.source["extensions"]
+        content = source / "tracked.txt"
+        content.write_text("historical snapshot")
+        self.commit(source)
+        pin = release.git(source, "rev-parse", "HEAD")
+        content.write_text("newer snapshot")
+        self.commit(source)
+        newer = release.git(source, "rev-parse", "HEAD")
+
+        repositories = self.desktop / "repositories.json"
+        target = self.desktop / "build/sources/extensions"
+        env = "PROTEUS_TEST_LOCAL_EXTENSIONS_SOURCE"
+
+        def select(revision):
+            repositories.write_text(json.dumps({"extensions": {
+                "url": source.as_uri(), "rev": revision, "env": env,
+                "marker": "Cargo.toml", "local": "no-sibling",
+            }}))
+
+        def reject_missing():
+            select("f" * 40)
+            with self.assertRaises(subprocess.CalledProcessError):
+                sources.resolve("extensions")
+
+        with patch.object(sources, "ROOT", self.desktop), patch.dict(os.environ, {env: ""}):
+            reject_missing()
+            self.assertEqual(list(target.parent.iterdir()), [])
+
+            select(pin)
+            self.assertEqual(sources.resolve("extensions"), target)
+            self.assertEqual(release.git(target, "rev-parse", "HEAD"), pin)
+            self.assertEqual(release.git(target, "rev-list", "--all", "--count"), "1")
+            self.assertEqual((target / "tracked.txt").read_text(), "historical snapshot")
+
+            select(newer)
+            self.assertEqual(sources.resolve("extensions"), target)
+            self.assertEqual((target / "tracked.txt").read_text(), "newer snapshot")
+            reject_missing()
+            self.assertEqual(release.git(target, "rev-parse", "HEAD"), newer)
+            self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
         self.assertEqual(release.check_sources("v0.1.0-alpha.2"), self.source)

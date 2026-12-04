@@ -15,6 +15,7 @@ from pathlib import Path
 
 from component_names import SOURCE_NAMES
 from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
+from sources import staged_checkout
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -55,12 +56,8 @@ def prepare():
         else:
             # A fresh CI checkout needs one pinned tree, not the default
             # branch history. Leave no partial source directory on failure.
-            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-                staged = Path(temporary) / "checkout"
-                run(["git", "init", "--quiet", "--object-format=sha1", staged], Path(temporary))
-                run(["git", "remote", "add", "origin", spec["url"]], staged)
+            with staged_checkout(destination, spec["url"], run=run) as staged:
                 checkout_pin(name, spec, staged)
-                staged.rename(destination)
         lines.append(f"{spec['env']}={destination}")
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a") as output:

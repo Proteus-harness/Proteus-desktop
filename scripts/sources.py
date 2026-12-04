@@ -1,11 +1,33 @@
 """Resolve build sources and copy tracked slices of their worktrees."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _run_git(args, cwd):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+@contextmanager
+def staged_checkout(destination, url, *, run=_run_git):
+    """Publish a fresh source checkout only after its initial pin was materialized."""
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        staged = Path(temporary) / "checkout"
+        run(["git", "init", "--quiet", "--object-format=sha1", staged], Path(temporary))
+        run(["git", "remote", "add", "origin", url], staged)
+        yield staged
+        staged.rename(destination)
+
+
+def _detach(path, revision):
+    subprocess.run(["git", "checkout", "--detach", revision], cwd=path, check=True,
+                   stdout=subprocess.DEVNULL)
 
 
 def resolve(name):
@@ -21,14 +43,17 @@ def resolve(name):
         return local
     path = ROOT / "build/sources" / name
     path.parent.mkdir(parents=True, exist_ok=True)
+    revision = spec["rev"]
     if not path.exists():
-        subprocess.run(["git", "clone", "--no-checkout", spec["url"], str(path)], check=True)
-    present = subprocess.run(["git", "cat-file", "-e", spec["rev"] + "^{commit}"], cwd=path,
+        with staged_checkout(path, spec["url"]) as staged:
+            _run_git(["git", "fetch", "--depth=1", "origin", revision], staged)
+            _detach(staged, revision)
+        return path
+    present = subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=path,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     if not present:
-        subprocess.run(["git", "fetch", "origin", spec["rev"]], cwd=path, check=True)
-    subprocess.run(["git", "checkout", "--detach", spec["rev"]], cwd=path, check=True,
-                   stdout=subprocess.DEVNULL)
+        _run_git(["git", "fetch", "origin", revision], path)
+    _detach(path, revision)
     return path
 
 
