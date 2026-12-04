@@ -275,7 +275,7 @@ def _update(args, selected):
             if base_input.absolute() == base:
                 if selected in (("desktop",), ("desktop", "core")) and base == PORTABLE:
                     ignore = _ignore_replaced_binary(base, "proteus-native")
-                elif selected == ("core",) and base == PORTABLE:
+                elif selected in (("core",), ("core", "desktop")) and base == PORTABLE:
                     ignore = _ignore_replaced_binary(base, "proteus")
                 elif selected == ("extensions",):
                     ignore = _ignore_replaced_extensions(base)
