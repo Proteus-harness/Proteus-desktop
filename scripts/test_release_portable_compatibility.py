@@ -455,7 +455,8 @@ class PortableCompatibilityTests(unittest.TestCase):
         hardlink.hardlink_to(binary)
         (base / "bin/desktop-alias").symlink_to(binary.name)
 
-        with self.copied_from(base) as reads:
+        # Exercise the ordinary-file branch even on a labeled filesystem.
+        with patch.object(os, "listxattr", return_value=[]), self.copied_from(base) as reads:
             self.run_main([])
         self.assertNotIn("bin/proteus-native", reads)
         self.assertEqual(reads["bin/kept-image"], len(b"old image"))
@@ -489,7 +490,8 @@ class PortableCompatibilityTests(unittest.TestCase):
             raise OSError(errno.ENOSPC, "synthetic out of disk space")
 
         self.portable.install_desktop.side_effect = fail
-        with self.assertRaisesRegex(OSError, "out of disk space"):
+        with patch.object(os, "listxattr", return_value=[]), \
+             self.assertRaisesRegex(OSError, "out of disk space"):
             self.run_main([])
         self.assertEqual(snapshot(base), before)
         self.assertEqual(list(base.parent.glob("Proteus.next-*")), [])
