@@ -76,6 +76,12 @@ impl Render for Chat {
                 |view, focus| view.track_focus(&focus),
             )
             .size_full()
+            // The pane covers its rounded corners above the chat. Supply the
+            // same opaque backdrop inside it so history tiles can prove what
+            // to rasterize text over. Translucent themes keep the pane fill.
+            .when(cx.theme().background.a >= 1., |chat| {
+                chat.bg(cx.theme().background)
+            })
             .drag_over::<ExternalPaths>(|chat, _, _, cx| chat.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if this.readonly.is_none() && this.session.connected {
