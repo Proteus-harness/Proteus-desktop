@@ -82,16 +82,29 @@ fn apply(
     }
 }
 
-fn rows(transcript: &Transcript) -> Vec<Value> {
+#[derive(Debug, PartialEq)]
+struct Row<'a> {
+    identity: Option<(&'a str, &'a str)>,
+    key: u64,
+    role: Role,
+    text: &'a str,
+    tool: Value,
+    streaming: bool,
+    time: Option<i64>,
+}
+
+fn rows(transcript: &Transcript) -> Vec<Row<'_>> {
     transcript
         .entries()
         .iter()
-        .map(|entry| {
-            json!({
-                "identity": transcript.external_identity(entry.key), "key": entry.key,
-                "role": format!("{:?}", entry.role), "text": entry.text.as_ref(),
-                "tool": entry.tool.as_deref(), "streaming": entry.streaming, "time": entry.time,
-            })
+        .map(|entry| Row {
+            identity: transcript.external_identity(entry.key),
+            key: entry.key,
+            role: entry.role,
+            text: &entry.text,
+            tool: json!(entry.tool.as_deref()),
+            streaming: entry.streaming,
+            time: entry.time,
         })
         .collect()
 }
