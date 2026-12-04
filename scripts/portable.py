@@ -130,7 +130,7 @@ def archive():
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
     with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=BUILD) as temporary:
         staged = Path(temporary) / path.name
-        with tarfile.open(staged, "w:gz") as tar:
+        with tarfile.open(staged, "w:gz", compresslevel=8) as tar:
             tar.add(PORTABLE, arcname="Proteus")
         if mode is not None:
             staged.chmod(mode)
