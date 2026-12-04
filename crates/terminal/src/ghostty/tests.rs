@@ -341,21 +341,45 @@ fn hidden_terminal_keeps_parsing_and_publishes_on_the_next_frame_credit() {
         Base::DEFAULT,
     )
     .unwrap();
+    let super::super::Terminal::Ghostty(terminal) = &spawned.terminal else {
+        unreachable!()
+    };
+    terminal.shared.frame_credit.store(false, Ordering::Release);
     spawned.terminal.write(
-        b"awk 'BEGIN { for(i=0;i<12000;i++) print i; print \"hidden-terminal-finished\" }'\r"
-            .to_vec(),
+        b"awk 'BEGIN { for(i=0;i<12000;i++) print i; print \"hidden-terminal-finished\" }'; printf '\\033]0;hidden-terminal-parsed\\007'\r".to_vec(),
     );
-    // No snapshot requests while the hidden terminal receives its burst.
-    std::thread::sleep(Duration::from_millis(400));
-    wait_screen(&spawned.terminal, |s| {
-        s.rows.iter().any(|row| {
+    // The title follows the whole burst through the parser without granting a frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match spawned.signals.try_recv() {
+            Ok(Signal::Title(Some(title))) if title == "hidden-terminal-parsed" => break,
+            Ok(Signal::Failed(error)) => panic!("{error}"),
+            Ok(Signal::Exited) => panic!("terminal exited before parsing the hidden burst"),
+            _ => {
+                assert!(Instant::now() < deadline, "hidden burst was not parsed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    let has_final_row = |screen: &Screen| {
+        screen.rows.iter().any(|row| {
             row.iter()
                 .map(|run| run.text.as_str())
                 .collect::<String>()
                 .trim()
                 == "hidden-terminal-finished"
         })
-    });
+    };
+    // snapshot returns the old frame and grants exactly one new credit.
+    assert!(!has_final_row(&spawned.terminal.snapshot(Base::DEFAULT)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !has_final_row(&terminal.shared.view.lock().unwrap().screen) {
+        assert!(
+            Instant::now() < deadline,
+            "frame credit did not publish the burst"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
