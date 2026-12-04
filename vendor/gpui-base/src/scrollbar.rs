@@ -1412,14 +1412,14 @@ impl Element for Scrollbar {
                         scroll_size.height,
                         hitbox.size.height,
                         scroll_viewport_size.height,
-                        self.scroll_handle.offset().y,
+                        current_offset.y,
                     )
                 } else {
                     (
                         scroll_size.width,
                         hitbox.size.width,
                         scroll_viewport_size.width,
-                        self.scroll_handle.offset().x,
+                        current_offset.x,
                     )
                 };
 
@@ -1618,6 +1618,21 @@ impl Element for Scrollbar {
                 bounds: hitbox_bounds,
             }),
             |window| {
+                // Wheel activity belongs to the whole scrollbar, not an axis.
+                if !prepaint.states.is_empty() {
+                    let state = scrollbar_state.clone();
+                    let scroll_handle = self.scroll_handle.clone();
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                        if phase.bubble() && hitbox_bounds.contains(&event.position) {
+                            let offset = scroll_handle.offset();
+                            let inner = state.get();
+                            if offset != inner.last_scroll_offset {
+                                state.set(inner.with_last_scroll(offset, Some(Instant::now())));
+                                cx.notify(view_id);
+                            }
+                        }
+                    });
+                }
                 for state in prepaint.states.iter() {
                     let axis = state.axis;
                     let mut radius = state.radius;
@@ -1670,23 +1685,6 @@ impl Element for Scrollbar {
                         cx.paint_quad(
                             fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius),
                         );
-                    });
-
-                    window.on_mouse_event({
-                        let state = scrollbar_state.clone();
-                        let scroll_handle = self.scroll_handle.clone();
-
-                        move |event: &ScrollEvent, phase, _, cx| {
-                            if phase.bubble() && hitbox_bounds.contains(&event.position) {
-                                if scroll_handle.offset() != state.get().last_scroll_offset {
-                                    state.set(state.get().with_last_scroll(
-                                        scroll_handle.offset(),
-                                        Some(Instant::now()),
-                                    ));
-                                    cx.notify(view_id);
-                                }
-                            }
-                        }
                     });
 
                     // A thumb follows the finger, unlike content panning. Claim
