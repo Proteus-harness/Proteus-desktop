@@ -379,11 +379,13 @@ fn tool_details(
     let patch = (tool.name == tool_display::APPLY_PATCH)
         .then(|| tool_display::patch_text(args))
         .flatten();
-    let plan = (tool.name == tool_display::UPDATE_PLAN)
+    let mut plan = (tool.name == tool_display::UPDATE_PLAN)
         .then(|| tool_display::plan_steps(args))
-        .filter(|steps| !steps.is_empty());
-    let details = match (patch, plan) {
-        (Some(_), _) => details.children(diff.map(|diff| {
+        .into_iter()
+        .flatten()
+        .peekable();
+    let details = match patch {
+        Some(_) => details.children(diff.map(|diff| {
             clipped_surface(
                 div()
                     .w_full()
@@ -395,9 +397,9 @@ fn tool_details(
                 cx,
             )
         })),
-        (None, Some(steps)) => details.child(plan_list(&steps, cx)),
-        (None, None) if code_mode => details,
-        (None, None) => details.children(argument_details(fold, tool, cx)),
+        None if plan.peek().is_some() => details.child(plan_list(plan, cx)),
+        None if code_mode => details,
+        None => details.children(argument_details(fold, tool, cx)),
     };
     let failed = matches!(tool.status.as_str(), "failed" | "denied");
     let show_result = failed
@@ -519,12 +521,12 @@ fn argument_details(fold: &Fold<'_>, tool: &AppTranscriptTool, cx: &App) -> Vec<
     full_subject.into_iter().chain(rows).collect()
 }
 
-pub(super) fn plan_list(steps: &[PlanStep], cx: &App) -> Div {
+pub(super) fn plan_list<'a>(steps: impl IntoIterator<Item = PlanStep<'a>>, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .gap_1()
         .text_sm()
-        .children(steps.iter().map(|step| {
+        .children(steps.into_iter().map(|step| {
             let (icon, tone) = match step.status {
                 StepStatus::Completed => (Lucide::CircleCheck, IconTone::Success),
                 StepStatus::InProgress => (Lucide::CircleDot, IconTone::Warning),
@@ -540,7 +542,7 @@ pub(super) fn plan_list(steps: &[PlanStep], cx: &App) -> Div {
                         .when(step.status == StepStatus::Completed, |text| {
                             text.text_color(theme.muted_foreground)
                         })
-                        .child(step.step.clone()),
+                        .child(SharedString::from(step.step)),
                 )
         }))
 }

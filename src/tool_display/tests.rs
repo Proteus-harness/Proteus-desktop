@@ -266,7 +266,10 @@ fn plans_summarize_progress() {
         headline(UPDATE_PLAN, &args).subject.as_deref(),
         Some("1/3 · Write")
     );
-    assert_eq!(plan_steps(&args)[2].status, StepStatus::Pending);
+    assert_eq!(
+        plan_steps(&args).nth(2).unwrap().status,
+        StepStatus::Pending
+    );
 }
 
 #[test]
@@ -287,13 +290,17 @@ fn plan_preview_counts_only_visible_steps_and_clips_the_first_active_step() {
     let preview = headline(UPDATE_PLAN, &args).subject.unwrap();
     let original = format!("1/4 · {long}");
     assert_eq!(preview, original.chars().take(300).collect::<String>());
-    let expanded = plan_steps(&args);
+    let expanded = plan_steps(&args).collect::<Vec<_>>();
     assert_eq!(expanded.len(), 4);
     assert_eq!(expanded[1].step, long);
+    assert_eq!(
+        expanded[1].step.as_ptr(),
+        args["plan"][7]["step"].as_str().unwrap().as_ptr()
+    );
     assert_eq!(expanded[3].status, StepStatus::Pending);
     for args in [json!({}), json!(null), json!({"plan": [null, {"step": 0}]})] {
         assert_eq!(headline(UPDATE_PLAN, &args).subject, None);
-        assert!(plan_steps(&args).is_empty());
+        assert!(plan_steps(&args).next().is_none());
     }
 
     let args = json!({"plan": [

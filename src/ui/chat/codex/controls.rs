@@ -154,25 +154,24 @@ impl Chat {
                             let width = prefs::scaled(264.)
                                 .to_pixels(window.rem_size())
                                 .min((motion::popup_inner_width(window) - px(24.)).max(px(0.)));
-                            let steps: Vec<_> = chat
+                            let steps = chat
                                 .upgrade()
                                 .and_then(|chat| chat.read(cx).codex.as_ref().and_then(plan_steps))
                                 .into_iter()
                                 .flatten()
                                 .filter_map(|step| {
                                     Some(PlanStep {
-                                        step: step.get("step")?.as_str()?.to_owned(),
+                                        step: step.get("step")?.as_str()?,
                                         status: match step.get("status").and_then(Value::as_str) {
                                             Some("completed") => StepStatus::Completed,
                                             Some("inProgress") => StepStatus::InProgress,
                                             _ => StepStatus::Pending,
                                         },
                                     })
-                                })
-                                .collect();
+                                });
                             div()
                                 .w(width)
-                                .child(super::super::tool_row::plan_list(&steps, cx))
+                                .child(super::super::tool_row::plan_list(steps, cx))
                         })
                         .disabled(true),
                     )

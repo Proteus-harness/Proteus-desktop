@@ -206,13 +206,14 @@ pub enum StepStatus {
     Completed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlanStep {
-    pub step: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanStep<'a> {
+    pub step: &'a str,
     pub status: StepStatus,
 }
 
-fn plan_entries(args: &Value) -> impl Iterator<Item = (&str, StepStatus)> {
+/// Keep each caption borrowed until it becomes native text.
+pub fn plan_steps(args: &Value) -> impl Iterator<Item = PlanStep<'_>> {
     args.get("plan")
         .and_then(Value::as_array)
         .into_iter()
@@ -224,24 +225,15 @@ fn plan_entries(args: &Value) -> impl Iterator<Item = (&str, StepStatus)> {
                 "in_progress" => StepStatus::InProgress,
                 _ => StepStatus::Pending,
             };
-            Some((step, status))
+            Some(PlanStep { step, status })
         })
-}
-
-pub fn plan_steps(args: &Value) -> Vec<PlanStep> {
-    plan_entries(args)
-        .map(|(step, status)| PlanStep {
-            step: step.to_owned(),
-            status,
-        })
-        .collect()
 }
 
 fn plan_summary(args: &Value) -> Option<String> {
     let mut count = 0usize;
     let mut completed = 0usize;
     let mut current = None;
-    for (step, status) in plan_entries(args) {
+    for PlanStep { step, status } in plan_steps(args) {
         count += 1;
         match status {
             StepStatus::Completed => completed += 1,
