@@ -460,14 +460,15 @@ impl Render for DiffView {
                     .iter()
                     .map(|&index| {
                         let line = &file.lines[index];
-                        let mut text = line.text.replace('\t', "    ");
+                        let mut text = syntax::expand_tabs(&line.text);
                         if line.no_newline {
-                            text.push_str("  Нет перевода строки");
+                            text.to_mut().push_str("  Нет перевода строки");
                         }
                         let text: SharedString = text.into();
+                        let run = run(text.len());
                         window
                             .text_system()
-                            .shape_line(text.clone(), font_size, &[run(text.len())], None)
+                            .shape_line(text, font_size, &[run], None)
                             .width()
                     })
                     .fold(px(0.), |a, b| a.max(b))

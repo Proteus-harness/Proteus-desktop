@@ -109,7 +109,7 @@ fn cell(
                 .whitespace_nowrap()
                 .child(super::syntax::code(
                     ElementId::Name(format!("{}-{index}-{old}", file.path).into()),
-                    line.text.replace('\t', "    ").into(),
+                    super::syntax::expand_tabs(&line.text).into(),
                     syntax.line(index, old || line.kind == Kind::Removed),
                 ))
                 .when(line.no_newline, |cell| {

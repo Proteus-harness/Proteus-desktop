@@ -4,7 +4,7 @@ use crate::diff::{File, Kind};
 use gpui_kit::base::input::Rope;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::{HighlightStyle, SharedString};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 pub(super) type Highlights = Vec<(Range<usize>, HighlightStyle)>;
 
@@ -55,11 +55,22 @@ fn language(path: &str) -> String {
     }
 }
 
+const TAB_SPACES: &str = "    ";
+
+/// Both shaped widths and selectable rows use the same visible text.
+pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
+    if line.as_bytes().contains(&b'\t') {
+        Cow::Owned(line.replace('\t', TAB_SPACES))
+    } else {
+        Cow::Borrowed(line)
+    }
+}
+
 fn append_expanded(source: &mut String, line: &str) {
     let mut parts = line.split('\t');
     source.push_str(parts.next().unwrap_or_default());
     for part in parts {
-        source.push_str("    ");
+        source.push_str(TAB_SPACES);
         source.push_str(part);
     }
 }
@@ -142,6 +153,19 @@ pub(super) fn code(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_text_and_highlighter_agree_on_tabs_and_unicode() {
+        for raw in ["", "    e\u{301}🦀", "\tначало\tтекст", "a\t\t🦀\t", "\t"] {
+            let mut highlighter = String::new();
+            append_expanded(&mut highlighter, raw);
+            assert_eq!(expand_tabs(raw), highlighter);
+            assert_eq!(
+                matches!(expand_tabs(raw), Cow::Borrowed(_)),
+                !raw.contains('\t')
+            );
+        }
+    }
+
     #[test]
     fn replacement_highlights_keep_each_source_side_and_utf8_byte_ranges() {
         let files = crate::diff::parse(
