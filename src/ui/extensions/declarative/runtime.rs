@@ -26,7 +26,7 @@ use crate::declarative::presentation::Presentation;
 use crate::declarative::process::{Process, Signal, Signals};
 use crate::declarative::protocol::{
     CONTENT_RENDER_ACK, Content, ContentRender, HostEventKind, Incoming, Outgoing,
-    PANEL_VISIBILITY, PROTOCOL, Server, SurfaceKind,
+    PANEL_VISIBILITY, PROTOCOL, RenderContent, Server, SurfaceKind,
 };
 use crate::ui::extensions::host::{Host, HostEvent, OpenDocument};
 
@@ -331,9 +331,9 @@ impl Runtime {
     }
 
     fn render(&mut self, view: &str, cx: &App) {
-        if self.process.is_none() {
+        let Some(process) = &self.process else {
             return;
-        }
+        };
         let Some(attached) = self.views.get_mut(view) else {
             return;
         };
@@ -355,28 +355,13 @@ impl Runtime {
         let window = attached.window;
         // The queue may discard this render attempt. Build appearance only
         // for a payload that will actually carry it.
-        let materialize = || {
-            latest.cloned().map(|mut content| {
-                if !content.context.is_object() {
-                    content.context = serde_json::json!({});
-                }
-                content.context["theme"] = Self::content_theme_for(window, cx);
-                content
-            })
-        };
+        let materialize =
+            || latest.map(|content| content.for_render(Self::content_theme_for(window, cx)));
         let mut render_request_id = None;
         let content = if attached.surface == SurfaceKind::Preview {
             // Only the generic appearance is sent; the package owns the
             // synthetic source and calls its own production renderer.
-            Some(Content {
-                language: String::new(),
-                source: "".into(),
-                context: serde_json::Value::Object(serde_json::Map::from_iter([(
-                    "theme".into(),
-                    Self::content_theme_for(window, cx),
-                )])),
-                source_revision: None,
-            })
+            Some(RenderContent::preview(Self::content_theme_for(window, cx)))
         } else if attached.surface == SurfaceKind::Content {
             let revision = latest.and_then(|content| content.source_revision);
             if self.content_ack.enabled() {
@@ -410,7 +395,9 @@ impl Runtime {
             session_dir,
             render_request_id,
         };
-        self.send(&message);
+        // The transport encodes borrowed content synchronously. Failure
+        // still closes the process and is reported by the priority pump.
+        let _ = process.send(&message);
     }
 
     pub(super) fn set_content(&mut self, view: &str, content: Arc<Content>, cx: &App) {

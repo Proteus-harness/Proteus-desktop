@@ -113,7 +113,7 @@ pub enum Outgoing<'a> {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         hidden: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        content: Option<Content>,
+        content: Option<RenderContent<'a>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         argument: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,6 +235,41 @@ pub struct Content {
     pub context: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_revision: Option<u64>,
+}
+
+/// Render framing borrows the retained source until the transport has encoded
+/// it. Only appearance is per request; the queue owns the encoded bytes.
+#[derive(Clone, Debug, Serialize)]
+pub struct RenderContent<'a> {
+    language: &'a str,
+    source: &'a str,
+    context: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_revision: Option<u64>,
+}
+
+impl Content {
+    pub fn for_render(&self, theme: Value) -> RenderContent<'_> {
+        let mut context = self.context.as_object().cloned().unwrap_or_default();
+        context.insert("theme".into(), theme);
+        RenderContent {
+            language: &self.language,
+            source: self.source.as_str(),
+            context: Value::Object(context),
+            source_revision: self.source_revision,
+        }
+    }
+}
+
+impl RenderContent<'_> {
+    pub fn preview(theme: Value) -> Self {
+        Self {
+            language: "",
+            source: "",
+            context: Value::Object(serde_json::Map::from_iter([("theme".into(), theme)])),
+            source_revision: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -558,9 +593,9 @@ mod tests {
             surface: SurfaceKind::Content,
             hidden: false,
             argument: Some("entry-1-block-2".into()),
-            content: Some(Content {
-                language: "future-figure".into(),
-                source: "original source\n".into(),
+            content: Some(RenderContent {
+                language: "future-figure",
+                source: "original source\n",
                 context: serde_json::json!({}),
                 source_revision: None,
             }),
@@ -575,6 +610,45 @@ mod tests {
         assert_eq!(value["view"], "content:entry-1-block-2");
         let error = parse(r#"{"type":"content_error","view":"content:entry-1-block-2","session_dir":"/fixture/chat-one","error":"unsupported source","sequence":4}"#).unwrap();
         assert!(matches!(error, Incoming::ContentError { sequence: 4, .. }));
+    }
+
+    #[test]
+    fn render_borrows_source_and_preserves_themed_wire_payload() {
+        let text = "alpha\r\n\"β\" 🦀 \\";
+        for source in [
+            ContentSource::from(text),
+            ContentSource::from(&Arc::from(text)),
+        ] {
+            for context in [
+                Value::Null,
+                json!([1, 2]),
+                json!({"a": "before", "z": "after"}),
+                json!({"a": "before", "theme": "replace", "z": "after"}),
+            ] {
+                for source_revision in [None, Some(0), Some(u64::MAX)] {
+                    let content = Content {
+                        language: "text/markdown".into(),
+                        source: source.clone(),
+                        context: context.clone(),
+                        source_revision,
+                    };
+                    let theme = json!({"palette": ["α", 0.5]});
+                    let payload = content.for_render(theme.clone());
+                    assert!(std::ptr::eq(payload.source, content.source.as_str()));
+                    assert!(std::ptr::eq(payload.language, content.language.as_str()));
+
+                    let mut former = content.clone();
+                    if !former.context.is_object() {
+                        former.context = json!({});
+                    }
+                    former.context["theme"] = theme;
+                    assert_eq!(
+                        serde_json::to_vec(&payload).unwrap(),
+                        serde_json::to_vec(&former).unwrap()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
