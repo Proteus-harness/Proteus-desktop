@@ -91,11 +91,15 @@ impl Chat {
             return;
         }
         let fresh = binding.cursor_chain.len() == 1;
-        let anchor = binding
-            .archive
-            .as_ref()
-            .unwrap_or(&self.session.transcript)
-            .external_first_identity();
+        let anchor = if fresh {
+            binding
+                .archive
+                .as_ref()
+                .unwrap_or(&self.session.transcript)
+                .external_first_identity()
+        } else {
+            None
+        };
         let index = match direction {
             Direction::Older => binding.oldest_page + 1,
             Direction::Newer => binding.newest_page - 1,
@@ -226,6 +230,7 @@ impl Chat {
                         let binding = this.codex.as_mut().unwrap();
                         let archive = binding.archive.as_mut().unwrap();
                         let mut retained = None;
+                        let mut evicted = false;
                         while binding.page_rows.len() > 1 {
                             let entries = archive.entries();
                             let (count, range) = match direction {
@@ -285,6 +290,7 @@ impl Chat {
                                     }))
                                 });
                             }
+                            evicted |= !range.is_empty();
                             changes.push(archive.remove(range));
                             match direction {
                                 Direction::Older => {
@@ -299,7 +305,9 @@ impl Chat {
                                 }
                             }
                         }
-                        archive.external_prune();
+                        if evicted {
+                            archive.external_prune();
+                        }
                         for change in changes {
                             this.apply_change(change, cx);
                         }
