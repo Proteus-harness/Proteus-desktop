@@ -2116,22 +2116,33 @@ pub(crate) fn end_list(
         let x = anchor_origin.x.0 * scale_factor - held.slot.origin.x.0;
         let y = anchor_origin.y.0 * scale_factor - held.slot.origin.y.0;
         let whole = |value: f32| (value - value.round()).abs() < 0.01;
-        let heights_hold = rows.rows.iter().all(|(row, held)| {
-            let mut cursor = state.items.cursor::<crate::Count>(());
-            cursor.seek(&crate::Count(*row), sum_tree::Bias::Right);
-            cursor
-                .item()
-                .and_then(|item| item.size())
-                .is_none_or(|size| {
-                    (size.height.0 * scale_factor - held.slot.size.height.0).abs() < 0.01
-                })
-        });
         let in_list = rows
             .rows
             .last_key_value()
             .is_none_or(|(last, _)| *last < item_count);
-        if whole(x) && whole(y) && heights_hold && in_list {
-            translation = Some(point(ScaledPixels(x.round()), ScaledPixels(y.round())));
+        if whole(x) && whole(y) && in_list {
+            // The layer's row keys are ordered. Walk the list's measurements
+            // once instead of seeking from the tree root for every held row.
+            let mut cursor = state.items.cursor::<crate::Count>(());
+            let (&first, _) = rows.rows.first_key_value().expect("anchor is held");
+            cursor.seek(&crate::Count(first), sum_tree::Bias::Right);
+            let heights_hold = rows.rows.iter().all(|(&row, held)| {
+                let at = cursor.start().0;
+                if row == at + 1 {
+                    cursor.next();
+                } else if row != at {
+                    cursor.seek_forward(&crate::Count(row), sum_tree::Bias::Right);
+                }
+                cursor
+                    .item()
+                    .and_then(|item| item.size())
+                    .is_none_or(|size| {
+                        (size.height.0 * scale_factor - held.slot.size.height.0).abs() < 0.01
+                    })
+            });
+            if heights_hold {
+                translation = Some(point(ScaledPixels(x.round()), ScaledPixels(y.round())));
+            }
         }
     }
     let frame = rows.frame.as_mut().unwrap();
