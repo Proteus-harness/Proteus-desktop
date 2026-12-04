@@ -19,6 +19,7 @@ impl DeclarativeBadge {
             self.close_popup(window, cx);
         } else {
             self.restore = window.focused(cx);
+            self.popup_anchor_width = self.bounds.get().size.width;
             let popup = super::surface(self.host.clone(), SurfaceKind::Popup, None, window, cx);
             if let Some((root, keys)) = self.last_popup.clone()
                 && let Ok(view) = popup.view.clone().downcast::<DeclarativeView>()
@@ -58,9 +59,15 @@ impl DeclarativeBadge {
         } else {
             Placement::Bottom
         };
+        // Changing the model or effort changes the composer label's width.
+        // Keep the opening center relative to the same left edge.
+        let mut anchor = self.bounds.get();
+        if place.is_composer() && self.popup_anchor_width > px(0.) {
+            anchor.size.width = self.popup_anchor_width;
+        }
         let frame = self
             .popup
-            .frame(self.bounds.get(), window, cx)?
+            .frame(anchor, window, cx)?
             .widget_panel(placement)
             .border_color(crate::ui::kit::settings_selector_border(cx));
         let max_width = prefs::scaled(width)
