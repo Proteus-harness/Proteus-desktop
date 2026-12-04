@@ -42,7 +42,12 @@ impl Plain {
         cx: &Context<DeclarativeView>,
     ) -> AnyElement {
         let (prefix, long) = bounded_prefix(&self.source, PEEK_LINES, PEEK_BYTES);
-        let preview: SharedString = prefix.trim_end().to_owned().into();
+        let prefix = prefix.trim_end();
+        let preview = if prefix.len() == self.source.len() {
+            self.source.clone()
+        } else {
+            SharedString::from(prefix)
+        };
         let key: SharedString = format!("plain-code-{}-{id}", cx.entity_id()).into();
         // At rest a collapsed fence does not build, shape, or copy its tail.
         // During closing only the bounded full endpoint stays mounted.

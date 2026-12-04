@@ -104,7 +104,7 @@ impl SourceWidth {
         let mut complete = true;
         for line in source.split_terminator('\n') {
             // Match the plain SelectableText shaper used by this fallback.
-            let line: SharedString = line.trim_end_matches('\r').to_owned().into();
+            let line = SharedString::from(line.trim_end_matches('\r'));
             let run = TextRun {
                 len: line.len(),
                 font: font.clone(),
