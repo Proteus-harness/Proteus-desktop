@@ -19,13 +19,18 @@ from scenario import BOOT, CHILD_ID, EXPECTED, PRIMARY, STAGES, emit_stage
 from status_demo import ANSWER, advance_control, begin, transcript
 
 
+# This only bounds idle fixture teardown, not the HTTP/SSE checks or deadlines.
+TEST_SHUTDOWN_POLL_INTERVAL = 0.02
+
+
 class TransportTests(unittest.TestCase):
     def prepare_fixture(self, *, serve):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.output = Path(self.directory.name)
         self.fixture = Fixture(self.output / "workspace", self.output / "session",
-                               "synthetic-test-token", [message(BOOT, 1)])
+                               "synthetic-test-token", [message(BOOT, 1)],
+                               shutdown_poll_interval=TEST_SHUTDOWN_POLL_INTERVAL)
         if serve:
             self.fixture.start()
             self.addCleanup(self.fixture.close)
@@ -255,7 +260,8 @@ class StatusTransportTests(unittest.TestCase):
             control = root / "control"
             control.mkdir()
             fixture = Fixture(root / "workspace", root / "session", "status-test-token",
-                              transcript(), allow_completion=True).start()
+                              transcript(), allow_completion=True,
+                              shutdown_poll_interval=TEST_SHUTDOWN_POLL_INTERVAL).start()
             client = build_opener(ProxyHandler({}))
             request = Request(fixture.origin + "/events?" + urlencode({"session_dir": fixture.session}),
                               headers={"Authorization": "Bearer status-test-token"})

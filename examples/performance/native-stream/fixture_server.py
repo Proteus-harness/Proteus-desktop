@@ -37,7 +37,8 @@ def run_state(run_id, status):
     return {"run_id": run_id, "options": dict(OPTIONS), "status": status, "error": None}
 
 class Fixture:
-    def __init__(self, workspace, session, token, transcript, *, allow_completion=False):
+    def __init__(self, workspace, session, token, transcript, *, allow_completion=False,
+                 shutdown_poll_interval=0.5):
         self.workspace, self.session, self.token = str(workspace), str(session), token
         self.transcript = copy.deepcopy(transcript)
         self.trace, self.errors, self.requests = [], [], []
@@ -93,7 +94,8 @@ class Fixture:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.server.timeout = 1
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       kwargs={"poll_interval": shutdown_poll_interval}, daemon=True)
         self.origin = "http://127.0.0.1:" + str(self.server.server_address[1])
 
     def record(self, kind, **values):
