@@ -1,5 +1,6 @@
 """Wire/lifecycle checks only; no GUI, Core build, model or real profile."""
 from concurrent.futures import ThreadPoolExecutor
+from functools import cached_property
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,13 +16,15 @@ from run import prepare
 class FixtureTests(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.fixture = ChatSpacesFixture(self.root, "synthetic-test-only").start()
         self.client = build_opener(ProxyHandler({}))
 
-    def tearDown(self):
-        self.fixture.close()
-        self.temporary.cleanup()
+    @cached_property
+    def fixture(self):
+        fixture = ChatSpacesFixture(self.root, "synthetic-test-only").start()
+        self.addCleanup(fixture.close)
+        return fixture
 
     def request(self, path, body=None, *, token="synthetic-test-only"):
         return self.client.open(Request(

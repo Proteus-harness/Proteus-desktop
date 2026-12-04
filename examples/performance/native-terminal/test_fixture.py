@@ -1,5 +1,6 @@
 """Strict Settings DTO and owned process lifecycle tests; no GUI/Cargo/Core."""
 from argparse import Namespace
+from functools import cached_property
 import json
 import os
 from pathlib import Path
@@ -25,13 +26,15 @@ class FixtureTests(unittest.TestCase):
     def setUp(self):
         VERIFY.mkdir(parents=True, exist_ok=True)
         self.temporary = TemporaryDirectory(prefix="native-terminal-test-", dir=VERIFY)
+        self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.fixture = TerminalFixture(self.root, "synthetic-token").start()
         self.client = build_opener(ProxyHandler({}))
 
-    def tearDown(self):
-        self.fixture.close()
-        self.temporary.cleanup()
+    @cached_property
+    def fixture(self):
+        fixture = TerminalFixture(self.root, "synthetic-token").start()
+        self.addCleanup(fixture.close)
+        return fixture
 
     def request(self, endpoint, *, query=None, token="synthetic-token", method="GET"):
         if query is None:
