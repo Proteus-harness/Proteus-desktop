@@ -1,5 +1,6 @@
 """Settings transfer must survive home changes without exporting account state."""
 import errno
+from functools import cache
 import io
 import json
 import os
@@ -16,9 +17,15 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).with_name('settings-migration.py')
 
 
+@cache
+def migration_helpers():
+    """Load the same helpers once; CLI and launcher tests still start fresh processes."""
+    return runpy.run_path(str(SCRIPT))
+
+
 class SettingsMigrationTests(unittest.TestCase):
     def test_idle_worker_upgrade_preserves_custom_launches_and_explicit_choices(self):
-        upgrade = runpy.run_path(str(SCRIPT))['with_idle_workers']
+        upgrade = migration_helpers()['with_idle_workers']
         source = (b'[components.files]\r\ncommand = "files"\r\n'
                   b'[components.files.exports.tool.read]\r\n'
                   b'[components.patch]\r\ncommand = "my-wrapper"\r\n'
@@ -36,7 +43,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(custom, stock), custom)
 
     def test_discovery_upgrade_handles_profiles_with_existing_idle_rules(self):
-        upgrade = runpy.run_path(str(SCRIPT))['with_idle_workers']
+        upgrade = migration_helpers()['with_idle_workers']
         idle = b'[components.files]\nrelease_when_idle = true\ncommand = "files"\n[components.files.exports.tool.read]\n'
         shell = b'[components.shell]\ncommand = "shell"\n[components.shell.exports.tool.exec]\n'
         stock = self.root / 'stock.toml'
@@ -47,7 +54,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(idle + custom, stock), idle + custom)
 
     def test_hook_upgrade_keeps_replacements_and_explicit_subscriptions(self):
-        upgrade = runpy.run_path(str(SCRIPT))['with_stock_hook_events']
+        upgrade = migration_helpers()['with_stock_hook_events']
         old = (b'[modules]\r\nhooks = ["compact"]\r\n[components.prepare]\r\n'
                b'command = "prepare"\r\n[components.prepare.exports.hook.compact]\r\n')
         stock = self.root / 'stock.toml'
@@ -60,7 +67,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(custom, stock), custom)
 
     def test_stock_worker_with_older_exports_subscribes_only_its_selected_hook(self):
-        upgrade = runpy.run_path(str(SCRIPT))['with_stock_hook_events']
+        upgrade = migration_helpers()['with_stock_hook_events']
         profile = (b'[modules]\nhooks = ["codex_compact"]\n'
                    b'[components.compactor]\ncommand = "prepare"\n'
                    b'[components.compactor.exports.hook.codex_compact]\n')
@@ -79,7 +86,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(custom, stock), custom)
 
     def test_tool_policy_refresh_identifies_pristine_named_profiles_and_fragments(self):
-        changes = runpy.run_path(str(SCRIPT))['stock_tool_policy_updates']
+        changes = migration_helpers()['stock_tool_policy_updates']
         installed = self.root / 'installed'
         bundled = self.root / 'bundle'
         for directory in (installed, bundled):
@@ -230,7 +237,7 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertIn('Restored 0', result.stdout)
 
     def test_backup_manifest_failure_rolls_back_replaced_and_new_settings(self):
-        apply_settings = runpy.run_path(str(SCRIPT))['apply_settings']
+        apply_settings = migration_helpers()['apply_settings']
         existing = self.root / 'destination/existing.toml'
         created = existing.with_name('new.toml')
         existing.parent.mkdir()
@@ -257,7 +264,7 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(list((state / 'Proteus-settings-backups').glob('*/*')), [])
 
     def test_rollback_restores_profiles_when_backup_rename_crosses_devices(self):
-        apply_settings = runpy.run_path(str(SCRIPT))['apply_settings']
+        apply_settings = migration_helpers()['apply_settings']
         state = self.root / 'state'
         profiles = self.root / 'profiles'
         profiles.mkdir()
@@ -391,8 +398,7 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(modern.read_bytes(), before)
 
     def test_startup_migrates_only_the_stock_go_model_binding(self):
-        import runpy
-        convert = runpy.run_path(str(SCRIPT))['with_native_go']
+        convert = migration_helpers()['with_native_go']
         stock = ('[components.opencode-model]\ncommand = "proteus-opencode-module"\n'
                  '[components.opencode-model.exports.model.opencode]\n'
                  '[module_config.model.opencode]\nprovider = "opencode-go"\n'
