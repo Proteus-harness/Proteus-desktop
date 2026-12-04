@@ -293,11 +293,10 @@ pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Installed)> 
 }
 
 /// Enabled extensions with a panel, in catalog order.
-pub(super) fn visible_panels(cx: &App) -> Vec<&'static Installed> {
+pub(super) fn visible_panels(cx: &App) -> impl Iterator<Item = &'static Installed> + '_ {
     catalog()
         .into_iter()
-        .filter(|entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
-        .collect()
+        .filter(move |entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
 }
 
 /// Panel surface of an enabled extension.

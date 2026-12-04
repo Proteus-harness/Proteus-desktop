@@ -28,14 +28,16 @@ pub(super) struct PanelInfo {
     pub icon: Icon,
 }
 
-/// Panels that can be opened now: the session list, then the panels of
-/// enabled extensions in catalog order.
-pub(super) fn available(cx: &App) -> Vec<PanelInfo> {
-    let sessions = info(SESSIONS_PANEL, cx);
-    let extensions = extensions::visible_panels(cx)
+/// The shortcut target and rail buttons share one visible catalog traversal.
+pub(super) fn rail_panels(
+    cx: &App,
+) -> (Option<&'static str>, impl Iterator<Item = PanelInfo> + '_) {
+    let mut extensions = extensions::visible_panels(cx).peekable();
+    let first = extensions.peek().copied().map(|entry| entry.id());
+    let panels = info(SESSIONS_PANEL, cx)
         .into_iter()
-        .filter_map(|entry| info(entry.id(), cx));
-    sessions.into_iter().chain(extensions).collect()
+        .chain(extensions.filter_map(|entry| info(entry.id(), cx)));
+    (first, panels)
 }
 
 /// The panel called `name`, when it can be shown.
@@ -57,7 +59,9 @@ pub(super) fn info(name: &str, cx: &App) -> Option<PanelInfo> {
 
 /// The panel Ctrl+Shift+E goes to: the first extension panel.
 pub(super) fn first_extension_panel(cx: &App) -> Option<&'static str> {
-    Some(extensions::visible_panels(cx).into_iter().next()?.id())
+    extensions::visible_panels(cx)
+        .next()
+        .map(|entry| entry.id())
 }
 
 impl Workspace {

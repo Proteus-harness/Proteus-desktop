@@ -41,11 +41,10 @@ impl Workspace {
     /// An icon for each panel; the one shown beside the rail is marked.
     fn render_panel_buttons(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let shown = (self.settings.is_none())
-            .then(|| self.shown_panel(cx))
-            .flatten()
-            .map(|panel| panel.name);
-        let files = panels::first_extension_panel(cx);
-        let buttons = panels::available(cx).into_iter().map(|panel| {
+            .then(|| prefs::visual(cx).sidebar.panel.as_deref())
+            .flatten();
+        let (files, panels) = panels::rail_panels(cx);
+        let buttons = panels.map(|panel| {
             let name = panel.name;
             let command = if name == SESSIONS_PANEL {
                 Some(Command::ToggleSessions)
@@ -114,7 +113,11 @@ fn rail_button(
         .child(
             icon.with_size(gpui_kit::component::Size::Medium)
                 .tone(if active {
-                    IconTone::Custom(if theme.mode.is_dark() { white() } else { black() })
+                    IconTone::Custom(if theme.mode.is_dark() {
+                        white()
+                    } else {
+                        black()
+                    })
                 } else {
                     IconTone::Muted
                 }),
