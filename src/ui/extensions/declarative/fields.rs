@@ -256,6 +256,7 @@ impl DeclarativeView {
             node,
             self.settings_page(),
             layout_parent.as_ref(),
+            &super::inline_content::Routes::default(),
             window,
             cx,
         );
@@ -266,16 +267,17 @@ impl DeclarativeView {
         node: &Node,
         settings: bool,
         layout_parent: Option<&Token>,
+        routes: &super::inline_content::Routes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match node {
             Node::SettingRow { control, .. } => {
-                self.prepare_fields_in(control, true, layout_parent, window, cx)
+                self.prepare_fields_in(control, true, layout_parent, routes, window, cx)
             }
             Node::PanelEditor { children } => {
                 for child in children {
-                    self.prepare_fields_in(child, false, layout_parent, window, cx);
+                    self.prepare_fields_in(child, false, layout_parent, routes, window, cx);
                 }
             }
             Node::RichText { id, html, inlines } => {
@@ -286,7 +288,7 @@ impl DeclarativeView {
                 } else {
                     layout_parent
                 };
-                self.prepare_rich_text(id, html, inlines, parent, window, cx);
+                self.prepare_rich_text(id, html, inlines, parent, routes, window, cx);
             }
             Node::Content {
                 id,
@@ -305,7 +307,7 @@ impl DeclarativeView {
             Node::Sortable { items, .. } => {
                 for item in items {
                     for child in &item.children {
-                        self.prepare_fields_in(child, settings, layout_parent, window, cx);
+                        self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
                     }
                 }
             }
@@ -383,7 +385,7 @@ impl DeclarativeView {
                     gate
                 });
                 for child in children {
-                    self.prepare_fields_in(child, settings, branch.as_ref(), window, cx);
+                    self.prepare_fields_in(child, settings, branch.as_ref(), routes, window, cx);
                 }
             }
             Node::Diff {
@@ -710,13 +712,13 @@ impl DeclarativeView {
             | Node::Bar { children, .. }
             | Node::Split { children, .. } => {
                 for child in children {
-                    self.prepare_fields_in(child, settings, layout_parent, window, cx);
+                    self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
                 }
             }
             Node::Tabs { tabs, .. } => {
                 for tab in tabs {
                     for child in &tab.children {
-                        self.prepare_fields_in(child, settings, layout_parent, window, cx);
+                        self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
                     }
                 }
             }

@@ -93,6 +93,7 @@ impl DeclarativeView {
         html: &Arc<String>,
         inlines: &[crate::declarative::widget::InlineContent],
         layout_parent: Option<&crate::ui::layout_readiness::Token>,
+        routes: &super::inline_content::Routes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -103,8 +104,16 @@ impl DeclarativeView {
             .remove(id)
             .unwrap_or_else(|| RichText::new(html, self.is_embedded_content(), cx));
         text.set_html(html, cx);
-        text.slots
-            .sync(id, inlines, host, layout_parent, &text.state, window, cx);
+        text.slots.sync(
+            id,
+            inlines,
+            routes,
+            host,
+            layout_parent,
+            &text.state,
+            window,
+            cx,
+        );
         self.fields.rich_text.insert(id.into(), text);
     }
 

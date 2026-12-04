@@ -18,6 +18,13 @@ struct Slot {
     _changed: Option<Subscription>,
 }
 
+/// One accepted tree uses one routing order for its native inline slots.
+#[derive(Default)]
+pub(super) struct Routes {
+    languages: OnceCell<Vec<content::LanguageBinding>>,
+    context: OnceCell<serde_json::Value>,
+}
+
 #[derive(Default)]
 pub(super) struct Slots {
     slots: HashMap<String, Slot>,
@@ -29,6 +36,7 @@ impl Slots {
         &mut self,
         id: &str,
         specifications: &[InlineContent],
+        routes: &Routes,
         host: Option<Host>,
         parent: Option<&crate::ui::layout_readiness::Token>,
         text: &Entity<gpui_kit::component::text::TextViewState>,
@@ -42,11 +50,13 @@ impl Slots {
         self.slots
             .retain(|id, _| specifications.iter().any(|slot| slot.id == *id));
         let mut changed = before != self.slots.len();
-        // One routing snapshot chooses every child and supplies its context.
         // Only materialize the shared context if a child can consume it.
-        let languages = content::languages(cx);
-        let context = OnceCell::new();
-        let context = || context.get_or_init(|| content::inline_context(&languages));
+        let languages = routes.languages.get_or_init(|| content::languages(cx));
+        let context = || {
+            routes
+                .context
+                .get_or_init(|| content::inline_context(languages))
+        };
         for specification in specifications {
             let renderer = languages
                 .iter()
