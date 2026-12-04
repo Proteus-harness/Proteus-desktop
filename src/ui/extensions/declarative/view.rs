@@ -305,11 +305,32 @@ impl DeclarativeView {
     /// A previously accepted root may stay visible while its replacement is
     /// in flight, but that root is not a final size for the current source.
     pub(super) fn layout_pending(&self, cx: &App) -> bool {
-        self.error(cx).is_none()
-            && (self.accepted_source_revision != self.source_revision || !self.ready(cx))
+        self.layout_pending_with(self.error(cx).is_some(), || self.tree_ready(cx))
+    }
+
+    fn layout_pending_with(&self, failed: bool, ready: impl FnOnce() -> bool) -> bool {
+        !failed && (self.accepted_source_revision != self.source_revision || !ready())
     }
 
     pub(super) fn ready(&self, cx: &App) -> bool {
+        self.tree_ready(cx) && self.error(cx).is_none()
+    }
+
+    /// One read of the attached tree and the current error for a mounted shell.
+    /// The accepted tree can still be drawable when newer text is pending.
+    pub(super) fn content_status(&self, enabled: bool, cx: &App) -> (bool, bool, Option<String>) {
+        let tree_ready = enabled && self.tree_ready(cx);
+        let error = self.error(cx);
+        let failed = error.is_some();
+        let ready = tree_ready && !failed;
+        (
+            ready,
+            self.layout_pending_with(failed, || tree_ready),
+            error,
+        )
+    }
+
+    fn tree_ready(&self, cx: &App) -> bool {
         let mut pending = false;
         if let Some(root) = &self.root {
             root.visit(&mut |node| match node {
@@ -326,7 +347,7 @@ impl DeclarativeView {
         }
         !pending && self.root.as_deref().is_some_and(|root| {
             !matches!(root, Node::Stack {children, ..} | Node::Fill {children} if children.is_empty())
-        }) && self.error(cx).is_none()
+        })
     }
 
     /// Prepare an accepted tree before a content shell chooses its fallback.

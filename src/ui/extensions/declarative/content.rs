@@ -467,9 +467,8 @@ impl Render for ContentView {
                 .update(cx, |view, cx| view.prepare(window, cx));
         }
         let view = self.rendered.read(cx);
-        let ready = enabled && view.ready(cx);
-        let error = view.error(cx);
-        let layout_ready = !enabled || self.show_source || !view.layout_pending(cx);
+        let (ready, pending, error) = view.content_status(enabled, cx);
+        let layout_ready = !enabled || self.show_source || !pending;
         self.layout_ready.set_ready(layout_ready);
         self.layout_ready
             .set_descendants_active(enabled && !self.show_source && ready);
