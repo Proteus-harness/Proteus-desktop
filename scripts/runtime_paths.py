@@ -43,15 +43,21 @@ def verify_feature_requirements(requirements, supported):
             raise SystemExit(f"Extension {path.parent.name} requires unsupported Desktop features: {', '.join(missing)}; select compatible packages or rebuild Desktop")
 
 
-def executable(command, *, cwd=None, path=None):
-    """Resolve the command exactly where the eventual process will run."""
+def _find_executable(command, *, cwd=None, path=None):
+    """Check the command in the eventual working directory or PATH."""
     candidate = Path(command).expanduser()
     if candidate.is_absolute() or "/" in command or "\\" in command:
         if not candidate.is_absolute():
             candidate = Path(cwd or Path.cwd()) / candidate
-        return candidate.resolve() if candidate.is_file() and os.access(candidate, os.X_OK) else None
+        return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
     found = shutil.which(command, path=path)
-    return Path(found).resolve() if found else None
+    return Path(found) if found else None
+
+
+def executable(command, *, cwd=None, path=None):
+    """Return the canonical executable when the caller needs the backend path."""
+    found = _find_executable(command, cwd=cwd, path=path)
+    return found.resolve() if found is not None else None
 
 
 def require_extensions(directory, *, hint, path=None, native=None):
@@ -85,7 +91,7 @@ def require_extensions(directory, *, hint, path=None, native=None):
                 raise ValueError("command must be a nonempty string array")
             if desktop is not None and spec.get("protocol") != desktop["desktop_protocol"]:
                 raise ValueError(f"protocol differs from Desktop {desktop['desktop_protocol']}. Select compatible ready extensions or --build-extensions explicitly")
-            if not executable(command[0], cwd=manifest.parent, path=path):
+            if _find_executable(command[0], cwd=manifest.parent, path=path) is None:
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"Extension {manifest.parent.name}: {error}. {hint}") from error
@@ -104,7 +110,7 @@ def require_modules(base, *, path=None):
             command = json.loads(manifest.read_text())["command"]
             if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
                 raise ValueError("command must be a nonempty string array")
-            if not executable(command[0], cwd=base, path=path):
+            if _find_executable(command[0], cwd=base, path=path) is None:
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"Module {manifest.parent.name}: {error}. {hint}") from error
