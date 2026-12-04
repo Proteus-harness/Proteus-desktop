@@ -180,8 +180,8 @@ impl Geometry {
             list,
             range,
             estimate,
-            max,
             padding,
+            |_, _| max,
             measurements.map(|(index, height)| (index, height, true)),
         )
     }
@@ -191,8 +191,8 @@ impl Geometry {
         list: &ListState,
         range: HistoryRange,
         estimate: Pixels,
-        max: Pixels,
         padding: Pixels,
+        track_max: impl FnOnce(&Self, Pixels) -> Pixels,
         measurements: impl Iterator<Item = (usize, Pixels, bool)>,
     ) -> bool {
         let viewport = list.viewport_bounds().size.height;
@@ -200,7 +200,6 @@ impl Geometry {
             || self.range != Some(range)
             || self.estimate != estimate
             || self.viewport != viewport
-            || self.max != max
             || self.padding != padding;
         if self.range != Some(range) {
             let old = self.range;
@@ -225,7 +224,6 @@ impl Geometry {
         }
         self.estimate = estimate;
         self.viewport = viewport;
-        self.max = max;
         self.padding = padding;
         let mut updates = Vec::new();
         let cache = self.cache.clone();
@@ -273,7 +271,14 @@ impl Geometry {
             self.facts_revision = self.facts_revision.wrapping_add(1);
         }
         if changed {
-            self.rebuild();
+            self.rebuild_prefix(range);
+        }
+        // New measurements may change the document extent. Resolve the
+        // track's maximum after the prefix reflects those same facts.
+        let max = track_max(self, viewport);
+        changed |= std::mem::replace(&mut self.max, max) != max;
+        if changed {
+            self.rebuild_mapping(range);
         }
         changed
     }
@@ -302,6 +307,11 @@ impl Geometry {
         let Some(range) = self.range else {
             return;
         };
+        self.rebuild_prefix(range);
+        self.rebuild_mapping(range);
+    }
+
+    fn rebuild_prefix(&mut self, range: HistoryRange) {
         if self.prefix_dirty
             || self.cache_revision != self.cache.revision()
             || self.prefix.len() != self.heights.len() + 1
@@ -330,6 +340,9 @@ impl Geometry {
             });
             self.prefix_dirty = false;
         }
+    }
+
+    fn rebuild_mapping(&mut self, range: HistoryRange) {
         let model_max = (self.document_pixels
             + f64::from(f32::from(self.tail + self.padding - self.viewport)))
         .max(0.);

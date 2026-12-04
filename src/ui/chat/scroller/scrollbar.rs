@@ -435,8 +435,8 @@ impl HistoryScrollbar {
             &self.list,
             range,
             unit,
-            max,
             self.padding,
+            |_, _| max,
             std::iter::empty(),
         );
     }
@@ -467,13 +467,20 @@ impl HistoryScrollbar {
         // measurement. Commit it only now; offset queries must never see new
         // heights combined with the mapping of a partially completed layout.
         let unit = self.unit();
-        let max = self.max_offset();
-        let changed = self.geometry.borrow_mut().refresh_observed(
+        let held = state.drag_height.or(state.seek_height);
+        self.geometry.borrow_mut().refresh_observed(
             &self.list,
             range,
             unit,
-            max,
             self.padding,
+            |geometry, viewport| {
+                let height = held.unwrap_or_else(|| {
+                    geometry
+                        .document_height(range, unit, self.padding)
+                        .max(viewport)
+                });
+                (height - viewport).max(px(0.))
+            },
             self.measurements
                 .borrow_mut()
                 .drain()
@@ -489,11 +496,6 @@ impl HistoryScrollbar {
                     )
                 }),
         );
-        // A changed height may move the track maximum computed above. An
-        // unchanged layout already committed the same geometry and maximum.
-        if changed {
-            self.refresh_geometry(range);
-        }
         // Remote/fractional seeks pin their requested position in settle.
         if let Some(target) = state.local {
             return self.native_height(target.row).is_some();
