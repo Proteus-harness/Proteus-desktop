@@ -240,30 +240,37 @@ impl SessionMarks {
                 })
             })
             .collect();
-        // Iterative postorder also handles unusually deep imported trees.
-        let mut order = Vec::new();
-        let mut pending = roots.clone();
-        while let Some(i) = pending.pop() {
-            order.push(i);
-            pending.extend(&children[i]);
-        }
-        for i in order.into_iter().rev() {
-            let mut descendants: Vec<_> = children[i]
-                .iter()
-                .filter_map(|child| rows[*child].take())
-                .collect();
-            sort_siblings(&mut descendants);
-            let row = rows[i].as_mut().unwrap();
-            row.on_active_path |= descendants.iter().any(|child| child.on_active_path);
-            row.children = descendants;
-        }
         let mut listing = Listing {
             archived_count,
             ..Listing::default()
         };
         // Keep the Vec in first-seen order: equal activity dates must stay stable.
         let mut project_indices = HashMap::new();
+        let mut order = Vec::new();
+        let mut pending = Vec::new();
         for root in roots {
+            // An iterative postorder keeps very deep imports stack-safe. Find
+            // the latest included activity while walking this root to build it.
+            let mut latest = sessions[root].updated_at_ms.unwrap_or(0);
+            if !children[root].is_empty() {
+                order.push(root);
+                pending.extend_from_slice(&children[root]);
+                while let Some(i) = pending.pop() {
+                    latest = latest.max(sessions[i].updated_at_ms.unwrap_or(0));
+                    order.push(i);
+                    pending.extend_from_slice(&children[i]);
+                }
+                for i in order.drain(..).rev() {
+                    let mut descendants: Vec<_> = children[i]
+                        .iter()
+                        .filter_map(|child| rows[*child].take())
+                        .collect();
+                    sort_siblings(&mut descendants);
+                    let row = rows[i].as_mut().unwrap();
+                    row.on_active_path |= descendants.iter().any(|child| child.on_active_path);
+                    row.children = descendants;
+                }
+            }
             let row = rows[root].take().unwrap();
             if row.mark.archived {
                 listing.archived.push(row);
@@ -272,19 +279,22 @@ impl SessionMarks {
             } else {
                 let path = row.summary.workspace_path.as_path();
                 // Single-folder lists need no hash lookup for each following row.
-                if let Some(project) = listing.projects.last_mut().filter(|p| p.path == path) {
-                    project.rows.push(row);
-                    continue;
-                }
-                let index = *project_indices.entry(path).or_insert_with(|| {
-                    let index = listing.projects.len();
-                    listing.projects.push(Project {
-                        path,
-                        rows: Vec::new(),
-                    });
-                    index
-                });
-                listing.projects[index].rows.push(row);
+                let index = if listing.projects.last().is_some_and(|p| p.path == path) {
+                    listing.projects.len() - 1
+                } else {
+                    *project_indices.entry(path).or_insert_with(|| {
+                        let index = listing.projects.len();
+                        listing.projects.push(Project {
+                            path,
+                            rows: Vec::new(),
+                            latest: 0,
+                        });
+                        index
+                    })
+                };
+                let project = &mut listing.projects[index];
+                project.latest = project.latest.max(latest);
+                project.rows.push(row);
             }
         }
         drop(project_indices);
@@ -292,14 +302,9 @@ impl SessionMarks {
         for project in &mut listing.projects {
             sort_siblings(&mut project.rows);
         }
-        let newest_first = |project: &Project<'_>| std::cmp::Reverse(project.updated_at_ms());
-        if listing.projects.len() <= 2 {
-            // At most one comparison, so a key cache would only add an allocation.
-            listing.projects.sort_by_key(newest_first);
-        } else {
-            // Computing a key walks the whole visible project tree.
-            listing.projects.sort_by_cached_key(newest_first);
-        }
+        listing
+            .projects
+            .sort_by_key(|project| std::cmp::Reverse(project.latest));
         listing
     }
 }
@@ -437,24 +442,8 @@ fn break_cycles(parents: &mut [Option<usize>]) {
 pub struct Project<'a> {
     pub path: &'a Path,
     pub rows: Vec<Row<'a>>,
-}
-
-impl Project<'_> {
-    /// When a session of the project last changed.
-    fn updated_at_ms(&self) -> u64 {
-        let mut latest = 0;
-        // Only descendants need a stack. Reuse it across roots in this project.
-        let mut pending = Vec::new();
-        for root in &self.rows {
-            latest = latest.max(root.summary.updated_at_ms.unwrap_or(0));
-            pending.extend(&root.children);
-            while let Some(row) = pending.pop() {
-                latest = latest.max(row.summary.updated_at_ms.unwrap_or(0));
-                pending.extend(&row.children);
-            }
-        }
-        latest
-    }
+    /// Latest activity among this project's included roots and descendants.
+    latest: u64,
 }
 
 #[derive(Default)]
@@ -744,6 +733,30 @@ mod tests {
             shown(&marks.arrange(&sessions, &view(false, "root"))),
             ["/s/b", "/s/c", "/s/a1", "/s/a2"].map(key)
         );
+    }
+
+    #[test]
+    fn project_sort_does_not_count_activity_of_detached_pins_or_archived_chats() {
+        let mut archived = changed("/s/archived", "/a", Some(200), Some("archived"));
+        archived.parent = Some(key("/s/a"));
+        let mut pinned = changed("/s/pinned", "/a", Some(100), Some("pinned"));
+        pinned.parent = Some(key("/s/a"));
+        let sessions = [
+            changed("/s/a", "/a", Some(1), Some("ancestor")),
+            changed("/s/b", "/b", Some(50), Some("other project")),
+            pinned,
+            archived,
+        ];
+        let mut marks = SessionMarks::default();
+        marks.set_pinned(&key("/s/pinned"), true);
+        marks.set_archived(&key("/s/archived"), true);
+        let listing = marks.arrange(&sessions, &view(true, ""));
+        assert_eq!(dirs(&listing.pinned), [key("/s/pinned")]);
+        assert_eq!(dirs(&listing.archived), [key("/s/archived")]);
+        assert_eq!(listing.archived_count, 1);
+        assert_eq!(listing.projects[0].path, Path::new("/b"));
+        assert_eq!(listing.projects[1].path, Path::new("/a"));
+        assert!(listing.projects[1].rows[0].children.is_empty());
     }
 
     #[test]
