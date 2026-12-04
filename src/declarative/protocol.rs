@@ -78,7 +78,8 @@ pub enum Outgoing {
         context: String,
         id: String,
         session_dir: PathBuf,
-        config: Option<Box<proteus_contracts::app_protocol::config::ConfigSummary>>,
+        #[serde(serialize_with = "super::session::serialize_shared")]
+        config: Option<Arc<proteus_contracts::app_protocol::config::ConfigSummary>>,
         error: Option<String>,
     },
     SessionSnapshot {

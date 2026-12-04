@@ -41,7 +41,7 @@ pub struct Entry {
     pub subagent: Option<Arc<AppTranscriptSubagent>>,
 }
 
-fn serialize_shared<T: Serialize, S: Serializer>(
+pub(super) fn serialize_shared<T: Serialize, S: Serializer>(
     value: &Option<Arc<T>>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {

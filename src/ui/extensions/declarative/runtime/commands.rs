@@ -4,7 +4,7 @@ use super::Runtime;
 use crate::declarative::protocol::{Outgoing, SessionSetting};
 use crate::ui::extensions::host::Host;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 pub(super) struct Setting {
     bytes: usize,
@@ -134,33 +134,34 @@ impl Runtime {
                     return;
                 }
                 let route = request.route(this);
-                let (mut config, catalog_pending, error) = match result {
+                let (config, catalog_pending, error) = match result {
                     Ok((config, pending)) => (Some(config), pending, None),
                     Err(error) => (None, false, Some(format!("{error:#}"))),
                 };
-                if let Some((_, host)) = &route
+                let config = if let Some((_, host)) = &route
                     && host.session_dir(cx).as_ref() == Some(&request.session)
                     && let Some(chat) = host.chat(cx)
                 {
-                    chat.update(cx, |chat, cx| {
-                        if let Some(config) = &mut config {
-                            if catalog_pending {
-                                // The command result and state update must
-                                // carry the same retained catalog choices.
-                                chat.apply_local_config(config, cx);
-                            } else {
-                                chat.apply_config(config.clone(), cx);
-                            }
-                        } else if let Some(error) = &error {
-                            chat.show_notice(error.clone(), cx);
+                    chat.update(cx, |chat, cx| match config {
+                        Some(config) if catalog_pending => {
+                            Some(chat.apply_local_config(config, cx))
                         }
-                    });
-                }
+                        Some(config) => Some(chat.apply_config(config, cx)),
+                        None => {
+                            if let Some(error) = &error {
+                                chat.show_notice(error.clone(), cx);
+                            }
+                            None
+                        }
+                    })
+                } else {
+                    config.map(Arc::new)
+                };
                 this.send(&Outgoing::CommandResult {
                     context: route.map_or(request.context, |(context, _)| context),
                     id: request.id,
                     session_dir: request.session,
-                    config: config.map(Box::new),
+                    config,
                     error,
                 });
                 this.next_setting(cx);

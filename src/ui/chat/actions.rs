@@ -1,5 +1,7 @@
 //! Server calls of a chat: sending, stopping, answers and session config.
 
+use std::sync::Arc;
+
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppRunStatus;
 use proteus_contracts::app_protocol::config::ConfigSummary;
@@ -24,24 +26,24 @@ impl Chat {
         self.call(
             cx,
             move |api| api.local_config(&dir),
-            move |this, mut config, cx| {
+            move |this, config, cx| {
                 if this.config_generation != generation {
                     return;
                 }
-                this.apply_local_config(&mut config, cx);
+                this.apply_local_config(config, cx);
             },
         );
     }
 
     pub(in crate::ui) fn apply_local_config(
         &mut self,
-        config: &mut ConfigSummary,
+        mut config: ConfigSummary,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Arc<ConfigSummary> {
         if let Some(previous) = &self.session.config {
-            retain_local_catalog(config, previous);
+            retain_local_catalog(&mut config, previous);
         }
-        self.apply_config(config.clone(), cx);
+        let config = self.apply_config(config, cx);
         let generation = self.config_generation;
         let dir = self.session.dir.clone();
         self.call_result(
@@ -52,11 +54,14 @@ impl Chat {
                     return;
                 }
                 match result {
-                    Ok(config) => this.apply_config(config, cx),
+                    Ok(config) => {
+                        this.apply_config(config, cx);
+                    }
                     Err(error) => this.show_notice(format!("{error:#}"), cx),
                 }
             },
         );
+        config
     }
 
     pub(super) fn load_context(&mut self, cx: &mut Context<Self>) {
@@ -432,7 +437,12 @@ impl Chat {
             .find(|request| request.request_id == request_id)
     }
 
-    pub(in crate::ui) fn apply_config(&mut self, config: ConfigSummary, cx: &mut Context<Self>) {
+    /// Publish one immutable snapshot for both Chat and any command reply.
+    pub(in crate::ui) fn apply_config(
+        &mut self,
+        config: ConfigSummary,
+        cx: &mut Context<Self>,
+    ) -> Arc<ConfigSummary> {
         self.config_generation = self.config_generation.wrapping_add(1);
         if let Some(error) = &config.model_catalog_error {
             self.show_notice(format!("Не удалось загрузить каталог моделей: {error}"), cx);
@@ -447,8 +457,10 @@ impl Chat {
                     .ok();
             });
         }
-        self.session.config = Some(std::sync::Arc::new(config));
+        let config = Arc::new(config);
+        self.session.config = Some(config.clone());
         cx.emit(ChatEvent::state_changed());
+        config
     }
 }
 
