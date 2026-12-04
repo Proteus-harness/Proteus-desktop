@@ -52,7 +52,7 @@ other = []
 
     def test_disabled_engine_never_prepares_or_changes_supplied_environment(self):
         original = {"ZIG": "/custom/zig", "CARGO_TARGET_DIR": "/cache with spaces"}
-        with patch.object(desktop_toolchain.terminal_toolchain, "prepare") as prepare:
+        with patch("terminal_toolchain.prepare") as prepare:
             result = desktop_toolchain.prepare_desktop(self.root, ["--no-default-features"], original)
         prepare.assert_not_called()
         self.assertEqual(result, original)
@@ -60,8 +60,7 @@ other = []
 
     def test_enabled_engine_preserves_custom_zig_and_inherited_build_configuration(self):
         original = {"ZIG": "/custom/zig", "CARGO_TARGET_DIR": "/cache with spaces"}
-        with patch.object(desktop_toolchain.terminal_toolchain, "prepare",
-                          side_effect=lambda root, env: dict(env)) as prepare:
+        with patch("terminal_toolchain.prepare", side_effect=lambda root, env: dict(env)) as prepare:
             result = desktop_toolchain.prepare_desktop(self.root, environ=original)
         prepare.assert_called_once_with(self.root, original)
         self.assertEqual(result, original)
@@ -69,7 +68,7 @@ other = []
 
     def test_manifest_without_ghostty_default_never_downloads_for_default_build(self):
         (self.root / "Cargo.toml").write_text('[features]\nghostty-vt = []\n')
-        with patch.object(desktop_toolchain.terminal_toolchain, "prepare") as prepare:
+        with patch("terminal_toolchain.prepare") as prepare:
             desktop_toolchain.prepare_desktop(self.root)
         prepare.assert_not_called()
 

@@ -4,8 +4,6 @@ from pathlib import Path
 import re
 import tomllib
 
-import terminal_toolchain
-
 
 def needs_ghostty(root, flags=()):
     """Honor Cargo's feature switches without starting Cargo or downloading tools.
@@ -46,5 +44,6 @@ def prepare_desktop(root, flags=(), environ=None):
     """Return an independent Cargo environment; prepare Zig only when needed."""
     environment = dict(os.environ if environ is None else environ)
     if needs_ghostty(root, flags):
-        return terminal_toolchain.prepare(Path(root), environment)
+        from terminal_toolchain import prepare
+        return prepare(Path(root), environment)
     return environment
