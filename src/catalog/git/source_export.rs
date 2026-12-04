@@ -12,7 +12,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    Item, Source, check_files, fetch_files, file_oids, list, lock, repo_path, run, run_to_file, schema,
+    Item, Source, check_files, fetch_files, file_oids, list, lock, repo_path, run, run_to_file,
+    schema,
 };
 
 const MAX_FILES: usize = 16_384;

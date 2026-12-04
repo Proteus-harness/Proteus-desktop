@@ -103,8 +103,13 @@ fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> R
         let poll_interval = Duration::from_millis(40);
         let quick_local_read = matches!(
             args,
-            ["--git-dir", _, "cat-file", "-t" | "--batch-check" | "--batch", ..]
-                | ["--git-dir", _, "ls-tree", "-r", "-z", ..]
+            [
+                "--git-dir",
+                _,
+                "cat-file",
+                "-t" | "--batch-check" | "--batch",
+                ..
+            ] | ["--git-dir", _, "ls-tree", "-r", "-z", ..]
         );
         loop {
             if let Some(status) = child.try_wait()? {
@@ -400,10 +405,7 @@ fn checkout(repo: &str, commit: &str, files: &[&Item], worktree: &Path, dir: &Pa
 }
 
 fn file_oids(files: &[&Item]) -> String {
-    files
-        .iter()
-        .map(|item| format!("{}\n", item.oid))
-        .collect()
+    files.iter().map(|item| format!("{}\n", item.oid)).collect()
 }
 
 fn check_files(repo: &str, oids: &str, dir: &Path) -> Result<Vec<u8>> {

@@ -42,7 +42,9 @@ pub(super) fn title_bar<L: IntoElement, R: IntoElement>(
     let (down, up, out, drag) = (moving.clone(), moving.clone(), moving.clone(), moving);
     h_flex()
         .id("title-bar")
-        .when_some(frame_meter, |bar, configure| bar.relative().on_prepaint(configure))
+        .when_some(frame_meter, |bar, configure| {
+            bar.relative().on_prepaint(configure)
+        })
         .flex_shrink_0()
         .h(height)
         .pl_1()

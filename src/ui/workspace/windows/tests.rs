@@ -103,7 +103,10 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         }
     }
 
-    fn fail(_: DetachedWorkspace, _: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
+    fn fail(
+        _: DetachedWorkspace,
+        _: &mut App,
+    ) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
         anyhow::bail!("synthetic window failure");
     }
 
@@ -143,7 +146,10 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
     }
     original_layout.close(&closed);
     original_layout.set_pinned(&id, true);
-    assert_eq!(original_layout.closed_ids().collect::<Vec<_>>(), [closed.as_str()]);
+    assert_eq!(
+        original_layout.closed_ids().collect::<Vec<_>>(),
+        [closed.as_str()]
+    );
 
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {
@@ -163,7 +169,9 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         let sibling_identity = sibling_view.entity_id();
         let group = source.update(cx, |workspace, cx| {
             workspace.layout = original_layout.clone();
-            workspace.spaces.set_active(Some(&owner), original_layout.clone());
+            workspace
+                .spaces
+                .set_active(Some(&owner), original_layout.clone());
             workspace.documents.insert(
                 id.clone(),
                 SurfaceView {
@@ -184,8 +192,12 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
                     rehost: Rc::new(|_, _, _| panic!("the sibling tab must not move")),
                 },
             );
-            workspace.document_titles.insert(id.clone(), caption.clone());
-            workspace.windows.persist(cx.entity_id(), &workspace.spaces, cx);
+            workspace
+                .document_titles
+                .insert(id.clone(), caption.clone());
+            workspace
+                .windows
+                .persist(cx.entity_id(), &workspace.spaces, cx);
             workspace.windows.clone()
         });
         let saved = group.0.borrow().saved_layout();
@@ -195,7 +207,10 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
             let source = source.read(cx);
             assert_eq!(source.layout, original_layout);
             assert_eq!(source.documents[&id].view.entity_id(), identity);
-            assert_eq!(source.documents[&sibling].view.entity_id(), sibling_identity);
+            assert_eq!(
+                source.documents[&sibling].view.entity_id(),
+                sibling_identity
+            );
             assert_eq!(source.document_titles[&id], caption);
             assert!(Rc::ptr_eq(&source.windows.0, &group.0));
         }
@@ -218,17 +233,29 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         assert!(!source.layout.contains(&id));
         assert!(!source.documents.contains_key(&id));
         assert!(!source.document_titles.contains_key(&id));
-        assert_eq!(source.documents[&sibling].view.entity_id(), sibling_identity);
+        assert_eq!(
+            source.documents[&sibling].view.entity_id(),
+            sibling_identity
+        );
         assert!(source.layout.contains(&sibling));
-        assert_eq!(source.layout.closed_ids().collect::<Vec<_>>(), [closed.as_str()]);
+        assert_eq!(
+            source.layout.closed_ids().collect::<Vec<_>>(),
+            [closed.as_str()]
+        );
 
         assert!(Rc::ptr_eq(&destination.windows.0, &group.0));
         assert_eq!(destination.spaces.active_root(), Some(owner.as_str()));
         assert_eq!(destination.documents[&id].view.entity_id(), identity);
         assert_eq!(destination.document_titles[&id], caption);
-        assert_eq!(destination.test_tab_title(&id, cx).as_ref(), "Чат субагента");
+        assert_eq!(
+            destination.test_tab_title(&id, cx).as_ref(),
+            "Чат субагента"
+        );
         assert!(destination.layout.is_pinned(&id));
-        assert_eq!(destination.layout.active(destination.layout.focused), Some(id.as_str()));
+        assert_eq!(
+            destination.layout.active(destination.layout.focused),
+            Some(id.as_str())
+        );
         assert!(!destination.layout.contains(&sibling));
         assert!(destination.layout.closed_ids().next().is_none());
         assert!(destination.api.is_none());

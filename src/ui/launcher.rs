@@ -214,7 +214,13 @@ impl Launcher {
         };
         let preparation = self.preparation.take();
         let view = cx.new(|cx| {
-            Workspace::new(options, preparation, Self::open_detached_workspace, window, cx)
+            Workspace::new(
+                options,
+                preparation,
+                Self::open_detached_workspace,
+                window,
+                cx,
+            )
         });
         self._workspace_requests = Some(cx.subscribe_in(
             &view,

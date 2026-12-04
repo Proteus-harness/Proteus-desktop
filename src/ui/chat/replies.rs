@@ -389,25 +389,36 @@ mod tests {
             });
             visual.update(|_, cx| {
                 chat.update(cx, |chat, cx| {
-                    let edit = chat.session.transcript.external_upsert(item(ItemKind::Assistant {
-                        text: "Edited answer".into(),
-                    }));
+                    let edit = chat
+                        .session
+                        .transcript
+                        .external_upsert(item(ItemKind::Assistant {
+                            text: "Edited answer".into(),
+                        }));
                     assert_eq!(edit, Change::Updated(0));
                     chat.apply_change(edit, cx);
                     assert_eq!(chat.replies.0[&key].view.entity_id(), renderer.entity_id());
                     assert_eq!(renderer.read(cx).test_payload(), ("Edited answer", Some(1)));
 
                     let kind = if reconcile {
-                        ItemKind::Reasoning { text: "Notes".into() }
+                        ItemKind::Reasoning {
+                            text: "Notes".into(),
+                        }
                     } else {
-                        ItemKind::User { text: "Corrected prompt".into() }
+                        ItemKind::User {
+                            text: "Corrected prompt".into(),
+                        }
                     };
                     let edit = chat.session.transcript.external_upsert(item(kind));
                     assert_eq!(edit, Change::Updated(0));
                     assert_eq!(chat.session.transcript.entries()[0].key, key);
                     chat.apply_change(
                         if reconcile {
-                            Change::Spliced { start: 0, removed: 1, inserted: 1 }
+                            Change::Spliced {
+                                start: 0,
+                                removed: 1,
+                                inserted: 1,
+                            }
                         } else {
                             edit
                         },

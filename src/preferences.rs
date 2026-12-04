@@ -783,7 +783,10 @@ mod tests {
         let saved = |registry| json!({"visual_configs": registry}).to_string();
         let path = std::path::Path::new("fixture.json");
         let prefs = super::parse(&saved(registry.clone()), path).unwrap();
-        assert_eq!(serde_json::to_value(prefs).unwrap()["visual_configs"], registry);
+        assert_eq!(
+            serde_json::to_value(prefs).unwrap()["visual_configs"],
+            registry
+        );
 
         for invalid in [
             json!({"default_config": "default.json"}),

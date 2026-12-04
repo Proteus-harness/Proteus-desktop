@@ -73,4 +73,5 @@ pub(in crate::ui) fn next_tick(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(test)]
+#[path = "ticker/tests.rs"]
 mod tests;

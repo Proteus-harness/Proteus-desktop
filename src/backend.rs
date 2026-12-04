@@ -125,8 +125,7 @@ impl Backend {
         let log = self.log.lock().expect("log lock");
         // Size the final report from the same borrowed ring entries that
         // will be copied into it; neither clone the lines nor join a draft.
-        let body_len = log.iter().map(String::len).sum::<usize>()
-            + log.len().saturating_sub(1);
+        let body_len = log.iter().map(String::len).sum::<usize>() + log.len().saturating_sub(1);
         report.reserve_exact(body_len);
         for (index, line) in log.iter().enumerate() {
             if index != 0 {
