@@ -16,7 +16,7 @@ class SubagentTests(unittest.TestCase):
     def test_live_appends_followed_by_finish_keep_unique_child_ids(self):
         for appends in (1, 3):
             with self.subTest(appends=appends), TemporaryDirectory() as directory:
-                fixture = SubagentFixture(Path(directory), "test", deferred_a=True).start()
+                fixture = SubagentFixture(Path(directory), "test", deferred_a=True)
                 try:
                     fixture.bind_a()
                     for _ in range(appends):
@@ -30,7 +30,7 @@ class SubagentTests(unittest.TestCase):
                     self.assertEqual(child["base"], {"revision":before, "common_prefix":150 + appends})
                     self.assertIn("CHILD A FINAL", child["messages"][-1]["text"])
                 finally:
-                    fixture.close()
+                    fixture.server.server_close()
 
     def test_deferred_child_history_is_unreadable_until_bound(self):
         with TemporaryDirectory() as directory:
