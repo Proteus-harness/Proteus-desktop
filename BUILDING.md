@@ -14,7 +14,8 @@
 
 | Изменение | Команда |
 |---|---|
-| Интерфейс Desktop | `python3 scripts/portable.py --no-archive` |
+| Интерфейс Desktop, отладочная сборка | `python3 scripts/portable.py --debug --no-archive` |
+| Интерфейс Desktop, сборка для замеров | `python3 scripts/portable.py --no-archive` |
 | Desktop и процессный протокол расширений | `python3 scripts/portable.py --components desktop extensions --no-archive` |
 | Набор расширений | `python3 scripts/portable.py --components extensions --no-archive` |
 | Сервер Core | `python3 scripts/portable.py --components core --no-archive` |
@@ -26,7 +27,11 @@
 Он несовместим с `--full` и `--reuse-binaries`. Обычный запуск без `--no-archive`
 дополнительно создаёт tar.gz. Профиль по умолчанию — обычный `release`;
 `--fast` и `--reuse-hosts` удалены. `--debug` предназначен для отладки, а
-измерения плавности и памяти выполняются на release. Расширения упаковщик
+измерения плавности и памяти выполняются на release. При отладке `portable.py --debug --no-archive`
+может использовать dev-артефакты `run.py` из того же checkout, если совпадают профиль,
+toolchain, настройки Cargo и каталог сборки. Команда всё равно обновляет Desktop
+в `build/Proteus`, не меняя Core, модули и расширения: `--no-archive` пропускает
+только создание tar.gz. Расширения упаковщик
 собирает в release и при выборе `--debug` для остальных компонентов.
 
 Перед выполнением можно посмотреть выбор без Cargo, клонирования исходников

@@ -464,8 +464,10 @@ cargo run --locked --release --example history_scrollbar -- \
 
 Первая платформа поставки — Linux x86_64 с glibc 2.39+ и системными библиотеками
 GPUI. Node.js, Python, git, ripgrep и bubblewrap устанавливаются отдельно.
-Для UI-разработки используйте `python3 scripts/portable.py --no-archive`; он не
-запускает Actions и не публикует релиз.
+Для UI-разработки используйте `python3 scripts/run.py`. Чтобы обновить клиент
+в готовой поставке для отладки, запустите `python3 scripts/portable.py --debug --no-archive`.
+Для замеров FPS и памяти, а также для релиза не используйте `--debug`. Эти команды
+не запускают Actions и не публикуют релиз.
 
 ## Расширения без пересборки
 
