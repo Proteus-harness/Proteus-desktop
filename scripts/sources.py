@@ -40,9 +40,13 @@ def copy_tracked(repository, source, target, *, required=True):
     )
     if required and not tracked:
         raise SystemExit(f"No tracked module sources found in {repository / source}")
+    previous_parent = None
     for name in tracked.split(b"\0"):
         if name:
             relative = Path(name.decode())
             destination = target / relative.relative_to(source)
-            destination.parent.mkdir(parents=True, exist_ok=True)
+            parent = destination.parent
+            if parent != previous_parent:
+                parent.mkdir(parents=True, exist_ok=True)
+                previous_parent = parent
             shutil.copy2(repository / relative, destination)
