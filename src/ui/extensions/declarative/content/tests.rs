@@ -198,6 +198,37 @@ fn routing_changes_advance_same_source_and_preserve_custom_context() {
 }
 
 #[test]
+fn routing_match_checks_every_name_and_only_the_first_claim_for_each() {
+    let routes = [("math", "first"), ("math", "second"), ("tex", "second")];
+    let canonical = json!({
+        "languages": ["math", "math", "tex"],
+        "contributors": {"math": "first", "tex": "second"},
+        "custom": [null, 2],
+    });
+    let matches = super::context_with_languages(&canonical, &routes);
+    assert!(std::ptr::eq(matches.as_ref(), &canonical));
+    for (field, wrong) in [
+        ("languages", json!(["math", "tex", "math"])),
+        ("languages", json!(["math", "math"])),
+        ("languages", json!(["math", null, "tex"])),
+        ("contributors", json!({"math": "second", "tex": "second"})),
+        ("contributors", json!({"math": 3, "tex": "second"})),
+        ("contributors", json!({"math": "first"})),
+        ("contributors", json!({"math": "first", "extra": "unused"})),
+        (
+            "contributors",
+            json!({"math": "first", "tex": "second", "extra": "unused"}),
+        ),
+    ] {
+        let mut wrong_context = canonical.clone();
+        wrong_context[field] = wrong;
+        let repaired = super::context_with_languages(&wrong_context, &routes);
+        assert!(matches!(repaired, Cow::Owned(_)), "{wrong_context}");
+        assert_eq!(repaired.as_ref(), &canonical);
+    }
+}
+
+#[test]
 fn borrowed_context_preserves_legacy_population_and_update_semantics() {
     fn legacy_context(value: &serde_json::Value, routes: &[(&str, &str)]) -> serde_json::Value {
         let mut context = value.as_object().cloned().unwrap_or_default();

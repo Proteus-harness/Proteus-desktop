@@ -1,7 +1,7 @@
 //! Generic retained chat and document content. Registration belongs to
 //! packages; the native shell only owns source, copy, fallback and lifetime.
 
-use std::{borrow::Cow, cell::Cell, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -123,24 +123,46 @@ fn context_with_languages<'a>(
     value: &'a serde_json::Value,
     languages: &[(&str, &str)],
 ) -> Cow<'a, serde_json::Value> {
+    // Source updates are much more frequent than renderer changes. Compare
+    // the retained fields before constructing their replacement JSON.
+    if let (Some(names), Some(contributors)) = (
+        value.get("languages").and_then(serde_json::Value::as_array),
+        value
+            .get("contributors")
+            .and_then(serde_json::Value::as_object),
+    ) && names.len() == languages.len()
+        && contributors.len() <= languages.len()
+        && names
+            .iter()
+            .zip(languages)
+            .all(|(name, &(language, _))| name.as_str() == Some(language))
+    {
+        let mut seen = HashSet::with_capacity(contributors.len());
+        if languages.iter().all(|&(language, id)| {
+            !seen.insert(language)
+                || contributors
+                    .get(language)
+                    .and_then(serde_json::Value::as_str)
+                    == Some(id)
+        }) && seen.len() == contributors.len()
+        {
+            return Cow::Borrowed(value);
+        }
+    }
+
     let mut contributors = serde_json::Map::new();
-    for (language, id) in languages {
+    for &(language, id) in languages {
         contributors
             .entry(language.to_owned())
             .or_insert_with(|| serde_json::json!(id));
     }
-    let languages = serde_json::json!(
+    let languages = serde_json::Value::Array(
         languages
             .iter()
-            .map(|(language, _)| language)
-            .collect::<Vec<_>>()
+            .map(|&(language, _)| serde_json::Value::String(language.to_owned()))
+            .collect(),
     );
     let contributors = serde_json::Value::Object(contributors);
-    if value.get("languages") == Some(&languages)
-        && value.get("contributors") == Some(&contributors)
-    {
-        return Cow::Borrowed(value);
-    }
     let mut context = value.as_object().cloned().unwrap_or_default();
     context.insert("languages".into(), languages);
     context.insert("contributors".into(), contributors);
