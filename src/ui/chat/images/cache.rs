@@ -28,17 +28,29 @@ pub(super) struct Cache {
 
 impl Cache {
     pub fn prune(&mut self) {
-        for entry in &mut self.entries {
+        let pixels = &mut self.pixels;
+        self.entries.retain_mut(|entry| {
             entry.owners.retain(|owner| owner.strong_count() > 0);
-        }
-        self.entries.retain(|entry| !entry.owners.is_empty());
-        self.pixels = self.entries.iter().map(|entry| entry.pixels).sum();
+            if entry.owners.is_empty() {
+                *pixels -= entry.pixels;
+                return false;
+            }
+            true
+        });
     }
 
+    /// Check only the requested key, not other owners in the LRU. The
+    /// caller finishes the row with a sweep, and insertion prunes before
+    /// applying the entry and pixel limits.
     pub fn get(&mut self, key: &Key, owner: &Arc<()>) -> Option<Arc<Bitmap>> {
-        self.prune();
         let position = self.entries.iter().position(|entry| entry.key == *key)?;
         let mut entry = self.entries.remove(position)?;
+        if !entry.owners.iter().any(|old| old.strong_count() > 0) {
+            // A new owner cannot revive an abandoned bitmap, even if an old
+            // painted scene still holds the last Arc after this eviction.
+            self.pixels -= entry.pixels;
+            return None;
+        }
         if !entry
             .owners
             .iter()
@@ -58,6 +70,7 @@ impl Cache {
         owner: &Arc<()>,
         cx: Option<&App>,
     ) -> Arc<Bitmap> {
+        self.prune();
         // Concurrent readers can finish the same thumbnail. Reuse the one
         // already published; the duplicate has never reached an atlas.
         if let Some(image) = self.get(&key, owner) {
