@@ -9,12 +9,31 @@ pub fn session_title(session: &ConversationSummary) -> String {
 
 /// First line of `text`, cut to `max_chars`.
 pub fn clip(text: &str, max_chars: usize) -> String {
-    let line = text
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
-    let line = line.trim();
-    line.chars().take(max_chars).collect()
+    clip_slice(text, max_chars).to_owned()
+}
+
+/// Borrow the first nonblank line, trimmed and capped in Unicode scalar values.
+pub fn clip_slice(text: &str, max_chars: usize) -> &str {
+    let text = text.trim_start();
+    let mut chars = text.chars();
+    if chars.by_ref().take(max_chars).any(|ch| ch == '\n') {
+        return text[..text.len() - chars.as_str().len() - 1].trim_end();
+    }
+
+    let (head, tail) = text.split_at(text.len() - chars.as_str().len());
+    let trimmed = head.trim_end();
+    // At the cap, whitespace is part of the preview only if the same line
+    // has nonwhitespace text beyond it.
+    if trimmed.len() == head.len()
+        || tail
+            .chars()
+            .take_while(|&ch| ch != '\n')
+            .any(|ch| !ch.is_whitespace())
+    {
+        head
+    } else {
+        trimmed
+    }
 }
 
 /// The first lines of `text`, at most `max_chars` of it, without a mark of
@@ -131,6 +150,9 @@ mod tests {
         assert_eq!(clip("hello", 10), "hello");
         assert_eq!(clip("héllo world", 5), "héllo");
         assert_eq!(clip("\nfirst\nsecond", 10), "first");
+        assert_eq!(clip("\t\r\n　🦀е\u{301} x\nskip", 4), "🦀е\u{301} ");
+        assert_eq!(clip("🦀е\u{301} \r\nskip", 4), "🦀е\u{301}");
+        assert_eq!(clip("🦀е\u{301}\rx", 4), "🦀е\u{301}\r");
     }
 
     #[test]

@@ -33,7 +33,7 @@ impl SavedDraft {
     /// The retained text does not change while the composer redraws.
     pub(super) fn caption(&self) -> SharedString {
         self.caption
-            .get_or_init(|| crate::ui::format::clip(&self.text, 200).into())
+            .get_or_init(|| crate::ui::format::clip_slice(&self.text, 200).into())
             .clone()
     }
 }

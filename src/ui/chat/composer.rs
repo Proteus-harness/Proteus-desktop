@@ -372,7 +372,7 @@ fn render_queued(message: &AppQueuedUserMessage, cx: &Context<Chat>) -> impl Int
             div()
                 .flex_1()
                 .min_w_0()
-                .child(faded(format::clip(&message.text, 200))),
+                .child(faded(format::clip_slice(&message.text, 200))),
         )
         .when_some(images, |row, images| {
             row.child(div().text_color(theme.muted_foreground).child(images))
