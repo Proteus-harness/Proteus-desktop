@@ -1,7 +1,7 @@
 //! Page-owned multiline fields share the page's scroll area. Long values keep
 //! a bounded preview and the same editor entity behind the common disclosure.
 
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{Rope, RopeExt as _, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,7 +9,11 @@ use gpui_kit::*;
 use super::super::view::{DeclarativeView, WillResize};
 use crate::ui::kit::Frame as _;
 use crate::ui::kit::Pressable as _;
-use crate::ui::{fade::faded, format::editor_preview, motion};
+use crate::ui::{
+    fade::faded,
+    format::{editor_needs_preview, editor_preview},
+    motion,
+};
 
 /// This limits measured display rows, rather than allocating a fixed height.
 pub(super) fn max_rows(value: &str, min_rows: usize, grow: bool) -> usize {
@@ -25,8 +29,7 @@ pub(super) fn resize(state: &Entity<TextareaState>, min_rows: usize, grow: bool,
         state
             .read(cx)
             .text()
-            .chars()
-            .count()
+            .len_chars()
             .saturating_add(1)
             .max(min_rows)
     } else {
@@ -35,9 +38,8 @@ pub(super) fn resize(state: &Entity<TextareaState>, min_rows: usize, grow: bool,
     state.update(cx, |state, cx| state.set_auto_grow(min_rows, max, cx));
 }
 
-/// Only the visible prefix is copied, even for a very large saved value.
-pub(super) fn preview(text: &str) -> Option<String> {
-    editor_preview(text.chars())
+pub(super) fn needs_preview(text: &Rope) -> bool {
+    editor_needs_preview(text.len_chars(), text.lines_len())
 }
 
 pub(in crate::ui::extensions::declarative) fn render(
@@ -135,12 +137,32 @@ pub(in crate::ui::extensions::declarative) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::max_rows;
+    use super::{Rope, editor_preview, max_rows, needs_preview};
 
     #[test]
     fn settings_growth_does_not_change_fixed_panel_height() {
         let value = "я".repeat(100_000);
         assert_eq!(max_rows(&value, 3, false), 3);
         assert_eq!(max_rows("a\nb", 3, true), 4);
+    }
+
+    #[test]
+    fn rope_metrics_match_streamed_preview_limits() {
+        for text in [
+            String::new(),
+            "a \t\u{3000}".into(),
+            "я 🦀".into(),
+            "🦀e\u{301}я".repeat(500),
+            format!("{}!", "🦀e\u{301}я".repeat(500)),
+            "\n".repeat(7),
+            "\n".repeat(8),
+            "\r\n".repeat(8),
+            "\r\u{2028}".repeat(32),
+            format!("{}\r\n", "я".repeat(1_998)),
+            format!("{}\r\n", "я".repeat(1_999)),
+        ] {
+            let rope = Rope::from(text.as_str());
+            assert_eq!(needs_preview(&rope), editor_preview(text.chars()).is_some());
+        }
     }
 }

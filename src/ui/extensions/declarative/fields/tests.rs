@@ -43,7 +43,10 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
             };
             let state = state.clone();
             let native = state.entity_id();
-            state.update(cx, |state, cx| state.set_value("unsent draft", window, cx));
+            state.update(cx, |state, cx| {
+                state.set_value("unsent draft", window, cx);
+                state.set_selected_range(0..6, cx);
+            });
             view.fields
                 .disclosures
                 .insert("input-preview:note".into(), false);
@@ -52,6 +55,7 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
             let retained = &view.fields.inputs["note"];
             assert!(matches!(&retained.state, Text::Area(state) if state.entity_id() == native));
             assert_eq!(retained.state.value(cx).as_ref(), "unsent draft");
+            assert_eq!(state.read(cx).selected_text().to_string(), "unsent");
             assert_eq!(retained.lines, 7);
             assert_eq!(
                 retained.action_for("unsent draft", &InputEvent::Change),

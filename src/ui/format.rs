@@ -69,6 +69,12 @@ pub fn clip_block(text: &str, max_lines: usize, max_chars: usize) -> String {
 const PREVIEW_LINES: usize = 8;
 const PREVIEW_CHARS: usize = 2_000;
 
+/// Counts are Unicode scalar values and LF-delimited lines (including a final
+/// empty line after LF), matching the streaming preview below.
+pub fn editor_needs_preview(chars: usize, lines: usize) -> bool {
+    chars > PREVIEW_CHARS || lines > PREVIEW_LINES
+}
+
 /// Shared settings and extension editor preview. None keeps short text editable;
 /// long text copies only its visible prefix and never visits the hidden tail.
 pub fn editor_preview(chars: impl Iterator<Item = char>) -> Option<String> {

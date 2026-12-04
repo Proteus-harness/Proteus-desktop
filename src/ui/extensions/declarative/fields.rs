@@ -486,7 +486,7 @@ impl DeclarativeView {
                             {
                                 let (min_rows, grow) = (input.lines, input.grow);
                                 textarea::resize(&state, min_rows, grow, cx);
-                                if grow && textarea::preview(&state.read(cx).value()).is_some() {
+                                if grow && textarea::needs_preview(state.read(cx).text()) {
                                     this.fields.set_input_preview(&input_id, true);
                                 }
                             }
