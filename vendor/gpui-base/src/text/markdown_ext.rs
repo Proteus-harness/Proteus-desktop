@@ -326,6 +326,10 @@ impl MarkdownExtensions {
         self
     }
 
+    pub(crate) fn has_html_inline_parsers(&self) -> bool {
+        !self.html_inline_parsers.is_empty()
+    }
+
     /// Register a renderer for an atomic inline node produced by any parser.
     /// Changing only a renderer preserves the parsed document.
     pub fn inline_renderer<F>(mut self, name: impl Into<SharedString>, renderer: F) -> Self

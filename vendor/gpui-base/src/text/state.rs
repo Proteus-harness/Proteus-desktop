@@ -187,14 +187,15 @@ impl TextViewState {
         let (tx, rx) = update_channel();
         // A delayed UI consumer must not retain an unbounded history of parsed
         // trees. Awaiting capacity also keeps full/append/error results ordered.
-        let (tx_result, rx_result) = bounded::<ParsedUpdate>(1);
+        let (tx_result, rx_result) = bounded::<Option<ParsedUpdate>>(1);
         let _receive_task = cx.spawn({
             async move |weak_self, cx| {
-                while let Ok(parsed_update) = rx_result.recv().await {
-                    // A result that commits nothing — the background parser
-                    // acknowledging a synchronous parse — leaves the state
-                    // alone: updating it would tell GPUI Fast's retained
-                    // views that read it that it changed.
+                while let Ok(update) = rx_result.recv().await {
+                    // A baseline acknowledgment occupies the same bounded
+                    // queue slot but must not invalidate retained views.
+                    let Some(parsed_update) = update else {
+                        continue;
+                    };
                     let Ok(commits) =
                         weak_self.read_with(cx, |state, _| state.commits(&parsed_update))
                     else {
@@ -546,7 +547,7 @@ impl TextViewState {
             self.parsed_content.document.clear_selection();
         }
         let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
-        let update_options = UpdateOptions {
+        let mut update_options = UpdateOptions {
             revision: self.revision,
             append,
             mode: if append {
@@ -566,6 +567,11 @@ impl TextViewState {
         if parse_synchronously {
             match parse_content(self.format, ParsedContent::default(), &update_options) {
                 Ok(content) => {
+                    if self.format == TextViewFormat::Html
+                        && !update_options.markdown_extensions.has_html_inline_parsers()
+                    {
+                        update_options.mode = ParseMode::DeferredHtmlBaseline;
+                    }
                     self.reconcile_range_highlights(&content.document, self.revision, false);
                     self.stream_fade.record(
                         &self.parsed_content.document,
@@ -596,16 +602,10 @@ impl TextViewState {
     }
 
     /// Whether [`Self::commit_parsed_update`] commits `parsed_update`: it is
-    /// not older than what is committed or than the last replacement, nor
-    /// the background parser acknowledging a synchronous parse.
+    /// not older than what is committed or than the last replacement.
     fn commits(&self, parsed_update: &ParsedUpdate) -> bool {
-        if parsed_update.revision < self.full_update_revision
-            || parsed_update.revision <= self.committed_revision
-        {
-            return false;
-        }
-        debug_assert!(!parsed_update.baseline_ack || parsed_update.full_parse);
-        !parsed_update.baseline_ack
+        parsed_update.revision >= self.full_update_revision
+            && parsed_update.revision > self.committed_revision
     }
 
     /// Commit a result of the background parser.
@@ -1303,30 +1303,46 @@ impl UpdateReceiver {
 async fn parse_updates(
     format: TextViewFormat,
     rx: UpdateReceiver,
-    tx_result: Sender<ParsedUpdate>,
+    tx_result: Sender<Option<ParsedUpdate>>,
 ) {
-    let mut content = ParsedContent::default();
+    enum Baseline {
+        Parsed(ParsedContent),
+        Html(UpdateOptions),
+    }
+
+    let mut baseline = Baseline::Parsed(ParsedContent::default());
     while let Some(options) = rx.recv().await {
-        let result = parse_content(format, content.clone(), &options);
-        if let Ok(parsed) = &result {
-            content = parsed.clone();
-        }
-        let parsed = ParsedUpdate {
-            revision: options.revision,
-            full_parse: !options.append,
-            selection_compatible: options.mode == ParseMode::Compatible,
-            baseline_ack: options.mode == ParseMode::BaselineAck,
-            result,
+        let parsed = if options.mode == ParseMode::DeferredHtmlBaseline {
+            // The UI already parsed this short, hook-free HTML. Keep only the
+            // source in case push_str needs an independent background tree.
+            debug_assert!(format == TextViewFormat::Html && !options.append);
+            baseline = Baseline::Html(options);
+            None
+        } else {
+            let result = match &baseline {
+                Baseline::Html(previous) if options.append => {
+                    parse_content(format, ParsedContent::default(), previous)
+                        .and_then(|content| parse_content(format, content, &options))
+                }
+                Baseline::Html(_) => parse_content(format, ParsedContent::default(), &options),
+                Baseline::Parsed(content) => parse_content(format, content.clone(), &options),
+            };
+            if let Ok(parsed) = &result {
+                baseline = Baseline::Parsed(parsed.clone());
+            }
+            (options.mode != ParseMode::BaselineAck).then(|| ParsedUpdate {
+                revision: options.revision,
+                full_parse: !options.append,
+                selection_compatible: options.mode == ParseMode::Compatible,
+                result,
+            })
         };
-        // The parsed document now owns its source. Do not retain this input copy
-        // while waiting for a busy UI to accept the result.
-        drop(options);
         if tx_result.send(parsed).await.is_err() {
             break;
         }
 
-        // Even if input and output remain ready on different threads, do only
-        // one parse per executor poll so other background work gets a turn.
+        // Even if input and output remain ready, handle only one update
+        // per executor poll so other background work gets a turn.
         let mut yielded = false;
         futures::future::poll_fn(|cx| {
             if std::mem::replace(&mut yielded, true) {
@@ -1367,13 +1383,13 @@ struct ParsedUpdate {
     revision: usize,
     full_parse: bool,
     selection_compatible: bool,
-    baseline_ack: bool,
     result: Result<ParsedContent, SharedString>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParseMode {
     BaselineAck,
+    DeferredHtmlBaseline,
     Replace,
     Compatible,
 }
@@ -1975,7 +1991,6 @@ mod tests {
             revision,
             full_parse: false,
             selection_compatible: true,
-            baseline_ack: false,
             result: parse_content(TextViewFormat::Markdown, baseline, &options),
         }
     }
@@ -2275,6 +2290,41 @@ mod tests {
     }
 
     #[test]
+    fn deferred_html_ack_keeps_the_source_for_an_independent_append() {
+        let (tx, rx) = update_channel();
+        let (tx_result, rx_result) = bounded(1);
+        let mut worker = Box::pin(parse_updates(TextViewFormat::Html, rx, tx_result));
+        let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
+        let mut poll = || {
+            assert!(std::future::Future::poll(worker.as_mut(), &mut cx).is_pending());
+        };
+        tx.send(UpdateOptions {
+            revision: 1,
+            pending_text: "<p>old</p>".into(),
+            append: false,
+            mode: ParseMode::DeferredHtmlBaseline,
+            markdown_extensions: Arc::default(),
+        });
+        poll();
+        assert!(rx_result.try_recv().unwrap().is_none());
+
+        tx.send(UpdateOptions {
+            revision: 2,
+            pending_text: "<p>new</p>".into(),
+            append: true,
+            mode: ParseMode::Compatible,
+            markdown_extensions: Arc::default(),
+        });
+        poll();
+        let result = rx_result.try_recv().unwrap().unwrap();
+        assert_eq!(result.revision, 2);
+        assert!(result.selection_compatible && !result.full_parse);
+        let document = result.result.unwrap().document;
+        assert_eq!(document.source.as_str(), "<p>old</p><p>new</p>");
+        assert_eq!(document.blocks.len(), 2);
+    }
+
+    #[test]
     fn append_merged_into_async_replace_remains_a_replacement() {
         let mut options = UpdateOptions {
             revision: 1,
@@ -2301,7 +2351,7 @@ mod tests {
     #[test]
     fn pending_updates_coalesce_without_losing_appends() {
         let (tx, rx) = update_channel();
-        let (tx_result, rx_result) = bounded::<ParsedUpdate>(1);
+        let (tx_result, rx_result) = bounded::<Option<ParsedUpdate>>(1);
         let total_updates = 128;
         let mut expected = String::new();
 
@@ -2330,11 +2380,10 @@ mod tests {
             std::future::Future::poll(future.as_mut(), &mut task_cx),
             Poll::Pending
         ));
-        let parsed_update = rx_result.try_recv().expect("parse result");
+        let parsed_update = rx_result.try_recv().expect("parse result").unwrap();
         assert_eq!(parsed_update.revision, total_updates);
         assert!(parsed_update.full_parse);
         assert!(parsed_update.selection_compatible);
-        assert!(!parsed_update.baseline_ack);
         assert_eq!(
             parsed_update.result.unwrap().document.source.as_str(),
             expected
@@ -2387,7 +2436,7 @@ mod tests {
     #[test]
     fn delayed_result_consumer_bounds_parses_and_preserves_transition_order() {
         let (tx, rx) = update_channel();
-        let (tx_result, rx_result) = bounded::<ParsedUpdate>(1);
+        let (tx_result, rx_result) = bounded::<Option<ParsedUpdate>>(1);
         let mut future = Box::pin(parse_updates(TextViewFormat::Markdown, rx, tx_result));
         let waker = futures::task::noop_waker();
         let mut task_cx = std::task::Context::from_waker(&waker);
@@ -2425,14 +2474,14 @@ mod tests {
             assert!(!pending.append);
         }
 
-        let first = rx_result.try_recv().unwrap();
+        let first = rx_result.try_recv().unwrap().unwrap();
         assert_eq!(first.revision, 1);
         assert!(first.full_parse);
         assert!(!first.selection_compatible);
         assert_eq!(first.result.unwrap().document.source.as_str(), "first");
 
         assert!(future.as_mut().poll(&mut task_cx).is_pending());
-        let second = rx_result.try_recv().unwrap();
+        let second = rx_result.try_recv().unwrap().unwrap();
         assert_eq!(second.revision, 2);
         assert!(!second.full_parse);
         assert!(second.selection_compatible);
@@ -2442,7 +2491,7 @@ mod tests {
         );
 
         assert!(future.as_mut().poll(&mut task_cx).is_pending());
-        let latest = rx_result.try_recv().unwrap();
+        let latest = rx_result.try_recv().unwrap().unwrap();
         assert_eq!(latest.revision, 102);
         assert!(latest.full_parse);
         assert!(!latest.selection_compatible);
