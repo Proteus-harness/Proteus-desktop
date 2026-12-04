@@ -57,7 +57,7 @@ use crate::{
             policy::{self, Decision},
             record::LayerRecord,
             reuse,
-            scene::{LayerContent, LayerPart, move_primitive},
+            scene::{LayerContent, LayerPart, decode_layer_tile, move_primitive},
             tiles::{combine_tile_hashes, dirty_tiles, part_tile_hashes},
         },
     },
@@ -92,6 +92,10 @@ pub(crate) struct LayerRows {
     /// Whether the layer is a list's, which a scroll extends by the rows it
     /// uncovers instead of painting it again.
     pub(crate) list: bool,
+    /// Whether this list opts into raster tile composition.
+    pub(crate) raster_tiles: bool,
+    /// Whether every retained row can be rasterized into those tiles.
+    pub(crate) raster_content_supported: bool,
     /// Whether the layer is a `list`'s, whose rows the view holding it may
     /// render again without the layer being painted afresh (see
     /// [`LayerRows::rerendered`]).
@@ -240,6 +244,7 @@ struct Row {
     part: LayerPart,
     /// The hash of what the row draws over each tile it reaches.
     tile_hashes: Vec<(TileCoord, u64)>,
+    raster_supported: bool,
     /// What the row drew that its tiles cannot hold, in content space, in
     /// drawing order: its paths and what it drew over them
     /// (`fast::layers::overlay`), drawn over the tiles.
@@ -1765,6 +1770,7 @@ pub(crate) fn begin_list(
     cx: &mut App,
     state: &crate::StateInner,
     bounds: Bounds<Pixels>,
+    raster_tiles: bool,
 ) {
     if !COMPILED || !LIST_LAYERS {
         return;
@@ -1808,6 +1814,7 @@ pub(crate) fn begin_list(
         return;
     }
     let layer = paint::layer_mut(window, &id);
+    layer.rows.raster_tiles = raster_tiles;
     let mode = if decision == Decision::Composite && layer.rows.list && layer.record.is_some() {
         Mode::Extend
     } else {
@@ -2526,7 +2533,7 @@ pub(crate) fn begin_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Gl
     let region = rows_region(frame);
     let has_rows = !frame.slots.is_empty();
     let background = if has_rows {
-        Some(replayed_background(window))
+        Some(replayed_background(window, id))
     } else {
         None
     };
@@ -2730,7 +2737,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                     return;
                 }
                 // Rows are dropped: the content changes.
-                paint.background = Some(replayed_background(window));
+                paint.background = Some(replayed_background(window, id));
             }
             // No row to paint: the layer holds nothing.
             Mode::Repaint => {
@@ -2863,6 +2870,16 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 PaintOperation::FastRoundedClip(clip) => *clip = clip.translated(to_content),
             }
         }
+        // Decide from the complete row before paths might be lifted out
+        // of its hashed operations. Keep their original order in replay.
+        let raster_supported = rows.raster_tiles
+            && row_operations.iter().all(|operation| match operation {
+                PaintOperation::Primitive(Primitive::Path(_) | Primitive::Surface(_)) => false,
+                PaintOperation::Primitive(Primitive::PolychromeSprite(sprite)) => {
+                    decode_layer_tile(sprite.tile.texture_id, sprite.tile.tile_id).is_none()
+                }
+                _ => true,
+            });
         let (row_operations, overlay, whole) =
             match crate::fast::layers::overlay::split(&row_operations) {
                 Some((tiles, overlay)) => {
@@ -2943,6 +2960,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                     scene: Rc::new(scene),
                 },
                 tile_hashes,
+                raster_supported,
                 overlay,
                 whole,
                 translation,
@@ -2961,6 +2979,8 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         );
     }
     rows.list = true;
+    rows.raster_content_supported =
+        rows.raster_tiles && rows.rows.values().all(|row| row.raster_supported);
     rows.repaints_shown_rows = frame.list.is_some();
     // A repaint for a change of the content that left every row it painted
     // again as the layer held it — the view holding the list notified for
@@ -3002,9 +3022,8 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     let work = (rendered_height / shown_height.max(1.))
         .max(rendered_operations as f32 / visible_operations.max(1) as f32);
 
-    // The content: the rows in order, each with the paths it paints, which
-    // are replayed in order with the rest (see [`paint::replays`]): nothing
-    // is drawn over the content.
+    // Keep the complete sequence for replay. Raster-compatible rows use
+    // this same sequence, and their hashes cover every primitive in it.
     let content = LayerContent::from_parts(rows.rows.values().map(Row::whole_part));
     let mut region = Bounds {
         origin: viewport.origin + to_content,
@@ -3140,13 +3159,17 @@ fn clear_rows(window: &mut Window, id: &GlobalElementId, frame: &RowsFrame) {
     }
 }
 
-/// What a list's layer records as its background: what the frame painted
-/// under the list, or none to clear with. Its rows are replayed over what is
-/// under them (see [`paint::replays`]), not composited from tiles cleared
-/// with it, so a background that cannot be baked does not keep the list off
-/// its layer.
-fn replayed_background(window: &Window) -> Rgba {
-    paint::bake_background(window).unwrap_or(Rgba {
+/// Carry the last baked colour across row changes. Tile submission checks
+/// the actual backdrop again before using it. Lists can always replay their
+/// retained rows if the current background cannot be baked.
+fn replayed_background(window: &Window, id: &GlobalElementId) -> Rgba {
+    let background = match window.fast_layers.layers.get(id) {
+        Some(layer) if layer.rows.raster_tiles => {
+            layer.record.as_ref().map(|record| record.background)
+        }
+        _ => paint::bake_background(window),
+    };
+    background.unwrap_or(Rgba {
         r: 0.,
         g: 0.,
         b: 0.,

@@ -33,6 +33,7 @@ pub fn list(
         style: StyleRefinement::default(),
         sizing_behavior: ListSizingBehavior::default(),
         wheel_scrolling: true,
+        raster_tiles: false,
     }
 }
 
@@ -43,6 +44,7 @@ pub struct List {
     style: StyleRefinement,
     sizing_behavior: ListSizingBehavior,
     wheel_scrolling: bool,
+    raster_tiles: bool,
 }
 
 impl List {
@@ -57,6 +59,13 @@ impl List {
     /// handlers and programmatic scrolling still work.
     pub fn with_wheel_scrolling(mut self, enabled: bool) -> Self {
         self.wheel_scrolling = enabled;
+        self
+    }
+
+    /// Reuse rasterized tiles for scroll frames when the list's background
+    /// and row paint operations permit it.
+    pub fn with_raster_tiles(mut self, enabled: bool) -> Self {
+        self.raster_tiles = enabled;
         self
     }
 }
@@ -1680,7 +1689,7 @@ impl Element for List {
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
-        crate::fast::layers::lists::begin_list(window, cx, state, bounds);
+        crate::fast::layers::lists::begin_list(window, cx, state, bounds, self.raster_tiles);
         let mut autoscroll = true;
         let layout = loop {
             match state.prepaint_items(

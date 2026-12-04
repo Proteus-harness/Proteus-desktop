@@ -26,8 +26,8 @@ use crate::{
             policy::{self, Decision},
             record::LayerRecord,
             scene::{
-                LayerContent, LayerFrame, LayerKey, decode_layer_tile, layer_tile_id,
-                layer_tile_texture_id, translate_primitive, visible_bounds,
+                LayerContent, LayerFrame, LayerKey, TILE_COORD_BIAS, decode_layer_tile,
+                layer_tile_id, layer_tile_texture_id, translate_primitive, visible_bounds,
             },
             tiles::{dirty_tiles, tile_hashes},
         },
@@ -41,6 +41,10 @@ use std::{mem, ops::Range, rc::Rc};
 
 /// The side of a tile, in device pixels.
 pub(crate) const TILE_SIZE: u32 = 512;
+
+// The renderer keeps every tile used by the current frame, even if those
+// tiles alone go over its cache budget. Large lists keep using row replay.
+const MAX_VISIBLE_LIST_TILES: usize = 12;
 
 /// The layer whose content is being prepainted or painted.
 pub(crate) struct Painting {
@@ -308,12 +312,9 @@ fn paint_children_of_layers(
 /// The opaque colour a layer's tiles are cleared with: what the frame has
 /// painted so far under the viewport, the current content mask, if it is
 /// one solid quad covering it (spec §5.2).
-/// Whether the layer of `id` replays its content into the frame rather than
-/// compositing tiles of it: a list's does. Its rows' paint operations are
-/// drawn again, moved, over the viewport, costing the frame what drawing
-/// the rows it shows costs, without rendering, laying out or prepainting
-/// them again, and without tiles to rasterize or to keep within budget.
-pub(crate) fn replays(window: &Window, id: &GlobalElementId) -> bool {
+/// Lists choose between tiles and replay in `insert_layer`, independently of
+/// whether the backdrop can be baked. Their retained rows survive either way.
+fn is_list(window: &Window, id: &GlobalElementId) -> bool {
     window
         .fast_layers
         .layers
@@ -361,7 +362,7 @@ pub(crate) fn composite_at(
     id: &GlobalElementId,
     translation: Point<ScaledPixels>,
 ) {
-    if replays(window, id) {
+    if is_list(window, id) {
         insert_layer(window, id, translation, 0);
         return;
     }
@@ -424,6 +425,30 @@ pub(crate) fn insert_layer(
         return;
     };
     if layer.rows.list {
+        if layer.rows.raster_content_supported
+            && layer.rows.raster_tiles
+            && list_tile_viewport(viewport, translation)
+            && let Some(background) = list_tile_background(&window.next_frame.scene, viewport)
+        {
+            let background_changed = record.background != background;
+            let layer = window.fast_layers.layers.get_mut(id).unwrap();
+            let dirtied = if background_changed {
+                let generation = layer.next_generation();
+                let record = layer.record.as_mut().unwrap();
+                record.background = background;
+                record.generation = generation;
+                record.dirty_tiles = all_tiles(&record.tile_hashes);
+                record.dirty_tiles.len()
+            } else {
+                dirtied
+            };
+            insert_tile_quads(&mut window.next_frame.scene, layer, viewport, translation);
+            let stats = &mut window.layout_engine.as_mut().unwrap().retention.stats;
+            stats.layer_frames_composited += 1;
+            stats.tiles_dirtied += dirtied as u64;
+            policy::note_work(window, id, 0.);
+            return;
+        }
         let content = record.content.clone();
         let viewport = viewports(window).snapped;
         let in_content = Bounds {
@@ -455,6 +480,44 @@ pub(crate) fn insert_layer(
     policy::note_work(window, id, 0.);
 }
 
+fn list_tile_background(scene: &Scene, viewport: Bounds<ScaledPixels>) -> Option<Rgba> {
+    // A rounded ancestor could cut away some of the quad; the rectangular
+    // content mask alone does not certify that the backdrop covers it.
+    if scene
+        .fast_rounded_clip
+        .scopes
+        .iter()
+        .any(|scope| scope.shape.bounds.intersects(&viewport))
+    {
+        return None;
+    }
+    // The window can have transparent decorations around an opaque chat.
+    background::bake_operations(&scene.paint_operations, viewport)
+}
+
+fn list_tile_viewport(viewport: Bounds<ScaledPixels>, translation: Point<ScaledPixels>) -> bool {
+    let (columns, rows) = viewport_tiles(viewport, translation);
+    !viewport.is_empty()
+        && columns.start >= -TILE_COORD_BIAS
+        && columns.end <= TILE_COORD_BIAS
+        && rows.start >= -TILE_COORD_BIAS
+        && rows.end <= TILE_COORD_BIAS
+        && columns.len().saturating_mul(rows.len()) <= MAX_VISIBLE_LIST_TILES
+}
+
+fn viewport_tiles(
+    viewport: Bounds<ScaledPixels>,
+    translation: Point<ScaledPixels>,
+) -> (Range<i32>, Range<i32>) {
+    let side = TILE_SIZE as f32;
+    let min = viewport.origin - translation;
+    let max = viewport.bottom_right() - translation;
+    (
+        (min.x.0 / side).floor() as i32..(max.x.0 / side).ceil() as i32,
+        (min.y.0 / side).floor() as i32..(max.y.0 / side).ceil() as i32,
+    )
+}
+
 /// Inserts into `scene` the quads of the tiles of `layer` that show in
 /// `viewport` with its content moved by `translation`, all at one draw
 /// order, and the layer's [`LayerFrame`] they are rasterized from (spec
@@ -479,25 +542,11 @@ pub(crate) fn insert_tile_quads(
         content: record.content.clone(),
         dirty_tiles: record.dirty_tiles.clone(),
     };
-    let size = TILE_SIZE as f32;
-    let content_viewport = Bounds {
-        origin: viewport.origin - translation,
-        size: viewport.size,
-    };
-    let min = content_viewport.origin;
-    let max = content_viewport.bottom_right();
-    let (x0, y0) = (
-        (min.x.0 / size).floor() as i32,
-        (min.y.0 / size).floor() as i32,
-    );
-    let (x1, y1) = (
-        (max.x.0 / size).ceil() as i32,
-        (max.y.0 / size).ceil() as i32,
-    );
+    let (columns, rows) = viewport_tiles(viewport, translation);
     scene.push_layer(viewport);
     let texture_id = layer_tile_texture_id(layer.key);
-    for y in y0..y1 {
-        for x in x0..x1 {
+    for y in rows {
+        for x in columns.clone() {
             let coord = TileCoord { x, y };
             let tile = frame.tile_bounds(coord);
             scene.insert_primitive(PolychromeSprite {

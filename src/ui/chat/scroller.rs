@@ -1134,6 +1134,7 @@ impl RenderOnce for ChatList {
             )
         })
         .with_wheel_scrolling(false)
+        .with_raster_tiles(cfg!(target_os = "linux"))
         .size_full()
         .min_h_0()
         .py(EDGE);

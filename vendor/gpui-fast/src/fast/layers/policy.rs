@@ -212,10 +212,9 @@ pub(crate) fn decide(
     } else {
         1
     };
-    // A list's layer replays its rows (see
-    // [`crate::fast::layers::paint::replays`]): it costs no more than drawing
-    // them without it, so it is not demoted for what it costs or for changing
-    // often, and has no tiles to keep within budget.
+    // A list can always replay its retained rows without raster tiles
+    // (see [`crate::fast::layers::paint::insert_layer`]), so keep its row
+    // layer even when it changes often or is too expensive to tile.
     let replayed = layer.rows.list;
     let mut demoted_until = if replayed { None } else { policy.demoted_until };
     let changed_while_demoted =

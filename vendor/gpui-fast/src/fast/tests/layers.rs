@@ -1548,6 +1548,108 @@ mod paint {
         .unwrap();
     }
 
+    struct RasterList {
+        state: crate::ListState,
+        backdrop: Hsla,
+        path_in_first_row: bool,
+    }
+
+    impl crate::Render for RasterList {
+        fn render(
+            &mut self,
+            _window: &mut crate::Window,
+            _cx: &mut crate::Context<Self>,
+        ) -> impl crate::IntoElement {
+            use crate::{IntoElement as _, ParentElement as _, Styled as _, canvas, div, list, px};
+
+            let path = self.path_in_first_row;
+            div().size_full().bg(self.backdrop).child(
+                list(self.state.clone(), move |ix, _, _| {
+                    div()
+                        .w(px(120.))
+                        .h(px(20.))
+                        .bg(row_color(ix))
+                        .children((path && ix == 0).then(|| {
+                            canvas(
+                                |_, _, _| {},
+                                |bounds, _, window, _| {
+                                    let origin = bounds.origin;
+                                    let mut path = crate::Path::new(origin);
+                                    path.line_to(origin + point(px(10.), px(0.)));
+                                    path.line_to(origin + point(px(0.), px(10.)));
+                                    path.line_to(origin);
+                                    window.paint_path(path, crate::black());
+                                },
+                            )
+                            .w(px(12.))
+                            .h(px(12.))
+                        }))
+                        .into_any_element()
+                })
+                .w(px(120.))
+                .h(px(100.))
+                .with_raster_tiles(true),
+            )
+        }
+    }
+
+    #[crate::test]
+    fn opted_in_list_tiles_require_an_opaque_backdrop_and_supported_rows(
+        cx: &mut crate::TestAppContext,
+    ) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+
+        let window = cx.add_window(|_, _| RasterList {
+            state: crate::ListState::new(20, crate::ListAlignment::Top, crate::px(100.)),
+            backdrop: Hsla::white(),
+            path_in_first_row: false,
+        });
+        let draw = |cx: &mut crate::TestAppContext, backdrop, path| {
+            window
+                .update(cx, |list, window, cx| {
+                    list.backdrop = backdrop;
+                    list.path_in_first_row = path;
+                    window.fast_layers.forced_decision =
+                        Some(crate::fast::layers::policy::Decision::Repaint);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let scene = &window.rendered_frame.scene;
+                (
+                    scene.layers.frames.first().cloned(),
+                    !row_quads(scene, 20).is_empty(),
+                    scene.paths.len(),
+                )
+            })
+            .unwrap()
+        };
+
+        let (white, replayed, _) = draw(cx, Hsla::white(), false);
+        let white = white.expect("the opaque list used raster tiles");
+        assert!(!replayed);
+        assert_eq!(white.background, Hsla::white().into());
+
+        let (translucent, replayed, _) = draw(cx, Hsla::blue().opacity(0.5), false);
+        assert!(translucent.is_none());
+        assert!(replayed);
+
+        let (blue, _, _) = draw(cx, Hsla::blue(), false);
+        let blue = blue.expect("tiles resume on an opaque backdrop");
+        assert_eq!(blue.key, white.key);
+        assert!(blue.generation > white.generation);
+        assert_eq!(blue.background, Hsla::blue().into());
+        assert!(!blue.dirty_tiles.is_empty());
+
+        let (with_path, replayed, paths) = draw(cx, Hsla::blue(), true);
+        assert!(with_path.is_none());
+        assert!(replayed);
+        assert_eq!(paths, 1);
+    }
+
     /// A scroll container whose content paints a path under a row.
     struct PathRows;
 
