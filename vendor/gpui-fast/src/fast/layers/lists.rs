@@ -58,7 +58,7 @@ use crate::{
             record::LayerRecord,
             reuse,
             scene::{LayerContent, LayerPart, decode_layer_tile, move_primitive},
-            tiles::{combine_tile_hashes, dirty_tiles, part_tile_hashes},
+            tiles::{combine_tile_hashes, dirty_tiles, first_part_tile_hash, part_tile_hashes},
         },
     },
     point, px,
@@ -1640,9 +1640,8 @@ fn drawn_alike(a: &Row, b: &Row) -> bool {
             ScaledPixels(-row.slot.origin.x.0),
             ScaledPixels(-row.slot.origin.y.0),
         );
-        let operations: Vec<PaintOperation> = row
-            .whole_part()
-            .scene
+        let scene = row.whole.as_deref().unwrap_or(&row.part.scene);
+        let operations = scene
             .paint_operations
             .iter()
             .map(|operation| match operation {
@@ -1659,10 +1658,8 @@ fn drawn_alike(a: &Row, b: &Row) -> bool {
                 PaintOperation::FastRoundedClip(clip) => {
                     PaintOperation::FastRoundedClip(clip.translated(to_row))
                 }
-            })
-            .collect();
-        let (tiles, _) = part_tile_hashes(&operations, paint::TILE_SIZE);
-        tiles.first().map_or(0, |(_, hash)| *hash)
+            });
+        first_part_tile_hash(operations, paint::TILE_SIZE)
     }
     a.part.scene.paint_operations.len() == b.part.scene.paint_operations.len()
         && a.overlay.len() == b.overlay.len()

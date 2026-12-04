@@ -21,7 +21,7 @@ use crate::{
     size,
 };
 use collections::{FxHashMap, FxHasher};
-use std::hash::Hasher;
+use std::{borrow::Borrow, hash::Hasher};
 
 /// The hash of every tile of `region` (content space, device pixels), empty
 /// tiles included: the primitives of `content` visible over each, in drawing
@@ -99,10 +99,36 @@ pub(crate) fn part_tile_hashes(
     operations: &[PaintOperation],
     tile_size: u32,
 ) -> (Vec<(TileCoord, u64)>, Option<Bounds<ScaledPixels>>) {
+    let (hash, reach) = part_hash_and_reach(operations);
+    let tiles = reach
+        .map(|reach| {
+            tiles_over(reach, tile_size)
+                .map(|tile| (tile, hash))
+                .collect()
+        })
+        .unwrap_or_default();
+    (tiles, reach)
+}
+
+/// The same hash as the first entry in `part_tile_hashes`, or zero if
+/// the drawing reaches no tile. The unchanged-row check needs no tile list.
+pub(crate) fn first_part_tile_hash(
+    operations: impl IntoIterator<Item = PaintOperation>,
+    tile_size: u32,
+) -> u64 {
+    let (hash, reach) = part_hash_and_reach(operations);
+    reach
+        .and_then(|reach| tiles_over(reach, tile_size).next())
+        .map_or(0, |_| hash)
+}
+
+fn part_hash_and_reach(
+    operations: impl IntoIterator<Item = impl Borrow<PaintOperation>>,
+) -> (u64, Option<Bounds<ScaledPixels>>) {
     let mut hasher = FxHasher::default();
     let mut reach: Option<Bounds<ScaledPixels>> = None;
     for operation in operations {
-        match operation {
+        match operation.borrow() {
             PaintOperation::Primitive(primitive) => {
                 let drawn = drawn_bounds(primitive);
                 let visible = drawn.intersect(&primitive.content_mask().bounds);
@@ -118,15 +144,7 @@ pub(crate) fn part_tile_hashes(
             PaintOperation::FastRoundedClip(clip) => clip.hash(&mut hasher),
         }
     }
-    let hash = hasher.finish();
-    let tiles = reach
-        .map(|reach| {
-            tiles_over(reach, tile_size)
-                .map(|tile| (tile, hash))
-                .collect()
-        })
-        .unwrap_or_default();
-    (tiles, reach)
+    (hasher.finish(), reach)
 }
 
 /// The hash of every tile of content made of parts drawn in order, each
