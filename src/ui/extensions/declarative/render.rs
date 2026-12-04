@@ -123,6 +123,9 @@ impl DeclarativeView {
                     .child(faded(label.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(super::view::WillResize);
+                        if !opened {
+                            this.reset_nested_disclosures(&id);
+                        }
                         this.fields.disclosures.insert(id.clone(), !opened);
                         crate::ui::motion::toggled_in(cx.entity_id(), toggle.clone(), !opened, cx);
                         cx.notify();

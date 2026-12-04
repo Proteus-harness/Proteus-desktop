@@ -102,6 +102,31 @@ impl DeclarativeView {
         self.root.as_deref()
     }
 
+    pub(super) fn reset_nested_disclosures(&mut self, parent: &str) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        let mut children = None;
+        root.visit(&mut |node| {
+            if let Node::Disclosure {
+                id,
+                children: nodes,
+                ..
+            } = node
+                && id == parent
+            {
+                children = Some(nodes);
+            }
+        });
+        for child in children.into_iter().flatten() {
+            child.visit(&mut |node| {
+                if let Node::Disclosure { id, .. } = node {
+                    self.fields.disclosures.remove(id);
+                }
+            });
+        }
+    }
+
     pub(super) fn new(
         runtime: Entity<Runtime>,
         host: crate::ui::extensions::Host,
