@@ -51,13 +51,15 @@ def check_journal_evidence(journal):
 
 
 def probe(archive, extensions):
-    with tempfile.TemporaryDirectory(prefix="proteus-release-smoke-") as temporary:
+    if not __debug__:
+        raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
+    # The packager atomically replaces the same versioned path. Hash the
+    # descriptor we extracted, not whichever build owns that path at exit.
+    with tempfile.TemporaryDirectory(prefix="proteus-release-smoke-") as temporary, archive.open("rb") as stream:
         work = Path(temporary)
-        if not __debug__:
-            raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
         relocated = work / "relocated"
         relocated.mkdir()
-        with tarfile.open(archive) as bundle:
+        with tarfile.open(archive, fileobj=stream) as bundle:
             bundle.extractall(relocated, filter="data")
         portable = relocated / "Proteus"
         source_manifest = json.loads((portable / "share/release-sources.json").read_text())
@@ -214,8 +216,8 @@ entry = ''' + json.dumps(str(hook)) + "\n")
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
-        with archive.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        stream.seek(0)
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return {"status": "passed", "checks": checks, "source_manifest": source_manifest,
                 "archive": archive.name, "archive_sha256": digest,
                 "scope": "synthetic headless; native window and live provider not exercised"}
