@@ -21,9 +21,10 @@ PROTEUS_CODEX_EXECUTABLE="$PWD/examples/codex/mock-app-server.py" \
 выбор агента и вкладки.
 
 Для воспроизводимой проверки гонок переключения задайте
-`PROTEUS_CODEX_FIXTURE_DELAYS` как JSON: ключ — метод или `метод|threadId`,
-значение — задержка ответа в секундах, ограниченная диапазоном 0–5.
-Правило для конкретного чата важнее общего правила метода:
+`PROTEUS_CODEX_FIXTURE_DELAYS` как JSON: ключ — метод, `метод|threadId` или
+`метод#requestId`, значение — задержка ответа в секундах (от 0 до 5).
+Задержка отдельного запроса важнее правила чата, а правило чата важнее
+общего правила метода:
 
 ```bash
 export PROTEUS_CODEX_FIXTURE_DELAYS='{"thread/resume|fixture:thread/main":2,"thread/delete":1}'

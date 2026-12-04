@@ -59,7 +59,8 @@ def respond(message, result, after=None):
     wire = json.dumps({"id": message["id"], "result": result}, ensure_ascii=False)
     method = message["method"]
     thread = message.get("params", {}).get("threadId")
-    delay = delays.get(f"{method}|{thread}", delays.get(method, 0))
+    request_key = f"{method}#{message['id']}"
+    delay = delays.get(request_key, delays.get(f"{method}|{thread}", delays.get(method, 0)))
 
     def send():
         if delay:

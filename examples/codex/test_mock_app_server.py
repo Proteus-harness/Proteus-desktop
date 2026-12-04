@@ -35,9 +35,10 @@ class Peer:
                 return value
             self.skipped.append(value)
 
-    def rpc(self, method, params):
-        self.sequence += 1
-        rid = self.sequence
+    def rpc(self, method, params, *, rid=None):
+        if rid is None:
+            self.sequence += 1
+            rid = self.sequence
         self.send({"id": rid, "method": method, "params": params})
         response = self.wait(lambda value: value.get("id") == rid and "method" not in value)
         if "error" in response:
@@ -140,12 +141,13 @@ class DelayedFixtureTests(unittest.TestCase):
         self.assertEqual(sum(row["method"] == "model/list" for row in rows), 1)
 
     def test_delayed_catalog_keeps_snapshot_but_delete_updates_persisted_state(self):
-        peer = self.launch({"thread/list": 0.35})
+        # Delay the stale reply, but not the fresh read after it.
+        peer = self.launch({"thread/list": 0.35, "thread/list#new-list": 0})
         peer.send({"id": "old-list", "method": "thread/list", "params": {}})
         peer.rpc("thread/delete", {"threadId": "fixture:thread/main"})
         stale = peer.wait(lambda value: value.get("id") == "old-list")["result"]["data"]
         self.assertIn("fixture:thread/main", {row["id"] for row in stale})
-        current = peer.rpc("thread/list", {})["data"]
+        current = peer.rpc("thread/list", {}, rid="new-list")["data"]
         self.assertNotIn("fixture:thread/main", {row["id"] for row in current})
         self.assertNotIn("fixture:thread/main", json.loads(self.state.read_text()))
 
