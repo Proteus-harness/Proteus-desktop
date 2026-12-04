@@ -217,22 +217,29 @@ pub fn model_problems(draft: &Draft, snapshot: &ConfigBuilderSnapshot) -> Vec<St
         problems.push("Модели принадлежат другому файлу. Правьте их в исходном конфиге.".into());
     }
     for (name, model) in &draft.models {
-        let target = if draft.model.as_deref() == Some(name) {
-            "Основной агент"
-        } else {
-            draft
-                .role_models
-                .iter()
-                .find_map(|(role, choice)| {
-                    (choice.as_deref() == Some(name)).then_some(role.as_str())
-                })
-                .unwrap_or(&model.model)
+        // Valid presets (and the alias-only error) need no role label.
+        // Resolve it once only if a diagnostic actually names this model.
+        let mut title = None;
+        let mut target = || {
+            *title.get_or_insert_with(|| {
+                if draft.model.as_deref() == Some(name) {
+                    "Основной агент"
+                } else {
+                    draft
+                        .role_models
+                        .iter()
+                        .find_map(|(role, choice)| {
+                            (choice.as_deref() == Some(name)).then_some(role.as_str())
+                        })
+                        .unwrap_or(&model.model)
+                }
+            })
         };
         if name.trim().is_empty() {
             problems.push("У модели должно быть непустое имя".into());
         }
         if model.provider.trim().is_empty() {
-            problems.push(format!("{target}: выберите подключение"));
+            problems.push(format!("{}: выберите подключение", target()));
         } else if !snapshot.model_modules.is_empty()
             && !snapshot
                 .model_modules
@@ -240,12 +247,13 @@ pub fn model_problems(draft: &Draft, snapshot: &ConfigBuilderSnapshot) -> Vec<St
                 .any(|module| module.id == model.provider)
         {
             problems.push(format!(
-                "{target}: подключение {} недоступно",
+                "{}: подключение {} недоступно",
+                target(),
                 model.provider
             ));
         }
         if model.model.trim().is_empty() {
-            problems.push(format!("{target}: укажите ID модели"));
+            problems.push(format!("{}: укажите ID модели", target()));
         }
         if model
             .reasoning
@@ -254,7 +262,8 @@ pub fn model_problems(draft: &Draft, snapshot: &ConfigBuilderSnapshot) -> Vec<St
             .is_some_and(|value| value.trim().is_empty())
         {
             problems.push(format!(
-                "{target}: effort должен быть непустым или отсутствовать"
+                "{}: effort должен быть непустым или отсутствовать",
+                target()
             ));
         }
     }
