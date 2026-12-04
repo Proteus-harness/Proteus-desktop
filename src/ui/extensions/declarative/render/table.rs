@@ -1,6 +1,6 @@
 //! Table filtering is local to the native widget.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::*;
@@ -57,25 +57,35 @@ impl RenderOnce for Filterable {
             Some(text) => text.trim().to_lowercase(),
             None => String::from(source).trim().to_lowercase(),
         };
-        let mut rows = self
-            .rows
-            .iter()
-            .map(Vec::as_slice)
-            .filter(|row| row_matches(row, &query))
-            .peekable();
-        let no_matches = !query.is_empty() && rows.peek().is_none();
+        let search = search::field(&input)
+            .small()
+            .w_full()
+            .max_w(prefs::scaled(240.))
+            .aria_label("Фильтр таблицы")
+            .cleanable(true);
+        let (table, no_matches) = if MatchingRows::can_cache(self.rows.len(), &query) {
+            let matched = window.with_id(self.id.clone(), |window| {
+                window.use_keyed_state("matching-rows", cx, |_, _| MatchingRows::default())
+            });
+            matched.update(cx, |matched, _| matched.prepare(&self.rows, query));
+            let indices = &matched.read(cx).indices;
+            let rows = indices.iter().map(|&index| self.rows[usize::from(index)].as_slice());
+            (render(&self.columns, rows, cx), indices.is_empty())
+        } else {
+            let mut rows = self
+                .rows
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|row| row_matches(row, &query))
+                .peekable();
+            let no_matches = !query.is_empty() && rows.peek().is_none();
+            (render(&self.columns, rows, cx), no_matches)
+        };
         v_flex()
             .min_w_0()
             .gap_2()
-            .child(
-                search::field(&input)
-                    .small()
-                    .w_full()
-                    .max_w(prefs::scaled(240.))
-                    .aria_label("Фильтр таблицы")
-                    .cleanable(true),
-            )
-            .child(render(&self.columns, rows, cx))
+            .child(search)
+            .child(table)
             .when(no_matches, |table| {
                 table.child(
                     div()
@@ -84,6 +94,36 @@ impl RenderOnce for Filterable {
                         .child("Ничего не найдено"),
                 )
             })
+    }
+}
+
+/// The filter is local window state. Keep row indices, never another owner
+/// of a table payload. A different accepted row snapshot needs a fresh match.
+#[derive(Default)]
+struct MatchingRows {
+    source: Weak<Vec<Vec<String>>>,
+    query: Box<str>,
+    indices: Box<[u16]>,
+}
+
+impl MatchingRows {
+    fn can_cache(rows: usize, query: &str) -> bool {
+        // Keep this per visible filtered table small even when everything
+        // matches: up to 16 KiB of indices and 1 KiB of normalized query.
+        (32..=8192).contains(&rows) && !query.is_empty() && query.len() <= 1024
+    }
+
+    fn prepare(&mut self, source: &Arc<Vec<Vec<String>>>, query: String) {
+        if self.source.as_ptr() == Arc::as_ptr(source) && self.query.as_ref() == query {
+            return;
+        }
+        self.indices = source
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| row_matches(row, &query).then_some(index as u16))
+            .collect();
+        self.source = Arc::downgrade(source);
+        self.query = query.into_boxed_str();
     }
 }
 
@@ -134,7 +174,36 @@ pub(super) fn render<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::row_matches;
+    use std::sync::Arc;
+
+    use super::{MatchingRows, row_matches};
+
+    #[test]
+    fn matching_rows_follow_the_query_and_the_current_snapshot() {
+        assert!(MatchingRows::can_cache(8192, "север"));
+        assert!(!MatchingRows::can_cache(8193, "север"));
+        assert!(!MatchingRows::can_cache(500, &"я".repeat(513)));
+        assert!(!MatchingRows::can_cache(500, ""));
+        assert!(!MatchingRows::can_cache(31, "юг"));
+        let first = Arc::new(vec![
+            vec!["Север".into()],
+            vec!["ЮГ".into()],
+            vec!["север".into()],
+        ]);
+        let mut matches = MatchingRows::default();
+        matches.prepare(&first, "север".into());
+        assert_eq!(matches.indices.as_ref(), &[0, 2]);
+        assert_eq!(Arc::strong_count(&first), 1);
+        matches.prepare(&first, "юг".into());
+        assert_eq!(matches.indices.as_ref(), &[1]);
+
+        let second = Arc::new(vec![vec!["ЮГ".into()], vec!["Север".into()]]);
+        matches.prepare(&second, "юг".into());
+        assert_eq!(matches.indices.as_ref(), &[0]);
+        matches.prepare(&second, "восток".into());
+        assert!(matches.indices.is_empty());
+        assert_eq!(Arc::strong_count(&second), 1);
+    }
 
     #[test]
     fn table_search_matches_any_cell_including_cyrillic() {
