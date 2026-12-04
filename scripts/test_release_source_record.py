@@ -30,11 +30,12 @@ class SourceRecordTests(unittest.TestCase):
         self.git("add", ".")
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                  "commit", "-qm", "base")
+        self.revision = self.git("rev-parse", "HEAD").decode("ascii")
         return name
 
     def assert_status(self, *, dirty):
         expected = {"repository": "https://github.com/Proteus-harness/Proteus-core.git",
-                    "commit": self.git("rev-parse", "HEAD").decode("ascii"), "dirty": dirty}
+                    "commit": self.revision, "dirty": dirty}
         self.assertEqual(bool(self.git("status", "--porcelain", "--untracked-files=normal")), dirty)
         self.assertEqual(source_record("Proteus-core", self.root), expected)
 
@@ -54,7 +55,7 @@ class SourceRecordTests(unittest.TestCase):
     def test_sha256_checkout_keeps_full_revision(self):
         self.initialize("sha256")
         self.assert_status(dirty=False)
-        self.assertEqual(len(source_record("Proteus-core", self.root)["commit"]), 64)
+        self.assertEqual(len(self.revision), 64)
 
     def test_unborn_repository_is_rejected(self):
         self.git("init", "-q", "--template=")
