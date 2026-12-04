@@ -24,15 +24,19 @@ fn can_join_run(entry: &Entry) -> bool {
 /// reasoning tail visible until it completes or the next call arrives.
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
     let span = tool_run(entries, ix)?;
-    let members = &entries[span.clone()];
-    let last = members.iter().rposition(is_tool)?;
-    let after_last_tool = span.start + last + 1;
-    let end = entries[after_last_tool..span.end]
-        .iter()
-        .position(|entry| entry.streaming)
-        .map_or(span.end, |offset| after_last_tool + offset);
-    let run = span.start..end;
-    (run.len() > 1 && run.contains(&ix)).then_some(run)
+    let start = span.start;
+    let mut end = span.end;
+    for (offset, entry) in entries[span].iter().enumerate().rev() {
+        // Candidate spans contain only reasoning and foldable calls.
+        if entry.role != Role::Reasoning {
+            let run = start..end;
+            return (run.len() > 1 && run.contains(&ix)).then_some(run);
+        }
+        if entry.streaming {
+            end = start + offset;
+        }
+    }
+    None
 }
 
 /// Opening a chain is tied to its first call, even if an older page adds
