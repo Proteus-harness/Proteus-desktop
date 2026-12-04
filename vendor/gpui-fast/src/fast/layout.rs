@@ -941,19 +941,7 @@ impl TaffyLayoutEngine {
         self.taffy
             .set_style(id.into(), requested)
             .expect(EXPECT_MESSAGE);
-        let stack = &mut self.layout_bounds_scratch_space;
-        stack.push(id);
-        while let Some(id) = stack.pop() {
-            self.absolute_layout_bounds.remove(&id);
-            self.absolute_outer_origins.remove(&id);
-            stack.extend(
-                self.taffy
-                    .children(id.into())
-                    .expect(EXPECT_MESSAGE)
-                    .into_iter()
-                    .map(LayoutId::from),
-            );
-        }
+        self.invalidate_subtree_bounds(id);
         self.absolute_outer_origins.insert(id, origin);
         self.absolute_layout_bounds.insert(id, bounds);
     }
@@ -1465,6 +1453,39 @@ mod tests {
     use super::layout_fingerprint;
     use crate::px;
     use crate::{GridTemplate, Style, taffy::ToTaffy as _};
+
+    #[test]
+    fn invalidating_nested_bounds_preserves_unrelated_nodes() {
+        use crate::{Bounds, LayoutId, Point, taffy::TaffyLayoutEngine};
+
+        let mut engine = TaffyLayoutEngine::new();
+        let style = Style::default().to_taffy(px(16.), 1.);
+        let grandchild = engine.taffy.new_leaf(style.clone()).unwrap();
+        let child = engine
+            .taffy
+            .new_with_children(style.clone(), &[grandchild])
+            .unwrap();
+        let branch = engine
+            .taffy
+            .new_with_children(style.clone(), &[child])
+            .unwrap();
+        let sibling = engine.taffy.new_leaf(style.clone()).unwrap();
+        let root = engine
+            .taffy
+            .new_with_children(style, &[branch, sibling])
+            .unwrap();
+        let nodes = [root, sibling, branch, child, grandchild];
+        for id in nodes.map(LayoutId::from) {
+            engine.absolute_layout_bounds.insert(id, Bounds::default());
+            engine.absolute_outer_origins.insert(id, Point::default());
+        }
+
+        engine.invalidate_subtree_bounds(branch.into());
+        for (index, id) in nodes.map(LayoutId::from).iter().enumerate() {
+            assert_eq!(engine.absolute_layout_bounds.get(id).is_some(), index < 2);
+            assert_eq!(engine.absolute_outer_origins.get(id).is_some(), index < 2);
+        }
+    }
 
     #[test]
     fn fractional_grid_tracks_keep_default_one_and_invalidate_changed_layout() {
