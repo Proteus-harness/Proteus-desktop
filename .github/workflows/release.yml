@@ -80,9 +80,7 @@ jobs:
           restore-keys: |
             deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-
             deps-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-
-      - name: Validate clean source pins and release version
-        run: python3 scripts/release.py check --tag "$PROTEUS_RELEASE_TAG"
-      - name: Existing workspace and package gates
+      - name: Workspace and package gates (including source checks)
         run: python3 scripts/release.py gates --section '${{ matrix.section }}'
 
   build:
