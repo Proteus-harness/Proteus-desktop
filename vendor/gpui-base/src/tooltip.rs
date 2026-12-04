@@ -282,12 +282,21 @@ impl TooltipOverlay {
         }));
     }
 
-    pub fn hide(&mut self, cx: &mut Context<Self>) {
-        let changed = self.content.is_some()
+    /// Whether hiding would clear a visible, pending or transitioning tooltip.
+    pub fn needs_hide(&self) -> bool {
+        self.is_switching || self.has_presentation()
+    }
+
+    fn has_presentation(&self) -> bool {
+        self.content.is_some()
             || self.previous_bounds.is_some()
             || self.had_recent_tooltip
             || self.show_task.is_some()
-            || self.hide_task.is_some();
+            || self.hide_task.is_some()
+    }
+
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        let changed = self.has_presentation();
         self.content = None;
         self.previous_bounds = None;
         self.had_recent_tooltip = false;

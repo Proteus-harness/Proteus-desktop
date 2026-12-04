@@ -146,7 +146,13 @@ pub(super) fn dismiss(window: &mut Window, cx: &mut App) {
     replace_owner(window, None);
     replace_suppressed(window, window.focused(cx).map(|focus| focus.downgrade()));
     set_pressed(window, None);
-    update(cx, window, |overlay, _, cx| overlay.hide(cx));
+    // A mutable entity lease marks a change even when hide has no work.
+    // Idle tooltips should not prevent scroll-only layer reuse.
+    if let Some(overlay) = overlay_for(cx, window)
+        && overlay.read(cx).needs_hide()
+    {
+        overlay.update(cx, |overlay, cx| overlay.hide(cx));
+    }
 }
 
 pub(super) fn moved(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
@@ -285,16 +291,18 @@ fn present(
     motion::tooltip(element, transition, cx)
 }
 
+fn overlay_for(cx: &App, window: &Window) -> Option<Entity<TooltipOverlay>> {
+    cx.try_global::<Overlay>()
+        .and_then(|overlays| overlays.0.get(&window.window_handle().window_id()))
+        .and_then(WeakEntity::upgrade)
+}
+
 fn update(
     cx: &mut App,
     window: &mut Window,
     f: impl FnOnce(&mut TooltipOverlay, &mut Window, &mut gpui_kit::Context<TooltipOverlay>),
 ) {
-    if let Some(overlay) = cx
-        .try_global::<Overlay>()
-        .and_then(|overlays| overlays.0.get(&window.window_handle().window_id()))
-        .and_then(WeakEntity::upgrade)
-    {
+    if let Some(overlay) = overlay_for(cx, window) {
         overlay.update(cx, |overlay, cx| f(overlay, window, cx));
     }
 }
