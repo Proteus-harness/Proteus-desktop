@@ -15,6 +15,7 @@ def reply(request, value):
 
 
 held = []
+late = None
 approval = None
 for line in sys.stdin:
     request = json.loads(line)
@@ -63,8 +64,14 @@ for line in sys.stdin:
     elif method == "timeout":
         emit({"method": "holding", "params": {}})
     elif method == "late":
-        time.sleep(0.05)
-        reply(request, "late result")
+        assert late is None, "client replayed a timed-out request"
+        late = request
+    elif method == "release_late":
+        assert late is not None, "timed-out request was not sent"
+        assert late["id"] != request["id"], "client reused the timed-out request ID"
+        reply(late, "late result")
+        late = None
+        reply(request, request["params"])
     elif method == "close_stdin":
         reply(request, None)
         os.close(0)

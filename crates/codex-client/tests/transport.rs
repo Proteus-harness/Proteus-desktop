@@ -122,8 +122,10 @@ fn timeout_does_not_replay_or_misroute_late_reply() {
         client.request_timeout("late", Value::Null, Duration::from_millis(5)),
         Err(Error::TimedOut)
     );
+    // The peer holds the old response until this request, then writes the
+    // stale reply before replying to the new request on the same stream.
     assert_eq!(
-        client.request("echo", json!("fresh")).unwrap(),
+        client.request("release_late", json!("fresh")).unwrap(),
         json!("fresh")
     );
     assert!(client.is_connected());
