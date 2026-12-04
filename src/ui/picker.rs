@@ -290,6 +290,9 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<R
     let mut matches = Vec::new();
     let mut rows = Vec::new();
     let mut previous_group = None;
+    // Consecutive model choices often share a provider name. Only normalize
+    // it when a query term is missing from the choice's own label.
+    let mut folded_group: Option<(&str, String)> = None;
     for (index, option) in options.iter().enumerate() {
         let group = option
             .group
@@ -297,9 +300,19 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<R
             .filter(|group| !group.trim().is_empty());
         if !terms.is_empty() {
             let label = option.label.to_lowercase();
-            let heading = group.map(|group| group.to_lowercase());
             if !terms.iter().all(|term| {
-                label.contains(term) || heading.as_ref().is_some_and(|group| group.contains(term))
+                if label.contains(term) {
+                    return true;
+                }
+                let Some(group) = group.map(SharedString::as_str) else {
+                    return false;
+                };
+                if folded_group.as_ref().is_none_or(|(name, _)| *name != group) {
+                    folded_group = Some((group, group.to_lowercase()));
+                }
+                folded_group
+                    .as_ref()
+                    .is_some_and(|(_, heading)| heading.contains(term))
             }) {
                 continue;
             }
@@ -524,5 +537,43 @@ mod tests {
         let (choices, rows) = matching(&options, "opencode flash");
         assert_eq!(choices, [MatchedChoice { option: 2, row: 1 }]);
         assert_eq!(rows, [Row::Heading("OpenCode Go".into()), Row::Choice(0)]);
+    }
+    #[::core::prelude::v1::test]
+    fn grouped_queries_reuse_unicode_headings_without_changing_visible_sections() {
+        let options = [
+            (Some("  ΟΣ  "), "Астра"),
+            (Some("OpenAI"), "Unrelated"),
+            (Some("  ΟΣ  "), "Астра local"),
+            (Some("   "), "ος астра"),
+            (Some("  ΟΣ  "), "Астра remote"),
+            (Some("  ΟΣ  "), "Rejected"),
+        ]
+        .map(|(group, label)| Choice {
+            label: label.into(),
+            value: label,
+            selected: label.ends_with("remote"),
+            group: group.map(Into::into),
+        });
+        let (choices, rows) = matching(&options, "ος астра");
+        assert_eq!(
+            choices,
+            [
+                MatchedChoice { option: 0, row: 1 },
+                MatchedChoice { option: 2, row: 2 },
+                MatchedChoice { option: 3, row: 3 },
+                MatchedChoice { option: 4, row: 5 },
+            ],
+        );
+        assert_eq!(
+            rows,
+            [
+                Row::Heading("  ΟΣ  ".into()),
+                Row::Choice(0),
+                Row::Choice(1),
+                Row::Choice(2),
+                Row::Heading("  ΟΣ  ".into()),
+                Row::Choice(3),
+            ],
+        );
     }
 }
