@@ -36,6 +36,9 @@ use gpui::{
 };
 use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
+mod scroll_surface;
+use scroll_surface::WaylandScrollSurface;
+
 delegate_noop!(WaylandClientStatePtr: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(WaylandClientStatePtr: ignore wl_subsurface::WlSubsurface);
 
@@ -388,6 +391,8 @@ impl Composition {
             native_surfaces: Vec::new(),
             order: Vec::new(),
             renderers_need_recreation: false,
+            scroll_surface: None,
+            scroll_surface_unavailable: false,
         })))
     }
 
@@ -406,7 +411,12 @@ impl Composition {
     /// overlays' renderers belong to the lost device and are created again
     /// from the new one before the next composed frame.
     pub(crate) fn renderers_lost(&self) {
-        self.0.borrow_mut().renderers_need_recreation = true;
+        let mut composition = self.0.borrow_mut();
+        composition.renderers_need_recreation = true;
+        composition.scroll_surface_unavailable = false;
+        if let Some(surface) = &mut composition.scroll_surface {
+            surface.hide();
+        }
     }
 }
 
@@ -424,6 +434,8 @@ struct WaylandComposition {
     native_surfaces: Vec<Weak<RefCell<WaylandNativeSurfaceState>>>,
     order: Vec<PlatformCompositionSurface>,
     renderers_need_recreation: bool,
+    scroll_surface: Option<WaylandScrollSurface>,
+    scroll_surface_unavailable: bool,
 }
 
 impl WaylandComposition {
@@ -579,6 +591,11 @@ impl WaylandComposition {
     }
 
     fn resize(&mut self, size: Size<DevicePixels>, scale: f32) {
+        if (self.size != size || self.scale != scale)
+            && let Some(surface) = &mut self.scroll_surface
+        {
+            surface.hide();
+        }
         self.size = size;
         self.scale = scale;
         for surface in self.gpui_surfaces.values_mut() {
@@ -593,6 +610,7 @@ impl WaylandComposition {
     }
 
     fn destroy(&mut self) {
+        self.scroll_surface = None;
         for (_, mut surface) in self.gpui_surfaces.drain() {
             surface.destroy(&self.client);
         }
@@ -763,6 +781,9 @@ pub(crate) fn set_composition_order(
         })
         .context("composition has no GPUI base surface")?;
     let mut composition = state.fast_composition.0.borrow_mut();
+    if let Some(surface) = &mut composition.scroll_surface {
+        surface.hide();
+    }
 
     let active_gpui_surfaces = surfaces
         .iter()

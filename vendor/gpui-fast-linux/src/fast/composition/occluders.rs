@@ -208,6 +208,7 @@ mod tests {
             generation: 0,
             background: Default::default(),
             tile_size: 0,
+            scroll_surface: false,
             content: child.into(),
             dirty_tiles: Vec::new(),
         });

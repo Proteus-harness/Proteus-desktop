@@ -539,6 +539,7 @@ pub(crate) fn insert_tile_quads(
         generation: record.generation,
         background: record.background,
         tile_size: TILE_SIZE,
+        scroll_surface: layer.rows.list && layer.rows.raster_tiles,
         content: record.content.clone(),
         dirty_tiles: record.dirty_tiles.clone(),
     };

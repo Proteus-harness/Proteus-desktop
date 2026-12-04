@@ -121,6 +121,8 @@ pub struct WaylandWindowState {
     /// mustn't outlive the window, which a display mode switch relies on.
     pub(crate) renderer: Option<WgpuRenderer>,
     pub(crate) fast_composition: crate::fast::composition::wayland::Composition,
+    scroll_surface_enabled: bool,
+    scroll_surface_base: Option<gpui::ScrollSurface>,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -646,6 +648,9 @@ impl WaylandWindowState {
                 &surface,
                 options.bounds.size,
             ),
+            scroll_surface_enabled: std::env::var_os("GPUI_WAYLAND_SCROLL_SURFACE")
+                .is_some_and(|value| value == "1"),
+            scroll_surface_base: None,
             surface_state,
             parent,
             children: FxHashMap::default(),
@@ -1710,6 +1715,7 @@ impl WaylandWindowStatePtr {
                 state.scale = scale;
             }
             let device_bounds = state.bounds.to_device_pixels(state.scale);
+            state.scroll_surface_base = None;
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(device_bounds.size);
             }
@@ -2221,6 +2227,8 @@ impl PlatformWindow for WaylandWindow {
         };
 
         if renderer.device_lost() {
+            state.scroll_surface_base = None;
+            state.fast_composition.hide_scroll_surface();
             pacing_trace::record(Pace::RendererRecovery, || {
                 (
                     PaceScope {
@@ -2256,6 +2264,19 @@ impl PlatformWindow for WaylandWindow {
             return;
         }
 
+        let scroll =
+            if state.scroll_surface_enabled && state.fast_composition.scroll_surface_supported() {
+                scene.scroll_surface()
+            } else {
+                None
+            };
+        // The cached parent must still describe the pixels outside the
+        // history. A resize, output update, or changed chrome needs a base draw.
+        let reuse_base = !state.redraw_requested
+            && state.presentation == PresentationState::Presented
+            && scroll.is_some()
+            && scroll == state.scroll_surface_base;
+
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
         let needs_callback = state.pending_frame_callback.is_none();
@@ -2276,7 +2297,29 @@ impl PlatformWindow for WaylandWindow {
             pacing_trace::record(Pace::CallbackRequested, || (scope(), 0));
         }
         let entered = pacing_trace::mark_renderer_start();
-        let succeeded = renderer.draw(scene);
+        let drew_scroll_surface = reuse_base
+            && scroll.is_some_and(|scroll| {
+                state
+                    .fast_composition
+                    .draw_scroll_surface(scene, renderer, scroll)
+            });
+        let succeeded = if drew_scroll_surface {
+            // Apply the child's synchronized commit and request the next
+            // frame while keeping the parent's current buffer attached.
+            state.surface.commit();
+            pacing_trace::record(Pace::ScrollSurfaceSubmitted, || (scope(), 0));
+            true
+        } else {
+            if state.scroll_surface_enabled {
+                state.fast_composition.hide_scroll_surface();
+            }
+            let succeeded = renderer.draw(scene);
+            state.scroll_surface_base = if succeeded { scroll } else { None };
+            if succeeded && state.scroll_surface_enabled {
+                state.fast_composition.finish_scroll_surface_hide();
+            }
+            succeeded
+        };
         let duration = entered.map(|start| start.elapsed());
         pacing_trace::record(
             if succeeded {

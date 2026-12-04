@@ -221,7 +221,11 @@ fn tile_rect(tile_size: u32) -> Bounds<ScaledPixels> {
 /// Feeds every field of `primitive`, in the space of the tile `tile`, that
 /// decides its pixels in the tile to `hasher`: all but its draw order and
 /// ids, which the scene assigns, with its masks clipped to the tile.
-fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &mut FxHasher) {
+pub(crate) fn hash_primitive(
+    primitive: &Primitive,
+    tile: &Bounds<ScaledPixels>,
+    hasher: &mut FxHasher,
+) {
     match primitive {
         Primitive::Shadow(shadow) => {
             hasher.write_u8(0);

@@ -215,6 +215,7 @@ pub use profiler::*;
 #[cfg(any(target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
 pub use refineable::*;
+pub use fast::scroll_surface::ScrollSurface;
 pub use scene::*;
 pub use shared_uri::*;
 use std::{any::Any, future::Future};

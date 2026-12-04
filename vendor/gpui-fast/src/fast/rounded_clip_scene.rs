@@ -17,8 +17,8 @@ use crate::{
     PolychromeSprite, Rgba, Scene, TileId, scene::PaintOperation,
 };
 
-const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
-const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
+pub(crate) const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
+pub(crate) const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
 
 /// Materialize private paint scopes as existing, renderer-readable layer
 /// objects. Preserve the original operation stream for retained paint ranges.
@@ -70,6 +70,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                     generation: 0,
                     background: Rgba::default(),
                     tile_size: 0,
+                    scroll_surface: false,
                     content: LayerContent::from(child),
                     dirty_tiles: Vec::new(),
                 });
@@ -128,6 +129,7 @@ fn geometry(shape: Shape) -> LayerFrame {
             a: r.bottom_left.height.0,
         },
         tile_size: 0,
+        scroll_surface: false,
         content: Scene::default().into(),
         dirty_tiles: Vec::new(),
     }
