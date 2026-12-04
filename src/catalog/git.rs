@@ -358,7 +358,7 @@ fn checkout(repo: &str, commit: &str, files: &[&Item], worktree: &Path, dir: &Pa
     if files.is_empty() {
         return Ok(());
     }
-    fetch_files(repo, files, dir)?;
+    fetch_files(repo, &file_oids(files), dir)?;
     let worktree = worktree.to_str().context("Путь к кэшу не в UTF-8")?;
     let paths = files
         .iter()
@@ -385,16 +385,24 @@ fn checkout(repo: &str, commit: &str, files: &[&Item], worktree: &Path, dir: &Pa
     Ok(())
 }
 
-fn fetch_files(repo: &str, files: &[&Item], dir: &Path) -> Result<()> {
-    let oids = files
+fn file_oids(files: &[&Item]) -> String {
+    files
         .iter()
         .map(|item| format!("{}\n", item.oid))
-        .collect::<String>();
-    let present = run(
+        .collect()
+}
+
+fn check_files(repo: &str, oids: &str, dir: &Path) -> Result<Vec<u8>> {
+    run(
         &["--git-dir", repo, "cat-file", "--batch-check"],
         dir,
         Some(oids.as_bytes()),
-    )?;
+    )
+}
+
+// The caller can reuse the metadata only when no objects needed fetching.
+fn fetch_files(repo: &str, oids: &str, dir: &Path) -> Result<Option<Vec<u8>>> {
+    let present = check_files(repo, oids, dir)?;
     let missing = String::from_utf8_lossy(&present)
         .lines()
         .filter_map(|line| line.strip_suffix(" missing"))
@@ -414,6 +422,7 @@ fn fetch_files(repo: &str, files: &[&Item], dir: &Path) -> Result<()> {
         ];
         args.extend(missing.iter().map(String::as_str));
         run(&args, dir, None)?;
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some(present))
 }

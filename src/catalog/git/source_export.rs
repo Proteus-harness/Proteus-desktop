@@ -11,7 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Item, Source, fetch_files, list, lock, repo_path, run, run_to_file, schema};
+use super::{
+    Item, Source, check_files, fetch_files, file_oids, list, lock, repo_path, run, run_to_file, schema,
+};
 
 const MAX_FILES: usize = 16_384;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -107,16 +109,11 @@ fn export_bounded(
             .context("Файл находится вне папки исходников")?;
     }
     let files = items.iter().collect::<Vec<_>>();
-    fetch_files(repo, &files, cache)?;
-    let input = files
-        .iter()
-        .map(|item| format!("{}\n", item.oid))
-        .collect::<String>();
-    let metadata = run(
-        &["--git-dir", repo, "cat-file", "--batch-check"],
-        cache,
-        Some(input.as_bytes()),
-    )?;
+    let input = file_oids(&files);
+    let metadata = match fetch_files(repo, &input, cache)? {
+        Some(present) => present,
+        None => check_files(repo, &input, cache)?,
+    };
     let metadata = String::from_utf8(metadata).context("Неверные размеры Git-объектов")?;
     let sizes = sizes(&metadata, &files, max_bytes)?;
 
