@@ -1240,7 +1240,9 @@ impl RenderOnce for ChatList {
                                 {
                                     let timeline = timeline.clone();
                                     window.defer(cx, move |_, cx| {
-                                        timeline.update(cx, |_, cx| cx.notify());
+                                        timeline.update(cx, |timeline, cx| {
+                                            timeline.sync_viewport(cx);
+                                        });
                                     });
                                 }
                                 // Read row bounds after layout so the list owner can

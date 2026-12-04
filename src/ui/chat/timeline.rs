@@ -101,6 +101,28 @@ impl Timeline {
                     != visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
     }
 
+    pub(super) fn sync_viewport(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.upgrade() else {
+            return;
+        };
+        self.request_index(&chat, cx);
+        self.refresh_viewport(chat.read(cx), cx);
+        cx.notify();
+    }
+
+    fn refresh_viewport(&mut self, chat: &Chat, cx: &App) {
+        let scroller = self.scroller.read(cx);
+        let (height, revision) = scroller.timeline_position();
+        let range = document_range(chat);
+        self.update(revision, range, chat);
+        self.height = height;
+        self.active = if self.marks().len() >= 2 {
+            visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
+        } else {
+            0..0
+        };
+    }
+
     fn index_source<'a>(&self, chat: &'a Chat) -> Option<(&'a Api, &'a str)> {
         let api = chat.api.as_ref()?;
         let revision = &chat.history.turn_cursor()?.revision;
@@ -141,7 +163,7 @@ impl Timeline {
             }) => *retry_if_failed = true,
             Some(IndexAttempt::Failed(_)) => {
                 self.attempt = None;
-                cx.notify();
+                self.sync_after_layout(cx);
             }
             None => {}
         }
@@ -182,7 +204,8 @@ impl Timeline {
             return;
         }
         let retry_if_failed = *retry_if_failed;
-        let turns = self.chat.upgrade().and_then(|chat| {
+        let chat = self.chat.upgrade();
+        let turns = chat.as_ref().and_then(|chat| {
             let chat = chat.read(cx);
             let api = chat.api.as_ref()?;
             let cursor = chat.history.turn_cursor()?;
@@ -198,12 +221,24 @@ impl Timeline {
                 session: request.session,
                 turns,
             });
-        } else if !retry_if_failed {
+        } else if retry_if_failed {
+            self.sync_after_layout(cx);
+            return;
+        } else {
             // An unavailable old endpoint (or a failed retry) falls back to
-            // resident turns without making another request on each render.
+            // resident turns without making another request on each frame.
             self.attempt = Some(IndexAttempt::Failed(request));
         }
+        if let Some(chat) = chat {
+            self.refresh_viewport(chat.read(cx), cx);
+        }
         cx.notify();
+    }
+
+    fn sync_after_layout(&self, cx: &mut App) {
+        // Retry through the list's layout callback even if the timeline's
+        // retained subtree could be refreshed on its own.
+        cx.notify(self.scroller.entity_id());
     }
 
     fn update(&mut self, revision: u64, range: Option<HistoryRange>, chat: &Chat) {
@@ -265,20 +300,12 @@ impl Timeline {
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(chat) = self.chat.upgrade() else {
+        if self.chat.upgrade().is_none() {
             return Empty.into_any_element();
-        };
-        self.request_index(&chat, cx);
-        let chat = chat.read(cx);
-        let scroller = self.scroller.read(cx);
-        let (height, revision) = scroller.timeline_position();
-        let range = document_range(chat);
-        let visible = offset_rows(scroller.timeline_rows(), range);
-        self.update(revision, range, chat);
-        self.height = height;
-        self.active = visible_marks(self.marks(), visible);
-
-        let room = prefs::unscaled(height.unwrap_or(window.viewport_size().height), window)
+        }
+        // Layout synchronizes the discrete turn range so a pixel scroll
+        // within those turns can retain the marker subtree.
+        let room = prefs::unscaled(self.height.unwrap_or(window.viewport_size().height), window)
             - TOP_INSET * 2.;
         let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
         let marks = self.marks();
@@ -598,7 +625,7 @@ mod tests {
             });
         };
         let begin = |app: &mut TestAppContext| {
-            // Enter the same attempt state as a render, without HTTP or timers.
+            // Enter the same attempt state as a viewport sync, without HTTP or timers.
             timeline.update(app, |this, cx| {
                 this.begin_index(chat.read(cx)).map(|(_, key)| key)
             })
@@ -651,6 +678,7 @@ mod tests {
                 cx,
             );
             assert_eq!(this.index.as_ref().unwrap().turns.user_rows, [0]);
+            assert_eq!(this.marks().saved, [0]);
         });
         assert!(
             begin(&mut app).is_none(),

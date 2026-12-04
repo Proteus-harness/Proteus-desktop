@@ -27,7 +27,8 @@ use crate::{
             record::LayerRecord,
             scene::{
                 LayerContent, LayerFrame, LayerKey, TILE_COORD_BIAS, decode_layer_tile,
-                layer_tile_id, layer_tile_texture_id, translate_primitive, visible_bounds,
+                glyph_outside_viewport, layer_tile_id, layer_tile_texture_id, translate_primitive,
+                visible_bounds,
             },
             tiles::{dirty_tiles, tile_hashes},
         },
@@ -42,9 +43,10 @@ use std::{mem, ops::Range, rc::Rc};
 /// The side of a tile, in device pixels.
 pub(crate) const TILE_SIZE: u32 = 512;
 
-// The renderer keeps every tile used by the current frame, even if those
-// tiles alone go over its cache budget. Large lists keep using row replay.
-const MAX_VISIBLE_LIST_TILES: usize = 12;
+// A 512×512 RGBA tile uses 1 MiB. Allow for an unaligned 1440p viewport,
+// and leave room in WGPU's 64 MiB cache for retained and other layer tiles.
+const MAX_VISIBLE_LIST_TILES: usize = 24;
+const LIST_RASTER_FRAME_TILE_BUDGET: usize = 48;
 
 /// The layer whose content is being prepainted or painted.
 pub(crate) struct Painting {
@@ -466,7 +468,7 @@ pub(crate) fn insert_layer(
     if layer.rows.list {
         if layer.rows.raster_content_supported
             && layer.rows.raster_tiles
-            && list_tile_viewport(viewport, translation)
+            && list_tile_viewport(&window.next_frame.scene, viewport, translation)
             && let Some(backdrop) = list_tile_backdrop(
                 &window.next_frame.scene,
                 viewport,
@@ -543,14 +545,38 @@ pub(crate) fn list_tile_backdrop(
     background::opaque_quad(scene, end, viewport)
 }
 
-fn list_tile_viewport(viewport: Bounds<ScaledPixels>, translation: Point<ScaledPixels>) -> bool {
+fn list_tile_viewport(
+    scene: &Scene,
+    viewport: Bounds<ScaledPixels>,
+    translation: Point<ScaledPixels>,
+) -> bool {
     let (columns, rows) = viewport_tiles(viewport, translation);
-    !viewport.is_empty()
-        && columns.start >= -TILE_COORD_BIAS
-        && columns.end <= TILE_COORD_BIAS
-        && rows.start >= -TILE_COORD_BIAS
-        && rows.end <= TILE_COORD_BIAS
-        && columns.len().saturating_mul(rows.len()) <= MAX_VISIBLE_LIST_TILES
+    let visible_tiles = columns.len().saturating_mul(rows.len());
+    if viewport.is_empty()
+        || columns.start < -TILE_COORD_BIAS
+        || columns.end > TILE_COORD_BIAS
+        || rows.start < -TILE_COORD_BIAS
+        || rows.end > TILE_COORD_BIAS
+        || visible_tiles > MAX_VISIBLE_LIST_TILES
+    {
+        return false;
+    }
+
+    // The renderer keeps tiles used by the current frame even under cache
+    // pressure. Count prior tile quads, including those in pending batches.
+    scene.layers.frames.is_empty()
+        || scene
+            .paint_operations
+            .iter()
+            .filter(|operation| {
+                let PaintOperation::Primitive(Primitive::PolychromeSprite(sprite)) = operation
+                else {
+                    return false;
+                };
+                decode_layer_tile(sprite.tile.texture_id, sprite.tile.tile_id).is_some()
+            })
+            .nth(LIST_RASTER_FRAME_TILE_BUDGET - visible_tiles)
+            .is_none()
 }
 
 fn viewport_tiles(
@@ -564,6 +590,59 @@ fn viewport_tiles(
         (min.x.0 / side).floor() as i32..(max.x.0 / side).ceil() as i32,
         (min.y.0 / side).floor() as i32..(max.y.0 / side).ceil() as i32,
     )
+}
+
+#[cfg(test)]
+mod list_tile_tests {
+    use super::*;
+
+    fn unaligned_viewport(width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds::new(
+            point(ScaledPixels(100.), ScaledPixels(100.)),
+            size2(ScaledPixels(width), ScaledPixels(height)),
+        )
+    }
+
+    #[test]
+    fn list_rasterizes_unaligned_1440p_viewport_within_the_tile_limit() {
+        let scene = Scene::default();
+        let translation = Point::default();
+        let viewport = unaligned_viewport(2560., 1440.);
+        let (columns, rows) = viewport_tiles(viewport, translation);
+        assert_eq!(columns.len() * rows.len(), 24);
+        assert!(list_tile_viewport(&scene, viewport, translation));
+        assert!(!list_tile_viewport(
+            &scene,
+            unaligned_viewport(3840., 2160.),
+            translation,
+        ));
+    }
+
+    #[test]
+    fn list_raster_budget_includes_prior_tiles_in_pending_batches() {
+        let mut scene = Scene::default();
+        let translation = Point::default();
+        let viewport = unaligned_viewport(2560., 1440.);
+        scene.push_layer(viewport);
+        for key in 0..2 {
+            let layer = Layer {
+                key: LayerKey(key),
+                generation: 0,
+                record: Some(LayerRecord::default()),
+                policy: Default::default(),
+                input: Default::default(),
+                rows: Default::default(),
+                last_composited_frame: 0,
+                prepainted: None,
+            };
+            assert!(list_tile_viewport(&scene, viewport, translation));
+            insert_tile_quads(&mut scene, &layer, viewport, translation);
+        }
+        assert!(scene.polychrome_sprites.is_empty());
+        assert!(!list_tile_viewport(&scene, viewport, translation));
+        scene.pop_layer();
+        assert_eq!(scene.polychrome_sprites.len(), 48);
+    }
 }
 
 /// Inserts into `scene` the quads of the tiles of `layer` that show in
@@ -840,6 +919,9 @@ pub(crate) fn draw_into_frame<'a>(
         quads.flush(scene);
         match operation {
             PaintOperation::Primitive(primitive) => {
+                if glyph_outside_viewport(primitive, delta, &viewport) {
+                    continue;
+                }
                 let mut primitive = translate_primitive(primitive, delta);
                 clip_primitive(&mut primitive, viewports);
                 scene.insert_primitive(primitive);

@@ -34,6 +34,8 @@ mod timeline {
         pub(super) fn viewport_changed(&self, _: &App) -> bool {
             false
         }
+
+        pub(super) fn sync_viewport(&mut self, _: &mut Context<Self>) {}
     }
 
     impl Render for Timeline {

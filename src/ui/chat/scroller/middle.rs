@@ -9,7 +9,7 @@ use gpui_kit::*;
 use super::ChatScroller;
 use crate::ui::prefs;
 
-const MAX_SPEED: f32 = 6000.;
+const MAX_SPEED: f32 = 9000.;
 const MAX_FRAME_SECONDS: f32 = 1. / 30.;
 
 #[derive(Default)]
@@ -67,7 +67,7 @@ impl MiddleScroll {
         gesture.last_frame = now;
         let offset = gesture.pointer.y - gesture.origin.y;
         let distance = f32::from((offset.abs() - gesture.deadzone).max(px(0.)));
-        let speed = (distance * 12. + distance * distance * 0.12).min(MAX_SPEED);
+        let speed = (distance * 14. + distance * distance * 0.18).min(MAX_SPEED);
         Some(px(f32::from(offset).signum() * speed * dt))
     }
 }
@@ -251,12 +251,13 @@ mod tests {
         middle.begin(point(px(0.), px(0.)), px(12.), now);
         middle.moved(point(px(0.), px(50.)), Some(MouseButton::Middle));
         let near = middle.step(now + Duration::from_millis(16), true).unwrap();
-        middle.moved(point(px(0.), px(200.)), Some(MouseButton::Middle));
+        middle.moved(point(px(0.), px(100.)), Some(MouseButton::Middle));
         let far = middle.step(now + Duration::from_millis(32), true).unwrap();
-        assert!(far > near && near > px(0.));
+        assert!((near - px(12.67)).abs() < px(0.01));
+        assert!((far - px(42.01)).abs() < px(0.01));
         middle.moved(point(px(0.), px(-10000.)), Some(MouseButton::Middle));
         let delayed = middle.step(now + Duration::from_secs(60), true).unwrap();
-        assert!(delayed < px(0.) && delayed.abs() <= px(200.01));
+        assert!((delayed + px(300.)).abs() < px(0.01));
     }
 
     #[test]

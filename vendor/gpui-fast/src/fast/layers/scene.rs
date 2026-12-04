@@ -233,6 +233,23 @@ fn translate_bounds(
     }
 }
 
+/// Whether replay can skip an untransformed text sprite before copying it.
+/// Compare in window space using the same translation as the draw path.
+/// Transformed sprites stay on that path so they use its exact bounds.
+pub(crate) fn glyph_outside_viewport(
+    primitive: &Primitive,
+    delta: Point<ScaledPixels>,
+    viewport: &Bounds<ScaledPixels>,
+) -> bool {
+    let (bounds, transformation) = match primitive {
+        Primitive::MonochromeSprite(sprite) => (&sprite.bounds, &sprite.transformation),
+        Primitive::SubpixelSprite(sprite) => (&sprite.bounds, &sprite.transformation),
+        _ => return false,
+    };
+    *transformation == TransformationMatrix::unit()
+        && !translate_bounds(*bounds, delta).intersects(viewport)
+}
+
 /// The part of window (or content) space `primitive` can draw into: what
 /// the renderer rasterizes for it, clipped to its content mask. Shadow
 /// bounds include the drop blur or cover the entire inset element. Mono
@@ -353,3 +370,77 @@ fn translate_transformation(matrix: &mut TransformationMatrix, delta: Point<Scal
 
 /// Exported with the layer types (`gpui::painted_path_key`).
 pub use crate::fast::scene::painted_path_key;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AtlasTile, ContentMask, Hsla, MonochromeSprite, SubpixelSprite, scene::SpriteAnimationId,
+    };
+
+    #[test]
+    fn replay_culls_glyphs_only_while_outside_the_viewport() {
+        let pixels = |x, y| point(ScaledPixels(x), ScaledPixels(y));
+        let rect = |x, y, width, height| {
+            Bounds::new(
+                pixels(x, y),
+                size(ScaledPixels(width), ScaledPixels(height)),
+            )
+        };
+        let bounds = rect(12., 200., 8., 10.);
+        let viewport = rect(0., 0., 100., 100.);
+        let content_mask = ContentMask {
+            bounds: rect(0., 0., 100., 1000.),
+        };
+        let tile = AtlasTile {
+            texture_id: AtlasTextureId {
+                index: 0,
+                kind: AtlasTextureKind::Monochrome,
+            },
+            tile_id: TileId(0),
+            padding: 0,
+            bounds: Bounds::default(),
+        };
+        let sprites = [
+            Primitive::from(MonochromeSprite {
+                order: 0,
+                animation: SpriteAnimationId::NONE,
+                tile,
+                bounds,
+                content_mask,
+                color: Hsla::red(),
+                transformation: TransformationMatrix::unit(),
+            }),
+            Primitive::from(SubpixelSprite {
+                order: 0,
+                pad: 0,
+                tile,
+                bounds,
+                content_mask,
+                color: Hsla::red(),
+                transformation: TransformationMatrix::unit(),
+            }),
+        ];
+
+        for mut sprite in sprites {
+            for (delta, outside) in [
+                (pixels(0., 0.), true),
+                (pixels(0., -100.), true),
+                (pixels(0., -100.5), false),
+                (pixels(0., -150.), false),
+                (pixels(90., -150.), true),
+            ] {
+                assert_eq!(glyph_outside_viewport(&sprite, delta, &viewport), outside);
+            }
+
+            let transformation = TransformationMatrix::unit().translate(pixels(0., -150.));
+            match &mut sprite {
+                Primitive::MonochromeSprite(sprite) => sprite.transformation = transformation,
+                Primitive::SubpixelSprite(sprite) => sprite.transformation = transformation,
+                _ => unreachable!(),
+            }
+            assert!(visible_bounds(&sprite).intersects(&viewport));
+            assert!(!glyph_outside_viewport(&sprite, pixels(0., 0.), &viewport));
+        }
+    }
+}
