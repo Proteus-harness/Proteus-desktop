@@ -40,7 +40,6 @@ impl Workspace {
         self.invalidate_navigation();
         self.record_navigation(cx);
         let layout = self.tab_layout(cx);
-        let previous = self.navigation.clone();
         let available = |target: &Destination| match target {
             Destination::Tab(id) => layout.contains(id) || extensions::document(id, cx).is_some(),
             Destination::Settings { chat, page } => settings_target_available(
@@ -50,12 +49,12 @@ impl Workspace {
                 |id| extensions::find(id).is_some(),
             ),
         };
-        let target = match direction {
-            NavigationDirection::Back => self.navigation.back(available),
-            NavigationDirection::Forward => self.navigation.forward(available),
+        let step = match direction {
+            NavigationDirection::Back => self.navigation.back_step(available),
+            NavigationDirection::Forward => self.navigation.forward_step(available),
         };
-        let Some(target) = target else { return };
-        let leaves_settings = match &target {
+        let Some(step) = step else { return };
+        let leaves_settings = match step.target() {
             Destination::Tab(_) => true,
             Destination::Settings { chat, .. } => self
                 .settings
@@ -66,10 +65,10 @@ impl Workspace {
             && let Some(settings) = self.settings.clone()
             && settings.read(cx).has_unsaved_changes()
         {
-            self.navigation = previous;
             settings.update(cx, |view, cx| view.request_close(cx));
             return;
         }
+        let target = step.commit();
         // Loading callbacks fill their tabs without selecting them. Preserve
         // their operation identity; only pending new-chat selection expires.
         self.creating_chat = None;

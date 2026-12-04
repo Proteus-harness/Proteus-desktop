@@ -3,10 +3,27 @@
 /// Maximum number of navigation targets retained for one window.
 pub(crate) const HISTORY_LIMIT: usize = 128;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct History<T: Clone + PartialEq> {
     entries: Vec<T>,
     cursor: Option<usize>,
+}
+
+/// An available history entry. Dropping the step leaves the cursor unchanged.
+pub(crate) struct Step<'a, T: Clone + PartialEq> {
+    history: &'a mut History<T>,
+    index: usize,
+}
+
+impl<T: Clone + PartialEq> Step<'_, T> {
+    pub(crate) fn target(&self) -> &T {
+        &self.history.entries[self.index]
+    }
+
+    pub(crate) fn commit(self) -> T {
+        self.history.cursor = Some(self.index);
+        self.target().clone()
+    }
 }
 
 impl<T: Clone + PartialEq> Default for History<T> {
@@ -44,32 +61,29 @@ impl<T: Clone + PartialEq> History<T> {
         }
     }
 
-    /// Move to the nearest available target before the current one.
-    /// Unavailable targets are skipped. If none is available, the cursor is
-    /// unchanged.
-    pub(crate) fn back(&mut self, mut available: impl FnMut(&T) -> bool) -> Option<T> {
-        let cursor = self.cursor?;
-        for index in (0..cursor).rev() {
-            if available(&self.entries[index]) {
-                self.cursor = Some(index);
-                return Some(self.entries[index].clone());
-            }
-        }
-        None
+    /// Stage the nearest available target before the current one.
+    pub(crate) fn back_step(&mut self, available: impl FnMut(&T) -> bool) -> Option<Step<'_, T>> {
+        self.step((0..self.cursor?).rev(), available)
     }
 
-    /// Move to the nearest available target after the current one.
-    /// Unavailable targets are skipped. If none is available, the cursor is
-    /// unchanged.
-    pub(crate) fn forward(&mut self, mut available: impl FnMut(&T) -> bool) -> Option<T> {
-        let cursor = self.cursor?;
-        for index in cursor + 1..self.entries.len() {
-            if available(&self.entries[index]) {
-                self.cursor = Some(index);
-                return Some(self.entries[index].clone());
-            }
-        }
-        None
+    /// Stage the nearest available target after the current one.
+    pub(crate) fn forward_step(
+        &mut self,
+        available: impl FnMut(&T) -> bool,
+    ) -> Option<Step<'_, T>> {
+        self.step(self.cursor? + 1..self.entries.len(), available)
+    }
+
+    fn step(
+        &mut self,
+        mut indices: impl Iterator<Item = usize>,
+        mut available: impl FnMut(&T) -> bool,
+    ) -> Option<Step<'_, T>> {
+        let index = indices.find(|&index| available(&self.entries[index]))?;
+        Some(Step {
+            history: self,
+            index,
+        })
     }
 
     #[cfg(test)]
@@ -85,7 +99,7 @@ impl<T: Clone + PartialEq> History<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HISTORY_LIMIT, History};
+    use super::{HISTORY_LIMIT, History, Step};
 
     #[test]
     fn traverses_back_back_forward() {
@@ -94,9 +108,9 @@ mod tests {
             history.visit(target);
         }
 
-        assert_eq!(history.back(|_| true), Some('B'));
-        assert_eq!(history.back(|_| true), Some('A'));
-        assert_eq!(history.forward(|_| true), Some('B'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('A'));
+        assert_eq!(history.forward_step(|_| true).map(Step::commit), Some('B'));
         assert_eq!(history.current(), Some(&'B'));
     }
 
@@ -107,10 +121,10 @@ mod tests {
             history.visit(target);
         }
 
-        assert_eq!(history.back(|_| true), Some('B'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
         assert!(history.visit('D'));
-        assert_eq!(history.forward(|_| true), None);
-        assert_eq!(history.back(|_| true), Some('B'));
+        assert_eq!(history.forward_step(|_| true).map(Step::commit), None);
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
     }
 
     #[test]
@@ -120,9 +134,9 @@ mod tests {
             history.visit(target);
         }
 
-        assert_eq!(history.back(|_| true), Some('B'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
         assert!(!history.visit('B'));
-        assert_eq!(history.forward(|_| true), Some('C'));
+        assert_eq!(history.forward_step(|_| true).map(Step::commit), Some('C'));
     }
 
     #[test]
@@ -132,11 +146,43 @@ mod tests {
             history.visit(target);
         }
 
-        assert_eq!(history.back(|target| *target != 'C'), Some('B'));
-        assert_eq!(history.forward(|target| *target != 'C'), Some('D'));
+        assert_eq!(
+            history.back_step(|target| *target != 'C').map(Step::commit),
+            Some('B')
+        );
+        assert_eq!(
+            history
+                .forward_step(|target| *target != 'C')
+                .map(Step::commit),
+            Some('D')
+        );
         assert_eq!(history.current(), Some(&'D'));
-        assert_eq!(history.back(|_| false), None);
+        assert_eq!(history.back_step(|_| false).map(Step::commit), None);
         assert_eq!(history.current(), Some(&'D'));
+    }
+
+    #[test]
+    fn inspecting_a_step_preserves_cursor_and_does_not_skip_to_another_target() {
+        let mut history = History::default();
+        for target in ['A', 'B', 'C', 'D'] {
+            history.visit(target);
+        }
+        let mut inspected = Vec::new();
+        {
+            let step = history
+                .back_step(|&target| {
+                    inspected.push(target);
+                    target != 'C'
+                })
+                .unwrap();
+            assert_eq!(step.target(), &'B');
+        }
+        assert_eq!(inspected, ['C', 'B']);
+        assert_eq!(history.current(), Some(&'D'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('C'));
+        assert_eq!(history.forward_step(|_| true).unwrap().target(), &'D');
+        assert_eq!(history.current(), Some(&'C'));
+        assert_eq!(history.forward_step(|_| true).map(Step::commit), Some('D'));
     }
 
     #[test]
@@ -149,9 +195,9 @@ mod tests {
         assert_eq!(history.len(), HISTORY_LIMIT);
         assert_eq!(history.current(), Some(&(HISTORY_LIMIT + 1)));
         for _ in 1..HISTORY_LIMIT {
-            assert!(history.back(|_| true).is_some());
+            assert!(history.back_step(|_| true).map(Step::commit).is_some());
         }
         assert_eq!(history.current(), Some(&2));
-        assert_eq!(history.back(|_| true), None);
+        assert_eq!(history.back_step(|_| true).map(Step::commit), None);
     }
 }

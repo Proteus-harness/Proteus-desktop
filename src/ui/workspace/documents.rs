@@ -243,7 +243,10 @@ mod tests {
                 assert!(workspace.layout.contains("other:old"));
                 assert_eq!(workspace.spaces.active_layout(), &workspace.layout);
                 assert_eq!(
-                    workspace.navigation.back(|_| true),
+                    workspace
+                        .navigation
+                        .back_step(|_| true)
+                        .map(|step| step.commit()),
                     Some(Destination::Tab("fixture:new".into()))
                 );
                 assert!(workspace.spaces.validate().is_ok());
@@ -378,7 +381,10 @@ mod tests {
                         Some("other:old")
                     );
                     assert_eq!(
-                        workspace.navigation.back(|_| true),
+                        workspace
+                            .navigation
+                            .back_step(|_| true)
+                            .map(|step| step.commit()),
                         Some(Destination::Tab("fixture:new".into()))
                     );
                     assert!(workspace.spaces.validate().is_ok());
