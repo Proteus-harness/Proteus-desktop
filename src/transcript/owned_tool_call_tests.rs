@@ -189,11 +189,10 @@ fn owned_calls_move_nested_payloads_and_detach_only_changed_frozen_rows() {
             transcript.apply_runtime(ROOT, &child_started());
         }
         let before_request = transcript.clone();
-        let call = ToolCall::new(
-            "call",
-            "write_file",
-            json!({"body": "body🦀".repeat(65_536), "parts": [{"text": "part".repeat(16_384)}]}),
-        );
+        let mut args = json!({"body": null, "parts": [{"text": null}]});
+        args["body"] = Value::String("body🦀".repeat(65_536));
+        args["parts"][0]["text"] = Value::String("part".repeat(16_384));
+        let call = ToolCall::new("call", "write_file", args);
         let id_pointer = call.id.as_ptr();
         let name_pointer = call.name.as_ptr();
         let body_pointer = call.args["body"].as_str().unwrap().as_ptr();
@@ -240,11 +239,9 @@ fn owned_calls_move_nested_payloads_and_detach_only_changed_frozen_rows() {
 
         let frozen = transcript.clone();
         let frozen_wire = serde_json::to_vec(tool(&frozen, nested)).unwrap();
-        let call = ToolCall::new(
-            "call",
-            "ignored_resolved_name",
-            json!({"body": "resolved".repeat(65_536)}),
-        );
+        let mut args = json!({"body": null});
+        args["body"] = Value::String("resolved".repeat(65_536));
+        let call = ToolCall::new("call", "ignored_resolved_name", args);
         let resolved_pointer = call.args["body"].as_str().unwrap().as_ptr();
         assert_eq!(
             transcript.apply_runtime_owned(thread, Event::ToolCallResolved { call }),
