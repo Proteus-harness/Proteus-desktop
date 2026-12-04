@@ -54,14 +54,6 @@ impl Appearance {
     }
 }
 
-impl IntoElement for Appearance {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Appearance {
     type RequestLayoutState = ();
     type PrepaintState = ();

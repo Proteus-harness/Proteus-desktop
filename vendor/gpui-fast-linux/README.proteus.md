@@ -1,6 +1,7 @@
 # GPUI Fast Linux
 
-Sources and Apache-2.0 license from the `gpui-fast-linux` 0.1.12 crate.
+Sources and Apache-2.0 license from the `gpui-fast-linux` 0.1.20 crate.
+The published crate has SHA-256 `23a255287588d2ac6e06a959766d0d986c41e6cdd4f0e34ee4fa23c3fea59499`.
 Upstream repository is [longbridge/gpui-fast](https://github.com/longbridge/gpui-fast).
 
 When synchronous input makes an active, visible Wayland window dirty, wait

@@ -65,14 +65,6 @@ pub(in crate::ui) fn floor(id: impl Into<ElementId>, child: impl IntoElement) ->
     }
 }
 
-impl IntoElement for Floor {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Floor {
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();

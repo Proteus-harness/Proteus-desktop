@@ -234,9 +234,9 @@ pub(crate) fn hash_primitive(
             hash_corners(&shadow.corner_radii, hasher);
             hash_mask(&shadow.content_mask, tile, hasher);
             hash_hsla(&shadow.color, hasher);
-            hash_bounds(&shadow.element_bounds, hasher);
-            hash_corners(&shadow.element_corner_radii, hasher);
-            hasher.write_u32(shadow.inset);
+            hash_bounds(&shadow.shape_bounds, hasher);
+            hash_corners(&shadow.shape_corner_radii, hasher);
+            hasher.write_u8(shadow.inset.as_bool() as u8);
         }
         Primitive::Quad(quad) => {
             hasher.write_u8(1);
@@ -251,15 +251,19 @@ pub(crate) fn hash_primitive(
         Primitive::Path(path) => {
             hasher.write_u8(2);
             hash_bounds(&path.bounds, hasher);
-            hash_mask(&path.content_mask, tile, hasher);
-            hash_background(&path.color, hasher);
-            hasher.write_usize(path.vertices.len());
-            for vertex in &path.vertices {
-                hash_f32(vertex.xy_position.x.0, hasher);
-                hash_f32(vertex.xy_position.y.0, hasher);
-                hash_f32(vertex.st_position.x, hasher);
-                hash_f32(vertex.st_position.y, hasher);
-                hash_mask(&vertex.content_mask, tile, hasher);
+            hash_mask(&path.paint.content_mask, tile, hasher);
+            hash_background(&path.paint.color, hasher);
+            hasher.write_u8(path.paint.even_odd.as_bool() as u8);
+            let curves = path.tiles.curves();
+            hasher.write_usize(curves.len());
+            for curve in curves {
+                hash_f32(curve.p0.x, hasher);
+                hash_f32(curve.p0.y, hasher);
+                hash_f32(curve.p1.x, hasher);
+                hash_f32(curve.p1.y, hasher);
+                hash_f32(curve.a.x, hasher);
+                hash_f32(curve.a.y, hasher);
+                hash_f32(curve.sign, hasher);
             }
         }
         Primitive::Underline(underline) => {
@@ -294,6 +298,10 @@ pub(crate) fn hash_primitive(
             hash_mask(&sprite.content_mask, tile, hasher);
             hash_corners(&sprite.corner_radii, hasher);
             hash_tile(&sprite.tile, hasher);
+            // Atlas sprites keep this struct padding at zero; a dynamic
+            // texture's sprite carries its content version, so a refreshed
+            // texture dirties the tiles showing it.
+            hasher.write_u32(sprite.pad);
         }
         Primitive::Surface(surface) => {
             // A surface's pixels come from outside the scene; layers never
@@ -301,6 +309,12 @@ pub(crate) fn hash_primitive(
             hasher.write_u8(7);
             hash_bounds(&surface.bounds, hasher);
             hash_mask(&surface.content_mask, tile, hasher);
+        }
+        Primitive::NativeView(native_view) => {
+            // Like a surface, a native view's pixels come from outside.
+            hasher.write_u8(8);
+            hash_bounds(&native_view.bounds, hasher);
+            hash_mask(&native_view.content_mask, tile, hasher);
         }
     }
 }

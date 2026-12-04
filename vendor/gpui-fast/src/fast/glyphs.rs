@@ -237,7 +237,7 @@ impl Window {
             } else {
                 self.paint_text_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    animation: Default::default(),
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),

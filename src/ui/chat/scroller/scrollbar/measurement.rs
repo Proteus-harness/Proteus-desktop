@@ -140,13 +140,6 @@ impl MeasuredRow {
     }
 }
 
-impl IntoElement for MeasuredRow {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for MeasuredRow {
     type RequestLayoutState = bool;
     type PrepaintState = ();

@@ -234,10 +234,9 @@ fn translate_bounds(
 }
 
 /// The part of window (or content) space `primitive` can draw into: what
-/// the renderer rasterizes for it, clipped to its content mask. A drop
-/// shadow reaches three blur radii past its bounds and an inset one fills
-/// its element's bounds (`vs_shadow`); a mono or subpixel sprite's bounds
-/// are transformed (`to_device_position_transformed`).
+/// the renderer rasterizes for it, clipped to its content mask. Shadow
+/// bounds include the drop blur or cover the entire inset element. Mono
+/// and subpixel sprite bounds are transformed by their instance matrix.
 pub(crate) fn visible_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
     drawn_bounds(primitive).intersect(&primitive.content_mask().bounds)
 }
@@ -246,20 +245,6 @@ pub(crate) fn visible_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
 /// content mask aside. See [`visible_bounds`].
 pub(crate) fn drawn_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
     match primitive {
-        Primitive::Shadow(shadow) if shadow.inset != 0 => shadow.element_bounds,
-        Primitive::Shadow(shadow) => {
-            let margin = ScaledPixels(3. * shadow.blur_radius.0.max(0.));
-            Bounds {
-                origin: point(
-                    shadow.bounds.origin.x - margin,
-                    shadow.bounds.origin.y - margin,
-                ),
-                size: size(
-                    shadow.bounds.size.width + margin * 2.,
-                    shadow.bounds.size.height + margin * 2.,
-                ),
-            }
-        }
         Primitive::MonochromeSprite(sprite) => {
             transformed_bounds(sprite.bounds, &sprite.transformation)
         }
@@ -318,25 +303,14 @@ pub(crate) fn move_primitive(primitive: &mut Primitive, delta: Point<ScaledPixel
     match primitive {
         Primitive::Shadow(shadow) => {
             mv(&mut shadow.bounds);
-            mv(&mut shadow.element_bounds);
+            mv(&mut shadow.shape_bounds);
             mv(&mut shadow.content_mask.bounds);
         }
         Primitive::Quad(quad) => {
             mv(&mut quad.bounds);
             mv(&mut quad.content_mask.bounds);
         }
-        Primitive::Path(path) => {
-            mv(&mut path.bounds);
-            mv(&mut path.content_mask.bounds);
-            for vertex in &mut path.vertices {
-                vertex.xy_position = vertex.xy_position + delta;
-                // `Window::paint_path` leaves vertices' masks empty, at the
-                // origin, and no renderer reads them: they stay so.
-                if !vertex.content_mask.bounds.is_empty() {
-                    mv(&mut vertex.content_mask.bounds);
-                }
-            }
-        }
+        Primitive::Path(path) => path.translate(delta),
         Primitive::Underline(underline) => {
             mv(&mut underline.bounds);
             mv(&mut underline.content_mask.bounds);
@@ -359,6 +333,10 @@ pub(crate) fn move_primitive(primitive: &mut Primitive, delta: Point<ScaledPixel
             mv(&mut surface.bounds);
             mv(&mut surface.content_mask.bounds);
         }
+        Primitive::NativeView(native_view) => {
+            mv(&mut native_view.bounds);
+            mv(&mut native_view.content_mask.bounds);
+        }
     }
 }
 
@@ -372,3 +350,6 @@ fn translate_transformation(matrix: &mut TransformationMatrix, delta: Point<Scal
     matrix.translation[0] += dx - (r[0][0] * dx + r[0][1] * dy);
     matrix.translation[1] += dy - (r[1][0] * dx + r[1][1] * dy);
 }
+
+/// Exported with the layer types (`gpui::painted_path_key`).
+pub use crate::fast::scene::painted_path_key;

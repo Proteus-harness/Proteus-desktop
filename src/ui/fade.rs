@@ -200,14 +200,6 @@ pub(in crate::ui) struct PaintedLine {
     fade_width: Option<Pixels>,
 }
 
-impl IntoElement for Faded {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Faded {
     type RequestLayoutState = ();
     type PrepaintState = Option<PaintedLine>;

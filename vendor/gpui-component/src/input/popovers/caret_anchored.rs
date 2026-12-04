@@ -8,7 +8,7 @@
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Size, Style, WeakEntity, Window, px,
+    InspectorElementId, LayoutId, Pixels, Point, Size, Style, WeakEntity, Window, px,
 };
 
 use crate::input::{EditorState, PrepaintCaretGeometry};
@@ -120,13 +120,5 @@ impl Element for CaretAnchoredPopup {
         if let Some(content) = self.content.as_mut() {
             content.paint(window, cx);
         }
-    }
-}
-
-impl IntoElement for CaretAnchoredPopup {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }

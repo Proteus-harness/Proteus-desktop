@@ -88,14 +88,6 @@ fn with_frame<R>(paint: impl FnOnce(usize) -> R) -> R {
     result
 }
 
-impl IntoElement for Surface {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Surface {
     type RequestLayoutState = ();
     type PrepaintState = ();

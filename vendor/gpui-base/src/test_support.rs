@@ -4,7 +4,7 @@
 //! identified GPUI elements with `.test_support()`, without supplying test-only state.
 use gpui::{
     App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, Hitbox, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, Pixels, SharedString, Visibility, Window, px,
+    InteractiveElement, LayoutId, Pixels, SharedString, Visibility, Window, px,
 };
 use smallvec::SmallVec;
 use std::{
@@ -359,12 +359,6 @@ impl<E: Element> Observed<E> {
             focus: None,
             semantic_owner: None,
         }
-    }
-}
-impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> IntoElement for Observed<E> {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
     }
 }
 impl<E: Element<PrepaintState = Option<Hitbox>> + InteractiveElement> Element for Observed<E> {

@@ -137,7 +137,7 @@ impl<T> Line<T> {
         )
     }
 
-    /// The projected points relative to `origin`, and the dot quads to paint.
+    /// The points and dot quads positioned at `origin`.
     fn dots(&self, origin: Point<Pixels>) -> (Vec<Point<Pixels>>, Vec<PaintQuad>) {
         let mut dots = vec![];
         let mut paint_dots = vec![];
@@ -163,7 +163,7 @@ impl<T> Line<T> {
     }
 
     /// The stroke through `dots`.
-    fn build_path(&self, dots: &[Point<Pixels>]) -> Option<Path<Pixels>> {
+    fn build_path(&self, dots: &[Point<Pixels>]) -> Option<Path> {
         let mut builder = PathBuilder::stroke(self.stroke_width);
 
         if dots.is_empty() {
@@ -213,13 +213,13 @@ impl<T> Line<T> {
         builder.build().ok()
     }
 
-    fn path(&self, bounds: &Bounds<Pixels>) -> (Option<Path<Pixels>>, Vec<PaintQuad>) {
+    fn path(&self, bounds: &Bounds<Pixels>) -> (Option<Path>, Vec<PaintQuad>) {
         let (dots, paint_dots) = self.dots(bounds.origin);
         (self.build_path(&dots), paint_dots)
     }
 
     /// Paint the Line, reusing the stroke tessellated by an earlier paint
-    /// while the projected points, stroke width and curve style are unchanged.
+    /// while the projected points, origin, stroke width and curve style are unchanged.
     ///
     /// Use this from a [`Plot`](crate::plot::Plot) that keeps a
     /// [`PathCache`] per line: the plot repaints on every frame it is on
@@ -230,7 +230,7 @@ impl<T> Line<T> {
         cache: &mut PathCache,
         window: &mut Window,
     ) {
-        let (dots, paint_dots) = self.dots(Point::default());
+        let (dots, paint_dots) = self.dots(bounds.origin);
         let mut key = ShapeKey::new((self.curve, self.stroke_width.as_f32().to_bits()));
         for dot in &dots {
             key.point(*dot);
@@ -238,10 +238,7 @@ impl<T> Line<T> {
         if let Some(path) = cache.get(key.finish(), bounds.origin, || self.build_path(&dots)) {
             window.paint_path(path, self.stroke);
         }
-        // Dots are quads: cheap, and positioned at this frame's origin.
         for dot in paint_dots {
-            let mut dot = dot;
-            dot.bounds.origin = dot.bounds.origin + bounds.origin;
             window.paint_quad(dot);
         }
     }

@@ -379,8 +379,8 @@ fn a_node_adopted_from_another_parent_keeps_its_position() {
 /// the next frame while the first is kept without being requested. Returns
 /// the engine with the child, the parent it was taken from and the one that
 /// took it.
-fn child_taken_from_a_kept_parent() -> (crate::TaffyLayoutEngine, [crate::LayoutId; 3]) {
-    let mut engine = crate::TaffyLayoutEngine::new();
+fn child_taken_from_a_kept_parent() -> (crate::taffy::TaffyLayoutEngine, [crate::LayoutId; 3]) {
+    let mut engine = crate::taffy::TaffyLayoutEngine::new();
     let child = request(&mut engine, 1, &[]);
     let original = request(&mut engine, 2, &[child]);
     engine.clear();
@@ -395,11 +395,11 @@ fn child_taken_from_a_kept_parent() -> (crate::TaffyLayoutEngine, [crate::Layout
 }
 
 fn request(
-    engine: &mut crate::TaffyLayoutEngine,
+    engine: &mut crate::taffy::TaffyLayoutEngine,
     key: u64,
     children: &[crate::LayoutId],
 ) -> crate::LayoutId {
-    engine.request_layout(Some(key), crate::Style::default(), px(14.), 1., children)
+    engine.request_layout(Some(key), &crate::Style::default(), px(14.), 1., children)
 }
 
 /// A parent requested again with the child another parent took from it
@@ -734,14 +734,6 @@ fn changed_text_measuring_the_same_leaves_its_layout_alone() {
 /// and as wide as it is allowed, and painted as a quad.
 struct MeasuredLeaf {
     height: Rc<Cell<f32>>,
-}
-
-impl IntoElement for MeasuredLeaf {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl crate::Element for MeasuredLeaf {

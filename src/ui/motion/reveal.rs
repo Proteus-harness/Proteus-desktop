@@ -94,14 +94,6 @@ impl Reveal {
     }
 }
 
-impl IntoElement for Reveal {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Reveal {
     /// Whether the child takes part in the surrounding layout this frame.
     type RequestLayoutState = Flow;

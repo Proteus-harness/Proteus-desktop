@@ -3,6 +3,7 @@
 //! carried from one frame to the next, and shaping statistics.
 
 use crate::fast::layout::Adopted;
+use crate::fast::truncation::{self, Room};
 use crate::{
     App, AvailableSpace, Bounds, DecorationRun, FontRun, FrameCache, Hsla, LayoutId, LineLayout,
     LineLayoutCache, LineLayoutIndex, MeasuredLayoutAdoption, Pixels, PlatformTextSystem,
@@ -43,7 +44,8 @@ pub(crate) struct TextMeasureInputs {
     text_style: Rc<TextStyle>,
     font_size: Pixels,
     line_height: Pixels,
-    /// Family names alone do not identify fonts after runtime installation.
+    /// The text system's font generation the text is shaped under: adding
+    /// fonts can change how any text shapes (upstream zed#67223).
     font_generation: usize,
     /// The layout of the element whose inputs these are, or of a later one
     /// that took the measurement over while leaving the node with these.
@@ -135,8 +137,8 @@ impl TextMeasureInputs {
             })
         }
         let (style, other_style) = (&*self.text_style, &*other.text_style);
-        if !(self.font_generation == other.font_generation
-            && self.text == other.text
+        if !(self.text == other.text
+            && self.font_generation == other.font_generation
             && self.font_size == other.font_size
             && self.line_height == other.line_height
             && style.white_space == other_style.white_space
@@ -233,7 +235,7 @@ fn measure_inputs(
         text_style,
         font_size,
         line_height,
-        font_generation: window.text_system().font_database_generation(),
+        font_generation: window.text_system().font_generation(),
         layout: RefCell::new(layout.clone()),
     }
 }
@@ -420,7 +422,7 @@ fn measure_text(
         layout,
     } = inputs;
     let layout = &*layout.borrow();
-    let font_generation = window.text_system().font_database_generation();
+    let font_generation = window.text_system().font_generation();
     let (font_size, line_height) = (*font_size, *line_height);
     let wrap_width = if text_style.white_space == WhiteSpace::Normal {
         known_dimensions.width.or(match available_space.width {
@@ -481,13 +483,27 @@ fn measure_text(
         if let Some(max_lines) = text_style.line_clamp
             && let Some(wrap_width) = wrap_width
         {
-            line_wrapper.truncate_wrapped_line(
+            let truncated = line_wrapper.truncate_wrapped_line(
                 text.clone(),
                 wrap_width,
                 max_lines,
                 &truncation_affix,
                 runs,
                 truncate_from,
+            );
+            let room = Room::Lines {
+                wrap_width,
+                max_lines: max_lines.max(1),
+            };
+            truncation::fit(
+                text,
+                runs,
+                truncated,
+                &truncation_affix,
+                truncate_from,
+                room,
+                font_size,
+                window,
             )
         } else if let Some(unclipped) = window
             .text_system()
@@ -497,16 +513,28 @@ fn measure_text(
                 .iter()
                 .all(|line| line.size(line_height).width <= truncate_width)
         {
-            // Truncation sums per-character advances, which overestimates the
-            // shaped width, so text that fits once shaped is not truncated.
+            // Truncation sums per-character advances, which can be more than
+            // the shaped width, so text that fits once shaped is not truncated.
             (text.clone(), Cow::Borrowed(runs))
         } else {
-            line_wrapper.truncate_line(
+            // The sum can also be less than the shaped width, so what it cuts
+            // is fitted to the shaped width.
+            let truncated = line_wrapper.truncate_line(
                 text.clone(),
                 truncate_width,
                 &truncation_affix,
                 runs,
                 truncate_from,
+            );
+            truncation::fit(
+                text,
+                runs,
+                truncated,
+                &truncation_affix,
+                truncate_from,
+                Room::Line(truncate_width),
+                font_size,
+                window,
             )
         }
     } else {
@@ -727,12 +755,7 @@ pub(crate) fn carry_over_line_layouts(previous: &mut FrameCache, current: &mut F
     // Wrapped lines hold the lines they were wrapped from, so they are swept
     // first, letting a line they were the last to hold go with them.
     carry_over(&mut previous.wrapped_lines, &mut current.wrapped_lines);
-    carry_over(
-        &mut previous.wrapped_lines_by_hash,
-        &mut current.wrapped_lines_by_hash,
-    );
     carry_over(&mut previous.lines, &mut current.lines);
-    carry_over(&mut previous.lines_by_hash, &mut current.lines_by_hash);
 
     // The used lists index what this frame laid out, which is what a view
     // reused next frame looks its lines up by.
@@ -741,18 +764,8 @@ pub(crate) fn carry_over_line_layouts(previous: &mut FrameCache, current: &mut F
         &mut previous.used_wrapped_lines,
         &mut current.used_wrapped_lines,
     );
-    mem::swap(
-        &mut previous.used_lines_by_hash,
-        &mut current.used_lines_by_hash,
-    );
-    mem::swap(
-        &mut previous.used_wrapped_lines_by_hash,
-        &mut current.used_wrapped_lines_by_hash,
-    );
     current.used_lines.clear();
     current.used_wrapped_lines.clear();
-    current.used_lines_by_hash.clear();
-    current.used_wrapped_lines_by_hash.clear();
 }
 
 impl LineLayoutIndex {
@@ -764,11 +777,6 @@ impl LineLayoutIndex {
             lines_index: self.lines_index - from.lines_index + to.lines_index,
             wrapped_lines_index: self.wrapped_lines_index - from.wrapped_lines_index
                 + to.wrapped_lines_index,
-            lines_by_hash_index: self.lines_by_hash_index - from.lines_by_hash_index
-                + to.lines_by_hash_index,
-            wrapped_lines_by_hash_index: self.wrapped_lines_by_hash_index
-                - from.wrapped_lines_by_hash_index
-                + to.wrapped_lines_by_hash_index,
         }
     }
 }
@@ -1068,14 +1076,10 @@ impl PartialEq for LineLayoutIndex {
             font_generation,
             lines_index,
             wrapped_lines_index,
-            lines_by_hash_index,
-            wrapped_lines_by_hash_index,
         } = self;
         *font_generation == other.font_generation
             && *lines_index == other.lines_index
             && *wrapped_lines_index == other.wrapped_lines_index
-            && *lines_by_hash_index == other.lines_by_hash_index
-            && *wrapped_lines_by_hash_index == other.wrapped_lines_by_hash_index
     }
 }
 
@@ -1085,15 +1089,11 @@ impl std::fmt::Debug for LineLayoutIndex {
             font_generation,
             lines_index,
             wrapped_lines_index,
-            lines_by_hash_index,
-            wrapped_lines_by_hash_index,
         } = self;
         f.debug_struct("LineLayoutIndex")
             .field("font_generation", font_generation)
             .field("lines_index", lines_index)
             .field("wrapped_lines_index", wrapped_lines_index)
-            .field("lines_by_hash_index", lines_by_hash_index)
-            .field("wrapped_lines_by_hash_index", wrapped_lines_by_hash_index)
             .finish()
     }
 }
@@ -1201,8 +1201,47 @@ fn resolve_font_uncached(text_system: &crate::TextSystem, font: &crate::Font) ->
         }
     }
     // No fallback has the font as asked: upstream's resolution takes the
-    // first fallback as the stack names it, or panics.
-    text_system.resolve_font_uncached(font)
+    // first fallback as the stack names it.
+    let plain_fallback = text_system
+        .fallback_font_stack
+        .iter()
+        .any(|fallback| cached_font_id(text_system, fallback, fallback, &mut None).is_some());
+    if plain_fallback {
+        return text_system.resolve_font_uncached(font);
+    }
+    // Upstream panics when no fallback resolves either. On macOS that
+    // happens with the system fonts on disk (Menlo, Helvetica, Arial)
+    // present but each with traits CoreText can't read, skipped as
+    // unusable, while the system UI font resolved: draw the text with a
+    // font that resolved rather than take the application down.
+    let Some(font_id) = first_resolved_font(text_system) else {
+        return text_system.resolve_font_uncached(font);
+    };
+    log::error!(
+        "failed to resolve font {font:?} or any of the fallbacks{}; using {font_id:?}, the first font that resolved",
+        font_error
+            .map(|error| format!(" ({error:#})"))
+            .unwrap_or_default(),
+    );
+    text_system.font_ids_by_font.write().insert(
+        font.clone(),
+        crate::text_system::CachedFont::Fallback(font_id),
+    );
+    font_id
+}
+
+/// The first font the text system resolved as asked: the lowest font id,
+/// since platforms number fonts as they load them. Usually the UI font.
+fn first_resolved_font(text_system: &crate::TextSystem) -> Option<crate::FontId> {
+    text_system
+        .font_ids_by_font
+        .read()
+        .values()
+        .filter_map(|cached| match cached {
+            crate::text_system::CachedFont::Direct(font_id) => Some(*font_id),
+            _ => None,
+        })
+        .min_by_key(|font_id| font_id.0)
 }
 
 /// `candidate`'s own font id, looked up once per text system and remembered
@@ -1267,7 +1306,7 @@ mod tests {
                 text_style,
                 font_size,
                 line_height,
-                font_generation: window.text_system().font_database_generation(),
+                font_generation: window.text_system().font_generation(),
                 layout: RefCell::new(TextLayout::default()),
             };
             let probe = |width| Size {
@@ -1308,4 +1347,51 @@ mod tests {
         })
         .unwrap();
     }
+}
+
+/// The bounds a line painted at `origin` covers, its wrapped rows aligned:
+/// the bounds `Window::paint_layer` is given for the line's layer.
+pub(crate) fn line_paint_bounds(
+    origin: crate::Point<crate::Pixels>,
+    layout: &crate::LineLayout,
+    line_height: crate::Pixels,
+    align: crate::TextAlign,
+    align_width: Option<crate::Pixels>,
+    wrap_boundaries: &[crate::WrapBoundary],
+) -> crate::Bounds<crate::Pixels> {
+    let mut bounds = crate::Bounds::new(
+        origin,
+        crate::size(
+            layout.width,
+            line_height * (wrap_boundaries.len() as f32 + 1.),
+        ),
+    );
+    if align == crate::TextAlign::Left || layout.len == 0 {
+        return bounds;
+    }
+
+    let align_width = align_width.unwrap_or(layout.width);
+    let mut row_start = crate::Pixels::ZERO;
+    let row_ends = wrap_boundaries
+        .iter()
+        .map(|boundary| {
+            layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                .position
+                .x
+        })
+        .chain([layout.width]);
+    for (row, row_end) in row_ends.enumerate() {
+        let width = row_end - row_start;
+        let offset = match align {
+            crate::TextAlign::Left => crate::Pixels::ZERO,
+            crate::TextAlign::Center => (align_width - width) / 2.,
+            crate::TextAlign::Right => align_width - width,
+        };
+        bounds = bounds.union(&crate::Bounds::new(
+            crate::point(origin.x + offset, origin.y + line_height * row as f32),
+            crate::size(width, line_height),
+        ));
+        row_start = row_end;
+    }
+    bounds
 }

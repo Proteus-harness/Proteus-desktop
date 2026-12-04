@@ -55,14 +55,6 @@ impl Collapse {
     }
 }
 
-impl IntoElement for Collapse {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Collapse {
     type RequestLayoutState = ();
     type PrepaintState = ();

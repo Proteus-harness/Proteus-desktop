@@ -2,7 +2,7 @@ use super::*;
 use std::cell::RefCell;
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, Modifiers, MouseButton,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
     ParentElement as _, Render, ScrollDelta, Styled as _, TestAppContext, VisualTestContext, div,
 };
 
@@ -42,14 +42,6 @@ struct Observation {
 type Observed = Rc<RefCell<Option<Observation>>>;
 
 struct ObservedScrollbar(Scrollbar, Observed);
-
-impl IntoElement for ObservedScrollbar {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for ObservedScrollbar {
     type RequestLayoutState = ();

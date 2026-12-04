@@ -116,7 +116,7 @@ fn window_options(cx: &App) -> WindowOptions {
             ..titlebar
         }),
         window_decorations: Some(window_decorations()),
-        window_bounds: Some(WindowBounds::centered(size(px(1180.), px(820.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(820.)), cx)),
         // Scrolling does not focus the window on every compositor, and
         // the default ~30 fps cap for inactive windows makes glides
         // and animations under the pointer stutter.

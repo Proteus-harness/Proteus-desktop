@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
     ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
     StatefulInteractiveElement, StyleRefinement, Styled, StyledImage as _, TextStyleRefinement,
-    WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    WhiteSpace, Window, WindowId, div, img, prelude::FluentBuilder as _, px, relative, rems,
 };
 use markdown::mdast;
 
@@ -191,14 +191,6 @@ fn custom_block_selection(
 /// cell, so a drag that starts in the cell selects only in that cell.
 struct TableCellElement(AnyElement);
 
-impl IntoElement for TableCellElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for TableCellElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -264,14 +256,6 @@ impl Element for TableCellElement {
 struct CustomBlockElement {
     content: AnyElement,
     state: BlockState,
-}
-
-impl IntoElement for CustomBlockElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for CustomBlockElement {
@@ -2051,7 +2035,13 @@ impl std::fmt::Debug for TableColumnWidthsCache {
 }
 
 struct TableColumnWidths {
-    text_system: Weak<gpui::WindowTextSystem>,
+    // Parsed tables can be shared with the background parser. Only the app's
+    // font database, not the window's layout cache, is shared across threads.
+    text_system: Weak<gpui::TextSystem>,
+    window_id: WindowId,
+    scale_factor: f32,
+    #[cfg(feature = "gpui-fast")]
+    font_generation: usize,
     /// The styles the header row and the body rows render with.
     text_styles: TableTextStyles,
     rem_size: Pixels,
@@ -3376,20 +3366,28 @@ fn measure_table_columns(
     let rem_size = window.rem_size();
     let mono_family = cx.theme().tokens.typography.mono.clone();
     let inline_code = node_cx.style.inline_code_highlight();
+    let text_system = Arc::downgrade(cx.text_system());
+    let window_id = window.window_handle().window_id();
+    let scale_factor = window.scale_factor();
+    #[cfg(feature = "gpui-fast")]
+    let font_generation = cx.text_system().font_database_generation();
     let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
         cache
             .as_ref()
             .filter(|cached| {
+                #[cfg(feature = "gpui-fast")]
+                if cached.font_generation != font_generation {
+                    return false;
+                }
                 cached.widths.len() == col_count
                     && cached.text_styles == text_styles
                     && cached.rem_size == rem_size
                     && cached.mono_family == mono_family
                     && cached.inline_code == inline_code
                     && &cached.inline_code_style == node_cx.style.inline_code_style()
-                    && cached
-                        .text_system
-                        .upgrade()
-                        .is_some_and(|system| Arc::ptr_eq(&system, window.text_system()))
+                    && cached.text_system.ptr_eq(&text_system)
+                    && cached.window_id == window_id
+                    && cached.scale_factor == scale_factor
             })
             .cloned()
     });
@@ -3397,7 +3395,11 @@ fn measure_table_columns(
         let (widths, custom_cells) =
             measure_table_text_columns(table, col_count, &text_styles, node_cx, window, cx);
         let measured = Arc::new(TableColumnWidths {
-            text_system: Arc::downgrade(window.text_system()),
+            text_system,
+            window_id,
+            scale_factor,
+            #[cfg(feature = "gpui-fast")]
+            font_generation,
             text_styles: text_styles.clone(),
             rem_size,
             mono_family,

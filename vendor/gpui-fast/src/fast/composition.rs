@@ -21,7 +21,10 @@
 //!
 //! Composition is opt-in: until [`Window::enable_window_composition`] is
 //! called, a window presents its scene with `PlatformWindow::draw`, as
-//! upstream does.
+//! upstream does. A window that composes but holds no surface beyond its
+//! base and overlay surfaces presents the same way, and gives the platform
+//! only its base surface, so the overlay's layer, view and textures are
+//! released until another surface is added.
 //!
 //! Unlike the upstream pull request, a view drawn again from last frame
 //! (every retained view, here) carries the surface switches it made with it:
@@ -183,6 +186,11 @@ impl CompositionTree {
             Some(parent) => Ok(&self.surface(parent)?.children),
             None => Ok(&self.roots),
         }
+    }
+
+    /// How many surfaces the tree holds.
+    pub(crate) fn len(&self) -> usize {
+        self.surfaces.len()
     }
 
     /// Every surface, parents before their children, bottom to top.
@@ -482,6 +490,7 @@ impl Scene {
             && self.subpixel_sprites.is_empty()
             && self.polychrome_sprites.is_empty()
             && self.surfaces.is_empty()
+            && self.native_views.is_empty()
     }
 
     /// Replays a range as a self-contained scene, restoring any layers that
@@ -602,6 +611,23 @@ fn begin_input(window: &mut Window, overlay: bool) {
 
 pub(crate) fn input_surface(window: &Window) -> Option<CompositionSurfaceId> {
     window.next_frame.fast_composition_input.scope
+}
+
+/// How many times an element placed a native or external GPU surface while
+/// `window` prepainted, as a web view does from its prepaint: content that
+/// placed one between two counts must be prepainted for it to stay in place.
+/// An element hosting a surface sets its bounds each time it is prepainted,
+/// as it inserts its hitbox, and not from paint, where its surface would not
+/// be stacked with its host either.
+pub(crate) fn surfaces_placed(window: &Window) -> u64 {
+    window.fast_composition.0.borrow().placements.get()
+}
+
+/// Native views move with their GPUI elements each frame, like composition
+/// surfaces. A scrolling container must keep prepainting their placements.
+pub(crate) fn note_native_view_placement(window: &Window) {
+    let state = window.fast_composition.0.borrow();
+    state.placements.set(state.placements.get() + 1);
 }
 
 pub(crate) fn record_input(window: &mut Window, id: HitboxId) {
@@ -737,6 +763,12 @@ pub(crate) struct WindowCompositionState {
     geometry_dirty: Rc<Cell<bool>>,
     /// What the window is prepainting, while it prepaints a frame.
     prepainting: Rc<Cell<Option<Host>>>,
+    /// How many times a platform surface was placed while the window
+    /// prepainted. See [`surfaces_placed`].
+    placements: Rc<Cell<u64>>,
+    /// Whether [`Window::enable_window_composition`] was called; the window
+    /// presents through its composition only while it also
+    /// [`splits`](Self::splits).
     enabled: bool,
     input_order: Vec<CompositionSurfaceId>,
     visible: FxHashMap<CompositionSurfaceId, Rc<Cell<bool>>>,
@@ -744,6 +776,18 @@ pub(crate) struct WindowCompositionState {
     pointer_capture: Option<CompositionSurfaceId>,
     pressed_buttons: Vec<MouseButton>,
     hovered_native: Option<CompositionSurfaceId>,
+}
+
+/// The surfaces every composition tree holds: the base and the overlay.
+const DEFAULT_SURFACES: usize = 2;
+
+impl WindowCompositionState {
+    /// Whether the tree holds a surface beyond the base and overlay surfaces,
+    /// so the scene must be split for something to draw between or around
+    /// them. Without one, the whole scene on the base surface draws the same.
+    fn splits(&self) -> bool {
+        self.tree.len() > DEFAULT_SURFACES
+    }
 }
 
 type NativeInputHandler = Box<dyn FnMut(&PlatformInput) -> DispatchEventResult>;
@@ -767,6 +811,7 @@ impl Default for WindowCompositionHandle {
             overlay_surface,
             geometry_dirty: Rc::new(Cell::new(false)),
             prepainting: Rc::new(Cell::new(None)),
+            placements: Rc::new(Cell::new(0)),
             enabled: false,
             input_order: Vec::new(),
             visible: FxHashMap::default(),
@@ -787,6 +832,7 @@ struct ManagedPlatformSurface {
     visible: Rc<Cell<bool>>,
     input_forwarding: Cell<bool>,
     prepainting: Rc<Cell<Option<Host>>>,
+    placements: Rc<Cell<u64>>,
     /// The surface its host was last prepainted on.
     host: Cell<Host>,
     /// Whether `host` changed since the surface was last restacked.
@@ -805,6 +851,7 @@ impl ManagedPlatformSurface {
             visible: Rc::new(Cell::new(true)),
             input_forwarding: Cell::new(false),
             prepainting: state.prepainting.clone(),
+            placements: state.placements.clone(),
             host: Cell::new(Host::Base),
             restack: Cell::new(false),
         }
@@ -813,11 +860,14 @@ impl ManagedPlatformSurface {
 
 impl PlatformSurfaceAttachment for ManagedPlatformSurface {
     fn set_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
-        if let Some(host) = self.prepainting.get()
-            && self.host.replace(host) != host
-        {
-            self.restack.set(true);
-            self.geometry_dirty.set(true);
+        if let Some(host) = self.prepainting.get() {
+            // Counted before the early return below: an element placing its
+            // surface where it already is was placed all the same.
+            self.placements.set(self.placements.get() + 1);
+            if self.host.replace(host) != host {
+                self.restack.set(true);
+                self.geometry_dirty.set(true);
+            }
         }
         if self.bounds.get() == bounds {
             return Ok(());
@@ -1128,10 +1178,27 @@ impl WindowComposition<'_> {
 
     /// Hands the platform the tree's order and every surface's geometry.
     fn synchronize_platform_order(&self) -> Result<()> {
+        let surfaces = self.platform_order()?;
+        self.platform_window.set_composition_order(&surfaces)?;
+        let state = self.state.borrow();
+        state.geometry_dirty.set(false);
+        drop(state);
+        self.state.borrow_mut().input_order = surfaces.iter().map(|surface| surface.id).collect();
+        Ok(())
+    }
+
+    /// The tree's surfaces in order, with their geometry, as the platform is
+    /// handed them. The overlay surface is left out while the scene is not
+    /// split, so the platform releases what draws it.
+    fn platform_order(&self) -> Result<Vec<PlatformCompositionSurface>> {
         let state = self.state.borrow();
         let mut origins = FxHashMap::default();
         let mut surfaces = Vec::new();
+        let splits = state.splits();
         for id in state.tree.flattened() {
+            if !splits && id == state.overlay_surface {
+                continue;
+            }
             let parent = state.tree.parent(id)?;
             let parent_origin = parent
                 .and_then(|parent| origins.get(&parent).copied())
@@ -1173,11 +1240,7 @@ impl WindowComposition<'_> {
                 content,
             });
         }
-        self.platform_window.set_composition_order(&surfaces)?;
-        state.geometry_dirty.set(false);
-        drop(state);
-        self.state.borrow_mut().input_order = surfaces.iter().map(|surface| surface.id).collect();
-        Ok(())
+        Ok(surfaces)
     }
 }
 
@@ -1254,6 +1317,55 @@ fn switch_surface(window: &mut Window, surface: CompositionSurfaceId) {
         .next_frame
         .fast_composition_starts
         .switch_to(surface, scene_len);
+}
+
+/// What a view built again on its own, inside a view drawn from last frame,
+/// was drawn on, put back for it by [`enter_gap`], and what [`leave_gap`]
+/// restores after it.
+pub(crate) enum GapSurface {
+    /// Nothing was put back.
+    Kept,
+    /// It is prepainted under its surface; the input scope before it.
+    Input(Option<CompositionSurfaceId>),
+    /// It is painted onto its surface; the surface before it.
+    Paint(CompositionSurfaceId),
+}
+
+/// Puts back `surface`, the surface a view was drawn on last frame, for the
+/// view built again on its own where it was. What chose it, a
+/// [`Window::with_composition_surface`] around the view, is drawn from last
+/// frame and does not run again, so the view would otherwise take its input
+/// regions and paint to whatever surface the frame is on there.
+pub(crate) fn enter_gap(window: &mut Window, surface: Option<CompositionSurfaceId>) -> GapSurface {
+    let Some(surface) = surface else {
+        return GapSurface::Kept;
+    };
+    if window.fast_layers.painting.is_some() {
+        return GapSurface::Kept;
+    }
+    if window.invalidator.inner.borrow().draw_phase == crate::window::DrawPhase::Paint {
+        let Some(previous) = window.next_frame.fast_composition_starts.current() else {
+            return GapSurface::Kept;
+        };
+        switch_surface(window, surface);
+        return GapSurface::Paint(previous);
+    }
+    GapSurface::Input(
+        window
+            .next_frame
+            .fast_composition_input
+            .scope
+            .replace(surface),
+    )
+}
+
+/// Restores what [`enter_gap`] put back.
+pub(crate) fn leave_gap(window: &mut Window, surface: GapSurface) {
+    match surface {
+        GapSurface::Kept => {}
+        GapSurface::Input(previous) => window.next_frame.fast_composition_input.scope = previous,
+        GapSurface::Paint(previous) => switch_surface(window, previous),
+    }
 }
 
 /// Stacks what the root view positions, as it prepaints, below the overlay
@@ -1349,12 +1461,65 @@ fn synchronize_geometry(window: &mut Window) {
     }
 }
 
+/// Reorder only scenes that return to the base after painting the overlay.
+/// The common base-then-overlay scene can be presented without copying it.
+fn ordered_plain_scene(
+    state: &WindowCompositionState,
+    starts: &[(CompositionSurfaceId, usize)],
+    scene: &Scene,
+) -> Result<Option<Scene>> {
+    let mut seen_overlay = false;
+    let mut out_of_order = false;
+    for (index, &(surface, start)) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).map_or(scene.len(), |(_, end)| *end);
+        if start >= end {
+            continue;
+        }
+        if surface == state.overlay_surface {
+            seen_overlay = true;
+        } else if surface == state.base_surface && seen_overlay {
+            out_of_order = true;
+            break;
+        }
+    }
+    if !out_of_order {
+        return Ok(None);
+    }
+    let layers = composed_scene_layers(&state.tree, starts, scene.len())?;
+    let mut ordered = Scene::default();
+    for layer in layers {
+        for range in layer.ranges {
+            ordered.replay_balanced(range, scene)?;
+        }
+    }
+    ordered.finish();
+    Ok(Some(ordered))
+}
+
 /// Presents the frame last drawn: on its one surface, or split along the
-/// composition tree once the window composes.
+/// composition tree while the window composes around another surface.
 pub(crate) fn present(window: &mut Window) {
     let state = window.fast_composition.0.clone();
-    if !state.borrow().enabled {
-        window.platform_window.draw(&window.rendered_frame.scene);
+    let splits = {
+        let state = state.borrow();
+        state.enabled && state.splits()
+    };
+    if !splits {
+        let frame = &window.rendered_frame;
+        let ordered = if state.borrow().enabled {
+            ordered_plain_scene(
+                &state.borrow(),
+                &frame.fast_composition_starts.0,
+                &frame.scene,
+            )
+            .log_err()
+            .flatten()
+        } else {
+            None
+        };
+        window
+            .platform_window
+            .draw(ordered.as_ref().unwrap_or(&frame.scene));
         return;
     }
     synchronize_geometry(window);
@@ -1608,11 +1773,11 @@ pub(crate) fn dispatch_native(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
-        CompositionSurfaceId, CompositionSurfaceKind, CompositionTree, Host,
-        ManagedPlatformSurface, PlatformSurfaceAttachment, composed_scene_layers,
-        restack_native_surfaces,
+        CompositionSurfaceId, CompositionSurfaceKind, CompositionTree, ManagedPlatformSurface,
+        PlatformSurfaceAttachment, WindowComposition, WindowCompositionHandle,
+        composed_scene_layers, ordered_plain_scene, restack_native_surfaces,
     };
     use crate::{
         AppContext as _, Bounds, ContentMask, Context, DevicePixels, Entity, IntoElement,
@@ -1754,17 +1919,10 @@ mod tests {
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
         });
-        let geometry_dirty = Rc::new(Cell::new(false));
-        let surface = ManagedPlatformSurface {
-            platform_surface: platform_surface.clone(),
-            bounds: Cell::new(Bounds::default()),
-            geometry_dirty: geometry_dirty.clone(),
-            visible: Rc::new(Cell::new(true)),
-            input_forwarding: Cell::new(false),
-            prepainting: Rc::new(Cell::new(None)),
-            host: Cell::new(Host::Base),
-            restack: Cell::new(false),
-        };
+        let composition = WindowCompositionHandle::default();
+        let state = composition.0.borrow();
+        let geometry_dirty = state.geometry_dirty.clone();
+        let surface = ManagedPlatformSurface::new(platform_surface.clone(), &state);
         let bounds = Bounds {
             origin: Point {
                 x: DevicePixels(25),
@@ -1795,17 +1953,10 @@ mod tests {
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
         });
-        let dirty = Rc::new(Cell::new(false));
-        let surface = ManagedPlatformSurface {
-            platform_surface: platform.clone(),
-            bounds: Cell::new(Bounds::default()),
-            geometry_dirty: dirty.clone(),
-            visible: Rc::new(Cell::new(true)),
-            input_forwarding: Cell::new(false),
-            prepainting: Rc::new(Cell::new(None)),
-            host: Cell::new(Host::Base),
-            restack: Cell::new(false),
-        };
+        let composition = WindowCompositionHandle::default();
+        let state = composition.0.borrow();
+        let dirty = state.geometry_dirty.clone();
+        let surface = ManagedPlatformSurface::new(platform.clone(), &state);
         surface.set_bounds(bounds)?;
         dirty.set(false);
         for _ in 0..10 {
@@ -1839,17 +1990,10 @@ mod tests {
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
         });
-        let dirty = Rc::new(Cell::new(false));
-        let surface = ManagedPlatformSurface {
-            platform_surface: platform.clone(),
-            bounds: Cell::new(Bounds::default()),
-            geometry_dirty: dirty.clone(),
-            visible: Rc::new(Cell::new(true)),
-            input_forwarding: Cell::new(false),
-            prepainting: Rc::new(Cell::new(None)),
-            host: Cell::new(Host::Base),
-            restack: Cell::new(false),
-        };
+        let composition = WindowCompositionHandle::default();
+        let state = composition.0.borrow();
+        let dirty = state.geometry_dirty.clone();
+        let surface = ManagedPlatformSurface::new(platform.clone(), &state);
         assert!(surface.set_bounds(bounds).is_err());
         assert_eq!(surface.bounds(), Bounds::default());
         assert!(!dirty.get());
@@ -1939,6 +2083,44 @@ mod tests {
                 PaintOperation::EndLayer
             ]
         ));
+    }
+
+    #[test]
+    fn plain_present_keeps_overlay_above_later_base_content() -> Result<()> {
+        let handle = WindowCompositionHandle::default();
+        let state = handle.0.borrow();
+        let mut scene = Scene::default();
+        for side in [10., 20., 30.] {
+            let bounds = square(side);
+            scene.insert_primitive(Quad {
+                bounds,
+                content_mask: ContentMask { bounds },
+                ..Default::default()
+            });
+        }
+        scene.finish();
+        let starts = [
+            (state.base_surface, 0),
+            (state.overlay_surface, 1),
+            (state.base_surface, 2),
+        ];
+        let ordered = ordered_plain_scene(&state, &starts, &scene)?.unwrap();
+        let sides: Vec<_> = ordered
+            .quads
+            .iter()
+            .map(|quad| quad.bounds.size.width)
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                ScaledPixels::from(10.),
+                ScaledPixels::from(30.),
+                ScaledPixels::from(20.)
+            ]
+        );
+        let in_order = [(state.base_surface, 0), (state.overlay_surface, 2)];
+        assert!(ordered_plain_scene(&state, &in_order, &scene)?.is_none());
+        Ok(())
     }
 
     #[test]
@@ -2067,6 +2249,14 @@ mod tests {
         })
     }
 
+    /// What [`WindowComposition::create_native_surface`] hands the element
+    /// hosting a native surface in `window`, without the platform view the
+    /// test platform cannot create.
+    pub(crate) fn native_surface(window: &Window) -> Rc<dyn PlatformSurfaceAttachment> {
+        let state = window.fast_composition.0.borrow();
+        Rc::new(ManagedPlatformSurface::new(test_platform_surface(), &state))
+    }
+
     /// Positions one native surface from the root view and another from a
     /// deferred draw, or both from the root view.
     struct Hosts {
@@ -2075,7 +2265,9 @@ mod tests {
         dialog_open: bool,
     }
 
-    fn native_host(surface: Rc<ManagedPlatformSurface>) -> impl IntoElement {
+    /// Places `surface` over itself as it is prepainted, as a web view does,
+    /// without clipping it.
+    pub(crate) fn native_host(surface: Rc<dyn PlatformSurfaceAttachment>) -> impl IntoElement {
         canvas(
             move |bounds, window, _| {
                 surface
@@ -2159,5 +2351,258 @@ mod tests {
             })
             .unwrap();
         assert_eq!(draw(cx), ["base", "page", "dialog page", "overlay"]);
+    }
+
+    /// A composing window splits its scene only while it holds a surface
+    /// beyond the base and overlay surfaces, and a retained view keeps
+    /// painting onto the overlay surface across every switch between the
+    /// plain and the split frame.
+    #[crate::test]
+    fn retained_views_keep_their_split_as_surfaces_come_and_go(cx: &mut TestAppContext) {
+        let builds = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let builds = builds.clone();
+            move |window, cx| {
+                let mut state = window.fast_composition.0.borrow_mut();
+                state.enabled = true;
+                let overlay = state.overlay_surface;
+                drop(state);
+                Panel {
+                    badge: cx.new(|_| Badge { overlay, builds }),
+                }
+            }
+        });
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let splits = window.fast_composition.0.borrow().splits();
+                (surface_of_each_operation(window), splits)
+            })
+            .unwrap()
+        };
+        let redraw = |cx: &mut TestAppContext| {
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            draw(cx)
+        };
+        // What the platform is handed: the base surface alone while the scene
+        // is not split.
+        let handed = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, _| {
+                let composition = WindowComposition {
+                    platform_window: window.platform_window.as_ref(),
+                    state: window.fast_composition.0.clone(),
+                };
+                let ids = composition
+                    .platform_order()
+                    .unwrap()
+                    .into_iter()
+                    .map(|surface| surface.id)
+                    .collect::<Vec<_>>();
+                let state = window.fast_composition.0.borrow();
+                (ids, state.base_surface, state.overlay_surface)
+            })
+            .unwrap()
+        };
+
+        let (first, splits) = draw(cx);
+        assert!(!splits);
+        let (ids, base, _) = handed(cx);
+        assert_eq!(ids, [base]);
+        for _ in 0..3 {
+            let added = cx
+                .update_window(window.into(), |_, window, _| {
+                    let mut state = window.fast_composition.0.borrow_mut();
+                    let overlay = state.overlay_surface;
+                    let id = state
+                        .tree
+                        .insert(CompositionSurfaceKind::Native, None)
+                        .unwrap();
+                    state.tree.place_below(id, overlay).unwrap();
+                    let surface =
+                        Rc::new(ManagedPlatformSurface::new(test_platform_surface(), &state));
+                    state.platform_surfaces.insert(id, surface);
+                    id
+                })
+                .unwrap();
+            assert_eq!(redraw(cx), (first.clone(), true));
+            let (ids, base, overlay) = handed(cx);
+            assert_eq!(ids, [base, added, overlay]);
+
+            cx.update_window(window.into(), |_, window, _| {
+                let mut state = window.fast_composition.0.borrow_mut();
+                state.tree.remove(added).unwrap();
+                state.platform_surfaces.remove(&added);
+            })
+            .unwrap();
+            assert_eq!(redraw(cx), (first.clone(), false));
+            let (ids, base, _) = handed(cx);
+            assert_eq!(ids, [base]);
+        }
+        assert_eq!(builds.get(), 1, "the badge is drawn again from last frame");
+    }
+
+    /// Lays what it holds onto `surface` as it is prepainted and painted, as
+    /// an application lays its interface over a native surface.
+    struct OnSurface {
+        surface: CompositionSurfaceId,
+        child: crate::AnyElement,
+    }
+
+    impl crate::Element for OnSurface {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+
+        fn id(&self) -> Option<crate::ElementId> {
+            None
+        }
+
+        fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+            None
+        }
+
+        fn request_layout(
+            &mut self,
+            _: Option<&crate::GlobalElementId>,
+            _: Option<&crate::InspectorElementId>,
+            window: &mut Window,
+            cx: &mut crate::App,
+        ) -> (crate::LayoutId, ()) {
+            (self.child.request_layout(window, cx), ())
+        }
+
+        fn prepaint(
+            &mut self,
+            _: Option<&crate::GlobalElementId>,
+            _: Option<&crate::InspectorElementId>,
+            _: Bounds<crate::Pixels>,
+            (): &mut (),
+            window: &mut Window,
+            cx: &mut crate::App,
+        ) {
+            let child = &mut self.child;
+            window
+                .with_composition_surface(self.surface, |window| child.prepaint(window, cx))
+                .unwrap();
+        }
+
+        fn paint(
+            &mut self,
+            _: Option<&crate::GlobalElementId>,
+            _: Option<&crate::InspectorElementId>,
+            _: Bounds<crate::Pixels>,
+            (): &mut (),
+            (): &mut (),
+            window: &mut Window,
+            cx: &mut crate::App,
+        ) {
+            let child = &mut self.child;
+            window
+                .with_composition_surface(self.surface, |window| child.paint(window, cx))
+                .unwrap();
+        }
+    }
+
+    /// A square that takes the pointer, counting its builds.
+    struct Button {
+        builds: Rc<Cell<usize>>,
+    }
+
+    impl Render for Button {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.builds.set(self.builds.get() + 1);
+            div()
+                .size(px(20.))
+                .bg(crate::red())
+                .cursor(crate::CursorStyle::PointingHand)
+        }
+    }
+
+    /// A native surface hosted from the root view, and the button laid over it
+    /// on the overlay surface.
+    struct Interface {
+        native: Rc<dyn PlatformSurfaceAttachment>,
+        overlay: CompositionSurfaceId,
+        button: Entity<Button>,
+        builds: Rc<Cell<usize>>,
+    }
+
+    impl Render for Interface {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.builds.set(self.builds.get() + 1);
+            div()
+                .size_full()
+                .child(native_host(self.native.clone()))
+                .child(div().absolute().top_0().left_0().child(OnSurface {
+                    surface: self.overlay,
+                    child: self.button.clone().into_any_element(),
+                }))
+        }
+    }
+
+    /// A view on the overlay surface, built again on its own inside a view
+    /// drawn from last frame, stays on the overlay surface: its pointer target
+    /// stays above the native surface under it, and so does what it paints.
+    #[crate::test]
+    fn views_built_on_their_own_keep_the_surface_around_them(cx: &mut TestAppContext) {
+        let interface_builds = Rc::new(Cell::new(0));
+        let button_builds = Rc::new(Cell::new(0));
+        let mut button = None;
+        let window = cx.add_window(|window, cx| {
+            let mut state = window.fast_composition.0.borrow_mut();
+            state.enabled = true;
+            let overlay = state.overlay_surface;
+            let id = state
+                .tree
+                .insert(CompositionSurfaceKind::Native, None)
+                .unwrap();
+            state.tree.place_below(id, overlay).unwrap();
+            let native = Rc::new(ManagedPlatformSurface::new(test_platform_surface(), &state));
+            state.platform_surfaces.insert(id, native.clone());
+            // What handing the platform its order records, bottom to top.
+            state.input_order = state.tree.flattened();
+            drop(state);
+            let entity = cx.new(|_| Button {
+                builds: button_builds.clone(),
+            });
+            button = Some(entity.clone());
+            Interface {
+                native,
+                overlay,
+                button: entity,
+                builds: interface_builds.clone(),
+            }
+        });
+        let button = button.unwrap();
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let overlay = window.fast_composition.0.borrow().overlay_surface;
+                let hit = super::hit_test(&window.rendered_frame, crate::point(px(10.), px(10.)))
+                    .unwrap();
+                let painted = surface_of_each_operation(window)
+                    .into_iter()
+                    .filter(|surface| *surface == overlay)
+                    .count();
+                (hit.ids.len(), painted)
+            })
+            .unwrap()
+        };
+
+        let first = draw(cx);
+        assert_eq!(
+            first,
+            (1, 1),
+            "the button takes the pointer and paints on the overlay"
+        );
+
+        button.update(cx, |_, cx| cx.notify());
+        let again = draw(cx);
+        assert_eq!(button_builds.get(), 2, "the button is built again");
+        assert_eq!(
+            interface_builds.get(),
+            1,
+            "the view around it is drawn from last frame"
+        );
+        assert_eq!(again, first, "the button keeps its surface");
     }
 }

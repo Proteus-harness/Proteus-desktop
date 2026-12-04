@@ -19,13 +19,6 @@ struct Content {
     observed: Observed,
 }
 
-impl IntoElement for Content {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Content {
     type RequestLayoutState = ();
     type PrepaintState = ();

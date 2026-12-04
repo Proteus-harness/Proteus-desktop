@@ -499,14 +499,6 @@ impl InlineFlow {
     }
 }
 
-impl IntoElement for InlineFlow {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 #[cfg(feature = "gpui-fast")]
 fn adopt_flow_measurement(
     inputs: &Rc<FlowMeasureInputs>,

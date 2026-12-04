@@ -5,7 +5,8 @@ use std::{hash::Hasher, ops::Range};
 use collections::FxHasher;
 
 use crate::{
-    Bounds, DevicePixels, PolychromeSprite, Primitive, PrimitiveBatch, ScaledPixels, Scene,
+    Bounds, DevicePixels, DynamicTextureId, PolychromeSprite, Primitive, PrimitiveBatch,
+    ScaledPixels, Scene, SpriteAnimationId,
     fast::{
         layers::{
             paint::{list_tile_backdrop, replay_layers},
@@ -93,7 +94,17 @@ impl Scene {
         if self
             .paint_operations
             .iter()
-            .any(|operation| matches!(operation, PaintOperation::Primitive(Primitive::Surface(_))))
+            .any(|operation| match operation {
+                PaintOperation::Primitive(Primitive::Surface(_) | Primitive::NativeView(_)) => true,
+                // The presented sprite can advance without updating its recorded paint operation.
+                PaintOperation::Primitive(Primitive::MonochromeSprite(sprite)) => {
+                    sprite.animation != SpriteAnimationId::NONE
+                }
+                PaintOperation::Primitive(Primitive::PolychromeSprite(sprite)) => {
+                    DynamicTextureId::from_atlas_texture_id(sprite.tile.texture_id).is_some()
+                }
+                _ => false,
+            })
         {
             return None;
         }
@@ -132,10 +143,17 @@ impl Scene {
         );
         let mut scene = Scene::default();
         replay_layers(&mut scene, 0..self.len(), self);
+        let mut quads = crate::fast::scene::QuadRun::default();
         for operation in &self.paint_operations {
+            if !matches!(operation, PaintOperation::Primitive(Primitive::Quad(_))) {
+                quads.flush(&mut scene);
+            }
             match operation {
                 PaintOperation::Primitive(primitive) => {
-                    scene.insert_primitive(translate_primitive(primitive, delta));
+                    match translate_primitive(primitive, delta) {
+                        Primitive::Quad(quad) => quads.push(&mut scene, quad),
+                        primitive => scene.insert_primitive(primitive),
+                    }
                 }
                 PaintOperation::StartLayer(bounds) => scene.push_layer(*bounds + delta),
                 PaintOperation::EndLayer => scene.pop_layer(),
@@ -144,6 +162,7 @@ impl Scene {
                 }
             }
         }
+        quads.flush(&mut scene);
         scene.finish();
         scene
     }
@@ -204,7 +223,7 @@ fn hash_exterior(
                     hash_exterior_sprite(scene, sprite, viewport, clip, hasher)?;
                 }
             }
-            PrimitiveBatch::Surfaces(_) => return None,
+            PrimitiveBatch::Surfaces(_) | PrimitiveBatch::NativeViews(_) => return None,
         }
     }
     Some(())

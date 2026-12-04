@@ -32,7 +32,7 @@ fn main() {
         gpui_kit::open_window(
             WindowOptions {
                 app_id: Some("dev.proteus.gpui-floor".into()),
-                window_bounds: Some(WindowBounds::centered(size(px(1180.), px(820.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(820.)), cx)),
                 window_decorations: Some(WindowDecorations::Server),
                 ..Default::default()
             },

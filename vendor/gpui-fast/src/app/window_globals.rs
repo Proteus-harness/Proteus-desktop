@@ -11,7 +11,7 @@ use std::{
 
 use collections::{FxHashMap, TypeIdHashMap};
 
-use crate::{App, Global, WindowId};
+use crate::{App, Global, WindowId, app::WindowUpdateEntry};
 
 type GlobalMap = TypeIdHashMap<Box<dyn Any>>;
 type CloneGlobal = fn(&dyn Any) -> Box<dyn Any>;
@@ -57,7 +57,7 @@ impl App {
         self.window_globals
             .read_scope
             .get()
-            .or_else(|| self.window_update_stack.last().copied())
+            .or_else(|| self.window_update_stack.last().map(|entry| entry.window_id))
     }
 
     /// Read a registered value owned by a specific live window.
@@ -199,10 +199,14 @@ impl App {
         id: WindowId,
         callback: impl FnOnce(&mut App) -> R,
     ) -> R {
-        self.window_update_stack.push(id);
+        self.window_update_stack.push(WindowUpdateEntry {
+            window_id: id,
+            bounds: None,
+            display_id: None,
+        });
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(self)));
         let popped = self.window_update_stack.pop();
-        debug_assert_eq!(popped, Some(id));
+        debug_assert_eq!(popped.map(|entry| entry.window_id), Some(id));
         match outcome {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),

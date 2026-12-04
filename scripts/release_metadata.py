@@ -94,6 +94,8 @@ EXTRA_NOTICES = {
         "vendor/gpui-fast-wgpu/README.proteus.md",
         "vendor/gpui-component/LICENSE.upstream",
         "vendor/gpui-component/README.proteus.md",
+        "vendor/gpui-kit/LICENSE-APACHE",
+        "vendor/gpui-kit/NOTICE",
         "vendor/ghostty-vt/LICENSE",
         "vendor/ghostty-vt/LICENSE-APACHE",
         "vendor/ghostty-vt/LICENSE-GHOSTTY",

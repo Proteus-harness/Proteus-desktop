@@ -5,7 +5,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::*;
+use gpui_kit::component::{black, white, *};
 use gpui_kit::*;
 
 use crate::preferences::{BadgePlace, SESSIONS_PANEL};

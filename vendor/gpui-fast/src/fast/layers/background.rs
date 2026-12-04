@@ -26,14 +26,19 @@ pub(crate) fn bake(
     if !window_opaque {
         return None;
     }
-    opaque_quad(&scene.paint_operations, viewport).map(|quad| quad.background.solid.into())
+    opaque_quad(scene, scene.len(), viewport).map(|quad| quad.background.solid.into())
 }
 
 /// The opaque quad proven to back the viewport in these paint operations.
 pub(crate) fn opaque_quad(
-    operations: &[PaintOperation],
+    scene: &Scene,
+    end: usize,
     viewport: Bounds<ScaledPixels>,
 ) -> Option<&Quad> {
+    if scene.pending_layer_paints_over(&viewport, end) {
+        return None;
+    }
+    let operations = scene.paint_operations.get(..end)?;
     // The primitive drawn last over the viewport, and how many share its
     // draw order, whose drawing order among themselves is by kind.
     let mut top: Option<(DrawOrder, &Primitive)> = None;
@@ -125,11 +130,12 @@ pub(crate) fn draw_order(primitive: &Primitive) -> DrawOrder {
     match primitive {
         Primitive::Shadow(shadow) => shadow.order,
         Primitive::Quad(quad) => quad.order,
-        Primitive::Path(path) => path.order,
+        Primitive::Path(path) => path.order(),
         Primitive::Underline(underline) => underline.order,
         Primitive::MonochromeSprite(sprite) => sprite.order,
         Primitive::SubpixelSprite(sprite) => sprite.order,
         Primitive::PolychromeSprite(sprite) => sprite.order,
         Primitive::Surface(surface) => surface.order,
+        Primitive::NativeView(native_view) => native_view.order,
     }
 }

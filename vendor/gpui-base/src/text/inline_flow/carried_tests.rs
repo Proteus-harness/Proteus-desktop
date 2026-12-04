@@ -127,13 +127,6 @@ struct Observed {
     records: Rc<RefCell<Vec<Record>>>,
 }
 
-impl IntoElement for Observed {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Observed {
     type RequestLayoutState = InlineFlowLayoutState;
     type PrepaintState = Vec<FlowPaintItem>;

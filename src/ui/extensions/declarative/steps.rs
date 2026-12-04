@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::component::*;
+use gpui_kit::component::{black, white, *};
 use gpui_kit::*;
 
 use crate::ui::{motion, prefs};

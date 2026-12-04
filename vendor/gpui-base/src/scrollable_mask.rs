@@ -201,14 +201,6 @@ impl RoundedFrameCover {
     }
 }
 
-impl IntoElement for RoundedFrameCover {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for RoundedFrameCover {
     type RequestLayoutState = ();
     type PrepaintState = Bounds<Pixels>;
@@ -326,7 +318,7 @@ fn corner_notch_path(
     x_dir: f32,
     y_dir: f32,
     radius: Pixels,
-) -> Option<gpui::Path<Pixels>> {
+) -> Option<gpui::Path> {
     let mut builder = gpui::PathBuilder::fill();
     builder.move_to(corner);
     builder.line_to(Point {
@@ -429,14 +421,6 @@ impl<H: ScrollbarHandle + Clone> ScrollableMask<H> {
     #[allow(dead_code)]
     pub fn debug(mut self) -> Self {
         self.debug = Some(gpui::yellow());
-        self
-    }
-}
-
-impl<H: ScrollbarHandle + Clone> IntoElement for ScrollableMask<H> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
         self
     }
 }
@@ -693,6 +677,12 @@ mod tests {
         let width = px(200.);
         let height = px(100.);
         let radius = px(8.);
+        let content_mask = gpui::ContentMask {
+            bounds: Bounds::new(
+                point(px(-20.), px(-20.)),
+                gpui::size(width + px(40.), height + px(40.)),
+            ),
+        };
         let cases = [
             ("top left", point(px(0.), px(0.)), 1., 1.),
             ("top right", point(width, px(0.)), -1., 1.),
@@ -700,10 +690,18 @@ mod tests {
             ("bottom left", point(px(0.), height), 1., -1.),
         ];
         for (name, corner, x_dir, y_dir) in cases {
-            let path =
-                corner_notch_path(corner, x_dir, y_dir, radius).expect("the notch tessellates");
-            let bounds = path.bounds;
-            // Curve tessellation may inset fractionally; one pixel of slack.
+            let path = corner_notch_path(corner, x_dir, y_dir, radius)
+                .expect("the notch has a valid contour");
+            let painted = gpui::PaintedPath::new(
+                path,
+                1.,
+                content_mask.clone(),
+                gpui::rgb(0xffffff).into(),
+            );
+            let mut paints = Vec::new();
+            painted.append_to(&mut paints, &mut Vec::new(), &mut Vec::new());
+            let bounds = paints[0].bounds.map(|coordinate| px(coordinate.0));
+            // The painted bounds can differ fractionally after curve conversion.
             let tolerance = 1.0;
             assert!(
                 (f32::from(bounds.size.width) - f32::from(radius)).abs() <= tolerance

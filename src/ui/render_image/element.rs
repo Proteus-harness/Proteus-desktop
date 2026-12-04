@@ -59,13 +59,6 @@ struct RetainedImage<K> {
     image: AnyElement,
 }
 
-impl<K: Clone + Eq + 'static> IntoElement for RetainedImage<K> {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<K: Clone + Eq + 'static> Element for RetainedImage<K> {
     type RequestLayoutState = ();
     type PrepaintState = ();

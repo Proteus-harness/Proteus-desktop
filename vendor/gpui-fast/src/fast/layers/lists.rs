@@ -495,14 +495,18 @@ fn needed_rows(visible: &Range<usize>, overscan: usize, item_count: usize) -> Ra
 /// dragged, renders on each frame the rows it shows, as the list does
 /// without its layer, instead of the whole overscan around them.
 ///
-/// The frame promoting the layer paints the whole overscan, which the frames
-/// compositing it pay back. A frame painting it afresh for a change of its
-/// content, which costs more than drawing the rows directly (see
+/// A frame painting a uniform list's layer afresh, which costs more than
+/// drawing the rows directly (see
 /// [`crate::fast::layers::work::REPAINT_COST`]), paints only the rows the
 /// list shows, as the list does without a layer, and the frames keeping the
 /// rows after it grow the overscan back: a view holding the list that is
 /// notified now and then, as a chat transcript is when it reaches its end,
-/// does not render five viewports of rows each time.
+/// does not render five viewports of rows each time. That holds for the
+/// frame promoting the layer and for one painting it afresh for having
+/// added too many rows as well: the frames compositing the layer pay the
+/// whole overscan back on average, but it is five viewports of rows in one
+/// frame, which is late wherever a viewport of rows takes a fifth of the
+/// display's refresh.
 const RENDER_PER_FRAME_VIEWPORTS: f32 = 0.75;
 
 /// The rows of `limit`, around and including `visible`, that a uniform
@@ -889,7 +893,6 @@ pub(crate) fn begin_uniform_list(
         .max(1.) as usize;
     let needed = needed_rows(visible, overscan, item_count);
     let layer = paint::layer_mut(window, id);
-    let promoting = layer.record.is_none();
     let extends = decision == Decision::Composite
         && layer.rows.list
         && !layer.rows.due_for_repaint(&needed)
@@ -927,12 +930,11 @@ pub(crate) fn begin_uniform_list(
                 translation,
             ),
         ),
-        // Promoted, the layer is painted over the whole overscan, which the
-        // frames compositing it pay back; painted afresh while it only
-        // scrolls, for having added too many rows, too, as the scroll goes
-        // on. Painted afresh for a change of its content, it is painted over
-        // the rows the list shows, as the list is drawn without it.
-        Mode::Repaint if promoting || decision == Decision::Composite => needed,
+        // Painted afresh, whether promoted, for a change of its content or,
+        // while it only scrolls, for having added too many rows, the layer is
+        // painted over the rows the list shows, as the list is drawn without
+        // it, and the frames after grow the overscan back (see
+        // [`RENDER_PER_FRAME_VIEWPORTS`]).
         Mode::Repaint => visible.start.max(needed.start)..visible.end.min(needed.end),
     };
     let (retain, carried) = match mode {
@@ -1043,7 +1045,7 @@ fn keep_reads(window: &mut Window, cx: &mut App, id: &GlobalElementId) {
     // What the rows read, and the views drawn in them, told apart from what
     // the list does: the rows keep it themselves.
     let start = reads_len();
-    cx.entities.extend_accessed(record.views.iter());
+    cx.entities.extend_accessed_recorded(record.views.iter());
     for row in window.fast_layers.layers[id].rows.rows.values() {
         cx.replay_dependencies(&row.dependencies);
     }
@@ -1564,8 +1566,19 @@ fn record_layout_keys(window: &mut Window) -> (usize, usize) {
 }
 
 /// Ends what [`begin_uniform_list`] began, once the rows are prepainted.
-pub(crate) fn end_rows(window: &mut Window, cx: &mut App, rows: Rows) {
+pub(crate) fn end_rows(
+    window: &mut Window,
+    cx: &mut App,
+    id: Option<&GlobalElementId>,
+    rows: Rows,
+) {
     if rows.0.is_none() {
+        if COMPILED
+            && let Some(id) = id
+            && !window.fast_layers.layers.is_empty()
+        {
+            policy::note_surfaces_without_layer(window, id);
+        }
         return;
     }
     let Some(painting) = window.fast_layers.painting.take() else {
@@ -1578,6 +1591,7 @@ pub(crate) fn end_rows(window: &mut Window, cx: &mut App, rows: Rows) {
 /// Ends the prepaint of the rows of the list `id`: what it added to the
 /// frame and read is the frame's.
 fn finish_prepaint(window: &mut Window, cx: &mut App, id: &GlobalElementId) {
+    policy::note_surfaces_placed(window, id);
     let end = window.prepaint_index();
     let Some(frame) = frame_mut(window, id) else {
         return;
@@ -2051,10 +2065,13 @@ pub(crate) fn end_list(
     state: &crate::StateInner,
     render_item: &mut crate::RenderItemFn,
     bounds: Bounds<Pixels>,
+    padding: crate::Edges<Pixels>,
 ) {
     if !LIST_LAYERS {
         return;
     }
+    // Rows are laid out within the list's horizontal content insets.
+    let item_width = bounds.size.width - padding.left - padding.right;
     let list = Some(state.version.id());
     let id = match window.fast_layers.painting.as_ref() {
         Some(painting) => painting.id.clone(),
@@ -2154,7 +2171,7 @@ pub(crate) fn end_list(
     };
     let (top, bottom) = (viewport.top() - extent, viewport.bottom() + extent);
     let available = crate::size(
-        AvailableSpace::Definite(bounds.size.width),
+        AvailableSpace::Definite(item_width),
         AvailableSpace::MinContent,
     );
     let mut rendered: FxHashMap<usize, AnyElement> = FxHashMap::default();
@@ -2308,7 +2325,7 @@ pub(crate) fn end_list(
     let plan = plan(&unrendered, needed.clone());
     let slot = |(top, height): (Pixels, Pixels)| Bounds {
         origin: point(anchor_origin.x, top),
-        size: crate::size(bounds.size.width, height),
+        size: crate::size(item_width, height),
     };
     frame.slots = plan
         .render
@@ -2457,6 +2474,7 @@ fn note_shown_without_layer(
         return;
     }
     let id = list_id(window, &state.version);
+    policy::note_surfaces_without_layer(window, &id);
     let frame = window.fast_layers.frame;
     let Some(layer) = window.fast_layers.layers.get_mut(&id) else {
         return;
@@ -2874,7 +2892,9 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         // of its hashed operations. Keep their original order in replay.
         let raster_supported = rows.raster_tiles
             && row_operations.iter().all(|operation| match operation {
-                PaintOperation::Primitive(Primitive::Path(_) | Primitive::Surface(_)) => false,
+                PaintOperation::Primitive(
+                    Primitive::Path(_) | Primitive::Surface(_) | Primitive::NativeView(_),
+                ) => false,
                 PaintOperation::Primitive(Primitive::PolychromeSprite(sprite)) => {
                     decode_layer_tile(sprite.tile.texture_id, sprite.tile.tile_id).is_none()
                 }

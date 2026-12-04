@@ -257,7 +257,7 @@ fn main() {
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
         gpui_kit::open_window(WindowOptions {
             app_id: Some("dev.proteus.history-scrollbar-fixture".into()),
-            window_bounds: Some(WindowBounds::centered(size(px(1000.), px(780.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(780.)), cx)),
             // Match the chat window even if the compositor reports it inactive.
             inactive_frame_interval: None,
             ..Default::default()

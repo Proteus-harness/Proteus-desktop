@@ -69,7 +69,9 @@ impl RenderOnce for Filterable {
             });
             matched.update(cx, |matched, _| matched.prepare(&self.rows, query));
             let indices = &matched.read(cx).indices;
-            let rows = indices.iter().map(|&index| self.rows[usize::from(index)].as_slice());
+            let rows = indices
+                .iter()
+                .map(|&index| self.rows[usize::from(index)].as_slice());
             (render(&self.columns, rows, cx), indices.is_empty())
         } else {
             let mut rows = self

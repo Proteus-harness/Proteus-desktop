@@ -65,7 +65,7 @@ fn main() {
             let (source, source_view) = gpui_kit::open_window(
                 WindowOptions {
                     app_id: Some("dev.proteus.input-rehost-probe".into()),
-                    window_bounds: Some(WindowBounds::centered(size(px(640.), px(400.)), cx)),
+                    window_bounds: Some(WindowBounds::centered(None, size(px(640.), px(400.)), cx)),
                     ..Default::default()
                 },
                 cx,
@@ -116,6 +116,7 @@ fn main() {
                             WindowOptions {
                                 app_id: Some("dev.proteus.input-rehost-probe".into()),
                                 window_bounds: Some(WindowBounds::centered(
+                                    None,
                                     size(px(640.), px(400.)),
                                     cx,
                                 )),

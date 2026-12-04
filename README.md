@@ -412,7 +412,7 @@ Model/режим и остальные виджеты расширений, ак
   точно совпадать с версией в `Cargo.toml`; package-версии Core и reference
   module также должны совпадать. Неправильный тег останавливает сборку.
 
-Workflow использует `ubuntu-24.04`, Rust 1.95.0, Node.js 22.23.4 и Python
+Workflow использует `ubuntu-24.04`, Rust 1.100.0, Node.js 22.23.4 и Python
 3.12.15. Сторонние Actions закреплены полными commit SHA. Кэшируются зависимости
 Cargo. `scripts/release.py prepare` загружает именно commits из
 `repositories.json`, игнорируя соседние checkout и внешние source overrides;

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{
     App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, EntityId,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
     PaintQuad, Pixels, Point, SharedString, StyledText, Subscription, TextStyleRefinement, Window,
     transparent_black,
 };
@@ -177,14 +177,6 @@ fn selection_quad_bounds(
         Point::new(end.x, end.y + line_height),
     ));
     quads
-}
-
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for SelectableText {

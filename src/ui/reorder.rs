@@ -810,13 +810,6 @@ struct Arrange {
     gap: Pixels,
 }
 
-impl IntoElement for Arrange {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Arrange {
     type RequestLayoutState = Vec<LayoutId>;
     type PrepaintState = ();
@@ -1023,12 +1016,6 @@ pub(crate) fn interactive(child: AnyElement) -> impl IntoElement {
 
 struct Interactive {
     child: AnyElement,
-}
-impl IntoElement for Interactive {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl Element for Interactive {
     type RequestLayoutState = ();

@@ -67,8 +67,8 @@ jobs:
           bwrap --unshare-all --die-with-parent --ro-bind / / --proc /proc --dev /dev -- /usr/bin/true
       - name: Install pinned Rust toolchain
         run: |
-          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
-          rustup default 1.95.0
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustup default 1.100.0
       - name: Fetch exact delivery pins, ignoring sibling checkouts
         run: python3 scripts/release.py prepare
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -76,10 +76,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
+          key: deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
           restore-keys: |
-            deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-
-            deps-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-
+            deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
+            deps-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
       - name: Workspace and package gates (including source checks)
         run: python3 scripts/release.py gates --section '${{ matrix.section }}'
 
@@ -113,8 +113,8 @@ jobs:
           bwrap --unshare-all --die-with-parent --ro-bind / / --proc /proc --dev /dev -- /usr/bin/true
       - name: Install pinned Rust toolchain
         run: |
-          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
-          rustup default 1.95.0
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustup default 1.100.0
       - name: Fetch exact delivery pins, ignoring sibling checkouts
         run: python3 scripts/release.py prepare
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -122,10 +122,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
+          key: deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
           restore-keys: |
-            deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-
-            deps-${{ runner.os }}-${{ runner.arch }}-rust1.95-node22-
+            deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
+            deps-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
       - name: Validate clean source pins and release version
         run: python3 scripts/release.py check --tag "$PROTEUS_RELEASE_TAG"
       - name: Build portable and versioned archive

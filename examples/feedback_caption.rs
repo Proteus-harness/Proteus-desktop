@@ -58,7 +58,7 @@ fn main() {
         gpui_kit::init(cx);
         gpui_kit::open_window(WindowOptions {
             app_id: Some("dev.proteus.feedback-caption-fixture".into()),
-            window_bounds: Some(WindowBounds::centered(size(px(600.), px(250.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(600.), px(250.)), cx)),
             inactive_frame_interval: None,
             ..Default::default()
         }, cx, move |window, cx| {

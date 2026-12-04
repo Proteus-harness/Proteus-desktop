@@ -1,7 +1,7 @@
 # Source and local changes
 
-Vendored from the unchanged crates.io `gpui-fast` 0.1.12 package.
-Package SHA256: `87b6d2f355531132e8f1ec357cb23901aba1d1b3e522260822ae199f02ec32da`. The original Apache-2.0
+Vendored from the unchanged crates.io `gpui-fast` 0.1.20 package.
+Package SHA256: `1d98b09cda49731ea8371d5fd64bf56483637fd226aa38d3c68fcbc7d327e112`. The original Apache-2.0
 license is retained in LICENSE. Cargo resolves this fork through the root
 `[patch.crates-io]`; the Cargo registry copy is never modified.
 

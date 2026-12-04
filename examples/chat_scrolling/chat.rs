@@ -18,9 +18,28 @@ mod scroller;
 // History loading is irrelevant here: all fixture rows are resident. The
 // production scroller's edge notifications still execute and are not mocked.
 mod history {
+    #[derive(PartialEq, Eq)]
     pub enum Direction {
         Older,
         Newer,
+    }
+}
+
+mod timeline {
+    use gpui_kit::{App, Context, IntoElement, Render, Window, div};
+
+    pub(super) struct Timeline;
+
+    impl Timeline {
+        pub(super) fn viewport_changed(&self, _: &App) -> bool {
+            false
+        }
+    }
+
+    impl Render for Timeline {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
     }
 }
 
@@ -303,7 +322,11 @@ pub(crate) fn run() {
             gpui_kit::open_window(
                 WindowOptions {
                     app_id: Some("dev.proteus.chat-scrolling-fixture".into()),
-                    window_bounds: Some(WindowBounds::centered(size(px(1000.), px(780.)), cx)),
+                    window_bounds: Some(WindowBounds::centered(
+                        None,
+                        size(px(1000.), px(780.)),
+                        cx,
+                    )),
                     inactive_frame_interval: None,
                     ..Default::default()
                 },

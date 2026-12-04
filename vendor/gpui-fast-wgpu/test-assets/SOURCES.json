@@ -15,6 +15,11 @@
       "path": "ibm-plex-sans/IBMPlexSans-Regular.ttf",
       "source": "zed/assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
       "sha256": "975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5"
+    },
+    {
+      "path": "ibm-plex-sans/IBMPlexSans-Italic.ttf",
+      "source": "zed/assets/fonts/ibm-plex-sans/IBMPlexSans-Italic.ttf",
+      "sha256": "a9c6ef9942c49e49d11e11a6dacc0b3a087978757e9b22a06b8ac22a6400fb15"
     }
   ]
 }
