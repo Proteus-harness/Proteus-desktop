@@ -44,11 +44,18 @@ impl UserInputDrafts {
         self.pages.insert(request.to_owned(), page);
     }
 
-    pub fn is_selected(&self, request: &str, question: &str, label: &str) -> bool {
+    fn selected_labels(&self, request: &str, question: &str) -> &[String] {
         self.selected
             .get(request)
             .and_then(|answers| answers.get(question))
-            .is_some_and(|labels| labels.iter().any(|selected| selected == label))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn is_selected(&self, request: &str, question: &str, label: &str) -> bool {
+        self.selected_labels(request, question)
+            .iter()
+            .any(|selected| selected == label)
     }
 
     pub fn toggle(&mut self, request: &str, question: &str, label: &str, multi_select: bool) {
@@ -72,7 +79,7 @@ impl UserInputDrafts {
         if let Some(answers) = self.selected.get_mut(request) {
             answers.remove(question);
         }
-        if let Some((input, _)) = self.texts.get(&(request.to_owned(), question.to_owned())) {
+        if let Some(input) = self.text_field(request, question) {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
@@ -110,14 +117,15 @@ impl UserInputDrafts {
             .clone()
     }
 
+    fn text_field(&self, request: &str, question: &str) -> Option<&Entity<InputState>> {
+        self.texts
+            .get(&(request.to_owned(), question.to_owned()))
+            .map(|(input, _)| input)
+    }
+
     fn values(&self, request: &str, question: &str, cx: &App) -> Vec<String> {
-        let mut values = self
-            .selected
-            .get(request)
-            .and_then(|answers| answers.get(question))
-            .cloned()
-            .unwrap_or_default();
-        if let Some((input, _)) = self.texts.get(&(request.to_owned(), question.to_owned())) {
+        let mut values = self.selected_labels(request, question).to_vec();
+        if let Some(input) = self.text_field(request, question) {
             let text = input.read(cx).value().trim().to_owned();
             if !text.is_empty() {
                 values.push(text);
@@ -127,7 +135,10 @@ impl UserInputDrafts {
     }
 
     pub fn is_answered(&self, request: &str, question: &str, cx: &App) -> bool {
-        !self.values(request, question, cx).is_empty()
+        !self.selected_labels(request, question).is_empty()
+            || self
+                .text_field(request, question)
+                .is_some_and(|input| !input.read(cx).is_blank())
     }
 
     /// The answered questions; skipped ones are left out.
