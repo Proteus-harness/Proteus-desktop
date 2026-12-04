@@ -93,12 +93,20 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
 
     let offset = direct + 1;
     let ordered = new.is_sorted_by_key(|row| row.key);
+    // Row keys are usually nearby even when their display order is not.
+    // A fixed bitset excludes absent keys cheaply; collisions still go
+    // through the exact first-occurrence scan.
+    const WORDS: usize = 8;
+    let mut possible = [0_u64; WORDS];
+    let bucket = |key: u64| ((key / 64) as usize % WORDS, 1_u64 << (key % 64));
     let (lowest, highest) = if ordered {
         (new[0].key, new[new.len() - 1].key)
     } else {
         // Prepended history and late reasoning can leave keys out of order.
         // Ignore old rows that cannot occur in this window, even then.
         new.iter().fold((u64::MAX, 0), |(low, high), row| {
+            let (word, bit) = bucket(row.key);
+            possible[word] |= bit;
             (low.min(row.key), high.max(row.key))
         })
     };
@@ -111,6 +119,10 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
             let b = new.partition_point(|next| next.key < row.key);
             (new[b].key == row.key).then_some(b)
         } else {
+            let (word, bit) = bucket(row.key);
+            if possible[word] & bit == 0 {
+                return None;
+            }
             position(row)
         }?;
         Some((a + offset, b))
@@ -208,6 +220,17 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn unordered_key_filter_never_accepts_a_bucket_collision() {
+        let old = rows((0..200).map(|i| i * 2));
+        let mut new = rows((0..40).rev().map(|i| 500 + i * 2 + 1));
+        new[0].key = 1;
+        new[6].key = 642; // Same bucket as old key 130, which is absent.
+        new[20].key = 136;
+        new[21].key = 136;
+        assert_eq!(first_overlap(&old, &new), Some((68, 20)));
+    }
+
     #[test]
     fn ordered_overlap_chooses_the_first_duplicate() {
         let old = rows(0..200);
