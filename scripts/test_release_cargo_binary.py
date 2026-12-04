@@ -13,13 +13,15 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
+from _fixture_source import fixture_code
+
 SCRIPTS = Path(__file__).resolve().parent
 
 
 def load_file(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    exec(fixture_code(path), vars(module))
     return module
 
 
