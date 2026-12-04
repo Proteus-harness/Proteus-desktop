@@ -890,7 +890,9 @@ impl Node {
                 }
                 for row in rows.iter() {
                     super::icons::known_icon(row.icon.as_deref())?;
-                    super::control::check_items(&row.menu)?;
+                    if let Some(items) = row.menu() {
+                        super::control::check_items(items)?;
+                    }
                 }
                 &[]
             }

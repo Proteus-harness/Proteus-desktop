@@ -1,6 +1,7 @@
 use super::control::MenuItem;
 use super::widget::Tone;
 use serde::Deserialize;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -32,9 +33,9 @@ pub struct Row {
     /// Draws the label struck through, such as a deleted file.
     #[serde(default)]
     pub strike: bool,
-    /// Opened on right click.
-    #[serde(default)]
-    pub menu: Vec<MenuItem>,
+    /// Snapshot captured by the row's deferred context menu.
+    #[serde(default, deserialize_with = "row_menu")]
+    menu: Option<Arc<Vec<MenuItem>>>,
     #[serde(default)]
     pub kind: Kind,
     /// A small counter chip at the end of the row.
@@ -48,7 +49,19 @@ pub struct Row {
     pub hint: Option<String>,
 }
 
+// Preserve the menu vector produced by serde; a row with no actions needs no allocation.
+fn row_menu<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Arc<Vec<MenuItem>>>, D::Error> {
+    let items = Vec::<MenuItem>::deserialize(d)?;
+    Ok((!items.is_empty()).then(|| Arc::new(items)))
+}
+
 impl Row {
+    pub fn menu(&self) -> Option<&Arc<Vec<MenuItem>>> {
+        self.menu.as_ref()
+    }
+
     pub fn header(&self) -> bool {
         self.kind == Kind::Header
     }
@@ -102,6 +115,38 @@ impl<'de> Deserialize<'de> for Check {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unchanged_menu_handles_keep_the_snapshot_that_opened_them() {
+        let make_row = |action: &str, confirm: &str| -> Row {
+            serde_json::from_value(json!({
+                "id": "same", "label": "same",
+                "menu": [{"label": "Change", "action": action,
+                          "confirm": {"title": confirm}}]
+            }))
+            .unwrap()
+        };
+        let old = make_row("stage", "Stage?");
+        let open = Arc::clone(old.menu().unwrap());
+        let same = make_row("stage", "Stage?");
+        let new = make_row("unstage", "Unstage?");
+        assert_eq!(old, same);
+        assert_ne!(old, new);
+        drop(old);
+        assert_eq!(
+            (
+                open[0].action.as_str(),
+                open[0].confirm.as_ref().unwrap().title.as_str()
+            ),
+            ("stage", "Stage?")
+        );
+        assert_eq!(new.menu().unwrap()[0].action, "unstage");
+        let missing: Row = serde_json::from_value(json!({"id":"i","label":"i"})).unwrap();
+        let empty: Row = serde_json::from_value(json!({"id":"i","label":"i","menu":[]})).unwrap();
+        assert_eq!(missing, empty);
+        assert!(empty.menu().is_none());
+        assert!(serde_json::from_value::<Row>(json!({"id":"i","label":"i","menu":null})).is_err());
+    }
 
     #[test]
     fn reads_tri_state_checks_and_headers() {

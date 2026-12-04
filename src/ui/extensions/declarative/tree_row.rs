@@ -142,10 +142,10 @@ impl Tree {
             }
             cx.notify();
         }));
-        if row.menu.is_empty() {
+        let Some(items) = row.menu() else {
             return element.into_any_element();
-        }
-        let (items, view) = (row.menu.clone(), self.view.clone());
+        };
+        let (items, view) = (items.clone(), self.view.clone());
         element
             .right_click_menu(move |menu, _, _| super::menu::fill(menu, &items, &view))
             .trigger_style(StyleRefinement::default().w_full())
