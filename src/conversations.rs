@@ -164,17 +164,40 @@ pub fn from_proteus(sessions: Vec<AppSessionSummary>) -> Vec<ConversationSummary
         })
         .collect();
     if !children.is_empty() {
-        // Index positions, not owned copies of every directory. Only a
-        // resolved child needs a second owned copy of its parent's key.
-        let mut positions = HashMap::with_capacity(rows.len());
-        for (index, row) in rows.iter().enumerate() {
-            if let Some(id) = row.proteus_session_id {
-                positions.insert(id, index);
+        // A few child rows do not need an index of the entire catalog.
+        // Keep the presized single-pass index for dense parent graphs.
+        let positions = if children.len() <= rows.len() / 8 {
+            let missing = rows.len();
+            let mut positions = HashMap::new();
+            for &(_, parent) in &children {
+                positions.entry(parent).or_insert(missing);
             }
-        }
+            let mut unresolved = positions.len();
+            // First match in reverse is the last matching directory.
+            for (index, row) in rows.iter().enumerate().rev() {
+                if let Some(position) = row.proteus_session_id.and_then(|id| positions.get_mut(&id))
+                    && *position == missing
+                {
+                    *position = index;
+                    unresolved -= 1;
+                    if unresolved == 0 {
+                        break;
+                    }
+                }
+            }
+            positions
+        } else {
+            let mut positions = HashMap::with_capacity(rows.len());
+            for (index, row) in rows.iter().enumerate() {
+                if let Some(id) = row.proteus_session_id {
+                    positions.insert(id, index);
+                }
+            }
+            positions
+        };
         for (child, id) in children {
-            if let Some(&parent) = positions.get(&id) {
-                rows[child].parent = Some(rows[parent].key.clone());
+            if let Some(parent) = positions.get(&id).and_then(|&parent| rows.get(parent)) {
+                rows[child].parent = Some(parent.key.clone());
             }
         }
     }
@@ -377,6 +400,33 @@ mod tests {
                 (parent == Some(1)).then_some(&rows[3].key)
             );
         }
+    }
+
+    #[test]
+    fn sparse_parent_requests_keep_missing_links_and_use_last_matching_rows() {
+        let mut summaries: Vec<_> = (0..160)
+            .map(|index| {
+                AppSessionSummary::new(
+                    format!("/session/{index}").into(),
+                    SessionId::from_u128(index),
+                    "/workspace".into(),
+                    index as usize,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        summaries[1].parent_session_id = Some(SessionId::from_u128(9));
+        summaries[2].parent_session_id = Some(SessionId::from_u128(9));
+        summaries[3].parent_session_id = Some(SessionId::from_u128(200));
+        summaries[148].session_id = SessionId::from_u128(9);
+        summaries[150].session_id = SessionId::from_u128(9);
+        let rows = from_proteus(summaries);
+        assert_eq!(rows.len(), 160);
+        assert_eq!(rows[1].parent.as_ref(), Some(&rows[150].key));
+        assert_eq!(rows[2].parent.as_ref(), Some(&rows[150].key));
+        assert_eq!(rows[3].parent, None);
+        assert_eq!(rows[150].message_count, 150);
     }
 
     fn models() -> Vec<crate::agents::codex::Model> {
