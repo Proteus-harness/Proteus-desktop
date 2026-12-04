@@ -27,25 +27,32 @@ impl Measurements {
             return;
         }
         let old_range = self.range;
-        let mut old_readiness = std::mem::take(&mut self.readiness);
-        self.readiness = range.map_or_else(Vec::new, |range| {
-            (0..=range.rows)
-                .map(|index| {
-                    old_range
-                        .and_then(|old| {
-                            (range.start + index)
-                                .checked_sub(old.start)
-                                .filter(|old_index| {
-                                    *old_index < old.rows
-                                        || (*old_index == old.rows && index == range.rows)
-                                })
-                        })
-                        .and_then(|index| old_readiness.get_mut(index))
-                        .map(std::mem::take)
-                        .unwrap_or_default()
-                })
-                .collect()
-        });
+        // More live messages can extend the document without moving the
+        // displayed archive page. Retain that page's exact row observations.
+        if !old_range
+            .zip(range)
+            .is_some_and(|(old, new)| old.start == new.start && old.rows == new.rows)
+        {
+            let mut old_readiness = std::mem::take(&mut self.readiness);
+            self.readiness = range.map_or_else(Vec::new, |range| {
+                (0..=range.rows)
+                    .map(|index| {
+                        old_range
+                            .and_then(|old| {
+                                (range.start + index)
+                                    .checked_sub(old.start)
+                                    .filter(|old_index| {
+                                        *old_index < old.rows
+                                            || (*old_index == old.rows && index == range.rows)
+                                    })
+                            })
+                            .and_then(|index| old_readiness.get_mut(index))
+                            .map(std::mem::take)
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            });
+        }
         self.range = range;
         self.epoch = self.epoch.wrapping_add(1);
         let slots = range.map_or(0, |range| range.rows + 1);
@@ -253,6 +260,43 @@ impl Element for MeasuredRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn extending_history_behind_the_archive_reuses_its_layout_observations() {
+        use crate::ui::layout_readiness::{Observation, Token, observe, track};
+
+        let archived = HistoryRange {
+            start: 50,
+            rows: 2,
+            total: 100,
+        };
+        let mut measurements = Measurements::default();
+        measurements.set_range(Some(archived));
+        let content = Token::default();
+        let footer = Token::default();
+        measurements.readiness[0] = observe(Observation::default(), || track(&content)).1;
+        measurements.readiness[2] = observe(Observation::default(), || track(&footer)).1;
+        let storage = measurements.readiness.as_ptr();
+        let old_epoch = measurements.epoch;
+        measurements.fraction_ready[0] = true;
+        measurements.record(archived, old_epoch, 0, px(99.));
+
+        let extended = HistoryRange {
+            total: 102,
+            ..archived
+        };
+        measurements.set_range(Some(extended));
+        assert_eq!(measurements.readiness.as_ptr(), storage);
+        assert!(!measurements.readiness[0].is_ready());
+        assert!(!measurements.readiness[2].is_ready());
+        assert!(!measurements.fraction_ready(0));
+        measurements.record(extended, old_epoch, 0, px(99.));
+        assert!(measurements.drain().next().is_none());
+
+        content.set_ready(true);
+        assert!(measurements.readiness[0].is_ready());
+        assert!(!measurements.readiness[2].is_ready());
+    }
 
     #[::core::prelude::v1::test]
     fn measurements_are_deduplicated_and_stale_layouts_cannot_publish() {
