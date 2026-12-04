@@ -7,7 +7,6 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppSessionActivity;
 use std::path::PathBuf;
 
-#[derive(Clone)]
 pub(in crate::ui) struct SessionChanged {
     pub event_id: u64,
     pub session_dir: PathBuf,

@@ -73,7 +73,7 @@ pub struct WindowVisual {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Outgoing {
+pub enum Outgoing<'a> {
     CommandResult {
         context: String,
         id: String,
@@ -88,10 +88,11 @@ pub enum Outgoing {
         state: Option<Box<super::session::State>>,
         entries: Vec<super::session::Entry>,
     },
+    // The writer encodes this before returning; only the frame bytes are queued.
     SessionUpdate {
-        context: String,
-        session_dir: PathBuf,
-        update: super::session::Update,
+        context: &'a str,
+        session_dir: &'a std::path::Path,
+        update: &'a super::session::Update,
     },
     /// First message: how to reach the agent server on its own.
     Hello {

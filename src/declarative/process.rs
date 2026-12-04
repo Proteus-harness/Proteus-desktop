@@ -342,7 +342,7 @@ impl Process {
     /// UI-safe admission. An error is terminal: accepted actions are never
     /// silently dropped or replayed, and the runtime receives Exited even when
     /// stdout was full. A successful admission does not promise a remote ACK.
-    pub fn send(&self, message: &Outgoing) -> Result<()> {
+    pub fn send(&self, message: &Outgoing<'_>) -> Result<()> {
         let result = self.enqueue(message);
         if let Err(error) = &result {
             self.state.stop(Some(format!(
@@ -352,7 +352,7 @@ impl Process {
         result
     }
 
-    fn enqueue(&self, message: &Outgoing) -> Result<()> {
+    fn enqueue(&self, message: &Outgoing<'_>) -> Result<()> {
         // Admit the producer count before even scanning the source. The first
         // serialization only counts UTF-8/escaping, allocating no JSON buffer.
         let mut reservation = self.state.outgoing.try_reserve(0, &self.state.closed)?;

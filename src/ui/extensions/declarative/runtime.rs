@@ -169,7 +169,7 @@ impl Runtime {
         }
     }
 
-    pub(super) fn send(&self, message: &Outgoing) {
+    pub(super) fn send(&self, message: &Outgoing<'_>) {
         if let Some(process) = &self.process {
             // Transport failure is also delivered through the priority pump;
             // it closes the process and reports the error to every surface.

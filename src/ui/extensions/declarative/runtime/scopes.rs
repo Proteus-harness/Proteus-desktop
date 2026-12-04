@@ -16,7 +16,7 @@ fn workspace_update(
     session_dir: Option<PathBuf>,
     document: Option<String>,
     window_visual: crate::declarative::protocol::WindowVisual,
-) -> Option<[Outgoing; 2]> {
+) -> Option<[Outgoing<'static>; 2]> {
     (current != workspace).then(|| {
         [
             Outgoing::Context {
@@ -186,9 +186,9 @@ impl Runtime {
                         && this.session_events.admit(event.event_id)
                     {
                         this.send(&Outgoing::SessionUpdate {
-                            context: session_context.clone(),
-                            session_dir: event.session_dir.clone(),
-                            update: event.update.clone(),
+                            context: &session_context,
+                            session_dir: &event.session_dir,
+                            update: &event.update,
                         });
                     }
                 })

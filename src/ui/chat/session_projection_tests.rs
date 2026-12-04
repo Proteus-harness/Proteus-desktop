@@ -73,9 +73,9 @@ fn session_projection_shares_tool_payloads_and_preserves_wire_bytes() {
 
     let update = session_projection::changed(&session, Change::Updated(1)).unwrap();
     let wire = Outgoing::SessionUpdate {
-        context: "window".into(),
-        session_dir: "synthetic".into(),
-        update,
+        context: "window",
+        session_dir: std::path::Path::new("synthetic"),
+        update: &update,
     };
     let before = serde_json::to_vec(&wire).unwrap();
     for _ in 0..8 {

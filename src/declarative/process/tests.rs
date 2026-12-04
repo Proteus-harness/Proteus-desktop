@@ -56,7 +56,7 @@ fn pid(process: &Process) -> u32 {
     process.state.child.lock().unwrap().as_ref().unwrap().id()
 }
 
-fn action(sequence: u64, bytes: usize) -> Outgoing {
+fn action(sequence: u64, bytes: usize) -> Outgoing<'static> {
     Outgoing::Action {
         sequence,
         view: "fixture".into(),

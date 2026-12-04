@@ -48,7 +48,7 @@ pub(super) fn serialize_shared<T: Serialize, S: Serializer>(
     value.as_deref().serialize(serializer)
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
     State {

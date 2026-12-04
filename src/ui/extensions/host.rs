@@ -85,7 +85,7 @@ impl Host {
         &self,
         include_entries: bool,
         cx: &App,
-    ) -> crate::declarative::protocol::Outgoing {
+    ) -> crate::declarative::protocol::Outgoing<'static> {
         let projection = self
             .supports_core(cx)
             .then(|| {

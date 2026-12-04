@@ -111,7 +111,7 @@ impl Write for Count {
     }
 }
 
-pub(super) fn encoded_size(message: &super::Outgoing) -> Result<usize> {
+pub(super) fn encoded_size(message: &super::Outgoing<'_>) -> Result<usize> {
     let mut count = Count(0);
     serde_json::to_writer(&mut count, message)
         .context("не удалось измерить сообщение расширения")?;
