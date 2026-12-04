@@ -283,16 +283,6 @@ impl Geometry {
         changed
     }
 
-    fn height(&self, ix: usize) -> Pixels {
-        self.heights[ix].unwrap_or_else(|| {
-            let row = self.range.unwrap().start + ix;
-            px(self.cache.read(|map| {
-                map.estimate(row)
-                    .unwrap_or(f64::from(f32::from(self.estimate)))
-            }) as f32)
-        })
-    }
-
     fn pixel(&self, row: usize, offset: Pixels) -> Option<f64> {
         let range = self.range?;
         let ix = row
@@ -511,15 +501,38 @@ impl Geometry {
                 });
         }
         let mut pixel = self.mapping.convert(value, true).max(0.);
-        for ix in 0..range.rows {
-            let height = f64::from(f32::from(self.height(ix)));
+        let mut step = |ix, height: Pixels| {
+            let height = f64::from(f32::from(height));
             if pixel < height {
-                return Some(super::ScrollTarget {
+                Some(super::ScrollTarget {
                     row: range.start + ix,
                     fraction: (pixel / height) as f32,
-                });
+                })
+            } else {
+                pixel -= height;
+                None
             }
-            pixel -= height;
+        };
+        let heights = &self.heights[..range.rows];
+        for (ix, height) in heights.iter().enumerate() {
+            let Some(height) = *height else {
+                // Only a missing resident height needs the global map.
+                // Seek once and walk its estimates for the rest of this page.
+                return self.cache.read(|map| {
+                    let estimates = map
+                        .estimates_from(range.start + ix)
+                        .map(|height| px(height as f32))
+                        .chain(std::iter::repeat(self.estimate));
+                    heights[ix..].iter().zip(estimates).enumerate().find_map(
+                        |(offset, (measured, estimate))| {
+                            step(ix + offset, measured.unwrap_or(estimate))
+                        },
+                    )
+                });
+            };
+            if let Some(target) = step(ix, height) {
+                return Some(target);
+            }
         }
         None
     }
