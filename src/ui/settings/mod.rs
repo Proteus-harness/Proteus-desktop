@@ -6,6 +6,7 @@ mod catalog;
 mod client;
 pub(in crate::ui) mod configurations;
 mod context;
+mod disclosures;
 mod dismiss;
 mod editors;
 mod extension;
@@ -99,6 +100,7 @@ pub struct SettingsView {
     json: HashSet<(String, String)>,
     /// Open disclosures by key.
     open: HashSet<String>,
+    disclosures: disclosures::Paths,
     saving: bool,
     /// Includes raw editor changes that have no parsed draft value yet.
     edit_revision: u64,
@@ -211,6 +213,7 @@ impl SettingsView {
             provider_auth: provider_auth::State::default(),
             json: HashSet::new(),
             open: HashSet::new(),
+            disclosures: disclosures::Paths::default(),
             saving: false,
             edit_revision: 0,
             profile_revision: 0,
@@ -427,6 +430,7 @@ impl SettingsView {
     fn toggle_open(&mut self, key: &str, cx: &mut Context<Self>) {
         let open = !self.open.remove(key);
         if open {
+            self.disclosures.reset(key, &mut self.open);
             self.open.insert(key.to_string());
         }
         crate::ui::motion::toggled(reveal_key(key), open, cx);
@@ -434,7 +438,11 @@ impl SettingsView {
     }
 
     fn is_open(&self, key: &str) -> bool {
-        self.open.contains(key)
+        let open = self.open.contains(key);
+        if open {
+            self.disclosures.record(key);
+        }
+        open
     }
 
     /// Content under the disclosure `key`, animated after `toggle_open`.
@@ -444,7 +452,9 @@ impl SettingsView {
         cx: &App,
         content: impl FnOnce() -> AnyElement,
     ) -> Option<AnyElement> {
-        crate::ui::motion::reveal(reveal_key(key), self.is_open(key), cx, content)
+        crate::ui::motion::reveal(reveal_key(key), self.is_open(key), cx, || {
+            self.disclosures.nested(key, content)
+        })
     }
 
     fn clear_feedback(&mut self) {
@@ -477,6 +487,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.disclosures.retain_open(&self.open);
         self.release_closed_instructions(cx);
         let extension = match &self.page {
             PageId::Extension(id) => crate::ui::extensions::find(id).filter(|entry| {
@@ -572,7 +583,7 @@ impl Render for SettingsView {
                     .min_w_0()
                     .h_full()
                     .bg(background)
-                    .child(self.render_frame(window, cx))
+                    .child(self.disclosures.render(|| self.render_frame(window, cx)))
                     .workspace_surface(radius, panel),
             )
             .workspace_surface(radius, chrome)

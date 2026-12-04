@@ -102,6 +102,7 @@ impl Chat {
     pub(super) fn toggle_expanded(&mut self, key: u64, cx: &mut Context<Self>) {
         let open = !self.expanded.remove(&key);
         if open {
+            self.full_blocks.remove(&key);
             self.expanded.insert(key);
         }
         motion::toggled_in(

@@ -25,8 +25,22 @@ impl Chat {
         if open {
             self.open_chains.insert(head);
         }
-        let entries = self.display_transcript().entries();
-        if let Some(rows) = self.row_of(head).and_then(|row| tool_chain(entries, row)) {
+        let rows = self
+            .row_of(head)
+            .and_then(|row| tool_chain(self.display_transcript().entries(), row));
+        if let Some(rows) = rows {
+            // Keep descendants intact while the group animates closed.
+            if open && (!self.expanded.is_empty() || !self.full_blocks.is_empty()) {
+                let keys: Vec<_> = self.display_transcript().entries()[rows.clone()]
+                    .iter()
+                    .map(|entry| entry.key)
+                    .filter(|key| self.expanded.contains(key) || self.full_blocks.contains_key(key))
+                    .collect();
+                for key in keys {
+                    self.expanded.remove(&key);
+                    self.full_blocks.remove(&key);
+                }
+            }
             let reveal = chain_reveal_key(cx.entity_id(), head);
             let animated = motion::moves(cx) && !cx.reduce_motion();
             motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
