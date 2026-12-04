@@ -77,6 +77,11 @@ fn invalid_form_and_json_text_survive_ordinary_mode_switches() {
             "unfinished",
             cx,
         );
+        view.prepare_editors(window, cx);
+        let TextInput::Line(retained) = &view.editors.fields[&path].input else {
+            panic!("integer editor must survive a redraw");
+        };
+        assert_eq!(retained.entity_id(), input.entity_id());
         view.switch_mode("model", "fixture", ParameterMode::Json, cx);
         assert!(!view.json.contains(&module_key("model", "fixture")));
         assert_eq!(input.read(cx).value().as_ref(), "unfinished");

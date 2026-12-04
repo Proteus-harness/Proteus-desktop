@@ -2,7 +2,7 @@
 //! are created for the parameters visible on the current page and rebuilt
 //! whenever the draft changes from outside them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::*;
@@ -10,14 +10,16 @@ use gpui_kit::*;
 use proteus_contracts::domain::ConfigField;
 use serde_json::Value;
 
-use super::SettingsView;
 use super::mcp_editors::McpForm;
 use super::widgets::{disclosure, hashed_id};
+use super::{LoadState, SettingsView};
 use crate::settings::catalog::{
     self, CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId,
     TOOL_SLOT, editable_field, editable_fields, module_info,
 };
-use crate::settings::{FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text};
+use crate::settings::{
+    Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text,
+};
 use crate::ui::kit::Frame as _;
 use crate::ui::{format::editor_preview, kit, motion};
 
@@ -296,50 +298,45 @@ impl SettingsView {
                 self.ensure_json(&slot, &module, window, cx);
                 continue;
             }
-            let fields: Vec<_> = self
-                .snapshot()
-                .and_then(|snapshot| module_info(snapshot, &slot, &module))
-                .and_then(|info| info.schema)
-                .map(|schema| schema.fields.clone())
-                .unwrap_or_default();
-            let mut leaves = Vec::new();
-            for field in &fields {
+            let LoadState::Ready(snapshot) = &self.state else {
+                continue;
+            };
+            let Some(schema) = module_info(snapshot, &slot, &module).and_then(|info| info.schema)
+            else {
+                continue;
+            };
+            let mut prepare = |path, format, field, tags| {
+                let entry = self.editors.fields.entry(path);
+                if matches!(&entry, Entry::Occupied(entry) if !entry.get().revision.needs_refresh())
+                {
+                    return;
+                }
+                let field =
+                    Self::create_field(&self.draft, entry.key(), field, format, tags, window, cx);
+                entry.insert_entry(field);
+            };
+            for field in &schema.fields {
                 text_leaves(
                     FieldPath::new(&slot, &module, &field.key),
                     field,
-                    &mut leaves,
+                    &mut prepare,
                 );
-            }
-            for leaf in leaves {
-                if self
-                    .editors
-                    .fields
-                    .get(&leaf.path)
-                    .is_none_or(|field| field.revision.needs_refresh())
-                {
-                    self.create_field(leaf, window, cx);
-                }
             }
         }
     }
 
-    fn create_field(&mut self, leaf: TextLeaf, window: &mut Window, cx: &mut Context<Self>) {
-        let TextLeaf {
-            path,
-            format,
-            default,
-            placeholder,
-            tags,
-        } = leaf;
-        let text = self
-            .draft
-            .value(&path)
-            .or(default.as_ref())
-            .map(|value| format_value(format, value))
-            .unwrap_or_default();
+    fn create_field(
+        draft: &Draft,
+        path: &FieldPath,
+        field: &ConfigField,
+        format: TextFormat,
+        tags: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TextField {
         let key = path.clone();
-        let pending_only = tags.is_some();
-        let (input, subscription) = if let Some(field) = tags {
+        let (input, subscription) = if tags {
+            let field = field.clone();
             let state = cx
                 .new(|cx| InputState::new(window, cx).placeholder("Добавить или найти значение…"));
             let subscription = cx.subscribe_in(
@@ -360,46 +357,58 @@ impl SettingsView {
                 },
             );
             (TextInput::Line(state), subscription)
-        } else if format.is_multiline() {
-            let state = cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(2, editor_max_rows(&text))
-                    .placeholder(placeholder)
-                    .default_value(text)
-            });
-            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = state.read(cx).value();
-                    this.grow_editor(&state, &text, cx);
-                    this.text_changed(&key, format, default.as_ref(), &text, cx);
-                }
-            });
-            (TextInput::Area(state), subscription)
         } else {
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .masked(format == TextFormat::Secret)
-                    .default_value(text)
-            });
-            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = state.read(cx).value();
-                    this.text_changed(&key, format, default.as_ref(), &text, cx);
-                }
-            });
-            (TextInput::Line(state), subscription)
+            let default = field.default.clone().filter(|default| !default.is_null());
+            let placeholder = default
+                .as_ref()
+                .map(|value| format_value(format, value))
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "Не задано".to_string());
+            let text = draft
+                .value(path)
+                .or(default.as_ref())
+                .map(|value| format_value(format, value))
+                .unwrap_or_default();
+            if format.is_multiline() {
+                let state = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(2, editor_max_rows(&text))
+                        .placeholder(placeholder)
+                        .default_value(text)
+                });
+                let subscription =
+                    cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = state.read(cx).value();
+                            this.grow_editor(&state, &text, cx);
+                            this.text_changed(&key, format, default.as_ref(), &text, cx);
+                        }
+                    });
+                (TextInput::Area(state), subscription)
+            } else {
+                let state = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .masked(format == TextFormat::Secret)
+                        .default_value(text)
+                });
+                let subscription =
+                    cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = state.read(cx).value();
+                            this.text_changed(&key, format, default.as_ref(), &text, cx);
+                        }
+                    });
+                (TextInput::Line(state), subscription)
+            }
         };
-        self.editors.fields.insert(
-            path,
-            TextField {
-                input,
-                error: None,
-                revision: EditorRevision::default(),
-                pending_only,
-                _subscription: subscription,
-            },
-        );
+        TextField {
+            input,
+            error: None,
+            revision: EditorRevision::default(),
+            pending_only: tags,
+            _subscription: subscription,
+        }
     }
 
     /// Parsed text follows the same baseline-aware rules as schema controls.
@@ -546,54 +555,28 @@ impl SettingsView {
     }
 }
 
-/// Text controls a field needs: its own, or those of its nested fields.
-/// Each starts with the module default, so the input reads like the value
-/// in effect; the placeholder shows it again once the text is cleared.
-fn text_leaves(path: FieldPath, field: &ConfigField, out: &mut Vec<TextLeaf>) {
+/// Visit the text controls in display order without preparing their values.
+fn text_leaves<'a>(
+    path: FieldPath,
+    field: &'a ConfigField,
+    visit: &mut impl FnMut(FieldPath, TextFormat, &'a ConfigField, bool),
+) {
     if !editable_field(field) {
         return;
     }
     if super::tags::is_tag_field(field) {
-        out.push(TextLeaf {
-            path,
-            format: TextFormat::Lines,
-            default: field.default.clone(),
-            placeholder: String::new(),
-            tags: Some(field.clone()),
-        });
+        visit(path, TextFormat::Lines, field, true);
         return;
     }
     match field_kind(field) {
-        FieldKind::Text(format) => {
-            let default = field.default.clone().filter(|default| !default.is_null());
-            let placeholder = default
-                .as_ref()
-                .map(|default| format_value(format, default))
-                .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| "Не задано".to_string());
-            out.push(TextLeaf {
-                path,
-                format,
-                default,
-                placeholder,
-                tags: None,
-            });
-        }
+        FieldKind::Text(format) => visit(path, format, field, false),
         FieldKind::Group(fields) => {
             for child in fields {
-                text_leaves(path.child(&child.key), child, out);
+                text_leaves(path.child(&child.key), child, visit);
             }
         }
         FieldKind::Switch | FieldKind::Choice(_) | FieldKind::MultiChoice(_) => {}
     }
-}
-
-struct TextLeaf {
-    path: FieldPath,
-    format: TextFormat,
-    default: Option<Value>,
-    placeholder: String,
-    tags: Option<ConfigField>,
 }
 
 #[cfg(test)]
