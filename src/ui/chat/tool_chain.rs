@@ -7,7 +7,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use super::Chat;
-use super::tool_row::{CommandElapsed, status_icon};
+use super::tool_row::status_icon;
 use crate::transcript::{Entry, tool_chain};
 use crate::ui::fade::faded;
 use crate::ui::kit::Pressable as _;
@@ -117,14 +117,8 @@ pub(super) fn render_chain_header(
         count,
         status,
         labels,
-    } = summary::summarize(entries.iter().filter_map(|entry| entry.tool.as_deref()));
-    let elapsed = (!open && connected)
-        .then(|| {
-            entries
-                .iter()
-                .find_map(|entry| CommandElapsed::for_entry(entry, connected))
-        })
-        .flatten();
+        elapsed,
+    } = summary::summarize(entries, !open && connected);
     let weak = cx.entity().downgrade();
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
