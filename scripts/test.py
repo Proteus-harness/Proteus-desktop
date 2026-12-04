@@ -10,7 +10,10 @@ from runtime_paths import require_extensions
 from desktop_toolchain import prepare_desktop
 
 
-HEADLESS_PACKAGES = {"proteus-diff", "proteus-tabs", "proteus-codex-client", "proteus-terminal"}
+HEADLESS_PACKAGES = {
+    "proteus-client-common", "proteus-diff", "proteus-tabs", "proteus-codex-client",
+    "proteus-terminal",
+}
 
 
 def headless_only(args):

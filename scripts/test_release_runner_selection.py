@@ -49,6 +49,7 @@ class SelectionTests(unittest.TestCase):
             ["-p", "proteus-diff"], ["--package", "proteus-tabs"],
             ["-p", "proteus-codex-client"],
             ["-p", "proteus-terminal"],
+            ["-p", "proteus-client-common"],
             ["--package=proteus-diff"], ["-pproteus-tabs"],
             ["-p", "proteus-diff", "-p", "proteus-tabs"],
             ["-p", "proteus-diff", "-p", "proteus-diff"],
@@ -101,7 +102,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertFalse(self.runner.headless_only(args))
 
     def test_unknown_and_mixed_packages_keep_full_path(self):
-        for package in ("proteus-native", "proteus-client-common", "proteus-*",
+        for package in ("proteus-native", "proteus-unknown", "proteus-*",
                         "proteus-diff@0.1.0", "*", "", "proteus-diff,proteus-tabs"):
             for selector in (["-p", package], ["--package=" + package]):
                 with self.subTest(selector=selector):
