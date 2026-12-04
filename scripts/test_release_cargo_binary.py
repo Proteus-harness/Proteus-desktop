@@ -159,7 +159,7 @@ class CargoBinaryTests(unittest.TestCase):
     def test_diagnostic_unicode_separators_are_not_cargo_record_boundaries(self):
         # Cargo emits these characters as UTF-8, not as line endings.
         separators = "\u0085\u2028\u2029"
-        for padding in ("", "x" * cargo_binary._OUTPUT_CHUNK):
+        for padding in ("", "x" * (192 * 1024)):
             with self.subTest(length=len(padding)):
                 warning = f"warning: {padding}{separators}\n"
                 records = [

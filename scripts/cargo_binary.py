@@ -7,32 +7,15 @@ import subprocess
 import sys
 
 
-_OUTPUT_CHUNK = 64 * 1024
-
-
 def _output_lines(output):
-    """Split LF-delimited Cargo JSON in bounded batches.
-
-    Unicode line separators can occur inside JSON strings. Find the next LF
-    directly for oversized events to avoid copying intermediate fragments.
-    """
+    """Yield LF-framed Cargo records without buffering a second line list."""
     start = 0
-    size = len(output)
-    while start < size:
-        limit = min(start + _OUTPUT_CHUNK, size)
-        end = output.rfind("\n", start, limit)
-        if end != -1:
-            for line in output[start:end].split("\n"):
-                yield line.removesuffix("\r")
-            start = end + 1
-            continue
-        end = output.find("\n", limit)
-        if end == -1:
-            yield output[start:]
-            return
-        line_end = end - 1 if output[end - 1] == "\r" else end
+    while (end := output.find("\n", start)) != -1:
+        line_end = end - 1 if end > start and output[end - 1] == "\r" else end
         yield output[start:line_end]
         start = end + 1
+    if start < len(output):
+        yield output[start:]
 
 
 def existing_binary(cwd, profile, binary):
