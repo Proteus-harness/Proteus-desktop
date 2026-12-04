@@ -277,7 +277,9 @@ impl RenderOnce for ContextMenu {
             frame
         };
         let frame = if let Some(placement) = self.widget_placement {
-            frame.widget_panel(placement)
+            frame
+                .widget_panel(placement)
+                .border_color(super::kit::settings_selector_border(cx))
         } else if self.floating {
             frame.floating()
         } else {

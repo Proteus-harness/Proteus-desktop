@@ -32,6 +32,22 @@ pub(super) enum Reset {
     Stop,
 }
 
+pub(super) type Snapshot = (Rc<Node>, HashMap<String, String>);
+
+fn popup_subpage(root: &Node) -> bool {
+    let mut has_back = false;
+    root.visit(&mut |node| {
+        has_back |= matches!(
+            node,
+            Node::Picker {
+                back_action: Some(_),
+                ..
+            }
+        );
+    });
+    has_back
+}
+
 pub(super) struct DeclarativeView {
     runtime: Entity<Runtime>,
     view: String,
@@ -39,6 +55,7 @@ pub(super) struct DeclarativeView {
     /// Natural height inside the single host settings scroller.
     pub(super) embedded: bool,
     root: Option<Rc<Node>>,
+    popup_home: Option<Snapshot>,
     preparation: Preparation,
     failure: Option<String>,
     pub(super) images: super::images::Images,
@@ -132,6 +149,7 @@ impl DeclarativeView {
             surface,
             embedded: false,
             root: None,
+            popup_home: None,
             preparation: Preparation::default(),
             failure: None,
             images: super::images::Images::default(),
@@ -270,6 +288,15 @@ impl DeclarativeView {
         }
         self.failure = None;
         let root = root.into();
+        if self.popup_page() {
+            if popup_subpage(&root) {
+                if self.popup_home.is_none() {
+                    self.popup_home = self.snapshot();
+                }
+            } else {
+                self.popup_home = None;
+            }
+        }
         self.images.prepare(root.as_ref(), cx);
         self.keys = keys;
         self.root_revision = self.root_revision.wrapping_add(1);
@@ -369,9 +396,14 @@ impl DeclarativeView {
         }
     }
 
-    /// Keep the accepted immutable tree to seed a reopened popup.
-    pub(super) fn snapshot(&self) -> Option<(Rc<Node>, HashMap<String, String>)> {
-        Some((Rc::clone(self.root.as_ref()?), self.keys.clone()))
+    /// Seed a reopened popup with its home screen while the process replies.
+    pub(super) fn snapshot(&self) -> Option<Snapshot> {
+        let root = self.root.as_ref()?;
+        if popup_subpage(root) {
+            self.popup_home.clone()
+        } else {
+            Some((Rc::clone(root), self.keys.clone()))
+        }
     }
 
     pub(super) fn present(&mut self, presentation: Option<Presentation>, cx: &mut Context<Self>) {
@@ -419,6 +451,7 @@ impl DeclarativeView {
 
     pub(super) fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {
         self.root = None;
+        self.popup_home = None;
         self.preparation = Preparation::default();
         self.failure = None;
         self.images = super::images::Images::default();

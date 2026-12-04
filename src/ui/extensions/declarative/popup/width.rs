@@ -34,6 +34,16 @@ impl Width {
         let Some(root) = state.popup_tree() else {
             return limit;
         };
+        // A paged popup shares one frame across its main screen and pickers.
+        if matches!(
+            root,
+            Node::Stack {
+                transition: Some(_),
+                ..
+            }
+        ) {
+            return limit;
+        }
         let theme = cx.theme();
         let key = Key {
             view: view.entity_id(),
@@ -49,11 +59,11 @@ impl Width {
             return *width;
         }
         let measure = Measure { window, key: &key };
-        // The popup view adds p-1.5 on both sides. Complex layouts such as
-        // graphs and split panes continue to use their declared width.
-        let width = measure
-            .node(root)
-            .map_or(limit, |content| (content + key.rem * 0.75).min(limit));
+        // Include both view insets and four glyphs of room for captions.
+        // Complex layouts continue to use their declared width.
+        let width = measure.node(root).map_or(limit, |content| {
+            (content + key.rem * 0.75 + measure.normal("0000")).min(limit)
+        });
         self.0 = Some((key, width));
         width
     }

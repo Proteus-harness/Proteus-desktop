@@ -61,7 +61,8 @@ impl DeclarativeBadge {
         let frame = self
             .popup
             .frame(self.bounds.get(), window, cx)?
-            .widget_panel(placement);
+            .widget_panel(placement)
+            .border_color(crate::ui::kit::settings_selector_border(cx));
         let max_width = prefs::scaled(width)
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_width(window));

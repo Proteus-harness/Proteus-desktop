@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::badge::{Details, Press, pressable_badge, resting_badge};
-use super::view::DeclarativeView;
+use super::view::{DeclarativeView, Snapshot};
 use super::{Host, SurfaceKind, installed, runtime};
 use crate::declarative::presentation::{Face, RingDisplay};
 use crate::declarative::widget::Tone;
@@ -25,10 +25,7 @@ pub(super) struct DeclarativeBadge {
     pub(super) view: Entity<DeclarativeView>,
     pub(super) popup: crate::ui::motion::Popup<super::super::SurfaceView>,
     pub(super) popup_width: super::popup::Width,
-    pub(super) last_popup: Option<(
-        Rc<crate::declarative::widget::Node>,
-        std::collections::HashMap<String, String>,
-    )>,
+    pub(super) last_popup: Option<Snapshot>,
     pub(super) popup_epoch: u64,
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) restore: Option<FocusHandle>,
