@@ -10,12 +10,15 @@ from pathlib import Path
 
 
 class Peer:
-    def __init__(self, environment=None):
+    def __init__(self, environment=None, *, no_visual_pauses=False):
         env = os.environ.copy()
         for key in ("PROTEUS_CODEX_FIXTURE_STATE", "PROTEUS_CODEX_FIXTURE_DELAYS", "PROTEUS_CODEX_FIXTURE_RPC_LOG"):
             env.pop(key, None)
         env.update(environment or {})
-        self.process = subprocess.Popen([str(Path(__file__).with_name("mock-app-server.py"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        command = [str(Path(__file__).with_name("mock-app-server.py"))]
+        if no_visual_pauses:
+            command.append("--no-visual-pauses")
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
         self.queue = queue.Queue()
         self.sequence = 0
         self.skipped = []
@@ -52,14 +55,13 @@ class Peer:
 
 
 class FixtureTests(unittest.TestCase):
-    def setUp(self):
-        self.peer = Peer()
+    def connect(self, *, no_visual_pauses=False):
+        self.peer = Peer(no_visual_pauses=no_visual_pauses)
+        self.addCleanup(self.peer.close)
         self.peer.rpc("initialize", {})
 
-    def tearDown(self):
-        self.peer.close()
-
     def test_opaque_threads_pagination_and_catalog(self):
+        self.connect()
         rows = self.peer.rpc("thread/list", {})["data"]
         self.assertEqual(rows[1]["parentThreadId"], rows[0]["id"])
         first = self.peer.rpc("thread/items/list", {"threadId": rows[0]["id"], "limit": 50})
@@ -69,6 +71,7 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(self.peer.rpc("model/list", {})["data"][0]["model"], "fixture-model")
 
     def test_question_response_stream_and_canonical_history(self):
+        self.connect(no_visual_pauses=True)
         thread = self.peer.rpc("thread/start", {"cwd": "/synthetic"})["thread"]["id"]
         turn = self.peer.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": "/question"}]})["turn"]["id"]
         request = self.peer.wait(lambda value: value.get("method") == "item/tool/requestUserInput")
@@ -80,6 +83,7 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(any("Первый" in row["item"].get("text", "") for row in history))
 
     def test_interrupt_targets_current_opaque_turn(self):
+        self.connect()
         thread = self.peer.rpc("thread/start", {"cwd": "/synthetic"})["thread"]["id"]
         turn = self.peer.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": "/slow"}]})["turn"]["id"]
         self.peer.rpc("turn/interrupt", {"threadId": thread, "turnId": turn})
@@ -111,7 +115,7 @@ class DelayedFixtureTests(unittest.TestCase):
     def test_persistent_resumed_thread_never_reuses_turn_or_item_ids(self):
         turns = []
         for _ in range(2):
-            peer = Peer({"PROTEUS_CODEX_FIXTURE_STATE": str(self.state)})
+            peer = Peer({"PROTEUS_CODEX_FIXTURE_STATE": str(self.state)}, no_visual_pauses=True)
             try:
                 peer.rpc("initialize", {})
                 peer.rpc("thread/resume", {"threadId": "fixture:thread/main"})

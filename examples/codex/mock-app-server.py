@@ -5,6 +5,7 @@ Set this executable as the Codex binary. Optional PROTEUS_CODEX_FIXTURE_STATE
 persists synthetic chats to that JSON file for restart checks. Messages:
 /approval, /question, /permissions, /slow, /error, /disconnect. Ordinary text
 streams Markdown plus a command result. Existing chat has 600 history rows.
+Protocol tests can pass --no-visual-pauses to skip the demo pacing.
 """
 import json
 import math
@@ -19,6 +20,7 @@ if "--version" in sys.argv:
     print("codex-cli 0.162.0 (Proteus synthetic fixture)")
     raise SystemExit
 
+visual_pauses = "--no-visual-pauses" not in sys.argv
 write_lock = threading.Lock()
 state_lock = threading.RLock()
 stop = {}
@@ -133,7 +135,7 @@ def answer(thread, turn, cancel, text):
     item(thread, turn, {"id": rid, "type": "agentMessage", "text": ""}, False)
     output = ""
     for chunk in ["Это **синтетический Codex**, ", "без API и авторизации.\n\n", "```rust\nlet answer = 42;\n```\n\n", text]:
-        if cancel.wait(0.2):
+        if cancel.wait(0.2 if visual_pauses else 0):
             finish(thread, turn, "interrupted")
             return
         output += chunk
@@ -146,7 +148,7 @@ def run(thread, turn, cancel, text):
     reasoning = f"reasoning:{turn}"
     item(thread, turn, {"id": reasoning, "type": "reasoning", "summary": []}, False)
     notify("item/reasoning/summaryTextDelta", {"threadId": thread, "turnId": turn, "itemId": reasoning, "delta": "Проверяю нативное отображение…"})
-    if cancel.wait(1):
+    if cancel.wait(1 if visual_pauses else 0):
         finish(thread, turn, "interrupted")
         return
     item(thread, turn, {"id": reasoning, "type": "reasoning", "summary": ["Проверяю нативное отображение…"]})
