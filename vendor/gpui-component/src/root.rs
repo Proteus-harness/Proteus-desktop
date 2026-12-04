@@ -743,9 +743,11 @@ impl gpui_base::RootPlugin for WindowState {
         surface: gpui::AnyElement,
         _root: &gpui_base::Root,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> impl IntoElement {
-        window_border().child(surface)
+        window_border()
+            .opaque_content(cx.theme().tokens.background.a >= 1.)
+            .child(surface)
     }
 }
 

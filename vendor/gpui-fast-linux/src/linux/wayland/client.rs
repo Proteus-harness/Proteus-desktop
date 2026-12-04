@@ -198,6 +198,12 @@ fn set_ime_cursor_rectangle_after_done(
 /// failed-present frames, so matching the output's actual refresh rate wouldn't be observable.
 const FRAME_RETRY_INTERVAL: Duration = Duration::from_micros(16_667);
 
+fn input_retry_delay(interval: Option<Duration>, since_submit: Duration) -> Duration {
+    interval
+        .unwrap_or(FRAME_RETRY_INTERVAL)
+        .saturating_sub(since_submit)
+}
+
 pub(crate) fn take_startup_activation_token_from_environment() -> Option<String> {
     let token = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR)
         .ok()
@@ -654,10 +660,12 @@ impl WaylandClientStatePtr {
         surface_id: &ObjectId,
         expected_callback: ObjectId,
         interval: Option<Duration>,
+        last_submitted_at: Option<Instant>,
     ) {
+        let since_submit = last_submitted_at.map_or(Duration::ZERO, |at| at.elapsed());
         self.schedule_frame_timer(
             surface_id,
-            interval.unwrap_or(FRAME_RETRY_INTERVAL),
+            input_retry_delay(interval, since_submit),
             true,
             move |window, deadline| window.input_frame_retry_fired(&expected_callback, deadline),
         );
@@ -3303,6 +3311,25 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn input_retry_waits_only_for_the_rest_of_the_refresh_interval() {
+        let period = Duration::from_millis(8);
+        assert_eq!(input_retry_delay(Some(period), Duration::ZERO), period);
+        assert_eq!(
+            input_retry_delay(Some(period), Duration::from_millis(3)),
+            Duration::from_millis(5),
+        );
+        assert_eq!(input_retry_delay(Some(period), period), Duration::ZERO);
+        assert_eq!(
+            input_retry_delay(Some(period), Duration::from_millis(50)),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            input_retry_delay(None, Duration::ZERO),
+            FRAME_RETRY_INTERVAL,
+        );
+    }
 
     #[test]
     fn rejects_required_globals_below_supported_versions() {

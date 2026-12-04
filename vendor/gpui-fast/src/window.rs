@@ -3100,6 +3100,12 @@ impl Window {
         self.client_inset
     }
 
+    /// Advertise the part of a client-decorated window painted on a fully opaque background.
+    /// The rectangle is relative to the outer surface and must exclude transparent borders.
+    pub fn set_opaque_client_area(&self, area: Option<Bounds<Pixels>>) {
+        self.platform_window.set_opaque_client_area(area);
+    }
+
     /// Returns whether the title bar window controls need to be rendered by the application (Wayland and X11)
     pub fn window_decorations(&self) -> Decorations {
         self.platform_window.window_decorations()

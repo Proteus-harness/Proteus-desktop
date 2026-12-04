@@ -1,9 +1,9 @@
 // From:
 // https://github.com/zed-industries/zed/blob/56daba28d40301ee4c05546fadb691d070b7b2b6/crates/gpui/examples/window_shadow.rs
 use gpui::{
-    AnyElement, App, CursorStyle, Decorations, Edges, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, RenderOnce, ResizeEdge, Size, Styled as _, Tiling,
-    Window, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, CursorStyle, Decorations, Edges, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, ResizeEdge, Size,
+    Styled as _, Tiling, Window, div, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::ActiveTheme;
@@ -31,6 +31,7 @@ pub fn window_border() -> WindowBorder {
 pub struct WindowBorder {
     shadow_size: Pixels,
     resize_hit_size: Pixels,
+    opaque_content: bool,
     children: Vec<AnyElement>,
 }
 
@@ -39,6 +40,7 @@ impl Default for WindowBorder {
         Self {
             shadow_size: SHADOW_SIZE,
             resize_hit_size: RESIZE_HIT_SIZE,
+            opaque_content: false,
             children: Vec::new(),
         }
     }
@@ -62,6 +64,11 @@ impl WindowBorder {
     /// Default: [`RESIZE_HIT_SIZE`]
     pub fn resize_hit_size(mut self, size: impl Into<Pixels>) -> Self {
         self.resize_hit_size = size.into();
+        self
+    }
+
+    pub(crate) fn opaque_content(mut self, opaque: bool) -> Self {
+        self.opaque_content = opaque;
         self
     }
 }
@@ -146,6 +153,7 @@ impl RenderOnce for WindowBorder {
         let decorations = window.window_decorations();
         let mut children = self.children;
         if !uses_client_border(decorations) {
+            window.set_opaque_client_area(None);
             return match children.len() {
                 1 => children.pop().unwrap(),
                 _ => div().size_full().children(children).into_any_element(),
@@ -167,6 +175,17 @@ impl RenderOnce for WindowBorder {
         };
         let resize_hit_size = self.resize_hit_size;
         window.set_client_inset(platform_inset);
+        window.set_opaque_client_area(self.opaque_content.then(|| {
+            let insets = window_content_insets(window);
+            let viewport = window.viewport_size();
+            Bounds {
+                origin: point(insets.left + BORDER_RADIUS, insets.top + BORDER_RADIUS),
+                size: size(
+                    viewport.width - insets.left - insets.right - 2. * BORDER_RADIUS,
+                    viewport.height - insets.top - insets.bottom - 2. * BORDER_RADIUS,
+                ),
+            }
+        }));
         let window_size = window.window_bounds().get_bounds().size;
         let is_window_active = window.is_window_active();
         let border_color = if cx.theme().is_dark() {

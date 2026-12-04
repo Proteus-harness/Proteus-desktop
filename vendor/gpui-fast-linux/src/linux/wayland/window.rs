@@ -42,6 +42,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
     WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
+    point,
     popup::PopupOptions,
     px, size,
 };
@@ -125,6 +126,8 @@ pub struct WaylandWindowState {
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
+    opaque_client_area: Option<Bounds<Pixels>>,
+    surface_opaque_area: Option<Bounds<i32>>,
     fullscreen: bool,
     maximized: bool,
     /// `Hidden` while the `xdg_toplevel` `suspended` state (xdg-shell v6) is set.
@@ -137,6 +140,7 @@ pub struct WaylandWindowState {
     hovered: bool,
     redraw_requested: bool,
     presentation: PresentationState,
+    last_submitted_at: Option<Instant>,
     pending_frame_callback: Option<PendingFrameCallback>,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
@@ -658,6 +662,8 @@ impl WaylandWindowState {
             input_handler: None,
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
+            opaque_client_area: None,
+            surface_opaque_area: None,
             fullscreen: false,
             maximized: false,
             visibility: WindowVisibility::Visible,
@@ -672,6 +678,7 @@ impl WaylandWindowState {
             hovered: false,
             redraw_requested: false,
             presentation: PresentationState::Unpresented,
+            last_submitted_at: None,
             pending_frame_callback: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -683,6 +690,38 @@ impl WaylandWindowState {
     pub fn is_transparent(&self) -> bool {
         self.decorations == WindowDecorations::Client
             || self.background_appearance != WindowBackgroundAppearance::Opaque
+    }
+
+    fn update_opaque_area(&mut self) {
+        let size = self.bounds.size;
+        let area = if self.background_appearance != WindowBackgroundAppearance::Opaque {
+            None
+        } else if self.decorations == WindowDecorations::Server {
+            Some(Bounds {
+                origin: Point::default(),
+                size,
+            })
+        } else {
+            self.opaque_client_area
+        };
+        let area = area.and_then(|area| opaque_surface_area(area, size));
+        if area == self.surface_opaque_area {
+            return;
+        }
+        if let Some(area) = area {
+            let region = self.globals.compositor.create_region(&self.globals.qh, ());
+            region.add(
+                area.origin.x,
+                area.origin.y,
+                area.size.width,
+                area.size.height,
+            );
+            self.surface.set_opaque_region(Some(&region));
+            region.destroy();
+        } else {
+            self.surface.set_opaque_region(None);
+        }
+        self.surface_opaque_area = area;
     }
 
     fn update_subpixel_layout(&mut self) {
@@ -1194,8 +1233,16 @@ impl WaylandWindowStatePtr {
             .as_ref()
             .and_then(|(_, output)| output.refresh_interval);
         let client = state.client.clone();
+        let last_submitted_at = state.last_submitted_at;
         drop(state);
-        client.schedule_input_frame_retry(&surface_id, expected_callback, interval);
+        // A delayed native callback may already be past the next frame deadline.
+        // A zero-delay retry still runs through the event loop outside input dispatch.
+        client.schedule_input_frame_retry(
+            &surface_id,
+            expected_callback,
+            interval,
+            last_submitted_at,
+        );
     }
 
     fn request_redraw(&self) {
@@ -2165,6 +2212,8 @@ impl PlatformWindow for WaylandWindow {
 
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
+        // Apply the region with this frame's buffer, using the current surface size.
+        state.update_opaque_area();
         let state = &mut *state;
         let Some(renderer) = &mut state.renderer else {
             pacing_trace::record(Pace::RendererUnavailable, || (state.pace_scope(None), 0));
@@ -2246,6 +2295,7 @@ impl PlatformWindow for WaylandWindow {
         );
         if succeeded {
             state.presentation = PresentationState::Presented;
+            state.last_submitted_at = Some(Instant::now());
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
         } else {
             state.presentation = state.presentation.failed();
@@ -2349,6 +2399,10 @@ impl PlatformWindow for WaylandWindow {
             // on the next frame.
             state.surface.commit();
         }
+    }
+
+    fn set_opaque_client_area(&self, area: Option<Bounds<Pixels>>) {
+        self.borrow_mut().opaque_client_area = area;
     }
 
     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
@@ -2506,38 +2560,47 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     }
 }
 
+fn opaque_surface_area(area: Bounds<Pixels>, viewport: Size<Pixels>) -> Option<Bounds<i32>> {
+    // A Wayland opaque region is in whole surface pixels. Never include a
+    // fractional edge, or a part of the old bounds that a resize removed.
+    let left = f32::from(area.origin.x).max(0.).ceil() as i32;
+    let top = f32::from(area.origin.y).max(0.).ceil() as i32;
+    let right = f32::from(area.right().min(viewport.width)).floor() as i32;
+    let bottom = f32::from(area.bottom().min(viewport.height)).floor() as i32;
+    (right > left && bottom > top).then(|| Bounds {
+        origin: point(left, top),
+        size: size(right - left, bottom - top),
+    })
+}
+
+#[cfg(test)]
+mod opaque_surface_tests {
+    use super::*;
+
+    #[test]
+    fn opaque_region_excludes_fractional_edges_and_clips_to_resized_surface() {
+        let area = Bounds {
+            origin: point(px(20.25), px(2.25)),
+            size: size(px(100.), px(88.75)),
+        };
+        assert_eq!(
+            opaque_surface_area(area, size(px(110.9), px(60.5))),
+            Some(Bounds {
+                origin: point(21, 3),
+                size: size(89, 57),
+            }),
+        );
+        assert_eq!(opaque_surface_area(area, size(px(20.5), px(60.5))), None);
+    }
+}
+
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
 
     if let Some(renderer) = &mut state.renderer {
         renderer.update_transparency(!opaque);
     }
-    let opaque_area = state.window_bounds.map(|v| f32::from(v) as i32);
-    opaque_area.inset(f32::from(state.inset()) as i32);
-
-    let region = state
-        .globals
-        .compositor
-        .create_region(&state.globals.qh, ());
-    region.add(
-        opaque_area.origin.x,
-        opaque_area.origin.y,
-        opaque_area.size.width,
-        opaque_area.size.height,
-    );
-
-    // Note that rounded corners make this rectangle API hard to work with.
-    // As this is common when using CSD, let's just disable this API.
-    if state.background_appearance == WindowBackgroundAppearance::Opaque
-        && state.decorations == WindowDecorations::Server
-    {
-        // Promise the compositor that this region of the window surface
-        // contains no transparent pixels. This allows the compositor to skip
-        // updating whatever is behind the surface for better performance.
-        state.surface.set_opaque_region(Some(&region));
-    } else {
-        state.surface.set_opaque_region(None);
-    }
+    state.update_opaque_area();
 
     if let Some(ref blur_manager) = state.globals.blur_manager {
         if state.background_appearance == WindowBackgroundAppearance::Blurred {
@@ -2554,8 +2617,6 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
             }
         }
     }
-
-    region.destroy();
 }
 
 pub(crate) trait WindowDecorationsExt {

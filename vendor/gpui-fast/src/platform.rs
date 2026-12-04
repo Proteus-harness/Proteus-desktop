@@ -1383,6 +1383,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    /// An opaque rectangle in surface-local coordinates, excluding client decorations.
+    fn set_opaque_client_area(&self, _area: Option<Bounds<Pixels>>) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }
