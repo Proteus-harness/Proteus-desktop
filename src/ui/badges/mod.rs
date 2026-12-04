@@ -4,6 +4,7 @@
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::rc::Rc;
 
 use super::extensions::{self, DraggedBadge, Host};
 use super::motion::{BASE, Slide, glide};
@@ -16,7 +17,7 @@ pub(super) use arrange::BadgeArrangement;
 
 /// The last reconciled placement for this window, shared by all strips
 /// (including the composer, whose view can render separately).
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct BadgeStrips([Vec<&'static str>; BadgePlace::SHOWN.len()]);
 
 impl BadgeStrips {
@@ -31,6 +32,17 @@ impl BadgeStrips {
             .iter()
             .position(|&slot| slot == place)
             .map_or(&[], |index| self.0[index].as_slice())
+    }
+
+    fn siblings(
+        &self,
+        place: BadgePlace,
+        source: Option<&'static str>,
+    ) -> impl Iterator<Item = &'static str> + '_ {
+        self.ids(place)
+            .iter()
+            .copied()
+            .filter(move |id| Some(*id) != source)
     }
 
     fn composer_changed(&self, next: &Self) -> bool {
@@ -77,8 +89,11 @@ impl Workspace {
                 .or_insert_with(|| build(entry.id(), cx));
             strips.add(place, entry.id());
         }
+        if self.badge_strips.as_ref() == &strips {
+            return;
+        }
         let composer_changed = self.badge_strips.composer_changed(&strips);
-        self.badge_strips = strips;
+        self.badge_strips = Rc::new(strips);
         // The composer's cached view must also notice order and placement
         // changes that leave every retained badge entity intact.
         if composer_changed && let Some(chat) = self.active_chat_view() {
@@ -99,11 +114,6 @@ impl Workspace {
         if ids.is_empty() && frame.dragging.is_none() {
             return None;
         }
-        let others: Vec<&'static str> = ids
-            .iter()
-            .copied()
-            .filter(|id| Some(*id) != frame.dragging)
-            .collect();
         let tag = slot_name(place);
         let generation = frame.generation;
         let vertical = place.is_rail();
@@ -157,7 +167,10 @@ impl Workspace {
         if frame.dragging.is_some() {
             row.push(gap(index).into_any_element());
         }
-        let hover_others = others.clone();
+        // Hover and drop use exactly the order which produced these bounds,
+        // even if a later reconcile has already replaced the current strips.
+        let hover_strips = self.badge_strips.clone();
+        let source = frame.dragging;
         let hover_arrangement = self.badge_arrangement.clone();
         let dragging = frame.dragging.is_some();
         let zone = dragging.then(|| drop_zone(place, frame.hovered, cx));
@@ -175,13 +188,16 @@ impl Workspace {
             })
             .items_center()
             // An empty row offers room for exactly one icon.
-            .when(dragging && others.is_empty(), |strip| {
-                if vertical {
-                    strip.min_h(frame.gap_length)
-                } else {
-                    strip.min_w(frame.gap_length)
-                }
-            })
+            .when(
+                dragging && self.badge_strips.siblings(place, source).next().is_none(),
+                |strip| {
+                    if vertical {
+                        strip.min_h(frame.gap_length)
+                    } else {
+                        strip.min_w(frame.gap_length)
+                    }
+                },
+            )
             .children(zone);
         // Scroll only the widget items. The shared drop surface and its reach
         // extend beyond the row and must stay outside the viewport's mask.
@@ -204,14 +220,19 @@ impl Workspace {
                     arrange::hover(
                         &hover_arrangement,
                         place,
-                        &hover_others,
+                        hover_strips.siblings(place, source),
                         event.bounds,
                         event.event.position,
                         window,
                     )
                 })
                 .when(dragging, |strip| {
-                    strip.child(drop_catcher(self.badge_arrangement.clone(), place, others))
+                    strip.child(drop_catcher(
+                        self.badge_arrangement.clone(),
+                        place,
+                        self.badge_strips.clone(),
+                        source,
+                    ))
                 })
                 .into_any_element(),
         )
@@ -290,7 +311,8 @@ fn drop_zone(place: BadgePlace, hovered: bool, cx: &App) -> impl IntoElement {
 fn drop_catcher(
     arrangement: BadgeArrangement,
     place: BadgePlace,
-    others: Vec<&'static str>,
+    strips: Rc<BadgeStrips>,
+    source: Option<&'static str>,
 ) -> impl IntoElement {
     let (x, y) = arrange::reach(place);
     div()
@@ -303,9 +325,8 @@ fn drop_catcher(
             let Some(index) = arrange::drop_index(&arrangement, place) else {
                 return;
             };
-            let before = others
-                .iter()
-                .copied()
+            let before = strips
+                .siblings(place, source)
                 .filter(|id| *id != dragged.id)
                 .nth(index);
             let known = extensions::badge_ids();
@@ -334,6 +355,26 @@ fn slot_name(place: BadgePlace) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn painted_strip_keeps_its_order_and_excludes_only_its_drag_source() {
+        let place = BadgePlace::ComposerControlsEnd;
+        let make = |ids: &[&'static str]| {
+            let mut strips = BadgeStrips::default();
+            for id in ids {
+                strips.add(place, id);
+            }
+            Rc::new(strips)
+        };
+        let old = make(&["a", "b", "c"]);
+        let painted = old.clone();
+        let current = make(&["c", "b", "a"]);
+        assert_ne!(painted.ids(place), current.ids(place));
+        assert!(painted.siblings(place, None).eq(["a", "b", "c"]));
+        assert!(painted.siblings(place, Some("b")).eq(["a", "c"]));
+        assert!(painted.siblings(place, Some("other")).eq(["a", "b", "c"]));
+        assert!(make(&["a"]).siblings(place, Some("a")).next().is_none());
+    }
 
     struct FixtureBadge;
 

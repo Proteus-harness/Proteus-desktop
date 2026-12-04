@@ -142,12 +142,11 @@ impl Arrange {
     fn insertion_index(
         &self,
         place: BadgePlace,
-        others: &[&'static str],
+        others: impl Iterator<Item = &'static str>,
         position: Point<Pixels>,
     ) -> usize {
         let along = |point: Point<Pixels>| if place.is_rail() { point.y } else { point.x };
         others
-            .iter()
             .filter(|id| {
                 self.bounds
                     .get(*id)
@@ -163,7 +162,7 @@ impl Arrange {
 pub(super) fn hover(
     arrangement: &BadgeArrangement,
     place: BadgePlace,
-    others: &[&'static str],
+    others: impl Iterator<Item = &'static str>,
     row: Bounds<Pixels>,
     position: Point<Pixels>,
     window: &mut Window,
@@ -224,12 +223,12 @@ mod tests {
         let position = point(px(50.), px(10.));
         assert_eq!(
             a.0.borrow()
-                .insertion_index(BadgePlace::HeaderStart, &["b", "c"], position),
+                .insertion_index(BadgePlace::HeaderStart, ["b", "c"].into_iter(), position),
             1
         );
         assert_eq!(
             b.0.borrow()
-                .insertion_index(BadgePlace::HeaderStart, &["b", "c"], position),
+                .insertion_index(BadgePlace::HeaderStart, ["b", "c"].into_iter(), position),
             0
         );
     }
