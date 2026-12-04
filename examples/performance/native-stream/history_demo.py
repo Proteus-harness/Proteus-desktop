@@ -55,7 +55,12 @@ def make_rows(now=None, *, long_tools=False):
 
 class HistoryFixture(Fixture):
     def __init__(self, workspace, session, token, *, delay=0.2, long_tools=False, unpaged=False, transcript=None):
-        super().__init__(workspace, session, token, make_rows(long_tools=long_tools))
+        # A supplied transcript replaces the base snapshot. For a generated
+        # unpaged snapshot, copy only the rows the fixture will keep.
+        rows = [] if transcript is not None else make_rows(long_tools=long_tools)
+        if unpaged and transcript is None:
+            rows = rows[-26:]
+        super().__init__(workspace, session, token, rows)
         self.delay = delay
         if transcript is not None:
             require(isinstance(transcript, list) and transcript and all(isinstance(row, dict) for row in transcript),
@@ -64,7 +69,6 @@ class HistoryFixture(Fixture):
             unpaged = len(transcript) <= PAGE
         self.unpaged = unpaged
         if unpaged and transcript is None:
-            self.transcript = self.transcript[-26:]
             self.transcript[5].update(role="assistant", tool=None,
                 text="LONG UNPAGED REPLY\n\n```text\n" + "\n".join(
                     f"Абзац {index}: длинный ответ для проверки прокрутки без страниц. " * 5
