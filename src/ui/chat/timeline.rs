@@ -240,9 +240,9 @@ impl Timeline {
             // An append can add live rows while the persisted index is fetched.
             // A still-open archive window may overlap the live tail.
             self.resident
-                .extend(user_rows(entries, start).filter(|&row| (end..live_start).contains(&row)));
+                .extend(user_rows_in(entries, start, end..live_start));
             self.resident
-                .extend(user_rows(live, live_start).filter(|&row| row >= end));
+                .extend(user_rows_in(live, live_start, end..range.total));
         } else if !matches!(self.attempt, Some(IndexAttempt::Loading { .. }))
             || chat.history.turn_cursor().is_none()
         {
@@ -334,6 +334,17 @@ fn user_rows(entries: &[Entry], start: usize) -> impl Iterator<Item = usize> + '
         .enumerate()
         .filter(|(_, entry)| entry.role == Role::User)
         .map(move |(row, _)| start + row)
+}
+
+/// Limit the scan to the intersection of the logical range and this window.
+fn user_rows_in(
+    entries: &[Entry],
+    start: usize,
+    wanted: Range<usize>,
+) -> impl Iterator<Item = usize> + '_ {
+    let first = wanted.start.saturating_sub(start).min(entries.len());
+    let last = wanted.end.saturating_sub(start).min(entries.len());
+    user_rows(entries.get(first..last).unwrap_or_default(), start + first)
 }
 
 #[derive(Clone, Copy)]
