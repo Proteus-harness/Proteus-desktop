@@ -110,6 +110,14 @@ pub(super) fn kind_filter(kind: Kind) -> &'static str {
 impl SettingsView {
     /// Every entry of the loaded catalogs; `installed` are the receipts.
     pub(super) fn catalog_items<'a>(&'a self, installed: &'a [Installed]) -> Vec<Item<'a>> {
+        self.iter_catalog_items(installed).collect()
+    }
+
+    /// The virtual list only projects entries through the requested visible range.
+    pub(super) fn iter_catalog_items<'a>(
+        &'a self,
+        installed: &'a [Installed],
+    ) -> impl Iterator<Item = Item<'a>> + 'a {
         let profile = self
             .snapshot()
             .and_then(|snapshot| snapshot.target_path.as_deref())
@@ -118,7 +126,7 @@ impl SettingsView {
         self.catalogs
             .loaded
             .iter()
-            .flat_map(|(source, catalog)| {
+            .flat_map(move |(source, catalog)| {
                 catalog.entries.iter().map(move |entry| {
                     let present = self
                         .catalogs
@@ -149,7 +157,6 @@ impl SettingsView {
                     }
                 })
             })
-            .collect()
     }
 
     fn catalog_module_connected(&self, installed: &Installed) -> bool {

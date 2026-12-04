@@ -66,10 +66,15 @@ impl SettingsView {
             .iter()
             .filter(|item| item.status == Status::Update)
             .count();
-        let shown = items
-            .iter()
-            .filter(|item| self.catalog_item_shown(item))
-            .collect::<Vec<_>>();
+        let browsing = self.catalog_browsing();
+        let shown = if browsing {
+            items
+                .iter()
+                .filter(|item| self.catalog_item_shown(item))
+                .count()
+        } else {
+            0
+        };
         let selected = self
             .catalogs
             .selected
@@ -112,9 +117,9 @@ impl SettingsView {
                 false,
                 cx,
             )
-        } else if !self.catalog_browsing() && !items.is_empty() {
+        } else if !browsing && !items.is_empty() {
             self.catalog_overview(&items, selected.is_some(), list_width, cx)
-        } else if shown.is_empty() {
+        } else if shown == 0 {
             self.catalog_empty(
                 if items.is_empty() {
                     "Каталоги пусты"
@@ -142,16 +147,15 @@ impl SettingsView {
                 .child(
                     uniform_list(
                         "catalog-rows",
-                        shown.len(),
+                        shown,
                         cx.processor(move |this, range: Range<usize>, _, cx| {
                             let installed = &prefs::current(cx).catalogs.installed;
                             let profile = this.profile_blocked();
-                            this.catalog_items(installed)
-                                .iter()
+                            this.iter_catalog_items(installed)
                                 .filter(|item| this.catalog_item_shown(item))
                                 .skip(range.start)
                                 .take(range.len())
-                                .map(|item| this.catalog_row(item, narrow, profile, cx))
+                                .map(|item| this.catalog_row(&item, narrow, profile, cx))
                                 .collect::<Vec<_>>()
                         }),
                     )
