@@ -139,13 +139,13 @@ impl SessionList {
         shown: Vec<(Rc<ChatKey>, usize)>,
         window: &Window,
     ) {
-        if self.slots != slots {
-            let prefix = self
-                .slots
-                .iter()
-                .zip(&slots)
-                .take_while(|(a, b)| a == b)
-                .count();
+        let prefix = self
+            .slots
+            .iter()
+            .zip(&slots)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if prefix != self.slots.len() || prefix != slots.len() {
             let suffix = self.slots[prefix..]
                 .iter()
                 .rev()
