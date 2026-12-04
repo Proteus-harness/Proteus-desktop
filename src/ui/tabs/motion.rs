@@ -105,13 +105,25 @@ impl TabMotion {
             .then(|| motion::ease_enter(tween.linear(now)))
     }
 
-    /// Closed tabs of `pane` still shrinking, with what is left of them.
-    pub(super) fn leaving(&self, pane: PaneId, now: Instant) -> Vec<(&Leaving, f32)> {
+    /// Closed tabs still occupying slots of this pane, in insertion order.
+    pub(super) fn leaving_tabs(
+        &self,
+        pane: PaneId,
+        now: Instant,
+    ) -> impl Iterator<Item = &Leaving> {
         self.leaving
             .iter()
-            .filter(|leaving| leaving.pane == pane && leaving.tween.running(now))
-            .map(|leaving| (leaving, 1. - motion::ease_exit(leaving.tween.linear(now))))
-            .collect()
+            .filter(move |leaving| leaving.pane == pane && leaving.tween.running(now))
+    }
+
+    /// Closed tabs of `pane` still shrinking, with what is left of them.
+    pub(super) fn leaving(
+        &self,
+        pane: PaneId,
+        now: Instant,
+    ) -> impl Iterator<Item = (&Leaving, f32)> {
+        self.leaving_tabs(pane, now)
+            .map(move |leaving| (leaving, 1. - motion::ease_exit(leaving.tween.linear(now))))
     }
 
     /// Whether a document tab opened a moment ago, so its content rises in.
@@ -315,7 +327,7 @@ mod tests {
         motion.record(&old, &new, true);
         let now = Instant::now();
         assert_eq!(motion.entering("files:b.rs", now), None);
-        assert!(motion.leaving(PaneId(0), now).is_empty());
+        assert!(motion.leaving(PaneId(0), now).next().is_none());
 
         // A tab opened beside the kept one still grows in.
         let mut next = new.clone();

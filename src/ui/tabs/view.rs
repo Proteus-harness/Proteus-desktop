@@ -211,11 +211,13 @@ impl Workspace {
             });
             // Pinning or reordering can move the same active tab out of
             // view. Its position matters as well as its id.
-            let leaving = self.tab_motion.leaving(pane.id, now);
+            let mut leaving = self.tab_motion.leaving_tabs(pane.id, now).peekable();
+            let resizing = leaving.peek().is_some()
+                || active.is_some_and(|(_, id)| self.tab_motion.entering(id, now).is_some());
             let target = active.map(|(mut ix, id)| {
                 // Shrinking closed tabs still occupy children of the strip.
                 // Use the rendered index until those children disappear.
-                for (closed, _) in &leaving {
+                for closed in leaving {
                     if closed.index <= ix {
                         ix += 1;
                     }
@@ -223,8 +225,6 @@ impl Workspace {
                 (ix, id)
             });
             let key = target.map(|(ix, id)| format!("{ix}:{id}"));
-            let resizing = !leaving.is_empty()
-                || active.is_some_and(|(_, id)| self.tab_motion.entering(id, now).is_some());
             if *shown != key || resizing {
                 if let Some((ix, _)) = target {
                     strip.scroll_to_item(ix);
