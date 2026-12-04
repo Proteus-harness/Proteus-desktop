@@ -200,6 +200,15 @@ impl Styled for TextView {
 impl TextView {
     /// Create new TextView with managed state.
     pub fn new(state: &Entity<TextViewState>) -> Self {
+        Self::new_with_markdown_extensions(state, Arc::default())
+    }
+
+    /// Create a managed view using an already shared extension registry,
+    /// without constructing a default registry first.
+    pub fn new_with_markdown_extensions(
+        state: &Entity<TextViewState>,
+        markdown_extensions: Arc<MarkdownExtensions>,
+    ) -> Self {
         Self {
             id: ElementId::Name(state.entity_id().to_string().into()),
             state: Some(state.clone()),
@@ -220,7 +229,7 @@ impl TextView {
             link_click_handler: None,
             image_source: None,
             reveal_handler: None,
-            markdown_extensions: Arc::default(),
+            markdown_extensions,
             motion: None,
         }
     }

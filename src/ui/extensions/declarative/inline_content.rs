@@ -28,7 +28,7 @@ pub(super) struct Routes {
 #[derive(Default)]
 pub(super) struct Slots {
     slots: HashMap<String, Slot>,
-    pub(super) extensions: MarkdownExtensions,
+    pub(super) extensions: Option<Arc<MarkdownExtensions>>,
 }
 
 impl Slots {
@@ -119,18 +119,20 @@ impl Slots {
                 .filter_map(|(id, slot)| slot.view.as_ref().map(|view| (id.clone(), view.clone())))
                 .collect();
             let views = Arc::new(views);
-            self.extensions = MarkdownExtensions::default()
-                .html_inline("data-content", |id, fallback| {
-                    Some(
-                        MarkdownNode::new("content", id.to_owned())
-                            .text(fallback.to_owned())
-                            .markdown(fallback.to_owned()),
-                    )
-                })
-                .inline_renderer("content", move |node, context, window, cx| {
-                    let view = views.get(node.data::<String>()?)?;
-                    view.update(cx, |view, cx| view.inline_element(context, window, cx))
-                });
+            self.extensions = Some(Arc::new(
+                MarkdownExtensions::default()
+                    .html_inline("data-content", |id, fallback| {
+                        Some(
+                            MarkdownNode::new("content", id.to_owned())
+                                .text(fallback.to_owned())
+                                .markdown(fallback.to_owned()),
+                        )
+                    })
+                    .inline_renderer("content", move |node, context, window, cx| {
+                        let view = views.get(node.data::<String>()?)?;
+                        view.update(cx, |view, cx| view.inline_element(context, window, cx))
+                    }),
+            ));
         }
     }
 

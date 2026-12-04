@@ -56,10 +56,14 @@ impl RichText {
     }
 
     pub(super) fn element(&self) -> AnyElement {
-        TextView::new(&self.state)
-            .selectable(true)
+        let view = match &self.slots.extensions {
+            Some(extensions) => {
+                TextView::new_with_markdown_extensions(&self.state, extensions.clone())
+            }
+            None => TextView::new(&self.state),
+        };
+        view.selectable(true)
             .inline_code_style(StyleRefinement::default().bg(transparent_black()).px_0())
-            .markdown_extensions(self.slots.extensions.clone())
             .into_any_element()
     }
 }

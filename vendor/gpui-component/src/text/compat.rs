@@ -4,7 +4,7 @@ use gpui::{
     SharedString, StyleRefinement, Styled, Window,
 };
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use super::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectionFormat,
@@ -56,9 +56,17 @@ impl Styled for TextView {
 impl TextView {
     /// Creates a text view rendering an existing [`TextViewState`].
     pub fn new(state: &Entity<TextViewState>) -> Self {
+        Self::new_with_markdown_extensions(state, Arc::default())
+    }
+
+    /// Creates a managed text view with an existing shared extension registry.
+    pub fn new_with_markdown_extensions(
+        state: &Entity<TextViewState>,
+        markdown_extensions: Arc<MarkdownExtensions>,
+    ) -> Self {
         Self {
             id: ElementId::Name(state.entity_id().to_string().into()),
-            inner: gpui_base::TextView::new(state),
+            inner: gpui_base::TextView::new_with_markdown_extensions(state, markdown_extensions),
             text_style: None,
             motion: None,
             stream_fade: None,
