@@ -18,7 +18,6 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
-import urllib.request
 
 ZIG_VERSION = "0.17.0"
 ZIG_URL = "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz"
@@ -59,6 +58,8 @@ def _archive_sha256(path: Path) -> str:
 def download(url: str, destination: Path, sha256: str | None = None) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
+        import urllib.request
+
         temporary = destination.with_name(destination.name + ".download")
         with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
             shutil.copyfileobj(response, output)

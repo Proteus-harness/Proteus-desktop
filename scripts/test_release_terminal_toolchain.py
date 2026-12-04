@@ -60,7 +60,7 @@ class TerminalToolchainTests(unittest.TestCase):
                     self.assertEqual(tools.download(url, destination, pin), expected)
                     self.assertEqual(destination.read_bytes(), content)
                     self.assertFalse(destination.with_suffix(".download").exists())
-                    with patch.object(tools.urllib.request, "urlopen") as open_url:
+                    with patch("urllib.request.urlopen") as open_url:
                         self.assertEqual(tools.download(url, destination, pin), expected)
                     open_url.assert_not_called()
 
@@ -71,7 +71,7 @@ class TerminalToolchainTests(unittest.TestCase):
             destination.write_bytes(content)
             expected = hashlib.sha256(b"pinned bytes").hexdigest()
             actual = hashlib.sha256(content).hexdigest()
-            with patch.object(tools.urllib.request, "urlopen") as open_url:
+            with patch("urllib.request.urlopen") as open_url:
                 with self.assertRaises(RuntimeError) as raised:
                     tools.download("file:///unused", destination, expected)
             open_url.assert_not_called()
