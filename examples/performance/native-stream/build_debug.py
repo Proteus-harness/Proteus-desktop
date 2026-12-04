@@ -13,5 +13,5 @@ if __name__ == "__main__":
     limit()
     raise SystemExit(subprocess.call([
         "cargo", "build", "--locked", "-p", "proteus-native", "--bin", "proteus-native",
-        "--all-targets", "--features", "gpui/test-support",
+        "--tests", "--features", "gpui/test-support",
     ], cwd=ROOT, env=prepare_desktop(ROOT)))
