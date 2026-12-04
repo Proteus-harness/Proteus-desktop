@@ -256,7 +256,7 @@ impl Chat {
                     .relative()
                     .size(prefs::scaled(THUMB))
                     .frame(cx)
-                    .tip_text(item.name.clone())
+                    .tip_text(item.name.as_str())
                     .child(
                         img(item.preview.clone())
                             .size_full()
@@ -299,6 +299,7 @@ mod tests {
     use proteus_contracts::domain::{MAX_IMAGE_BYTES, MAX_INPUT_IMAGES};
 
     use super::Attachments;
+    use gpui_kit::SharedString;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -306,6 +307,34 @@ mod tests {
         let mut bytes = PNG.to_vec();
         bytes.resize(size.max(PNG.len()), 0);
         bytes
+    }
+
+    #[test]
+    fn filename_and_bytes_survive_moving_the_draft_and_removing_its_preview() {
+        let name = "Длинное имя вложения 🦀 и пробелы.png";
+        let mut draft = Attachments::default();
+        draft.add(name.to_owned(), png(16)).unwrap();
+        draft.add(name.to_owned(), png(24)).unwrap();
+        let saved = std::mem::take(&mut draft);
+        assert!(draft.is_empty());
+        let tooltip: SharedString = saved.items[0].name.as_str().into();
+        let send = saved.images();
+        assert_eq!(saved.image_names(), [name, name]);
+
+        draft = saved;
+        draft.remove(0);
+        assert_eq!(draft.len(), 1);
+        assert_eq!(draft.items[0].preview.bytes, png(24));
+        assert_eq!(tooltip.as_str(), name);
+
+        let sent = send
+            .into_iter()
+            .map(|attachment| attachment.encode().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(sent[0].name, name);
+        assert_eq!(sent[0].decode().unwrap(), png(16));
+        assert_eq!(sent[1].name, name);
+        assert_eq!(sent[1].decode().unwrap(), png(24));
     }
 
     #[test]

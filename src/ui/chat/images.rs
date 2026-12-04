@@ -232,7 +232,7 @@ pub(super) fn render_sent_images(
             .map(|slot| (&slot.key, &slot.state))
         {
             Some((key, Stored::Ready(bitmap))) if bitmap.strong_count() > 0 => frame
-                .tip_text(image.name.clone())
+                .tip_text(image.name.as_str())
                 .child({
                     let source = bitmap.clone();
                     let image =
