@@ -32,10 +32,28 @@ struct Glide {
     running: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replay {
+    None,
+    Other,
+    NotchFrame,
+}
+
 thread_local! {
     static GLIDE: RefCell<Glide> = RefCell::default();
     /// Set while this layer dispatches its own steps, which pass through it.
-    static REPLAYING: Cell<bool> = const { Cell::new(false) };
+    static REPLAYING: Cell<Replay> = const { Cell::new(Replay::None) };
+}
+
+/// A notch converted to pixels by an already-running frame callback, not a
+/// direct trackpad event or an event replayed to remove Ctrl.
+pub(crate) fn replaying_notch_frame() -> bool {
+    REPLAYING.get() == Replay::NotchFrame
+}
+
+pub(crate) fn notch_pending(window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    GLIDE.with_borrow(|glide| glide.running && glide.window == Some(id))
 }
 
 /// An invisible layer for the window root that turns wheel lines into a glide,
@@ -66,7 +84,7 @@ pub(super) fn layer() -> impl IntoElement {
                     return;
                 }
                 super::tip::dismiss(window, cx);
-                if REPLAYING.get() {
+                if REPLAYING.get() != Replay::None {
                     return;
                 }
                 // GPUI owns touch pans and their momentum; this layer only
@@ -152,9 +170,13 @@ fn coasts(cx: &App) -> bool {
 
 /// Dispatches a scroll step of this layer past its own handler.
 fn replay(event: ScrollEvent, window: &mut Window, cx: &mut App) {
-    REPLAYING.set(true);
+    replay_as(event, Replay::Other, window, cx);
+}
+
+fn replay_as(event: ScrollEvent, mode: Replay, window: &mut Window, cx: &mut App) {
+    let prior = REPLAYING.replace(mode);
     window.dispatch_event(PlatformInput::Scroll(event), cx);
-    REPLAYING.set(false);
+    REPLAYING.set(prior);
 }
 
 /// Scrolls by this frame's share of the remaining distance.
@@ -182,7 +204,7 @@ fn step(window: &mut Window, cx: &mut App, generation: u64) {
         }
         (delta, glide.modifiers, glide.running)
     });
-    replay(
+    replay_as(
         ScrollEvent {
             position: window.mouse_position(),
             delta: ScrollDelta::Pixels(delta),
@@ -190,6 +212,7 @@ fn step(window: &mut Window, cx: &mut App, generation: u64) {
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
         },
+        Replay::NotchFrame,
         window,
         cx,
     );

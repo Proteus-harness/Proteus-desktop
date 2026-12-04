@@ -740,13 +740,23 @@ impl ChatScroller {
     }
 
     fn schedule_frame_step(&mut self, owner: EntityId, window: &Window, cx: &mut Context<Self>) {
+        self.queue_frame_step(owner, false, window, cx);
+    }
+
+    fn queue_frame_step(
+        &mut self,
+        owner: EntityId,
+        in_notch_frame: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let window_id = window.window_handle().window_id();
         if self.frame_step_window == Some(window_id) {
             return;
         }
         self.frame_step_window = Some(window_id);
         let weak = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
+        let step = move |window: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |state, cx| {
                 if state.frame_step_window == Some(window_id) {
                     state.frame_step_window = None;
@@ -765,7 +775,24 @@ impl ChatScroller {
                     }
                 }
             });
-        });
+        };
+        if in_notch_frame && self.wheel.layout_ready.get() {
+            // The window already delivered this frame's callback batch. Let
+            // nested input and selection finish, then use the measured wheel
+            // credit before its draw instead of waiting one more frame.
+            window.defer(cx, step);
+        } else {
+            window.on_next_frame(move |window, cx| {
+                if crate::ui::wheel::notch_pending(window) {
+                    // A notch callback in this batch can arrive after ours.
+                    // Keep one pending step through its dispatch, regardless
+                    // of callback order, and consume it in the same frame.
+                    window.defer(cx, step);
+                } else {
+                    step(window, cx);
+                }
+            });
+        }
     }
 
     fn step_frame(&mut self, now: Instant, cx: &mut Context<Self>) -> FrameStep {
@@ -1154,7 +1181,12 @@ impl RenderOnce for ChatList {
                             cx.emit(HistorySeekCanceled);
                         }
                         if let Some(owner) = owner {
-                            state.schedule_frame_step(owner, window, cx);
+                            state.queue_frame_step(
+                                owner,
+                                crate::ui::wheel::replaying_notch_frame(),
+                                window,
+                                cx,
+                            );
                             if state.dirty || state.following != was_following {
                                 cx.notify();
                             }
