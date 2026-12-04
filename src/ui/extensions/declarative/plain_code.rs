@@ -3,6 +3,8 @@
 //! Prose fences share tool output's selectable, naturally wrapping body.
 //! The existing fence shell owns the only surface and full-source copy button.
 
+use std::cell::OnceCell;
+
 use super::{code_block, code_geometry::Width, fields::Code, view::DeclarativeView};
 use crate::ui::kit::Pressable as _;
 use crate::ui::{fade, format, kit, motion};
@@ -18,6 +20,9 @@ const FULL_BYTES: usize = 40_000;
 
 pub(super) struct Plain {
     source: SharedString,
+    // The full endpoint always uses the same limits; count its hidden tail
+    // once for this source, not on every open or animating redraw.
+    remaining_lines: OnceCell<usize>,
     open: bool,
 }
 
@@ -25,6 +30,7 @@ impl Plain {
     pub(super) fn new(source: &str) -> Self {
         Self {
             source: SharedString::from(source),
+            remaining_lines: OnceCell::new(),
             open: false,
         }
     }
@@ -32,7 +38,14 @@ impl Plain {
     pub(super) fn set_source(&mut self, source: &str) {
         if self.source.as_ref() != source {
             self.source = SharedString::from(source);
+            self.remaining_lines.take();
         }
+    }
+
+    fn full_preview(&self) -> String {
+        format::clip_block_counting(&self.source, FULL_LINES, FULL_BYTES, |tail| {
+            *self.remaining_lines.get_or_init(|| tail.count())
+        })
     }
 
     pub(super) fn render(
@@ -53,7 +66,7 @@ impl Plain {
         // During closing only the bounded full endpoint stays mounted.
         let expanded = long && (self.open || motion::moving(&key, self.open, cx));
         let shown: SharedString = if expanded {
-            format::clip_block(&self.source, FULL_LINES, FULL_BYTES).into()
+            self.full_preview().into()
         } else {
             preview.clone()
         };
@@ -169,6 +182,26 @@ fn bounded_prefix(text: &str, max_lines: usize, max_bytes: usize) -> (&str, bool
 #[cfg(test)]
 mod tests {
     use super::{PEEK_BYTES, PEEK_LINES, Plain, bounded_prefix};
+
+    #[test]
+    fn full_preview_counts_once_and_recounts_only_for_new_source() {
+        let mut first = "abc  🦀\r\n".repeat(500);
+        let mut block = Plain::new(&first);
+        assert_eq!(block.remaining_lines.get(), None);
+        assert!(block.full_preview().ends_with("Ещё строк: 100"));
+        assert_eq!(block.remaining_lines.get(), Some(&99));
+
+        block.set_source(&first);
+        assert_eq!(block.remaining_lines.get(), Some(&99));
+        first.push_str("последняя строка");
+        block.set_source(&first);
+        assert_eq!(block.remaining_lines.get(), None);
+        assert!(block.full_preview().ends_with("Ещё строк: 101"));
+
+        block.set_source("short\r\nblock\n");
+        assert_eq!(block.full_preview(), "short\nblock");
+        assert_eq!(block.remaining_lines.get(), None);
+    }
 
     #[test]
     fn preview_omits_only_the_final_cursor_row_and_preserves_full_copy_source() {

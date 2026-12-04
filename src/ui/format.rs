@@ -57,6 +57,16 @@ pub fn peek_block(text: &str, max_lines: usize, max_chars: usize) -> String {
 
 /// Leading part of a long tool result, kept short enough for the thread.
 pub fn clip_block(text: &str, max_lines: usize, max_chars: usize) -> String {
+    clip_block_counting(text, max_lines, max_chars, Iterator::count)
+}
+
+/// Let a retained preview reuse the same source's omitted-line count.
+pub(super) fn clip_block_counting<'a>(
+    text: &'a str,
+    max_lines: usize,
+    max_chars: usize,
+    remaining: impl FnOnce(std::str::Lines<'a>) -> usize,
+) -> String {
     let mut out = String::new();
     let mut lines = 0;
     let mut input = text.lines();
@@ -68,7 +78,7 @@ pub fn clip_block(text: &str, max_lines: usize, max_chars: usize) -> String {
                 out.push_str(&line[..cut]);
                 out.push('\n');
             }
-            let rest = input.count() + usize::from(lines != 0);
+            let rest = remaining(input) + usize::from(lines != 0);
             if rest == 0 {
                 out.truncate(out.trim_end().len());
                 out.push_str("\n… Текст обрезан");
