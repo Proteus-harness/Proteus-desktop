@@ -3,6 +3,7 @@
 //! F2 renames it. Esc clears the filter, then gives the keys back to the chat.
 
 use proteus_tabs::ChatKey;
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -176,14 +177,20 @@ impl SessionList {
         self.shown = shown;
     }
 
-    pub(super) fn reveal_chat(&self, key: &ChatKey) {
-        if let Some(&(_, index)) = self
-            .shown
-            .iter()
-            .find(|(candidate, _)| candidate.as_ref() == key)
-        {
-            self.reveal_slot(index);
-        }
+    fn cursor_position<K: Borrow<ChatKey>>(
+        &self,
+        active: impl FnOnce() -> Option<K>,
+    ) -> Option<usize> {
+        let at = |key: &ChatKey| self.shown.iter().position(|(row, _)| row.as_ref() == key);
+        self.cursor
+            .as_ref()
+            .and_then(at)
+            .or_else(|| active().and_then(|key| at(key.borrow())))
+    }
+
+    pub(super) fn cursor_key(&self, active: Option<&ChatKey>) -> Option<&ChatKey> {
+        self.cursor_position(|| active)
+            .map(|row| self.shown[row].0.as_ref())
     }
 
     fn reveal_slot(&self, index: usize) {
@@ -217,13 +224,13 @@ impl Workspace {
             )
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.step_session(isize::MAX, cx)))
             .on_action(cx.listener(|this, _: &OpenSession, window, cx| {
-                if let Some(dir) = this.session_cursor() {
+                if let Some((dir, _)) = this.session_action_target() {
                     this.select_session(dir, 2, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
-                if let Some(dir) = this.session_cursor() {
-                    this.session_list.reveal_chat(&dir);
+                if let Some((dir, slot)) = this.session_action_target() {
+                    this.session_list.reveal_slot(slot);
                     this.start_rename(dir, window, cx);
                 }
             }))
@@ -252,17 +259,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The row under the cursor: where the arrows left it, or the open
-    /// session.
-    pub(super) fn session_cursor(&self) -> Option<ChatKey> {
-        let shown = &self.session_list.shown;
-        let cursor = self.session_list.cursor.as_ref();
-        let active = self.active_chat_key();
-        let at = |dir| shown.iter().find(|(row, _)| row.as_ref() == dir);
-        cursor
-            .and_then(at)
-            .or_else(|| active.as_ref().and_then(at))
-            .map(|(dir, _)| dir.as_ref().clone())
+    /// A key and actual native list slot for the same visible target. A fold
+    /// can put multiple keyboard positions inside one measured list item.
+    fn session_action_target(&self) -> Option<(ChatKey, usize)> {
+        let position = self.session_cursor_position()?;
+        let (key, slot) = &self.session_list.shown[position];
+        Some((key.as_ref().clone(), *slot))
+    }
+
+    fn session_cursor_position(&self) -> Option<usize> {
+        self.session_list.cursor_position(|| self.active_chat_key())
     }
 
     /// Moves the cursor by `offset` rows; `isize::MIN`/`MAX` jump to the ends.
@@ -271,9 +277,11 @@ impl Workspace {
         if shown.is_empty() {
             return;
         }
-        let current = self
-            .session_cursor()
-            .and_then(|dir| shown.iter().position(|(row, _)| row.as_ref() == &dir));
+        // Home and End don't depend on the cursor or on the active tab.
+        let current = match offset {
+            isize::MIN | isize::MAX => None,
+            _ => self.session_cursor_position(),
+        };
         let next = cursor_index(shown.len(), current, offset);
         let (dir, child) = &shown[next];
         self.session_list.reveal_slot(*child);

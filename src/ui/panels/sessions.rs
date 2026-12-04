@@ -253,12 +253,12 @@ impl Workspace {
             .session_list
             .focus
             .is_focused(window)
-            .then(|| self.session_cursor())
+            .then(|| self.session_list.cursor_key(current.as_ref()))
             .flatten();
         let at = Instant::now();
         let mut layout = SessionLayout {
             current: current.as_ref(),
-            cursor: cursor.as_ref(),
+            cursor,
             branches: &self.session_list.branches,
             searching: !self.session_list.search.is_empty(),
             at,
