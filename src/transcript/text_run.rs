@@ -58,41 +58,82 @@ pub(crate) struct TextRunOutcome {
     changes: Changes,
 }
 
-enum Changes {
-    One(Change),
-    Batch(Vec<Change>),
+#[derive(Clone, Copy)]
+enum RunStart {
+    Unchanged,
+    Updated,
+    PushedAt(usize),
 }
 
-impl Changes {
-    fn as_slice(&self) -> &[Change] {
-        match self {
-            Self::One(change) => std::slice::from_ref(change),
-            Self::Batch(changes) => changes,
-        }
-    }
+#[derive(Clone, Copy)]
+enum Changes {
+    One(Change),
+    // Before the first nonempty delta a missing row has no change. Once
+    // created (or already resident), every delta updates that same row.
+    Run {
+        row: usize,
+        len: usize,
+        start: RunStart,
+    },
 }
 
 impl TextRunOutcome {
-    pub fn event_changes(&self) -> impl Iterator<Item = Change> + '_ {
-        self.changes
-            .as_slice()
-            .iter()
-            .copied()
-            .filter(|change| *change != Change::None)
+    pub fn event_changes(&self) -> impl DoubleEndedIterator<Item = Change> {
+        let (first, row, updates) = match self.changes {
+            Changes::One(change) => ((change != Change::None).then_some(change), 0, 0),
+            Changes::Run {
+                start: RunStart::PushedAt(index),
+                row,
+                len,
+            } => (Some(Change::Pushed), row, len - index - 1),
+            Changes::Run {
+                start: RunStart::Updated,
+                row,
+                len,
+            } => (None, row, len),
+            Changes::Run {
+                start: RunStart::Unchanged,
+                ..
+            } => (None, 0, 0),
+        };
+        first
+            .into_iter()
+            .chain(std::iter::repeat_n(Change::Updated(row), updates))
     }
 
-    pub fn layout_changes(&self) -> impl Iterator<Item = Change> + '_ {
+    pub fn layout_changes(&self) -> impl Iterator<Item = Change> {
         // Creation must survive even if a later empty delta truncates the row.
-        let change = if self.changes.as_slice().contains(&Change::Pushed) {
-            Some(Change::Pushed)
+        let mut events = self.event_changes();
+        let first = events.next();
+        if first == Some(Change::Pushed) {
+            first.into_iter()
         } else {
-            self.event_changes().last()
-        };
-        change.into_iter()
+            events.next_back().or(first).into_iter()
+        }
     }
 
     pub fn shown(&self) -> bool {
         self.feedback_changed || self.event_changes().next().is_some()
+    }
+
+    #[cfg(test)]
+    fn all_changes(&self) -> Vec<Change> {
+        let leading = match self.changes {
+            Changes::One(Change::None) => 1,
+            Changes::Run {
+                start: RunStart::PushedAt(index),
+                ..
+            } => index,
+            Changes::Run {
+                start: RunStart::Unchanged,
+                len,
+                ..
+            } => len,
+            _ => 0,
+        };
+        std::iter::repeat_n(Change::None, leading)
+            .chain(self.event_changes())
+            .collect()
     }
 }
 
@@ -128,11 +169,17 @@ fn delta(event: &AppServerEvent) -> Option<Delta<'_>> {
 
 impl Transcript {
     pub(crate) fn apply_text_run(&mut self, run: &TextRun) -> TextRunOutcome {
+        let len = run.events.len();
+        let unchanged = || TextRunOutcome {
+            changes: Changes::Run {
+                row: 0,
+                len,
+                start: RunStart::Unchanged,
+            },
+            feedback_changed: false,
+        };
         let Some(first) = run.events.first().and_then(|event| delta(event)) else {
-            return TextRunOutcome {
-                changes: Changes::Batch(Vec::new()),
-                feedback_changed: false,
-            };
+            return unchanged();
         };
         // Do not add a tail buffer to the common singleton arrival path.
         if run.events.len() == 1 {
@@ -144,10 +191,7 @@ impl Transcript {
             };
         }
         if !self.is_turn_thread(first.envelope.thread_id) {
-            return TextRunOutcome {
-                changes: Changes::Batch(vec![Change::None; run.events.len()]),
-                feedback_changed: false,
-            };
+            return unchanged();
         }
         #[cfg(test)]
         {
@@ -159,33 +203,24 @@ impl Transcript {
         let base = index.map(|index| self.entries[index].text.clone());
         let mut edit = DeltaEdit::new(base.as_deref().unwrap_or(""));
         let row = index.unwrap_or(self.entries.len());
-        let mut exists = index.is_some();
-        let mut created_at = None;
-        let mut changes = Vec::with_capacity(run.events.len());
-        for event in &run.events {
+        let mut created = None;
+        for (ordinal, event) in run.events.iter().enumerate() {
             let item = delta(event).expect("validated text event");
-            let change = if !exists {
-                if item.text.is_empty() {
-                    Change::None
-                } else {
-                    // A first nonempty delta creates a row regardless of offset.
-                    edit.apply(0, item.text);
-                    exists = true;
-                    created_at = Some(item.envelope.timestamp_ms);
-                    Change::Pushed
-                }
-            } else {
+            if index.is_some() || created.is_some() {
                 edit.apply(item.offset, item.text);
-                Change::Updated(row)
-            };
-            changes.push(change);
+            } else if !item.text.is_empty() {
+                // A first nonempty delta creates a row regardless of offset.
+                edit.apply(0, item.text);
+                created = Some((ordinal, item.envelope.timestamp_ms));
+            }
         }
-        if !exists {
-            return TextRunOutcome {
-                changes: Changes::Batch(changes),
-                feedback_changed: false,
-            };
-        }
+        let start = if index.is_some() {
+            RunStart::Updated
+        } else if let Some((ordinal, _)) = created {
+            RunStart::PushedAt(ordinal)
+        } else {
+            return unchanged();
+        };
         #[cfg(test)]
         {
             if !edit.tail.is_empty() {
@@ -210,11 +245,11 @@ impl Transcript {
                 tool: None,
                 subagent: None,
                 streaming: true,
-                time: created_at,
+                time: created.map(|(_, at)| at),
             });
         }
         TextRunOutcome {
-            changes: Changes::Batch(changes),
+            changes: Changes::Run { row, len, start },
             feedback_changed: false,
         }
     }
