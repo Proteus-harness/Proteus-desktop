@@ -287,7 +287,9 @@ def _update(args, selected):
                         if second is not None:
                             def ignore(directory, entries):
                                 return (*first(directory, entries), *second(directory, entries))
-                elif selected == ("extensions",):
+                elif selected[:1] == ("extensions",):
+                    # The first installer replaces the complete tree before any
+                    # later selected component can consume it.
                     ignore = _ignore_replaced_extensions(base)
                 elif selected == ("modules",) and base == PORTABLE:
                     # Worker names depend on manifests; only plan from the
