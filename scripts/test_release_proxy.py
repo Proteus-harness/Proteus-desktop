@@ -123,18 +123,30 @@ class PortableProxyTests(unittest.TestCase):
             self.assertIsNone(output["codex"])
             # The same launcher must use current desktop settings on every launch.
             (config / "environment").unlink()
-            settings = root / "settings.json"
+            settings = root / "settings.txt"
             fake = portable / "bin/gsettings"
-            fake.write_text(f"#!{sys.executable}\nimport json,os,sys\nfrom pathlib import Path\n"
-                            "v=json.loads(Path(os.environ['TEST_PROXY_SETTINGS']).read_text()).get('|'.join(sys.argv[2:]))\n"
-                            "print('true' if v is True else 'false' if v is False else '@as []' if v==[] else repr(v))\n")
+            fake.write_text("""#!/bin/sh
+if [ "$#" -eq 3 ]; then
+    while IFS='|' read -r schema key value; do
+        if [ "$schema" = "$2" ] && [ "$key" = "$3" ]; then
+            printf '%s\\n' "$value"
+            exit
+        fi
+    done < "$TEST_PROXY_SETTINGS" || exit 1
+fi
+printf '%s\\n' None
+""")
             fake.chmod(0o755)
             env["TEST_PROXY_SETTINGS"] = str(settings)
             env["PATH"] = str(portable / "bin") + os.pathsep + env["PATH"]
             for mode, port in [("manual", 10808), ("none", 10808), ("manual", 10809)]:
-                settings.write_text(json.dumps({proxy.SCHEMA + "|mode": mode,
-                    proxy.SCHEMA + "|use-same-proxy": True, proxy.SCHEMA + "|ignore-hosts": [],
-                    proxy.SCHEMA + ".http|host": "127.0.0.1", proxy.SCHEMA + ".http|port": port}))
+                settings.write_text(
+                    f"{proxy.SCHEMA}|mode|{mode!r}\n"
+                    f"{proxy.SCHEMA}|use-same-proxy|true\n"
+                    f"{proxy.SCHEMA}|ignore-hosts|@as []\n"
+                    f"{proxy.SCHEMA}.http|host|'127.0.0.1'\n"
+                    f"{proxy.SCHEMA}.http|port|{port}\n"
+                )
                 result = subprocess.run([portable / "proteus-native", *args], cwd=root,
                                         env=env, capture_output=True, text=True, check=True, timeout=10)
                 output = json.loads(result.stdout)
