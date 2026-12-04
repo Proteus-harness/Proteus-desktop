@@ -293,6 +293,10 @@ def _update(args, selected):
                     # Worker names depend on manifests; only plan from the
                     # installed base covered by this update's lock.
                     ignore = _ignore_replaced_module_workers(base)
+                elif base == PORTABLE and selected == ("core", "modules"):
+                    ignore = _ignore_replaced_binary(base, "proteus")
+                elif base == PORTABLE and selected == ("desktop", "extensions"):
+                    ignore = _ignore_replaced_binary(base, "proteus-native")
             shutil.copytree(base, stage, dirs_exist_ok=True, symlinks=True, ignore=ignore)
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
