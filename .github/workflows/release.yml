@@ -81,7 +81,13 @@ jobs:
             deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
             deps-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
       - name: Workspace and package gates (including source checks)
-        run: python3 scripts/release.py gates --section '${{ matrix.section }}'
+        env:
+          VERIFY_SECTION: ${{ matrix.section }}
+        run: |
+          if [[ "$VERIFY_SECTION" == core ]]; then
+            export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/build/verify-core-cargo}"
+          fi
+          python3 scripts/release.py gates --section "$VERIFY_SECTION"
 
   build:
     needs: verify
