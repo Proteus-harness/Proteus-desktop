@@ -9,7 +9,9 @@ use std::collections::HashMap;
 
 use crate::{
     AtlasTextureId, AtlasTile, Bounds, LayerFrame, LayerKey, Point, PolychromeSprite, Quad,
-    ScaledPixels, Scene, TileCoord, TileId, Window, decode_layer_tile, point,
+    ScaledPixels, Scene, TileCoord, TileId, Window, decode_layer_tile,
+    fast::rounded_clip::ClipOperation,
+    point,
     scene::{PaintOperation, Primitive},
 };
 
@@ -95,15 +97,40 @@ fn expand_layer(
             }
         }
     }
-    scratch.finish();
-    let sequence = drawing_sequence(&scratch);
+    // Check the actual viewport-clipped content. Finishing the scene
+    // turns rounded scopes into group sprites whose bounds describe the
+    // original analytic clip, not the pixels painted by their children.
     let side = layer.tile_size as f32;
     let first = |at: ScaledPixels| (at.0 / side).floor() as i32;
     let last = |start: ScaledPixels, end: ScaledPixels| {
         ((end.0 / side).ceil() as i32 - 1).max(first(start))
     };
-    for primitive in &sequence {
+    let mut rounded_bounds: Vec<Bounds<ScaledPixels>> = Vec::new();
+    for operation in &scratch.paint_operations {
+        let primitive = match operation {
+            PaintOperation::Primitive(primitive) => primitive,
+            PaintOperation::FastRoundedClip(ClipOperation::Begin(shape)) => {
+                let bounds = rounded_bounds
+                    .last()
+                    .map_or(shape.bounds, |parent| parent.intersect(&shape.bounds));
+                rounded_bounds.push(bounds);
+                continue;
+            }
+            PaintOperation::FastRoundedClip(ClipOperation::End) => {
+                rounded_bounds.pop();
+                continue;
+            }
+            PaintOperation::StartLayer(_) | PaintOperation::EndLayer => continue,
+        };
+        // The analytic clip can also narrow a primitive's rectangular mask,
+        // e.g. at the padding edge of a transparent rounded border.
         let window = clipped(primitive);
+        let window = rounded_bounds
+            .last()
+            .map_or(window, |bounds| window.intersect(bounds));
+        if window.is_empty() {
+            continue;
+        }
         let start = point(
             window.origin.x - translation.x,
             window.origin.y - translation.y,
@@ -120,7 +147,8 @@ fn expand_layer(
             }
         }
     }
-    sequence
+    scratch.finish();
+    drawing_sequence(&scratch)
 }
 
 /// What `scene` draws, with every composited scroll layer's tiles replaced
@@ -266,5 +294,118 @@ impl Window {
     /// lies in.
     pub fn painted_primitives(&self) -> Vec<String> {
         drawn(&self.rendered_frame.scene)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fast::rounded_clip::{ClipOperation, Shape, record};
+    use crate::{ContentMask, Corners, white};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds::new(
+            point(ScaledPixels(x), ScaledPixels(y)),
+            crate::size(ScaledPixels(width), ScaledPixels(height)),
+        )
+    }
+
+    fn scope(scene: &mut Scene, bounds: Bounds<ScaledPixels>) {
+        record(
+            scene,
+            ClipOperation::Begin(Shape {
+                bounds,
+                radii: Corners::all(ScaledPixels(8.)).map(|r| crate::size(*r, *r)),
+            }),
+        );
+    }
+
+    fn fill(scene: &mut Scene, bounds: Bounds<ScaledPixels>) {
+        scene.insert_primitive(Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: white().into(),
+            ..Quad::default()
+        });
+    }
+
+    fn tiled(content: Scene) -> LayerFrame {
+        LayerFrame {
+            key: LayerKey(0),
+            generation: 0,
+            tile_size: 512,
+            background: white().into(),
+            content: content.into(),
+            dirty_tiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rounded_scope_geometry_does_not_need_tiles_outside_the_clipped_content() {
+        let mut content = Scene::default();
+        scope(&mut content, rect(-90., -53., 794., 218.));
+        scope(&mut content, rect(-40., -20., 680., 144.));
+        fill(&mut content, rect(12., 16., 24., 24.));
+        fill(&mut content, rect(560., 42., 24., 24.));
+        // Fully outside the viewport: no coverage required, inside a clip or not.
+        fill(&mut content, rect(-34., -16., 8., 8.));
+        record(&mut content, ClipOperation::End);
+        record(&mut content, ClipOperation::End);
+        let layer = tiled(content);
+        let translation = point(ScaledPixels(13.25), ScaledPixels(-5.5));
+        let viewport = rect(13.25, -5.5, 640., 96.);
+        let coverage = [TileCoord { x: 0, y: 0 }, TileCoord { x: 1, y: 0 }];
+        let primitives = expand_layer(&layer, translation, &viewport, &coverage);
+        let [Primitive::PolychromeSprite(group)] = primitives.as_slice() else {
+            panic!("the existing rounded group representation must be preserved");
+        };
+        assert_eq!(group.bounds, rect(-76.75, -58.5, 794., 218.));
+        let clipped_viewport = rect(13.25, -5.5, 512., 96.);
+        assert!(!expand_layer(&layer, translation, &clipped_viewport, &coverage[..1]).is_empty());
+        assert!(expand_layer(&layer, translation, &rect(13.25, -5.5, 0., 0.), &[]).is_empty());
+
+        // A transparent border can leave a child mask wider than the
+        // analytic padding edge. Neither kind of hidden child needs tile 1.
+        let mut content = Scene::default();
+        scope(&mut content, rect(0., 0., 640., 96.));
+        fill(&mut content, rect(12., 16., 24., 24.));
+        for width in [0., 480.] {
+            scope(&mut content, rect(0., 0., width, 96.));
+            fill(&mut content, rect(560., 42., 24., 24.));
+            record(&mut content, ClipOperation::End);
+        }
+        record(&mut content, ClipOperation::End);
+        let viewport = rect(0., 0., 640., 96.);
+        assert!(
+            !expand_layer(&tiled(content), Point::default(), &viewport, &coverage[..1]).is_empty()
+        );
+    }
+
+    #[test]
+    fn actual_visible_primitives_still_require_their_tiles() {
+        for rounded in [false, true] {
+            let mut content = Scene::default();
+            if rounded {
+                scope(&mut content, rect(0., 0., 640., 96.));
+                scope(&mut content, rect(8., 8., 624., 80.));
+            }
+            fill(&mut content, rect(12., 16., 24., 24.));
+            fill(&mut content, rect(560., 42., 24., 24.));
+            if rounded {
+                record(&mut content, ClipOperation::End);
+                record(&mut content, ClipOperation::End);
+            }
+            let layer = tiled(content);
+            let viewport = rect(0., 0., 640., 96.);
+            let tile = TileCoord { x: 0, y: 0 };
+            let error = catch_unwind(AssertUnwindSafe(|| {
+                expand_layer(&layer, Point::default(), &viewport, &[tile])
+            }))
+            .err()
+            .expect("the second real quad lies in the deliberately missing tile");
+            let error = error.downcast::<String>().expect("coverage diagnostic");
+            assert!(error.contains("no tile composited at (1, 0)") && error.contains("under Quad"));
+        }
     }
 }
