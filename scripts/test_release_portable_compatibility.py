@@ -466,6 +466,33 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertEqual(alias.read_bytes(), binary.read_bytes())
         self.assertNotEqual(binary.read_bytes(), hardlink.read_bytes())
 
+    def test_ordered_desktop_core_refresh_omits_replaced_binaries_before_packages(self):
+        base = self.portable.PORTABLE
+        for selected, omitted in (
+            (("desktop", "modules"), {"bin/proteus-native"}),
+            (("core", "extensions"), {"bin/proteus"}),
+            (("desktop", "core", "modules"), {"bin/proteus-native", "bin/proteus"}),
+        ):
+            with self.subTest(selected=selected):
+                for name in omitted:
+                    (base / name).write_text("old binary")
+                package = self.portable.run.side_effect
+
+                def check_binaries(command, cwd):
+                    bundle = Path(command[command.index("--bundle") + 1])
+                    stage = bundle if cwd == self.source["modules"] else bundle.parent.parent
+                    for name in omitted:
+                        self.assertEqual((stage / name).read_text(), "inert fixture")
+                    package(command, cwd)
+
+                with patch.object(os, "listxattr", return_value=[]), \
+                     patch.object(self.portable, "run", check_binaries), \
+                     self.copied_from(base) as reads:
+                    self.run_main(["--components", *selected])
+                self.assertTrue(omitted.isdisjoint(reads))
+                saved = self.state.read_record(base, verify_compatibility=True)
+                self.assertEqual(saved["build_components"], list(selected))
+
     def test_desktop_skip_keeps_the_ordinary_path_for_unusual_binaries(self):
         base = self.portable.PORTABLE
         binary = base / "bin/proteus-native"

@@ -273,17 +273,14 @@ def _update(args, selected):
         if not complete:
             ignore = None
             if base_input.absolute() == base:
-                if base == PORTABLE and selected in (
-                    ("desktop",), ("core",), ("desktop", "core"), ("core", "desktop"),
-                ):
-                    names = {"desktop": "proteus-native", "core": "proteus"}
-                    first = _ignore_replaced_binary(base, names[selected[0]])
+                binaries = {"desktop": "proteus-native", "core": "proteus"}
+                if base == PORTABLE and selected and selected[0] in binaries:
+                    first = _ignore_replaced_binary(base, binaries[selected[0]])
                     ignore = first
-                    # Both installers consume only their original build inputs
-                    # and replace their own staged binary before final checks.
-                    # Retain the existing copy behavior for unusual layouts.
-                    if first is not None and len(selected) == 2:
-                        second = _ignore_replaced_binary(base, names[selected[1]])
+                    # These installers replace their own staged binary from
+                    # source before a later package can read the stage.
+                    if first is not None and len(selected) > 1 and selected[1] in binaries:
+                        second = _ignore_replaced_binary(base, binaries[selected[1]])
                         if second is not None:
                             def ignore(directory, entries):
                                 return (*first(directory, entries), *second(directory, entries))
@@ -295,10 +292,6 @@ def _update(args, selected):
                     # Worker names depend on manifests; only plan from the
                     # installed base covered by this update's lock.
                     ignore = _ignore_replaced_module_workers(base)
-                elif base == PORTABLE and selected == ("core", "modules"):
-                    ignore = _ignore_replaced_binary(base, "proteus")
-                elif base == PORTABLE and selected == ("desktop", "extensions"):
-                    ignore = _ignore_replaced_binary(base, "proteus-native")
             shutil.copytree(base, stage, dirs_exist_ok=True, symlinks=True, ignore=ignore)
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
