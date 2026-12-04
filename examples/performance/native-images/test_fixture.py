@@ -45,15 +45,14 @@ def png_scanlines(data):
 class FixtureTests(unittest.TestCase):
     def setUp(self):
         VERIFY.mkdir(parents=True, exist_ok=True)
-        self.temporary = TemporaryDirectory(prefix="native-images-test-", dir=VERIFY)
-        self.root = Path(self.temporary.name)
+        temporary = TemporaryDirectory(prefix="native-images-test-", dir=VERIFY)
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+    def start_wire(self):
         self.manifest = corpus(self.root, 4, 64, 32)
         self.fixture = ImageFixture(self.root, "test-only-bearer", self.manifest).start()
+        self.addCleanup(self.fixture.close)
         self.client = build_opener(ProxyHandler({}))
-
-    def tearDown(self):
-        self.fixture.close()
-        self.temporary.cleanup()
 
     def request(self, path, *, token="test-only-bearer"):
         return self.client.open(Request(self.fixture.origin + path,
@@ -69,8 +68,9 @@ class FixtureTests(unittest.TestCase):
         self.fail("SSE closed without snapshot")
 
     def test_png_crc_dimensions_rgba_and_distinct_content(self):
-        self.assertEqual(len({row["sha256"] for row in self.manifest}), 4)
-        for row in self.manifest:
+        manifest = corpus(self.root, 4, 64, 32)
+        self.assertEqual(len({row["sha256"] for row in manifest}), 4)
+        for row in manifest:
             data = Path(row["path"]).read_bytes()
             size, scanlines = png_scanlines(data)
             self.assertEqual(size, (64, 32, 8, 6, 0, 0, 0))
@@ -87,6 +87,7 @@ class FixtureTests(unittest.TestCase):
         validate(16, 2048, 2048)  # exact 256 MiB decoded corpus budget
 
     def test_binary_response_exact_bytes_and_concurrent_counters(self):
+        self.start_wire()
         def fetch(row):
             with self.request(self.scoped("/image", path=row["id"])) as response:
                 self.assertEqual(response.headers["Content-Type"], "image/png")
@@ -103,6 +104,7 @@ class FixtureTests(unittest.TestCase):
         self.assertFalse(self.fixture.errors)
 
     def test_bad_auth_unknown_id_do_not_stop_or_count_image_fetch(self):
+        self.start_wire()
         for path, token, code in ((self.scoped("/image", path=self.manifest[0]["id"]), "bad", 401),
                                   (self.scoped("/image", path="../../etc/passwd"), "test-only-bearer", 404)):
             with self.assertRaises(HTTPError) as caught:
@@ -113,6 +115,7 @@ class FixtureTests(unittest.TestCase):
         self.assertFalse(self.fixture.errors)
 
     def test_extra_duplicate_or_wrong_session_query_rejected(self):
+        self.start_wire()
         # A malformed request must fail visibly rather than silently widen scope.
         with self.assertRaises(HTTPError) as caught:
             self.request(self.scoped("/image", path=self.manifest[0]["id"], unexpected="1"))
@@ -122,6 +125,7 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(self.fixture.errors)
 
     def test_initial_immutable_refs_then_explicit_empty_snapshot_new_seq(self):
+        self.start_wire()
         self.manifest[0]["name"] = "mutated caller"
         with self.request(self.scoped("/events")) as stream:
             first = self.read_event(stream)
@@ -144,6 +148,7 @@ class FixtureTests(unittest.TestCase):
             self.fixture.stopping.set()
 
     def test_injected_snapshot_or_runtime_rejected(self):
+        self.start_wire()
         with self.assertRaises(ValueError):
             self.fixture.emit({"type": "runtime"})
         with self.assertRaises(RuntimeError):
@@ -152,6 +157,7 @@ class FixtureTests(unittest.TestCase):
                 "stream_id": "native-fixture-incarnation", "seq": 500, "transcript": []}})
 
     def test_oversized_encoded_file_rejected_without_leaking_active_counter(self):
+        self.start_wire()
         path = Path(self.manifest[0]["path"])
         with path.open("r+b") as stream:
             stream.truncate(MAX_ENCODED + 1)
