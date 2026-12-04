@@ -160,10 +160,8 @@ pub(super) fn toggle_bookmark(chat: &mut Chat, row: usize, ordinal: usize, cx: &
     prefs::update(cx, |preferences| {
         preferences.sessions.set_bookmark(&key, row, bookmark)
     });
-    chat.thread_view
-        .read(cx)
-        .timeline
-        .update(cx, |_, cx| cx.notify());
+    let timeline = chat.thread_view.read(cx).timeline.clone();
+    timeline.update(cx, |_, cx| cx.notify());
 }
 
 pub(super) fn bookmark_menu(chat: &WeakEntity<Chat>, cx: &App) -> crate::ui::context::ContextMenu {
