@@ -437,15 +437,45 @@ impl History {
             }
             return self.latest(live);
         }
-        let mut changes = vec![window.transcript.append_known(&live.entries()[offset..])];
-        let charged = self
-            .context_seek
-            .as_mut()
-            .map(|seek| seek.loaded(&live.entries()[offset..]));
-        if let Some(change) = window.trim(Direction::Newer, visible, charged) {
-            changes.push(change);
+        let tail = &live.entries()[offset..];
+        let cached = window.transcript.entries();
+        let before = cached.len();
+        let charged = self.context_seek.as_mut().map(|seek| seek.loaded(tail));
+        let dropped = trim_range(
+            before + tail.len(),
+            Direction::Newer,
+            visible,
+            charged,
+            |row| {
+                cached
+                    .get(row)
+                    .unwrap_or_else(|| &tail[row - before])
+                    .retained_bytes()
+            },
+        )
+        .len();
+        if dropped == 0 {
+            return vec![window.transcript.append_known(tail)];
         }
-        changes
+        // Trim the physical buffer before the append. The virtual list still
+        // sees the append before the removal, in the same logical coordinates.
+        window.start += dropped;
+        window.transcript.remove(0..dropped.min(before));
+        window
+            .transcript
+            .append_known(&tail[dropped.saturating_sub(before)..]);
+        vec![
+            Change::Spliced {
+                start: before,
+                removed: 0,
+                inserted: tail.len(),
+            },
+            Change::Spliced {
+                start: 0,
+                removed: dropped,
+                inserted: 0,
+            },
+        ]
     }
 
     fn seek_cursor(&self) -> Option<AppTranscriptCursor> {
