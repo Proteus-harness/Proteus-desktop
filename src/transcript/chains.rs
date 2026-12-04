@@ -23,20 +23,39 @@ fn can_join_run(entry: &Entry) -> bool {
 /// A call and its reasoning, or several calls, can fold together. Keep the live
 /// reasoning tail visible until it completes or the next call arrives.
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
-    let span = tool_run(entries, ix)?;
+    match tool_group(entries, ix)? {
+        ToolGroup::Folded(rows) => Some(rows),
+        ToolGroup::Unfolded(_) => None,
+    }
+}
+
+pub(crate) enum ToolGroup {
+    Folded(Range<usize>),
+    /// Every row in this part of the candidate span stays independent.
+    Unfolded(Range<usize>),
+}
+
+pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
+    let span = tool_run(entries, ix).filter(|span| span.len() > 1)?;
     let start = span.start;
     let mut end = span.end;
-    for (offset, entry) in entries[span].iter().enumerate().rev() {
+    for (offset, entry) in entries[span.clone()].iter().enumerate().rev() {
         // Candidate spans contain only reasoning and foldable calls.
         if entry.role != Role::Reasoning {
             let run = start..end;
-            return (run.len() > 1 && run.contains(&ix)).then_some(run);
+            return Some(if run.len() < 2 {
+                ToolGroup::Unfolded(span)
+            } else if run.contains(&ix) {
+                ToolGroup::Folded(run)
+            } else {
+                ToolGroup::Unfolded(end..span.end)
+            });
         }
         if entry.streaming {
             end = start + offset;
         }
     }
-    None
+    Some(ToolGroup::Unfolded(span))
 }
 
 /// Opening a chain is tied to its first call, even if an older page adds
@@ -177,6 +196,25 @@ mod tests {
         let clipped = &rows[1..];
         let clipped_chain = tool_chain(clipped, 0).unwrap();
         assert_eq!(tool_chain_key(clipped, &clipped_chain), 1);
+    }
+
+    #[test]
+    fn negative_scope_keeps_only_the_rows_without_a_folded_header() {
+        let mut rows = [
+            entry(0, false),
+            entry(1, false),
+            entry(2, false),
+            entry(3, false),
+        ];
+        for row in &mut rows {
+            row.role = Role::Reasoning;
+        }
+        assert!(matches!(tool_group(&rows, 2), Some(ToolGroup::Unfolded(rows)) if rows == (0..4)));
+
+        rows[1] = entry(1, true);
+        rows[2].streaming = true;
+        assert!(matches!(tool_group(&rows, 0), Some(ToolGroup::Folded(rows)) if rows == (0..2)));
+        assert!(matches!(tool_group(&rows, 3), Some(ToolGroup::Unfolded(rows)) if rows == (2..4)));
     }
 
     #[test]

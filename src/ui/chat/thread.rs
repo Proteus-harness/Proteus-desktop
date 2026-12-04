@@ -17,7 +17,7 @@ use super::stamp;
 use super::tool_chain::{chain_reveal_key, render_chain_header, reveal_rows};
 use super::tool_row::{render_tool, status_icon};
 use super::{Chat, ChatEvent};
-use crate::transcript::{Entry, Role, tool_chain_key};
+use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group};
 use crate::ui::fade::{caption, faded};
 use crate::ui::kit::{Pressable as _, SelectionCopyMenu as _};
 use crate::ui::motion::{self, fade_in_if};
@@ -30,14 +30,40 @@ pub(super) struct PreparedDiff {
     source: Weak<AppTranscriptTool>,
 }
 
-struct ChainRender {
+enum ChainRender {
+    Folded(FoldedChain),
+    // A run of plain reasoning or the ungrouped tail of a tool run.
+    Unfolded(Range<usize>),
+}
+
+impl ChainRender {
+    fn covers(&self, index: usize) -> bool {
+        match self {
+            Self::Folded(chain) => chain.rows.contains(&index),
+            Self::Unfolded(rows) => rows.contains(&index),
+        }
+    }
+
+    fn folded(&self) -> Option<&FoldedChain> {
+        match self {
+            Self::Folded(chain) => Some(chain),
+            Self::Unfolded(_) => None,
+        }
+    }
+
+    fn hides(&self, index: usize) -> bool {
+        self.folded().is_some_and(|chain| chain.hides(index))
+    }
+}
+
+struct FoldedChain {
     key: u64,
     rows: Range<usize>,
     open: bool,
     moving: Option<SharedString>,
 }
 
-impl ChainRender {
+impl FoldedChain {
     fn hides(&self, index: usize) -> bool {
         (!self.open || self.moving.is_some())
             && index != self.rows.start
@@ -200,24 +226,31 @@ impl Chat {
         };
         if !last_chain
             .as_ref()
-            .is_some_and(|chain| chain.rows.contains(&ix))
+            .is_some_and(|chain_this_frame| chain_this_frame.covers(ix))
         {
-            *last_chain = self
-                .chain_at(ix, prefs::visual(cx).view.compact_tools)
-                .map(|rows| {
-                    let key = tool_chain_key(entries, &rows);
-                    let open = self.chain_open(key);
-                    let reveal = chain_reveal_key(cx.entity_id(), key);
-                    let moving = motion::moving_at(&reveal, open, frame_at, cx).then_some(reveal);
-                    ChainRender {
-                        key,
-                        rows,
-                        open,
-                        moving,
+            *last_chain = prefs::visual(cx)
+                .view
+                .compact_tools
+                .then(|| tool_group(entries, ix))
+                .flatten()
+                .map(|group| match group {
+                    ToolGroup::Folded(rows) => {
+                        let key = tool_chain_key(entries, &rows);
+                        let open = self.chain_open(key);
+                        let reveal = chain_reveal_key(cx.entity_id(), key);
+                        let moving =
+                            motion::moving_at(&reveal, open, frame_at, cx).then_some(reveal);
+                        ChainRender::Folded(FoldedChain {
+                            key,
+                            rows,
+                            open,
+                            moving,
+                        })
                     }
+                    ToolGroup::Unfolded(rows) => ChainRender::Unfolded(rows),
                 });
         }
-        let chain = last_chain.as_ref();
+        let chain = last_chain.as_ref().and_then(ChainRender::folded);
         if chain.is_some_and(|chain| chain.hides(ix)) {
             return Empty.into_any_element();
         }
