@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+pub(in crate::linux) mod pacing_trace;
 mod popup;
 mod serial;
 pub(crate) mod window;

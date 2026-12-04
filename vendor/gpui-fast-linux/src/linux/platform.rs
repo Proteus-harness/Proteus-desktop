@@ -617,6 +617,8 @@ impl Platform for LinuxPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
+        #[cfg(feature = "wayland")]
+        let pacing_capture = super::wayland::pacing_trace::Guard::start();
         self.connect_initially();
         on_finish_launching();
 
@@ -628,6 +630,8 @@ impl Platform for LinuxPlatform {
         event_loop
             .run(None, &mut (), |_| self.apply_pending_mode())
             .log_err();
+        #[cfg(feature = "wayland")]
+        drop(pacing_capture);
 
         let quit = self.with_common(|common| common.callbacks.quit.take());
         if let Some(mut fun) = quit {

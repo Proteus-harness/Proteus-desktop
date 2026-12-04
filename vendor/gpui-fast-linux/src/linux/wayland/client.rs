@@ -82,6 +82,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
+    pacing_trace::{self, Event as Pace, Scope as PaceScope},
     window::{ImeInput, WaylandWindowStatePtr},
 };
 
@@ -638,9 +639,14 @@ impl WaylandClientStatePtr {
     /// retry would spin against the frame-rate throttle that deferred the draw in the
     /// first place.
     pub fn schedule_frame_retry(&self, surface_id: &ObjectId) {
-        self.schedule_frame_timer(surface_id, FRAME_RETRY_INTERVAL, |window, deadline| {
-            window.retry_timer_fired(deadline);
-        });
+        self.schedule_frame_timer(
+            surface_id,
+            FRAME_RETRY_INTERVAL,
+            false,
+            |window, deadline| {
+                window.retry_timer_fired(deadline);
+            },
+        );
     }
 
     pub(super) fn schedule_input_frame_retry(
@@ -652,6 +658,7 @@ impl WaylandClientStatePtr {
         self.schedule_frame_timer(
             surface_id,
             interval.unwrap_or(FRAME_RETRY_INTERVAL),
+            true,
             move |window, deadline| window.input_frame_retry_fired(&expected_callback, deadline),
         );
     }
@@ -660,25 +667,50 @@ impl WaylandClientStatePtr {
         &self,
         surface_id: &ObjectId,
         delay: Duration,
+        input_retry: bool,
         tick: impl Fn(&WaylandWindowStatePtr, Instant) + 'static,
     ) {
         let client = self.get_client();
         let state = client.borrow();
-        let surface_id = surface_id.clone();
+        let timer_surface = surface_id.clone();
         let this = self.clone();
-        if let Err(err) = state.loop_handle.insert_source(
-            Timer::from_duration(delay),
-            move |deadline, _, _| {
-                let Some(client) = this.0.upgrade() else {
-                    return TimeoutAction::Drop;
-                };
-                let window = get_window(&mut client.borrow_mut(), &surface_id);
-                if let Some(window) = window {
-                    tick(&window, deadline);
-                }
-                TimeoutAction::Drop
+        let registration =
+            state
+                .loop_handle
+                .insert_source(Timer::from_duration(delay), move |deadline, _, _| {
+                    let Some(client) = this.0.upgrade() else {
+                        return TimeoutAction::Drop;
+                    };
+                    let window = get_window(&mut client.borrow_mut(), &timer_surface);
+                    if let Some(window) = window {
+                        tick(&window, deadline);
+                    } else {
+                        pacing_trace::record(
+                            if input_retry {
+                                Pace::InputRetryOrphan
+                            } else {
+                                Pace::FrameRetryOrphan
+                            },
+                            || (PaceScope::from_surface(timer_surface.protocol_id()), 0),
+                        );
+                    }
+                    TimeoutAction::Drop
+                });
+        pacing_trace::record(
+            match (input_retry, registration.is_ok()) {
+                (true, true) => Pace::InputRetryRegistered,
+                (true, false) => Pace::InputRetryRegisterFailed,
+                (false, true) => Pace::FrameRetryRegistered,
+                (false, false) => Pace::FrameRetryRegisterFailed,
             },
-        ) {
+            || {
+                (
+                    PaceScope::from_surface(surface_id.protocol_id()),
+                    delay.as_nanos().min(u128::from(u64::MAX)) as u64,
+                )
+            },
+        );
+        if let Err(err) = registration {
             log::error!("Failed to schedule frame retry: {err}");
         }
     }
@@ -1712,23 +1744,33 @@ delegate_noop!(WaylandClientStatePtr: ignore wp_viewport::WpViewport);
 impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     fn event(
         state: &mut WaylandClientStatePtr,
-        _: &wl_callback::WlCallback,
+        callback: &wl_callback::WlCallback,
         event: wl_callback::Event,
         surface_id: &ObjectId,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let client = state.get_client();
-        let mut state = client.borrow_mut();
-        let Some(window) = get_window(&mut state, surface_id) else {
-            return;
-        };
-        drop(state);
-
         if let wl_callback::Event::Done { callback_data } = event {
-            window.frame_callback_fired(PlatformFrameSignal::capture(|| {
-                frame_callback_signal_at(callback_data)
-            }));
+            let client = state.get_client();
+            let window = get_window(&mut client.borrow_mut(), surface_id);
+            if let Some(window) = window {
+                window.frame_callback_fired(
+                    callback,
+                    callback_data,
+                    PlatformFrameSignal::capture(|| frame_callback_signal_at(callback_data)),
+                );
+            } else {
+                pacing_trace::record(Pace::CallbackDoneOrphan, || {
+                    (
+                        PaceScope {
+                            surface: surface_id.protocol_id(),
+                            callback: callback.id().protocol_id(),
+                            ..PaceScope::default()
+                        },
+                        u64::from(callback_data),
+                    )
+                });
+            }
         }
     }
 }

@@ -47,6 +47,8 @@ use gpui::{
 };
 use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
+use super::pacing_trace::{self, Event as Pace, Scope as PaceScope};
+
 #[derive(Default)]
 pub(crate) struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -569,6 +571,18 @@ pub struct WaylandWindowStatePtr {
 }
 
 impl WaylandWindowState {
+    fn pace_scope(&self, callback: Option<&ObjectId>) -> PaceScope {
+        PaceScope {
+            window: self.handle.window_id().as_u64(),
+            surface: self.surface.id().protocol_id(),
+            callback: callback.map_or(0, ObjectId::protocol_id),
+            pending: self
+                .pending_frame_callback
+                .as_ref()
+                .map_or(0, |p| p.callback.id().protocol_id()),
+        }
+    }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         surface: wl_surface::WlSurface,
@@ -987,6 +1001,10 @@ impl WaylandWindowStatePtr {
         self.complete_frame();
     }
 
+    fn pace_scope(&self, callback: Option<&ObjectId>) -> PaceScope {
+        self.state.borrow().pace_scope(callback)
+    }
+
     fn complete_frame(&self) {
         let mut state = self.state.borrow_mut();
 
@@ -1005,8 +1023,10 @@ impl WaylandWindowStatePtr {
                 if state.pending_frame_callback.is_none() {
                     let callback = state.surface.frame(&state.globals.qh, state.surface.id());
                     state.pending_frame_callback = Some(PendingFrameCallback::new(callback));
+                    pacing_trace::record(Pace::CallbackRequested, || (state.pace_scope(None), 0));
                 }
                 state.surface.commit();
+                pacing_trace::record(Pace::EmptyRetryCommit, || (state.pace_scope(None), 0));
                 self.frame_loop.set(FrameLoop::AwaitingCallback);
                 return;
             }
@@ -1031,17 +1051,37 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Parked);
     }
 
-    pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
+    pub fn frame_callback_fired(
+        &self,
+        callback: &wl_callback::WlCallback,
+        callback_data: u32,
+        signal_at: Option<Instant>,
+    ) {
         // Another wl_surface commit may have carried this callback while a retry
         // timer owned the render-loop wakeup.
+        let accepted = self.frame_loop.get() == FrameLoop::AwaitingCallback;
+        pacing_trace::record(
+            if accepted {
+                Pace::CallbackDoneAccepted
+            } else {
+                Pace::CallbackDoneIgnored
+            },
+            || {
+                (
+                    self.pace_scope(Some(&callback.id())),
+                    u64::from(callback_data),
+                )
+            },
+        );
         self.state.borrow_mut().pending_frame_callback = None;
-        if self.frame_loop.get() == FrameLoop::AwaitingCallback {
+        if accepted {
             self.frame(signal_at, FrameRequestSource::NativeCallback);
         }
     }
 
     pub fn scheduled_frame_fired(&self) {
         if self.frame_loop.get() == FrameLoop::Scheduled {
+            pacing_trace::record(Pace::LocalPingAccepted, || (self.pace_scope(None), 0));
             self.frame(
                 self.scheduled_frame_at.take(),
                 FrameRequestSource::LocalSchedule,
@@ -1050,7 +1090,16 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn retry_timer_fired(&self, signal_at: Instant) {
-        if self.frame_loop.get() == FrameLoop::RetryScheduled {
+        let accepted = self.frame_loop.get() == FrameLoop::RetryScheduled;
+        pacing_trace::record(
+            if accepted {
+                Pace::FrameRetryAccepted
+            } else {
+                Pace::FrameRetryIgnored
+            },
+            || (self.pace_scope(None), 0),
+        );
+        if accepted {
             self.frame(
                 PlatformFrameSignal::capture(|| signal_at),
                 FrameRequestSource::LocalSchedule,
@@ -1060,6 +1109,9 @@ impl WaylandWindowStatePtr {
 
     pub(super) fn input_frame_retry_fired(&self, expected_callback: &ObjectId, signal_at: Instant) {
         if self.frame_loop.get() != FrameLoop::AwaitingCallback {
+            pacing_trace::record(Pace::InputRetryIgnored, || {
+                (self.pace_scope(Some(expected_callback)), 0)
+            });
             return;
         }
         let state = self.state.borrow();
@@ -1070,6 +1122,14 @@ impl WaylandWindowStatePtr {
                 .pending_frame_callback
                 .as_ref()
                 .is_some_and(|pending| pending.callback.id() == *expected_callback);
+        pacing_trace::record(
+            if eligible {
+                Pace::InputRetryAccepted
+            } else {
+                Pace::InputRetryIgnored
+            },
+            || (state.pace_scope(Some(expected_callback)), 0),
+        );
         drop(state);
         if eligible {
             self.frame(
@@ -1108,14 +1168,23 @@ impl WaylandWindowStatePtr {
             || !state.visibility.is_visible()
             || state.presentation != PresentationState::Presented
         {
+            pacing_trace::record(Pace::InputRetryArmSuppressed, || {
+                (state.pace_scope(None), 1)
+            });
             return;
         }
         let Some(pending) = &mut state.pending_frame_callback else {
+            pacing_trace::record(Pace::InputRetryArmSuppressed, || {
+                (state.pace_scope(None), 2)
+            });
             return;
         };
         // Retain the original callback and allow only one extra submission
         // even if more input arrives before the compositor acknowledges it.
         if std::mem::replace(&mut pending.input_retry_armed, true) {
+            pacing_trace::record(Pace::InputRetryArmSuppressed, || {
+                (state.pace_scope(None), 3)
+            });
             return;
         }
         let expected_callback = pending.callback.id();
@@ -2098,10 +2167,21 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         let state = &mut *state;
         let Some(renderer) = &mut state.renderer else {
+            pacing_trace::record(Pace::RendererUnavailable, || (state.pace_scope(None), 0));
             return;
         };
 
         if renderer.device_lost() {
+            pacing_trace::record(Pace::RendererRecovery, || {
+                (
+                    PaceScope {
+                        window: state.handle.window_id().as_u64(),
+                        surface: state.surface.id().protocol_id(),
+                        ..PaceScope::default()
+                    },
+                    0,
+                )
+            });
             let raw_window = RawWindow {
                 window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
                 display: state
@@ -2129,11 +2209,42 @@ impl PlatformWindow for WaylandWindow {
 
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
-        if state.pending_frame_callback.is_none() {
+        let needs_callback = state.pending_frame_callback.is_none();
+        if needs_callback {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(PendingFrameCallback::new(callback));
         }
-        if renderer.draw(scene) {
+        let scope = || PaceScope {
+            window: state.handle.window_id().as_u64(),
+            surface: state.surface.id().protocol_id(),
+            pending: state
+                .pending_frame_callback
+                .as_ref()
+                .map_or(0, |p| p.callback.id().protocol_id()),
+            ..PaceScope::default()
+        };
+        if needs_callback {
+            pacing_trace::record(Pace::CallbackRequested, || (scope(), 0));
+        }
+        let entered = pacing_trace::mark_renderer_start();
+        let succeeded = renderer.draw(scene);
+        let duration = entered.map(|start| start.elapsed());
+        pacing_trace::record(
+            if succeeded {
+                Pace::RendererSucceeded
+            } else {
+                Pace::RendererRejected
+            },
+            || {
+                (
+                    scope(),
+                    duration.map_or(0, |duration| {
+                        duration.as_nanos().min(u128::from(u64::MAX)) as u64
+                    }),
+                )
+            },
+        );
+        if succeeded {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
         } else {
