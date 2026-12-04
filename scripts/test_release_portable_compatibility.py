@@ -12,6 +12,8 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+from _fixture_source import fixture_code
+
 
 HERE = Path(__file__).resolve().parent
 FEATURE = "documents.active_panes.v1"
@@ -31,7 +33,8 @@ def load(name, filename):
     spec = importlib.util.spec_from_file_location(name, HERE / filename)
     value = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {name: value}):
-        spec.loader.exec_module(value)
+        # Keep the isolated module and current fake imports; only reuse its code.
+        exec(fixture_code(HERE / filename), vars(value))
     return value
 
 

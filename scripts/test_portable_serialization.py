@@ -16,6 +16,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+from _fixture_source import fixture_code
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -35,7 +37,7 @@ def load_source(name, filename):
     spec = importlib.util.spec_from_file_location(name, path)
     value = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {name: value}):
-        spec.loader.exec_module(value)
+        exec(fixture_code(path), vars(value))
     if Path(value.__file__).resolve() != path:
         raise AssertionError('Wrong source module')
     return value
