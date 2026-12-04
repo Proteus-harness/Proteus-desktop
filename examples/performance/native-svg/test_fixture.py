@@ -97,13 +97,13 @@ class WireTests(unittest.TestCase):
     def setUp(self):
         VERIFY.mkdir(parents=True, exist_ok=True)
         self.temp = TemporaryDirectory(prefix="native-svg-test-", dir=VERIFY)
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.fixture = SvgFixture(self.root, "fixture-token").start()
-        self.client = build_opener(ProxyHandler({}))
 
-    def tearDown(self):
-        self.fixture.close()
-        self.temp.cleanup()
+    def start_wire(self):
+        self.fixture = SvgFixture(self.root, "fixture-token").start()
+        self.addCleanup(self.fixture.close)
+        self.client = build_opener(ProxyHandler({}))
 
     def request(self, path):
         return self.client.open(Request(self.fixture.origin + path,
@@ -116,6 +116,7 @@ class WireTests(unittest.TestCase):
         self.fail("No snapshot before SSE close")
 
     def test_wire_all_stages_same_identity_monotonic_seq_then_clear(self):
+        self.start_wire()
         with self.request("/events?" + urlencode({"session_dir": self.fixture.session})) as stream:
             first = self.event(stream)
             self.assertEqual(first["seq"], 0)
@@ -137,6 +138,7 @@ class WireTests(unittest.TestCase):
         self.assertEqual(self.fixture.errors, [])
 
     def test_reject_out_of_order_duplicate_and_payload_mutation(self):
+        self.start_wire()
         with self.assertRaises(RuntimeError):
             self.fixture.advance(1)  # not connected
         self.fixture.connected.set()
@@ -179,9 +181,11 @@ class WireTests(unittest.TestCase):
 
     def test_unexpected_native_exit_fails_and_records_provenance(self):
         output = self.root / "failed-native"
-        result = subprocess.run([sys.executable, str(HERE / "run.py"), "--native", "/bin/false",
+        token = "a5" * 24
+        bootstrap = f"import run; run.secrets.token_hex = lambda _: {token!r}; run.main()"
+        result = subprocess.run([sys.executable, "-c", bootstrap, "--native", "/bin/false",
                                  "--output", str(output), "--timeout", "10"],
-                                capture_output=True, text=True, timeout=10)
+                                cwd=HERE, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         state = json.loads((output / "report.json").read_text())
         self.assertEqual(state["status"], "failed")
@@ -190,7 +194,9 @@ class WireTests(unittest.TestCase):
         self.assertEqual(len(state["launcher_sha256"]), 64)
         self.assertEqual(len(state["corpus_sha256"]), 64)
         self.assertFalse(state["native_verified"])
-        self.assertNotIn(self.fixture.token, (output / "launch.json").read_text())
+        launch = (output / "launch.json").read_text()
+        self.assertEqual(json.loads(launch)["argv"][-2:], ["--token", "<redacted>"])
+        self.assertNotIn(token, launch)
 
     def test_final_sampler_failure_still_closes_fixture_and_records_error(self):
         output = self.root / "sampler-failed"
