@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo apt-get update
           packages=(build-essential pkg-config clang lld libssl-dev bubblewrap ripgrep)
-          if [[ "$VERIFY_SECTION" != extensions ]]; then
+          if [[ "$VERIFY_SECTION" == desktop ]]; then
             packages+=(libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xkb-dev
                        libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev
                        libwayland-dev libvulkan-dev libegl1-mesa-dev)
