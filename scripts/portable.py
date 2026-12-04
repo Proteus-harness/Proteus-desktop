@@ -273,10 +273,20 @@ def _update(args, selected):
         if not complete:
             ignore = None
             if base_input.absolute() == base:
-                if selected in (("desktop",), ("desktop", "core")) and base == PORTABLE:
-                    ignore = _ignore_replaced_binary(base, "proteus-native")
-                elif selected in (("core",), ("core", "desktop")) and base == PORTABLE:
-                    ignore = _ignore_replaced_binary(base, "proteus")
+                if base == PORTABLE and selected in (
+                    ("desktop",), ("core",), ("desktop", "core"), ("core", "desktop"),
+                ):
+                    names = {"desktop": "proteus-native", "core": "proteus"}
+                    first = _ignore_replaced_binary(base, names[selected[0]])
+                    ignore = first
+                    # Both installers consume only their original build inputs
+                    # and replace their own staged binary before final checks.
+                    # Retain the existing copy behavior for unusual layouts.
+                    if first is not None and len(selected) == 2:
+                        second = _ignore_replaced_binary(base, names[selected[1]])
+                        if second is not None:
+                            def ignore(directory, entries):
+                                return (*first(directory, entries), *second(directory, entries))
                 elif selected == ("extensions",):
                     ignore = _ignore_replaced_extensions(base)
                 elif selected == ("modules",) and base == PORTABLE:
