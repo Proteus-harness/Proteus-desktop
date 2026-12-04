@@ -88,8 +88,10 @@ pub enum Node {
     },
     Graph {
         id: String,
-        nodes: Vec<super::graph::Node>,
-        edges: Vec<super::graph::Edge>,
+        #[serde(deserialize_with = "shared_vec")]
+        nodes: Arc<Vec<super::graph::Node>>,
+        #[serde(deserialize_with = "shared_vec")]
+        edges: Arc<Vec<super::graph::Edge>>,
         action: String,
     },
     Tree {

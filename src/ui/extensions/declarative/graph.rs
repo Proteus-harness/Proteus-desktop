@@ -7,7 +7,7 @@ use crate::ui::{fade::faded, kit, kit::Pressable as _, prefs};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 
 const NODE_WIDTH: f32 = 180.;
 const NODE_HEIGHT: f32 = 64.;
@@ -18,8 +18,8 @@ enum Drag {
 }
 
 pub(super) struct Graph {
-    pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
+    nodes: Arc<Vec<Node>>,
+    edges: Arc<Vec<Edge>>,
     offset: Point<Pixels>,
     zoom: f32,
     positions: HashMap<String, Point<f32>>,
@@ -30,7 +30,7 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    pub fn new(nodes: Vec<Node>, edges: Vec<Edge>, action: WidgetAction) -> Self {
+    pub fn new(nodes: Arc<Vec<Node>>, edges: Arc<Vec<Edge>>, action: WidgetAction) -> Self {
         Self {
             nodes,
             edges,
@@ -43,7 +43,12 @@ impl Graph {
             action,
         }
     }
-    pub fn set_data(&mut self, nodes: Vec<Node>, edges: Vec<Edge>, cx: &mut Context<Self>) {
+    pub fn set_data(
+        &mut self,
+        nodes: Arc<Vec<Node>>,
+        edges: Arc<Vec<Edge>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.nodes == nodes && self.edges == edges {
             return;
         }
@@ -419,8 +424,13 @@ mod fit_tests {
     fn empty_graph_quiesces_and_first_data_reenables_fit() {
         let cx = ::gpui::TestAppContext::single();
         cx.update(|cx| {
-            let graph =
-                cx.new(|_| Graph::new(vec![], vec![], WidgetAction::new("select", |_, _, _| {})));
+            let graph = cx.new(|_| {
+                Graph::new(
+                    Arc::default(),
+                    Arc::default(),
+                    WidgetAction::new("select", |_, _, _| {}),
+                )
+            });
             graph.update(cx, |graph, cx| {
                 graph.area.set(Some(Bounds::new(
                     point(px(0.), px(0.)),
@@ -432,10 +442,26 @@ mod fit_tests {
                     serde_json::json!({"id":"first","label":"First","subtitle":"", "x":0,"y":0}),
                 )
                 .unwrap();
-                graph.set_data(vec![node], vec![], cx);
+                let nodes = Arc::new(vec![node]);
+                let edges = Arc::default();
+                graph.set_data(Arc::clone(&nodes), Arc::clone(&edges), cx);
+                assert!(Arc::ptr_eq(&nodes, &graph.nodes));
+                assert!(Arc::ptr_eq(&edges, &graph.edges));
                 assert!(graph.fit);
                 graph.fit();
                 assert!(!graph.fit);
+
+                graph.positions.insert("first".into(), point(10., 20.));
+                let equal_nodes = Arc::new(nodes.as_ref().clone());
+                let equal_edges = Arc::new(Vec::new());
+                graph.set_data(equal_nodes, equal_edges, cx);
+                assert!(Arc::ptr_eq(&nodes, &graph.nodes));
+                assert!(Arc::ptr_eq(&edges, &graph.edges));
+                assert_eq!(graph.position(&nodes[0]), point(10., 20.));
+
+                graph.set_data(Arc::default(), Arc::default(), cx);
+                assert!(graph.positions.is_empty());
+                assert_eq!(nodes[0].id, "first");
             });
         });
     }

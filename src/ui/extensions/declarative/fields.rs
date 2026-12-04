@@ -406,12 +406,13 @@ impl DeclarativeView {
                 if let Some(graph) = self.fields.graphs.get(id) {
                     graph.update(cx, |graph, cx| {
                         graph.action.rebind(action);
-                        graph.set_data(nodes.clone(), edges.clone(), cx)
+                        graph.set_data(Arc::clone(nodes), Arc::clone(edges), cx)
                     });
                 } else {
                     let send = self.widget_action(action, cx);
-                    let graph =
-                        cx.new(|_| super::graph::Graph::new(nodes.clone(), edges.clone(), send));
+                    let graph = cx.new(|_| {
+                        super::graph::Graph::new(Arc::clone(nodes), Arc::clone(edges), send)
+                    });
                     self.fields.graphs.insert(id.clone(), graph);
                 }
             }
