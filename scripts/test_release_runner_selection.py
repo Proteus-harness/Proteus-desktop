@@ -67,9 +67,32 @@ class SelectionTests(unittest.TestCase):
             ["--quiet"], ["--verbose"], ["--jobs", "2"], ["-j", "2"],
             ["-j2"], ["--jobs=2"], ["--color", "never"],
             ["--message-format=json"], ["--message-format", "json"],
+            ["--release"], ["-r"], ["--profile", "release"], ["--profile=release"],
         ):
             with self.subTest(extra=extra):
                 self.assertTrue(self.runner.headless_only(["-p", "proteus-diff", *extra]))
+
+    def test_one_literal_integration_target_is_headless_only_for_known_packages(self):
+        positive = ["-p", "proteus-codex-client"]
+        for target in (["--test", "transport"], ["--test=transport"]):
+            with self.subTest(target=target):
+                self.assertTrue(self.runner.headless_only([
+                    *positive, *target, "initializes_and_routes_concurrent_out_of_order_replies",
+                    "--", "--exact",
+                ]))
+        for extra in (
+            ["--test"], ["--test="], ["--test", "--release"], ["--test=--workspace"],
+            ["--test=trans*"], ["--test", "*"], ["--test", "transport", "--test=other"],
+            ["--tests"], ["--test=transport", "-p", "proteus-native"],
+            ["--test=transport", "--workspace"], ["--test=transport", "--all-targets"],
+            ["--test=transport", "--features", "proteus-terminal/ghostty-vt"],
+            ["--test=transport", "--manifest-path=another/Cargo.toml"],
+            ["--test=transport", "filter-one", "filter-two"],
+        ):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.runner.headless_only([*positive, *extra]))
+        self.assertFalse(self.runner.headless_only(["--test", "transport"]))
+        self.assertFalse(self.runner.headless_only(["-p", "proteus-native", "--test=transport"]))
 
     def test_no_implicit_headless_selection(self):
         for args in ([], ["--lib"], ["tests::diff"], ["--help"], ["full"],
@@ -101,6 +124,7 @@ class SelectionTests(unittest.TestCase):
     def test_malformed_options_are_not_proven_headless(self):
         for extra in (["-p"], ["--package"], ["--package="], ["-p", "--lib"],
                       ["--jobs"], ["--color", ""], ["--color=--package"],
+                      ["--profile"], ["--profile="], ["--profile", "--release"],
                       ["one", "two"], ["--jobs", "-p", "proteus-tabs"]):
             with self.subTest(extra=extra):
                 self.assertFalse(self.runner.headless_only(["-p", "proteus-diff", *extra]))
@@ -216,13 +240,18 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("PROTEUS_EXTENSIONS_DIR", cargo.kwargs["env"])
         self.assertIn("not the client workspace gate", self.stderr.getvalue())
 
-    def test_every_plain_headless_package_skips_terminal_toolchain(self):
+    def test_headless_package_profiles_skip_terminal_toolchain(self):
         for package in sorted(self.runner.HEADLESS_PACKAGES):
-            with self.subTest(package=package):
-                runner = load_runner()
-                runner.main(["-p", package, "--lib"])
-                runner.prepare_desktop.assert_not_called()
-                self.assertNotIn("ZIG", runner.subprocess.call.call_args.kwargs["env"])
+            for profile in ([], ["--release"], ["-r"], ["--profile", "release"], ["--profile=release"]):
+                with self.subTest(package=package, profile=profile):
+                    runner = load_runner()
+                    args = ["-p", package, "--lib", *profile]
+                    runner.main(args)
+                    runner.prepare_desktop.assert_not_called()
+                    runner.check.assert_called_once_with(ROOT)
+                    cargo = runner.subprocess.call.call_args
+                    self.assertEqual(cargo.args[0], ["cargo", "test", "--locked", *args])
+                    self.assertNotIn("ZIG", cargo.kwargs["env"])
 
     def test_toolchain_failure_prevents_cargo(self):
         self.runner.prepare_desktop.side_effect = RuntimeError("missing pinned Zig")
@@ -248,6 +277,29 @@ class RunnerTests(unittest.TestCase):
                 runner.subprocess.run.assert_not_called()
                 self.assertEqual(runner.subprocess.call.call_args.args[0],
                                  ["cargo", "test", "--locked", *args])
+
+    def test_named_transport_integration_does_not_prepare_desktop_or_lose_extensions(self):
+        for flag in (["--test", "transport"], ["--test=transport"]):
+            for extensions in ([], ["--extensions"], ["--build-extensions"]):
+                with self.subTest(flag=flag, extensions=extensions):
+                    runner = load_runner()
+                    runner.prepare_desktop.side_effect = RuntimeError("unavailable Zig")
+                    args = ["-p", "proteus-codex-client", *flag,
+                            "initializes_and_routes_concurrent_out_of_order_replies",
+                            "--", "--exact"]
+                    self.assertEqual(runner.main([*extensions, *args]), 0)
+                    runner.prepare_desktop.assert_not_called()
+                    runner.subprocess.call.assert_called_once()
+                    cargo = runner.subprocess.call.call_args
+                    self.assertEqual(cargo.args[0], ["cargo", "test", "--locked", *args])
+                    self.assertNotIn("ZIG", cargo.kwargs["env"])
+                    checks = [check.args[0] for check in runner.check.call_args_list]
+                    self.assertEqual(checks, [ROOT, EXTENSIONS] if extensions else [ROOT])
+                    self.assertEqual(runner.require_extensions.call_count, bool(extensions))
+                    self.assertEqual(runner.subprocess.run.call_count, extensions == ["--build-extensions"])
+                    if extensions:
+                        self.assertEqual(cargo.kwargs["env"]["PROTEUS_EXTENSIONS_DIR"],
+                                         str(EXTENSIONS / "packages"))
 
     def test_nonselection_flags_do_not_override_the_workspace_default(self):
         for args in (["--", "-p", "proteus-tabs"],

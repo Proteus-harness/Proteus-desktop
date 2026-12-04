@@ -20,11 +20,13 @@ def headless_only(args):
     This is a package check, not a replacement for workspace qualification.
     """
     flags = {"--lib", "--doc", "--no-run", "--no-fail-fast", "--locked",
-             "--frozen", "--offline", "-q", "--quiet", "-v", "-vv", "--verbose"}
-    valued = {"-j", "--jobs", "--color", "--message-format"}
+             "--frozen", "--offline", "-q", "--quiet", "-v", "-vv", "--verbose",
+             "-r", "--release"}
+    valued = {"-j", "--jobs", "--color", "--message-format", "--profile"}
     packages = []
     filters = 0
     index = 0
+    integration = False
     while index < len(args):
         arg = args[index]
         if arg == "--":
@@ -38,6 +40,17 @@ def headless_only(args):
                 packages.append(args[index])
         elif option == "--package" and separator:
             packages.append(value)
+        elif option == "--test":
+            if not separator:
+                index += 1
+                if index == len(args):
+                    return False
+                value = args[index]
+            # Only a single literal target is proven here, not a Cargo glob
+            # or a request to select several test executables.
+            if integration or not value.isidentifier():
+                return False
+            integration = True
         elif arg.startswith("-p") and not arg.startswith("--"):
             packages.append(arg[2:])
         elif arg in flags:
