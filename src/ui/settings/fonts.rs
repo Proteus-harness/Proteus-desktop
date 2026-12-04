@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::SettingsView;
-use crate::preferences::Preferences;
+use crate::preferences::{FontPreferences, Preferences};
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
 use crate::ui::{fade, kit, motion, prefs, theme};
@@ -24,11 +24,11 @@ enum Target {
 }
 
 impl Target {
-    fn value(self, prefs: &Preferences) -> Option<&str> {
+    fn value(self, fonts: &FontPreferences) -> Option<&str> {
         match self {
-            Self::Interface => prefs.fonts.interface.as_deref(),
-            Self::Chat => prefs.fonts.chat.as_deref(),
-            Self::UserChat => prefs.fonts.user_chat.as_deref(),
+            Self::Interface => fonts.interface.as_deref(),
+            Self::Chat => fonts.chat.as_deref(),
+            Self::UserChat => fonts.user_chat.as_deref(),
         }
     }
 
@@ -203,7 +203,7 @@ impl FontControl {
         }
         let options = choices(
             theme::installed(cx),
-            self.target.value(&prefs::settings(cx)),
+            self.target.value(&prefs::visual(cx).fonts),
             self.target.inherited(),
         );
         let owner = cx.weak_entity();
@@ -253,13 +253,9 @@ impl FontControl {
 impl Render for FontControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::drive(window, cx);
-        let value: SharedString = self
-            .target
-            .value(&prefs::settings(cx))
-            .unwrap_or(self.target.inherited())
-            .to_owned()
-            .into();
-        let family = theme::resolve(self.target.value(&prefs::settings(cx)), cx);
+        let selected = self.target.value(&prefs::visual(cx).fonts);
+        let value = SharedString::from(selected.unwrap_or(self.target.inherited()));
+        let family = theme::resolve(selected, cx);
         let mut style = window.text_style();
         if let Some(family) = &family {
             style.font_family = family.clone();
