@@ -466,6 +466,7 @@ pub(crate) fn insert_layer(
         return;
     };
     if layer.rows.list {
+        let sampling = window.fast_layout.frame_samples.is_some();
         if layer.rows.raster_content_supported
             && layer.rows.raster_tiles
             && list_tile_viewport(&window.next_frame.scene, viewport, translation)
@@ -488,9 +489,14 @@ pub(crate) fn insert_layer(
             } else {
                 dirtied
             };
-            insert_tile_quads(&mut window.next_frame.scene, layer, viewport, translation);
+            let scene = &mut window.next_frame.scene;
+            let before = sampling.then(|| scene.paint_operations.len());
+            insert_tile_quads(scene, layer, viewport, translation);
             let stats = &mut window.layout_engine.as_mut().unwrap().retention.stats;
             stats.layer_frames_composited += 1;
+            if before.is_some_and(|before| primitive_added(scene, before)) {
+                stats.list_layer_raster_submissions += 1;
+            }
             stats.tiles_dirtied += dirtied as u64;
             policy::note_work(window, id, 0.);
             return;
@@ -501,9 +507,13 @@ pub(crate) fn insert_layer(
             origin: viewport.origin - translation,
             size: viewport.size,
         };
+        let before = sampling.then(|| window.next_frame.scene.paint_operations.len());
         draw_into_frame(window, content.operations_over(in_content), translation);
         let stats = &mut window.layout_engine.as_mut().unwrap().retention.stats;
         stats.layer_frames_composited += 1;
+        if before.is_some_and(|before| primitive_added(&window.next_frame.scene, before)) {
+            stats.list_layer_row_replays += 1;
+        }
         policy::note_work(window, id, 0.);
         return;
     }
@@ -524,6 +534,14 @@ pub(crate) fn insert_layer(
     stats.layer_frames_composited += 1;
     stats.tiles_dirtied += dirtied as u64;
     policy::note_work(window, id, 0.);
+}
+
+// Layer and clip markers alone do not submit any drawing. Include primitives
+// still held in a pending paint batch as well as flushed scene vectors.
+fn primitive_added(scene: &Scene, start: usize) -> bool {
+    scene.paint_operations[start..]
+        .iter()
+        .any(|operation| matches!(operation, PaintOperation::Primitive(_)))
 }
 
 pub(crate) fn list_tile_backdrop(

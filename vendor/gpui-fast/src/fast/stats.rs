@@ -79,9 +79,14 @@ pub struct LayoutStats {
     /// Views and cached views drawn again from what they drew on the last
     /// frame, without being built.
     pub views_reused: u64,
-    /// Scroll container frames drawn by compositing a scroll layer's cached
-    /// tiles at the new offset, without prepainting or painting its content.
+    /// Scroll layer composites, including retained list-row replay.
     pub layer_frames_composited: u64,
+    /// List-layer composites that added tile sprites while building the scene.
+    /// Counted only with `PROTEUS_FRAME_STATS=1`; not renderer or GPU work.
+    pub list_layer_raster_submissions: u64,
+    /// List-layer composites that added at least one replayed row primitive
+    /// while building the scene. Counted only with `PROTEUS_FRAME_STATS=1`.
+    pub list_layer_row_replays: u64,
     /// Scroll container frames whose content was painted into its scroll
     /// layer again, because it changed or scrolled past the painted region.
     pub layer_frames_repainted: u64,
@@ -359,7 +364,7 @@ impl Window {
         let stats = self.layout_stats();
         let ms = |time: Duration| time.as_secs_f64() * 1000.;
         eprintln!(
-            "PROTEUS_FRAME_STATS window={:?} interval_ms={:.0} frames={} draw_p50_ms={p50:.3} draw_p95_ms={p95:.3} views_built={} views_reused={} build_time_ms={:.3} prepaint_time_ms={:.3} paint_time_ms={:.3} lines_shaped={} layer_frames_composited={} layer_frames_repainted={} layer_rebuilds_for_input={} pump_notify_total={}",
+            "PROTEUS_FRAME_STATS window={:?} interval_ms={:.0} frames={} draw_p50_ms={p50:.3} draw_p95_ms={p95:.3} views_built={} views_reused={} build_time_ms={:.3} prepaint_time_ms={:.3} paint_time_ms={:.3} lines_shaped={} layer_frames_composited={} layer_frames_repainted={} layer_rebuilds_for_input={} pump_notify_total={} list_layer_raster_submissions={} list_layer_row_replays={}",
             self.window_handle().window_id(),
             ms(interval),
             count,
@@ -373,6 +378,8 @@ impl Window {
             stats.layer_frames_repainted,
             stats.layer_rebuilds_for_input,
             PUMP_NOTIFICATIONS.load(Ordering::Relaxed),
+            stats.list_layer_raster_submissions,
+            stats.list_layer_row_replays,
         );
         self.reset_layout_stats();
     }
