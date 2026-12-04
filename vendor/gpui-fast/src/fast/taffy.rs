@@ -502,18 +502,18 @@ impl ToTaffy<taffy::style::Style> for Style {
         ) -> Vec<taffy::GridTemplateComponent<T>> {
             unit.map(|template| {
                 match template.min_size {
-                    // grid-template-*: repeat(<number>, minmax(0, 1fr));
+                    // grid-template-*: repeat(<number>, minmax(0, <fraction>fr));
                     crate::GridTemplateMinSize::Zero => {
                         vec![repeat(
                             template.repeat,
-                            vec![minmax(length(0.0_f32), fr(1.0_f32))],
+                            vec![minmax(length(0.0_f32), fr(template.fraction.max(0.)))],
                         )]
                     }
-                    // grid-template-*: repeat(<number>, minmax(min-content, 1fr));
+                    // grid-template-*: repeat(<number>, minmax(min-content, <fraction>fr));
                     crate::GridTemplateMinSize::MinContent => {
                         vec![repeat(
                             template.repeat,
-                            vec![minmax(min_content(), fr(1.0_f32))],
+                            vec![minmax(min_content(), fr(template.fraction.max(0.)))],
                         )]
                     }
                     // grid-template-*: repeat(<number>, minmax(0, max-content))

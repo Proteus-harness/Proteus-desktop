@@ -1486,6 +1486,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fractional_grid_row_reveals_min_content_height_without_squashing_its_child() {
+        use crate::{Display, Overflow, relative};
+        use taffy::{TaffyTree, geometry::Size, style::AvailableSpace};
+
+        let mut tree = TaffyTree::<()>::new();
+        let mut content = Style::default();
+        content.size.width = relative(1.).into();
+        content.size.height = px(100.).into();
+        let content = tree.new_leaf(content.to_taffy(px(16.), 1.)).unwrap();
+        let mut holder = Style::default();
+        holder.display = Display::Block;
+        holder.min_size.height = px(0.).into();
+        holder.overflow.y = Overflow::Hidden;
+        let holder = tree
+            .new_with_children(holder.to_taffy(px(16.), 1.), &[content])
+            .unwrap();
+        let mut grid = Style::default();
+        grid.display = Display::Grid;
+        grid.size.width = relative(1.).into();
+        let node = tree
+            .new_with_children(grid.to_taffy(px(16.), 1.), &[holder])
+            .unwrap();
+        let row_space = Size {
+            width: AvailableSpace::Definite(200.),
+            height: AvailableSpace::MinContent,
+        };
+
+        for fraction in [0., 0.25, 0.5, 1., 0.5, 0.] {
+            grid.grid_rows = Some(GridTemplate::fractional(1, fraction));
+            tree.set_style(node, grid.to_taffy(px(16.), 1.)).unwrap();
+            tree.compute_layout(node, row_space).unwrap();
+            assert_eq!(tree.layout(node).unwrap().size.height, 100. * fraction);
+            assert_eq!(tree.layout(content).unwrap().size.height, 100.);
+        }
+    }
+
     /// Every field the conversion to a Taffy style reads has to reach the
     /// fingerprint too: a change the fingerprint cannot see is one a retained
     /// node never receives. Each case changes one field that the conversion
