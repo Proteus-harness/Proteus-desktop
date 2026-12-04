@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -18,32 +19,45 @@ from release_metadata import NOTICE_README, VERSION_PATTERN
 
 
 class ReleaseSourcesTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="proteus-release-test-")
-        self.addCleanup(self.temporary.cleanup)
-        base = Path(self.temporary.name)
-        self.desktop = base / "desktop"
-        self.source = {name: base / name for name in ("harness", "modules", "extensions")}
-        for path in (self.desktop, *self.source.values()):
+    @classmethod
+    def setUpClass(cls):
+        template = tempfile.TemporaryDirectory(prefix="proteus-release-template-")
+        cls.addClassCleanup(template.cleanup)
+        cls.template = Path(template.name)
+        cls.components = ("harness", "modules", "extensions")
+        roots = {name: cls.template / name for name in ("desktop", *cls.components)}
+        for path in roots.values():
             path.mkdir()
             (path / ".gitignore").write_text("build/\nignored-secret.txt\n")
             (path / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0-alpha.2"\n')
             (path / "LICENSE").write_text("synthetic MIT notice\n")
-            subprocess.run(["git", "init", "-q", path], check=True)
-        for root, relative in ((self.source["harness"], "crates/proteus-core"),
-                               (self.source["modules"], "components/process-module")):
-            package = root / relative
+            subprocess.run(["git", "init", "--template=", "-q", path], check=True)
+        for name, relative in (("harness", "crates/proteus-core"),
+                               ("modules", "components/process-module")):
+            package = roots[name] / relative
             package.mkdir(parents=True)
             (package / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0-alpha.2"\n')
-        self.specs = {}
-        self.env = {"GITHUB_REF_TYPE": "branch", "PROTEUS_RELEASE_TAG": ""}
-        for name, path in {"desktop": self.desktop, **self.source}.items():
-            self.commit(path)
+        cls.revisions = {}
+        for name, path in roots.items():
+            cls.commit(path)
             (path / "ignored-secret.txt").write_text("must never enter source archive")
             if name != "desktop":
-                key = "PROTEUS_TEST_SOURCE_" + name.upper()
-                self.env[key] = str(path)
-                self.specs[name] = {"env": key, "marker": "Cargo.toml", "rev": release.git(path, "rev-parse", "HEAD")}
+                cls.revisions[name] = release.git(path, "rev-parse", "HEAD")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="proteus-release-test-")
+        self.addCleanup(temporary.cleanup)
+        # Each test still owns its worktrees and Git history, including dirty
+        # files, branch changes and new commit objects. Never use hard links.
+        base = shutil.copytree(self.template, Path(temporary.name) / "sources", symlinks=True)
+        self.desktop = base / "desktop"
+        self.source = {name: base / name for name in self.components}
+        self.specs = {}
+        self.env = {"GITHUB_REF_TYPE": "branch", "PROTEUS_RELEASE_TAG": ""}
+        for name, path in self.source.items():
+            key = "PROTEUS_TEST_SOURCE_" + name.upper()
+            self.env[key] = str(path)
+            self.specs[name] = {"env": key, "marker": "Cargo.toml", "rev": self.revisions[name]}
         for target, value in (("ROOT", self.desktop), ("BUILD", self.desktop / "build"), ("SPECS", self.specs)):
             patcher = patch.object(release, target, value)
             patcher.start()
@@ -52,7 +66,8 @@ class ReleaseSourcesTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def commit(self, root):
+    @staticmethod
+    def commit(root):
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(["git", "-c", "user.name=Release Test", "-c", "user.email=test@example.invalid",
                         "commit", "-qm", "synthetic fixture"], cwd=root, check=True)
@@ -151,7 +166,7 @@ class ReleaseSourcesTests(unittest.TestCase):
     def test_source_archive_failure_does_not_replace_previous_archive(self):
         missing_head = self.desktop / "unborn"
         missing_head.mkdir()
-        subprocess.run(["git", "init", "-q", missing_head], check=True)
+        subprocess.run(["git", "init", "--template=", "-q", missing_head], check=True)
         target = self.desktop / "build/sources.tar.gz"
         target.parent.mkdir()
         target.write_bytes(b"existing archive")
