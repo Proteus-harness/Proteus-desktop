@@ -77,6 +77,55 @@ fn draw_with_tools(
 }
 
 #[::core::prelude::v1::test]
+fn settled_layout_preserves_track_and_footer_changes_refresh_the_maximum() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let range = HistoryRange {
+        start: 40,
+        rows: 60,
+        total: 100,
+    };
+    let bar = HistoryScrollbar::new(
+        ListState::new(range.rows + 1, ListAlignment::Top, px(400.)),
+        px(12.),
+    );
+    bar.set_range(Some(range), false);
+    bar.list.scroll_to_end();
+    draw(cx, &bar, range);
+    let measure = || {
+        (
+            bar.offset(),
+            bar.max_offset(),
+            bar.geometry
+                .borrow()
+                .position(bar.list.logical_scroll_top()),
+            bar.geometry.borrow().facts_revision(),
+        )
+    };
+    let initial = measure();
+    for _ in 0..5 {
+        draw(cx, &bar, range);
+        assert_eq!(measure(), initial);
+    }
+
+    assert!(bar.set_footer_height(px(121.)));
+    bar.did_layout();
+    let resized = measure();
+    assert_eq!(resized.1 - initial.1, px(97.));
+    // The geometry itself, not just the computed document size, has the new
+    // maximum immediately; a changed first pass still needs the correction.
+    assert_eq!(
+        bar.geometry.borrow().position(ListOffset {
+            item_ix: range.rows,
+            offset_in_item: px(5_000.),
+        }),
+        resized.1
+    );
+    bar.did_layout();
+    assert_eq!(measure(), resized);
+}
+
+#[::core::prelude::v1::test]
 fn loading_older_members_of_a_folded_run_keeps_the_native_reading_position() {
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();

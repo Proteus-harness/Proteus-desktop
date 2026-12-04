@@ -468,7 +468,7 @@ impl HistoryScrollbar {
         // heights combined with the mapping of a partially completed layout.
         let unit = self.unit();
         let max = self.max_offset();
-        self.geometry.borrow_mut().refresh_observed(
+        let changed = self.geometry.borrow_mut().refresh_observed(
             &self.list,
             range,
             unit,
@@ -489,7 +489,11 @@ impl HistoryScrollbar {
                     )
                 }),
         );
-        self.refresh_geometry(range);
+        // A changed height may move the track maximum computed above. An
+        // unchanged layout already committed the same geometry and maximum.
+        if changed {
+            self.refresh_geometry(range);
+        }
         // Remote/fractional seeks pin their requested position in settle.
         if let Some(target) = state.local {
             return self.native_height(target.row).is_some();
