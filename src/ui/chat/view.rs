@@ -253,7 +253,7 @@ impl Chat {
                                                     .max_h(prefs::scaled(96.))
                                                     .overflow_hidden()
                                                     .text_size(prefs::chat_text(cx))
-                                                    .child(preview)
+                                                    .child(SharedString::from(preview))
                                                     .when(clipped, |block| {
                                                         block.child(crate::ui::fade::bottom(
                                                             theme.secondary,

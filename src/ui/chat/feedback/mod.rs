@@ -235,7 +235,7 @@ impl Feedback {
 }
 
 impl PendingSend {
-    pub fn preview(&self) -> String {
+    pub fn preview(&self) -> &str {
         preview(&self.text)
     }
 
@@ -250,19 +250,17 @@ impl PendingSend {
 
 /// Bound both height and work before the canonical message arrives. A draft
 /// made of hundreds of short lines must not push the composer off screen.
-fn preview(text: &str) -> String {
-    let mut result = String::new();
+fn preview(text: &str) -> &str {
     let mut lines = 1;
-    for (index, ch) in text.chars().enumerate() {
+    for (index, (byte, ch)) in text.char_indices().enumerate() {
         if index == 320 || (ch == '\n' && lines == 4) {
-            break;
+            return &text[..byte];
         }
         if ch == '\n' {
             lines += 1;
         }
-        result.push(ch);
     }
-    result
+    text
 }
 
 #[cfg(test)]
