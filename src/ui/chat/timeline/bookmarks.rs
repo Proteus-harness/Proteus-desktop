@@ -7,7 +7,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptCursor;
 
 use crate::sessions::TurnBookmark;
-use crate::transcript::Role;
+use crate::transcript::{Entry, Role};
 use crate::ui::{context::menu_button, format, kit, kit::ButtonLabel as _, prefs, tip::Tip as _};
 
 use super::{Chat, document_range, jump, loaded_user_row};
@@ -36,6 +36,13 @@ pub(super) fn bookmark_revision_matches(
 
 const MISSING_BOOKMARK: &str = "Сообщение из закладки не найдено";
 
+fn message_row(entries: &[Entry], offset: usize, id: uuid::Uuid) -> Option<usize> {
+    entries
+        .iter()
+        .position(|entry| entry.role == Role::User && entry.message_id == Some(id))
+        .map(|local| offset + local)
+}
+
 fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &mut Context<Chat>) {
     let request = next_bookmark_request(chat, cx);
     let range = document_range(chat);
@@ -44,13 +51,24 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
         .is_some_and(|cursor| bookmark_revision_matches(cursor, bookmark.revision.as_deref(), row));
     let entries = chat.display_transcript().entries();
     let offset = range.map_or(0, |range| range.start);
-    let loaded = row.checked_sub(offset).and_then(|local| entries.get(local));
+    // The live tail remains resident even when the viewport shows an archive.
+    let live = chat.session.transcript.entries();
+    let live_start = cursor.map_or(0, |cursor| cursor.before);
+    let loaded = row
+        .checked_sub(offset)
+        .and_then(|local| entries.get(local))
+        .or_else(|| {
+            row.checked_sub(live_start)
+                .and_then(|local| live.get(local))
+        });
     if let Some(id) = bookmark.message_id {
-        if let Some(local) = entries
-            .iter()
-            .position(|entry| entry.role == Role::User && entry.message_id == Some(id))
-        {
-            jump(chat, offset + local, cx);
+        if let Some(target) = message_row(entries, offset, id).or_else(|| {
+            chat.history
+                .archived()
+                .then(|| message_row(live, live_start, id))
+                .flatten()
+        }) {
+            jump(chat, target, cx);
             return;
         }
     } else if loaded.is_some_and(|entry| {
