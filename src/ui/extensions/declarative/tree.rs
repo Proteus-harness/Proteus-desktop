@@ -24,7 +24,8 @@ pub(super) struct Layout {
 }
 
 pub(super) struct Tree {
-    pub rows: Arc<Vec<Row>>,
+    // Only set_rows replaces the snapshot, so fold anchors stay in sync.
+    rows: Arc<Vec<Row>>,
     pub layout: Layout,
     pub(super) cursor: usize,
     focus: FocusHandle,
@@ -46,6 +47,13 @@ struct Fold {
     id: String,
     open: bool,
     gone: Vec<Row>,
+    anchor: Option<FoldAnchor>,
+}
+
+/// The branch's position in the installed rows snapshot.
+struct FoldAnchor {
+    branch: usize,
+    children: Range<usize>,
 }
 
 /// Where a moving fold sits in the current rows.
@@ -145,8 +153,10 @@ impl Tree {
                 id: id.clone(),
                 open,
                 gone,
+                anchor: None,
             });
         }
+        bind_folds(&mut self.folds, &rows);
         self.rows = rows;
         self.cursor = self.step(self.cursor, 1);
         if moved {
@@ -172,21 +182,14 @@ impl Tree {
         if self.folds.is_empty() {
             return Vec::new();
         }
-        let rows = &self.rows;
-        let at: HashMap<&str, usize> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.id.as_str(), index))
-            .collect();
         let max_fold_rows = self.fold_row_limit(cx);
         let list = &self.list;
         let entity = self.entity;
         let mut spans = Vec::new();
         self.folds.retain(|fold| {
-            let Some(&branch) = at.get(fold.id.as_str()) else {
+            let Some(FoldAnchor { branch, children }) = &fold.anchor else {
                 return false;
             };
-            let children = children(rows, branch);
             let shown = if fold.open {
                 children.len()
             } else {
@@ -194,12 +197,12 @@ impl Tree {
             };
             let key = Self::fold_key(entity, &fold.id);
             if shown > max_fold_rows || !motion::moving(&key, fold.open, cx) {
-                list.remeasure_items(branch..children.end);
+                list.remeasure_items(*branch..children.end);
                 return false;
             }
             spans.push(Span {
-                branch,
-                children,
+                branch: *branch,
+                children: children.clone(),
                 fold: spans.len(),
             });
             true
@@ -248,6 +251,10 @@ impl Tree {
             .child(row)
             .children(block)
             .into_any_element()
+    }
+
+    pub(super) fn row_data(&self, index: usize) -> &Row {
+        &self.rows[index]
     }
 
     pub fn focus(&self) -> FocusHandle {
@@ -415,6 +422,33 @@ impl Render for Tree {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
             .child(body)
+    }
+}
+
+/// Resolve moving branches once per installed snapshot, not per paint.
+fn bind_folds(folds: &mut [Fold], rows: &[Row]) {
+    if folds.is_empty() {
+        return;
+    }
+    let mut anchors: HashMap<_, _> = folds
+        .iter_mut()
+        .map(|fold| (fold.id.as_str(), &mut fold.anchor))
+        .collect();
+    // The last occurrence wins, just as in the previous full row index.
+    for (branch, row) in rows.iter().enumerate().rev() {
+        let Some(anchor) = anchors.remove(row.id.as_str()) else {
+            continue;
+        };
+        *anchor = Some(FoldAnchor {
+            branch,
+            children: children(rows, branch),
+        });
+        if anchors.is_empty() {
+            return;
+        }
+    }
+    for anchor in anchors.into_values() {
+        *anchor = None;
     }
 }
 

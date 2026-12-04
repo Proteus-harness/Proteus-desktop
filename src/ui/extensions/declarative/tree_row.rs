@@ -32,7 +32,7 @@ impl Tree {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = ElementId::NamedInteger("tree-row".into(), index as u64);
-        self.draw(&self.rows[index], Some(index), id, focused, guide, cx)
+        self.draw(self.row_data(index), Some(index), id, focused, guide, cx)
     }
 
     /// A row the process no longer sends, kept while its branch closes; it
@@ -122,7 +122,7 @@ impl Tree {
             return element.into_any_element();
         };
         let element = element.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            let row = &this.rows[index];
+            let row = this.row_data(index);
             if row.header() {
                 let event = if row.expanded == Some(true) {
                     "collapse"
@@ -132,9 +132,9 @@ impl Tree {
                 this.act_at(index, event, cx);
                 return;
             }
-            this.cursor = index;
             // The first click already toggled a branch.
             let branch = row.expanded.is_some();
+            this.cursor = index;
             match event.click_count() {
                 1 => this.act_at(index, "select", cx),
                 _ if branch => {}
