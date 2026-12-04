@@ -148,7 +148,7 @@ impl Tree {
             } else {
                 self.rows[child_rows].to_vec()
             };
-            motion::toggled(Self::fold_key(self.entity, id), open, cx);
+            motion::toggled_in(self.entity, Self::fold_key(self.entity, id), open, cx);
             self.folds.push(Fold {
                 id: id.clone(),
                 open,
@@ -388,7 +388,7 @@ impl Tree {
 impl Render for Tree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-        motion::drive(window, cx);
+        motion::drive_owned(window, cx);
         let focused = self.focus.contains_focused(window, cx);
         let guide = self.active_guide();
         let spans = self.spans(cx);

@@ -110,7 +110,7 @@ impl Plain {
                     if let Some(Code::Plain(plain)) = view.fields.codes.get_mut(&toggle_id) {
                         cx.emit(super::view::WillResize);
                         plain.open = !plain.open;
-                        motion::toggled(toggle_key.clone(), plain.open, cx);
+                        motion::toggled_in(cx.entity_id(), toggle_key.clone(), plain.open, cx);
                         cx.notify();
                     }
                 }))

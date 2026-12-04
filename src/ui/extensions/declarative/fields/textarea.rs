@@ -91,7 +91,7 @@ pub(in crate::ui::extensions::declarative) fn render(
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.emit(WillResize);
             view.fields.set_input_preview(&input_id, !open);
-            motion::toggled(toggle.clone(), !open, cx);
+            motion::toggled_in(cx.entity_id(), toggle.clone(), !open, cx);
             cx.notify();
         }))
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
@@ -102,7 +102,7 @@ pub(in crate::ui::extensions::declarative) fn render(
             {
                 cx.emit(WillResize);
                 view.fields.set_input_preview(&keyboard_id, true);
-                motion::toggled(keyboard_toggle.clone(), true, cx);
+                motion::toggled_in(cx.entity_id(), keyboard_toggle.clone(), true, cx);
                 cx.notify();
                 cx.stop_propagation();
             }

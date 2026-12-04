@@ -488,7 +488,9 @@ impl Focusable for DeclarativeView {
 
 impl Render for DeclarativeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::ui::motion::drive(window, cx);
+        // This tree owns its disclosures. Another view's animation need not
+        // schedule fresh widget preparation and layout here.
+        crate::ui::motion::drive_owned(window, cx);
         if std::mem::take(&mut self.focus_page) && self.focus.contains_focused(window, cx) {
             // A root page replaces its controls. Release the old control's
             // focus so the visible page gets the normal first-control focus.

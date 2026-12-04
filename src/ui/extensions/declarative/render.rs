@@ -124,7 +124,7 @@ impl DeclarativeView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(super::view::WillResize);
                         this.fields.disclosures.insert(id.clone(), !opened);
-                        crate::ui::motion::toggled(toggle.clone(), !opened, cx);
+                        crate::ui::motion::toggled_in(cx.entity_id(), toggle.clone(), !opened, cx);
                         cx.notify();
                     }));
                 // The motion helper takes an immutable App, but building the subtree
