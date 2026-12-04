@@ -20,16 +20,18 @@ from status_demo import ANSWER, advance_control, begin, transcript
 
 
 class TransportTests(unittest.TestCase):
-    def setUp(self):
+    def prepare_fixture(self, *, serve):
         self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
         self.output = Path(self.directory.name)
         self.fixture = Fixture(self.output / "workspace", self.output / "session",
-                               "synthetic-test-token", [message(BOOT, 1)]).start()
-        self.client = build_opener(ProxyHandler({}))
-
-    def tearDown(self):
-        self.fixture.close()
-        self.directory.cleanup()
+                               "synthetic-test-token", [message(BOOT, 1)])
+        if serve:
+            self.fixture.start()
+            self.addCleanup(self.fixture.close)
+            self.client = build_opener(ProxyHandler({}))
+        else:
+            self.addCleanup(self.fixture.server.server_close)
 
     def request(self, path, token="synthetic-test-token"):
         return self.client.open(Request(self.fixture.origin + path,
@@ -37,6 +39,7 @@ class TransportTests(unittest.TestCase):
                                 timeout=3)
 
     def test_authenticated_sse_order_and_unhealed_byte_expectation(self):
+        self.prepare_fixture(serve=True)
         with self.request("/events?" + urlencode({"session_dir": self.fixture.session})) as stream:
             def read_event():
                 while True:
@@ -86,6 +89,7 @@ class TransportTests(unittest.TestCase):
             self.fixture.stopping.set()
 
     def test_transport_rejects_invalid_auth(self):
+        self.prepare_fixture(serve=True)
         with self.assertRaises(HTTPError) as caught:
             self.request("/bootstrap", token="wrong")
         self.assertEqual(caught.exception.code, 400)
@@ -93,6 +97,7 @@ class TransportTests(unittest.TestCase):
         self.assertTrue(any("Invalid fixture token" in error for error in self.fixture.errors))
 
     def test_transport_prohibits_healing(self):
+        self.prepare_fixture(serve=False)
         with self.assertRaisesRegex(RuntimeError, "heal"):
             self.fixture.runtime("AssistantMessageCompleted", {"text": PRIMARY})
         self.fixture.connected.set()
