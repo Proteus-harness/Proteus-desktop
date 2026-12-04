@@ -68,6 +68,14 @@ impl PopupFrame {
         self
     }
 
+    /// Change visibility without moving the surface or clipping its content.
+    pub fn fade(mut self) -> Self {
+        if self.effect != Effect::None {
+            self.effect = Effect::Fade;
+        }
+        self
+    }
+
     /// Keep a settings list inside its content column by aligning its right
     /// edge with the trigger rather than extending outward from the left edge.
     pub fn align_end(mut self) -> Self {
@@ -85,10 +93,7 @@ impl PopupFrame {
     pub fn widget_panel(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self.align = Align::Center;
-        if self.effect != Effect::None {
-            self.effect = Effect::Fade;
-        }
-        self
+        self.fade()
     }
 }
 

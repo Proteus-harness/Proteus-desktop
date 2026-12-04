@@ -100,7 +100,7 @@ impl ContextMenu {
     pub(crate) fn settings_selector(mut self) -> Self {
         self.settings_selector = true;
         self.align_end = true;
-        self.floating()
+        self
     }
 
     pub(crate) fn floating(mut self) -> Self {
@@ -272,7 +272,9 @@ impl RenderOnce for ContextMenu {
             return root;
         };
         let frame = if settings_selector {
-            frame.border_color(super::kit::settings_selector_border(cx))
+            frame
+                .fade()
+                .border_color(super::kit::settings_selector_border(cx))
         } else {
             frame
         };
