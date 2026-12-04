@@ -100,19 +100,33 @@ fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> R
             .spawn()
             .context("Не удалось запустить git")?;
         let start = Instant::now();
+        let poll_interval = Duration::from_millis(40);
+        let quick_local_read = matches!(
+            args,
+            ["--git-dir", _, "cat-file", "-t" | "--batch-check" | "--batch", ..]
+                | ["--git-dir", _, "ls-tree", "-r", "-z", ..]
+        );
         loop {
             if let Some(status) = child.try_wait()? {
                 let text = std::fs::read_to_string(&log).unwrap_or_default();
                 ensure!(status.success(), "git: {}", text.trim());
                 return Ok(());
             }
-            if start.elapsed() >= TIMEOUT {
+            let elapsed = start.elapsed();
+            if elapsed >= TIMEOUT {
                 // SAFETY: the group is the one this child leads.
                 unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
                 let _ = child.wait();
                 bail!("git: превышено время ожидания (90 с)");
             }
-            std::thread::sleep(Duration::from_millis(40));
+            // These commands cannot lazily fetch. Check short local reads
+            // sooner, without increasing the sustained polling cadence.
+            let delay = if quick_local_read && elapsed < poll_interval {
+                Duration::from_millis(4).min(poll_interval - elapsed)
+            } else {
+                poll_interval
+            };
+            std::thread::sleep(delay);
         }
     })();
     for file in [log, feed] {
