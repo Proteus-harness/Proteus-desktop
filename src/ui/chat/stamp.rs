@@ -26,12 +26,17 @@ pub(super) struct TurnEnd {
 
 /// `end` includes the whole represented tool chain. Hidden duplicate progress
 /// rows do not become separate turns; an unloaded page edge is not an ending.
-pub(super) fn turn_end(entries: &[Entry], end: usize, complete_tail: bool) -> Option<TurnEnd> {
+pub(super) fn turn_end(
+    entries: &[Entry],
+    end: usize,
+    complete_tail: bool,
+    mut is_hidden: impl FnMut(&Entry) -> bool,
+) -> Option<TurnEnd> {
     let entry = entries.get(end.checked_sub(1)?)?;
     if entry.role == Role::User || entry.streaming {
         return None;
     }
-    let next = entries[end..].iter().find(|entry| !hidden(entries, entry));
+    let next = entries[end..].iter().find(|entry| !is_hidden(entry));
     if !next.map_or(complete_tail, |entry| entry.role == Role::User) {
         return None;
     }
@@ -101,6 +106,16 @@ mod tests {
 
     use super::short;
 
+    fn turn_end(
+        entries: &[super::Entry],
+        end: usize,
+        complete_tail: bool,
+    ) -> Option<super::TurnEnd> {
+        super::turn_end(entries, end, complete_tail, |entry| {
+            super::hidden(entries, entry)
+        })
+    }
+
     fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
         Local
             .with_ymd_and_hms(year, month, day, hour, minute, 5)
@@ -157,7 +172,7 @@ mod tests {
         end: usize,
         complete_tail: bool,
     ) -> Option<i64> {
-        super::turn_end(rows, end, complete_tail).and_then(|footer| footer.time)
+        turn_end(rows, end, complete_tail).and_then(|footer| footer.time)
     }
 
     #[test]
@@ -199,17 +214,17 @@ mod tests {
         let transcript = transcript(&["user", "assistant", "system"]);
         let mut rows = transcript.entries().to_vec();
         rows[1].text = " \u{202f}\n".into();
-        let full = super::turn_end(&rows, rows.len(), true).unwrap();
+        let full = turn_end(&rows, rows.len(), true).unwrap();
         assert_eq!(full.time, Some(102));
         assert!(!full.copyable);
 
-        let clipped = super::turn_end(&rows[1..], rows.len() - 1, true).unwrap();
+        let clipped = turn_end(&rows[1..], rows.len() - 1, true).unwrap();
         assert_eq!(clipped.time, full.time);
         assert!(clipped.copyable);
 
         rows[1].text = "An answer".into();
         rows[1].time = None;
-        let full = super::turn_end(&rows, rows.len(), true).unwrap();
+        let full = turn_end(&rows, rows.len(), true).unwrap();
         assert_eq!(full.time, Some(102));
         assert!(full.copyable);
     }
@@ -260,9 +275,9 @@ mod tests {
         message.text = "unknown time".into();
         transcript.reset(vec![message]);
         let rows = transcript.entries();
-        assert_eq!(super::turn_end(rows, 1, true).unwrap().time, None);
-        assert!(super::turn_end(rows, 1, false).is_none());
-        assert!(super::turn_end(rows, 0, true).is_none());
-        assert!(super::turn_end(rows, rows.len() + 1, true).is_none());
+        assert_eq!(turn_end(rows, 1, true).unwrap().time, None);
+        assert!(turn_end(rows, 1, false).is_none());
+        assert!(turn_end(rows, 0, true).is_none());
+        assert!(turn_end(rows, rows.len() + 1, true).is_none());
     }
 }

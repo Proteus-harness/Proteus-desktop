@@ -45,20 +45,27 @@ impl ChainRender {
     }
 }
 
+#[derive(Default)]
+struct RenderPass {
+    chain: Option<ChainRender>,
+    reply_routes: Option<ReplyRoutes>,
+    progress: crate::transcript::subagent::ProgressRows,
+}
+
 /// The list still measures folded members at zero height. Within this
 /// layout pass, those members can skip borrowing and rendering the chat.
 pub(super) fn thread_renderer(
     chat: Entity<Chat>,
     frame_at: Instant,
 ) -> impl FnMut(usize, &mut Window, &mut App) -> AnyElement {
-    let mut chain: Option<ChainRender> = None;
-    let mut reply_routes = None;
+    // The list element owns this closure for one layout's stable transcript.
+    let mut pass = RenderPass::default();
     move |index, window, cx| {
-        if chain.as_ref().is_some_and(|chain| chain.hides(index)) {
+        if pass.chain.as_ref().is_some_and(|chain| chain.hides(index)) {
             return Empty.into_any_element();
         }
         chat.update(cx, |chat, cx| {
-            chat.render_row(index, &mut chain, &mut reply_routes, frame_at, window, cx)
+            chat.render_row(index, &mut pass, frame_at, window, cx)
         })
     }
 }
@@ -166,8 +173,7 @@ impl Chat {
     fn render_row(
         &mut self,
         ix: usize,
-        last_chain: &mut Option<ChainRender>,
-        reply_routes: &mut Option<ReplyRoutes>,
+        pass: &mut RenderPass,
         frame_at: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -178,10 +184,18 @@ impl Chat {
             .and_then(|binding| binding.archive.as_ref())
             .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
             .entries();
-        let Some(entry) = entries
-            .get(ix)
-            .filter(|entry| !stamp::hidden(entries, entry))
-        else {
+        let RenderPass {
+            chain: last_chain,
+            reply_routes,
+            progress,
+        } = pass;
+        let mut is_hidden = |entry: &Entry| {
+            entry
+                .tool
+                .as_ref()
+                .is_some_and(|tool| progress.row(entries, tool).is_some())
+        };
+        let Some(entry) = entries.get(ix).filter(|entry| !is_hidden(entry)) else {
             return div().w_full().min_w_0().into_any_element();
         };
         if !last_chain
@@ -211,7 +225,7 @@ impl Chat {
         let end = head_chain
             .filter(|chain| !chain.open || chain.moving.is_some())
             .map_or(ix + 1, |chain| chain.rows.end);
-        let footer = stamp::turn_end(entries, end, self.complete_stamp_tail())
+        let footer = stamp::turn_end(entries, end, self.complete_stamp_tail(), is_hidden)
             .filter(|ending| ending.copyable || ending.time.is_some());
         let end_key = entries[end - 1].key;
         let image_edge = super::images::thumbnail_edge(window, cx);

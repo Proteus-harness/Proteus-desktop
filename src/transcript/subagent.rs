@@ -1,13 +1,71 @@
 //! Only reserved, typed Core metadata may turn a tool result into a child link.
-use proteus_contracts::app_protocol::{AppSubagentSession, AppTranscriptTool};
+use proteus_contracts::app_protocol::{
+    AppSubagentSession, AppTranscriptSubagent, AppTranscriptTool,
+};
 use serde::Deserialize;
 
 /// The live overlay is the single visual entry while it exists. A conflicting
 /// durable reference is not silently deduplicated into some other child.
 pub fn progress_row(entries: &[super::Entry], tool: &AppTranscriptTool) -> Option<usize> {
     let child = task_child(tool)?;
-    let mut candidates = entries.iter().enumerate().filter_map(|(row, entry)| {
-        let agent = entry.subagent.as_ref()?;
+    find_progress(
+        tool,
+        child,
+        entries
+            .iter()
+            .enumerate()
+            .filter_map(|(row, entry)| Some((row, entry.subagent.as_deref()?))),
+    )
+}
+
+/// Reuse the progress rows discovered while drawing one list element.
+/// Keep only indices into that draw's transcript, not session payloads.
+/// All lookups in a pass must use the same row sequence.
+#[derive(Default)]
+pub(crate) struct ProgressRows {
+    scanned: usize,
+    positions: Vec<usize>,
+}
+
+impl ProgressRows {
+    pub(crate) fn row(
+        &mut self,
+        entries: &[super::Entry],
+        tool: &AppTranscriptTool,
+    ) -> Option<usize> {
+        let child = task_child(tool)?;
+        let mut index = 0;
+        let candidates = std::iter::from_fn(|| {
+            let row = match self.positions.get(index) {
+                Some(&known) => known,
+                None => {
+                    // Discover more only if this lookup needs to see them.
+                    let Some(offset) = entries[self.scanned..]
+                        .iter()
+                        .position(|entry| entry.subagent.is_some())
+                    else {
+                        self.scanned = entries.len();
+                        return None;
+                    };
+                    let found = self.scanned + offset;
+                    self.scanned = found + 1;
+                    self.positions.push(found);
+                    found
+                }
+            };
+            index += 1;
+            Some((row, entries[row].subagent.as_deref()?))
+        });
+        find_progress(tool, child, candidates)
+    }
+}
+
+fn find_progress<'a>(
+    tool: &AppTranscriptTool,
+    child: &str,
+    entries: impl Iterator<Item = (usize, &'a AppTranscriptSubagent)>,
+) -> Option<usize> {
+    let mut candidates = entries.filter_map(|(row, agent)| {
         (agent.child_thread_id == child).then_some((row, &agent.session))
     });
     // Saved task cards have no live progress row. Do not deserialize (and
@@ -107,6 +165,58 @@ fn decode_session(value: &serde_json::Value) -> Option<AppSubagentSession> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_conflicting_overlay_does_not_hide_a_later_compatible_one() {
+        use crate::transcript::{Entry, Role};
+        use std::sync::Arc;
+
+        let bound = AppSubagentSession {
+            session_id: uuid::Uuid::from_u128(2),
+            session_dir: "/fixture/bound".into(),
+        };
+        let make_progress = |key, session| Entry {
+            key,
+            message_id: None,
+            role: Role::System,
+            text: "".into(),
+            images: Vec::new(),
+            tool: None,
+            subagent: Some(Arc::new(AppTranscriptSubagent {
+                child_thread_id: "child".into(),
+                session,
+                role: "worker".into(),
+                description: None,
+                status: "running".into(),
+                iterations: None,
+                tools: Vec::new(),
+            })),
+            streaming: false,
+            time: None,
+        };
+        let mut conflict = bound.clone();
+        conflict.session_dir = "/fixture/conflict".into();
+        let rows = [
+            make_progress(1, Some(conflict)),
+            make_progress(2, Some(bound.clone())),
+        ];
+        let mut tool = AppTranscriptTool {
+            terminal: None,
+            call_id: "call".into(),
+            name: "task".into(),
+            args: json!({}),
+            effective_args: None,
+            status: "done".into(),
+            result: None,
+            metadata: json!({"tool": "task", "child_thread_id": "child"}),
+        };
+        let mut lookup = ProgressRows::default();
+        assert_eq!(lookup.row(&rows, &tool), Some(0));
+        tool.metadata["subagent_session"] = json!(bound);
+        assert_eq!(lookup.row(&rows, &tool), Some(1));
+        tool.metadata["subagent_session"]["session_dir"] = json!("relative");
+        assert_eq!(lookup.row(&rows, &tool), None);
+    }
 
     #[test]
     fn canonical_task_link_requires_typed_reserved_metadata_not_name_or_uuid() {
