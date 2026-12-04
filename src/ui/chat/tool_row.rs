@@ -59,9 +59,7 @@ impl BlockPart {
         let args = tool_args(tool);
         match self {
             Self::Result => tool.result.as_deref(),
-            Self::Subject => tool_display::headline(&tool.name, args)
-                .subject_key
-                .as_deref()
+            Self::Subject => tool_display::subject_key(&tool.name, args)
                 .and_then(|key| args.get(key))
                 .and_then(Value::as_str),
             Self::Argument(name) => args.get(name.as_ref()).and_then(Value::as_str),
@@ -452,8 +450,7 @@ fn argument_details(fold: &Fold<'_>, tool: &AppTranscriptTool, cx: &App) -> Vec<
     let key = fold.key;
     let theme = cx.theme();
     let args = tool_args(tool);
-    let headline = tool_display::headline(&tool.name, args);
-    let subject_key = headline.subject_key.as_deref();
+    let subject_key = tool_display::subject_key(&tool.name, args);
     let full_subject = subject_key
         .and_then(|key| args.get(key))
         .and_then(Value::as_str)
@@ -477,7 +474,7 @@ fn argument_details(fold: &Fold<'_>, tool: &AppTranscriptTool, cx: &App) -> Vec<
             }
         })
         .or_else(|| {
-            tool_display::path_list_preview(&headline, args)
+            tool_display::path_list_preview(&tool.name, args)
                 .map(|text| code_block(row_id("tool-paths", key), text, cx).into_any_element())
         });
     let mono = theme.mono_font_family.clone();

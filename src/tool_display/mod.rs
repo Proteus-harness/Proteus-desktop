@@ -70,7 +70,6 @@ pub struct Headline {
 }
 
 pub fn headline(name: &str, args: &Value) -> Headline {
-    let known = known_subject(name);
     let label = name.to_owned();
     if name == APPLY_PATCH
         && let Some(patch) = patch_text(args)
@@ -95,30 +94,22 @@ pub fn headline(name: &str, args: &Value) -> Headline {
             subject_key: None,
         };
     }
-    let key = match known {
-        Some("") => None,
-        Some(key) => Some(key.to_owned()),
-        None => generic_subject_key(args),
-    };
-    let subject = key
-        .as_deref()
-        .and_then(|key| args.get(key).and_then(|value| subject_text(key, value)));
+    let subject = select_subject(name, args, subject_text);
     Headline {
         label,
-        subject_key: subject.as_ref().and(key),
-        subject,
+        subject_key: subject.as_ref().map(|(key, _)| (*key).to_owned()),
+        subject: subject.map(|(_, text)| text),
         stats: None,
     }
 }
 
 /// A known path-list subject is summarized in the header. Show its members only
 /// in the expanded card, without treating arbitrary arrays as filenames.
-pub fn path_list_preview(headline: &Headline, args: &Value) -> Option<String> {
-    let key = headline.subject_key.as_deref()?;
-    if key != "paths" || known_subject(&headline.label) != Some(key) {
+pub fn path_list_preview(name: &str, args: &Value) -> Option<String> {
+    if known_subject(name) != Some("paths") {
         return None;
     }
-    let paths = args.get(key)?.as_array()?;
+    let paths = args.get("paths")?.as_array()?;
     // The stock batch reader documents at most 20 paths. Do not expand
     // unbounded arrays just because supplied arguments use the same shape.
     if !(2..=20).contains(&paths.len()) {
@@ -268,26 +259,51 @@ fn patch_subject(files: &[PatchFile]) -> String {
     }
 }
 
-fn generic_subject_key(args: &Value) -> Option<String> {
-    let map = args.as_object()?;
-    SUBJECT_KEYS
-        .iter()
-        .find(|key| {
-            map.get(**key)
-                .is_some_and(|value| subject_text(key, value).is_some())
-        })
-        .map(|key| (*key).to_owned())
-        .or_else(|| {
-            map.iter()
-                .find(|(_, value)| {
-                    value.as_str().is_some_and(|text| {
-                        !text.trim().is_empty()
-                            && !text.contains('\n')
-                            && text.chars().count() <= 120
-                    })
+/// Expanded cards and Copy need the source key, not a formatted caption.
+pub fn subject_key<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
+    select_subject(name, args, |_, value| has_subject(value).then_some(())).map(|(key, ())| key)
+}
+
+fn select_subject<'a, T>(
+    name: &str,
+    args: &'a Value,
+    project: impl Fn(&str, &Value) -> Option<T>,
+) -> Option<(&'a str, T)> {
+    let args = args.as_object()?;
+    let project_key = |key: &'a str| {
+        args.get(key)
+            .and_then(|value| project(key, value))
+            .map(|value| (key, value))
+    };
+    match known_subject(name) {
+        Some("") => None,
+        Some(key) => project_key(key),
+        None => SUBJECT_KEYS.into_iter().find_map(&project_key).or_else(|| {
+            let (key, value) = args.iter().find(|(_, value)| {
+                value.as_str().is_some_and(|text| {
+                    (text.len() <= 120 || text.chars().nth(120).is_none())
+                        && !text.contains('\n')
+                        && !text.trim().is_empty()
                 })
-                .map(|(key, _)| key.clone())
-        })
+            })?;
+            project(key, value).map(|value| (key.as_str(), value))
+        }),
+    }
+}
+
+/// Mirrors whether a caption exists without constructing its text or suffix.
+fn has_subject(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.trim_start().is_empty(),
+        Value::Array(items) => {
+            let mut strings = items.iter().filter_map(Value::as_str);
+            strings
+                .next()
+                .is_some_and(|first| strings.next().is_some() || !first.trim_start().is_empty())
+        }
+        Value::Number(_) => true,
+        _ => false,
+    }
 }
 
 fn subject_text(key: &str, value: &Value) -> Option<String> {
