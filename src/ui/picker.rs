@@ -16,11 +16,35 @@ const ROW: f32 = 28.;
 const VISIBLE: usize = 8;
 
 #[derive(Clone, PartialEq)]
-pub(super) struct Choice<T> {
-    pub label: SharedString,
+pub(super) struct Choice<T, S = SharedString> {
+    pub label: S,
     pub value: T,
     pub selected: bool,
-    pub group: Option<SharedString>,
+    pub group: Option<S>,
+}
+
+pub(super) type ChoiceRef<'a, T> = Choice<&'a T, &'a str>;
+
+impl<T> Choice<T> {
+    fn borrowed(&self) -> ChoiceRef<'_, T> {
+        Choice {
+            label: self.label.as_ref(),
+            value: &self.value,
+            selected: self.selected,
+            group: self.group.as_deref(),
+        }
+    }
+}
+
+impl<T: Clone> ChoiceRef<'_, T> {
+    pub(super) fn materialize(self) -> Choice<T> {
+        Choice {
+            label: self.label.into(),
+            value: self.value.clone(),
+            selected: self.selected,
+            group: self.group.map(Into::into),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -105,18 +129,59 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.update_placeholder(placeholder, window, cx);
+        if self.options != options || self.empty != empty {
+            self.replace_options(options, empty, cx);
+        }
+    }
+
+    /// Leave an equivalent retained list in place without first cloning
+    /// incoming labels and payloads. The source need not live past this call.
+    pub fn set_borrowed_options<'a>(
+        &mut self,
+        options: impl ExactSizeIterator<Item = ChoiceRef<'a, T>> + Clone,
+        placeholder: SharedString,
+        empty: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_placeholder(placeholder, window, cx);
+        if self.empty != empty
+            || self.options.len() != options.len()
+            || !self
+                .options
+                .iter()
+                .zip(options.clone())
+                .all(|(current, incoming)| current.borrowed() == incoming)
+        {
+            self.replace_options(options.map(ChoiceRef::materialize).collect(), empty, cx);
+        }
+    }
+
+    fn update_placeholder(
+        &mut self,
+        placeholder: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.placeholder != placeholder {
             self.placeholder = placeholder.clone();
             self.search.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, window, cx)
             });
         }
-        if self.options != options || self.empty != empty {
-            let cursor = self.current().map(|choice| choice.value.clone());
-            self.options = options;
-            self.empty = empty;
-            self.filter(cursor, cx);
-        }
+    }
+
+    fn replace_options(
+        &mut self,
+        options: Vec<Choice<T>>,
+        empty: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let cursor = self.current().map(|choice| choice.value.clone());
+        self.options = options;
+        self.empty = empty;
+        self.filter(cursor, cx);
     }
 
     pub fn set_pick(&mut self, pick: impl Fn(T, &mut Window, &mut App) + 'static) {

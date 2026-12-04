@@ -319,15 +319,12 @@ impl DeclarativeView {
                 empty,
                 search,
             } => {
-                let options = options
-                    .iter()
-                    .map(|option| crate::ui::picker::Choice {
-                        label: option.label.clone().into(),
-                        value: option.value.clone(),
-                        selected: option.selected,
-                        group: option.group.clone().map(Into::into),
-                    })
-                    .collect();
+                let options = options.iter().map(|option| crate::ui::picker::ChoiceRef {
+                    label: option.label.as_str(),
+                    value: &option.value,
+                    selected: option.selected,
+                    group: option.group.as_deref(),
+                });
                 let (this, action) = (cx.weak_entity(), action.clone());
                 let pick = move |value, _: &mut Window, cx: &mut App| {
                     let _ = this.update(cx, |this, cx| this.act(action.clone(), Some(value), cx));
@@ -343,7 +340,7 @@ impl DeclarativeView {
                     picker.update(cx, |picker, cx| {
                         picker.set_header(title.clone().map(Into::into), back, cx);
                         picker.set_pick(pick);
-                        picker.set_options(
+                        picker.set_borrowed_options(
                             options,
                             placeholder.clone().into(),
                             empty.clone().into(),
@@ -355,7 +352,9 @@ impl DeclarativeView {
                 } else {
                     let picker = cx.new(|cx| {
                         let mut picker = crate::ui::picker::Picker::new(
-                            options,
+                            options
+                                .map(crate::ui::picker::ChoiceRef::materialize)
+                                .collect(),
                             placeholder.clone().into(),
                             empty.clone().into(),
                             window,
