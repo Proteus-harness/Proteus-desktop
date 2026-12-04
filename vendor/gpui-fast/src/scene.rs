@@ -53,6 +53,7 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub(crate) sort_scratch: crate::fast::scene::SortScratch,
     pub(crate) fast_rounded_clip: crate::fast::rounded_clip::SceneClips,
+    pub(crate) scroll_viewports: Vec<crate::fast::scroll_surface::ScrollViewport>,
     pub layers: crate::fast::layers::scene::SceneLayers,
 }
 
@@ -71,6 +72,7 @@ impl Scene {
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        self.scroll_viewports.clear();
         crate::fast::layers::scene::SceneLayers::clear(&mut self.layers);
     }
 
@@ -145,6 +147,7 @@ impl Scene {
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+        self.replay_scroll_viewports(&range, prev_scene);
         crate::fast::layers::paint::replay_layers(self, range.clone(), prev_scene);
         for operation in &prev_scene.paint_operations[range] {
             match operation {

@@ -37,6 +37,7 @@ struct WgpuAtlasTextures {
     storage: WgpuAtlasStorage,
     pending_uploads: Vec<PendingUpload>,
     next_texture_generation: u64,
+    reuse_revision: u64,
 }
 
 pub struct WgpuTextureInfo {
@@ -60,6 +61,7 @@ impl WgpuAtlas {
             storage: WgpuAtlasStorage::default(),
             pending_uploads: Vec::new(),
             next_texture_generation: 0,
+            reuse_revision: 0,
         })))
     }
 
@@ -74,6 +76,10 @@ impl WgpuAtlas {
     pub fn before_frame(&self) {
         let mut lock = self.0.lock();
         lock.backend.flush_uploads();
+    }
+
+    pub(crate) fn reuse_revision(&self) -> u64 {
+        self.0.lock().backend.reuse_revision
     }
 
     /// Returns the view backing `id`, or `None` once every tile in it has been
@@ -95,6 +101,7 @@ impl WgpuAtlas {
         self.0.lock().clear(|textures| {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            textures.reuse_revision = textures.reuse_revision.wrapping_add(1);
         });
     }
 
@@ -107,6 +114,7 @@ impl WgpuAtlas {
             textures.color_texture_format = context.color_texture_format();
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            textures.reuse_revision = textures.reuse_revision.wrapping_add(1);
         });
     }
 }
@@ -146,6 +154,7 @@ impl AtlasBackend for WgpuAtlasTextures {
         if let Some(mut texture) = texture_slot.take() {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
+            self.reuse_revision = self.reuse_revision.wrapping_add(1);
             if texture.is_unreferenced() {
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
@@ -492,13 +501,21 @@ mod tests {
         let big_key_a = make_key(2);
         let big_key_b = make_key(3);
 
+        let revision = atlas.reuse_revision();
         let keeper_tile = insert(keeper_key, small);
         let tile_a = insert(big_key_a.clone(), big);
         assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
+        assert_eq!(atlas.reuse_revision(), revision);
 
         atlas.remove(&big_key_a);
+        assert_eq!(atlas.reuse_revision(), revision + 1);
+        atlas.remove(&big_key_a);
+        assert_eq!(atlas.reuse_revision(), revision + 1);
         let tile_b = insert(big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+        assert_eq!(atlas.reuse_revision(), revision + 1);
+        atlas.clear();
+        assert_eq!(atlas.reuse_revision(), revision + 2);
         Ok(())
     }
 

@@ -1754,6 +1754,14 @@ impl Element for List {
         }
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let scroll_viewport = (self.raster_tiles
+                && !crate::fast::layers::paint::inside_layer(window))
+            .then(|| {
+                (
+                    window.next_frame.scene.len(),
+                    window.snapped_content_mask().bounds,
+                )
+            });
             crate::fast::layers::lists::begin_paint_list(window, cx, &self.state);
             for item in &mut prepaint.layout.item_layouts {
                 crate::fast::layers::lists::paint_row(
@@ -1764,6 +1772,12 @@ impl Element for List {
                 );
             }
             crate::fast::layers::lists::end_paint_list(window, cx, &self.state);
+            if let Some((start, viewport)) = scroll_viewport {
+                window
+                    .next_frame
+                    .scene
+                    .mark_scroll_viewport(start, viewport);
+            }
         });
     }
 }

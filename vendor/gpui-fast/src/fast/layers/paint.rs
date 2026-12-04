@@ -428,7 +428,11 @@ pub(crate) fn insert_layer(
         if layer.rows.raster_content_supported
             && layer.rows.raster_tiles
             && list_tile_viewport(viewport, translation)
-            && let Some(background) = list_tile_background(&window.next_frame.scene, viewport)
+            && let Some(background) = list_tile_background(
+                &window.next_frame.scene,
+                viewport,
+                window.next_frame.scene.len(),
+            )
         {
             let background_changed = record.background != background;
             let layer = window.fast_layers.layers.get_mut(id).unwrap();
@@ -480,19 +484,23 @@ pub(crate) fn insert_layer(
     policy::note_work(window, id, 0.);
 }
 
-fn list_tile_background(scene: &Scene, viewport: Bounds<ScaledPixels>) -> Option<Rgba> {
+pub(crate) fn list_tile_background(
+    scene: &Scene,
+    viewport: Bounds<ScaledPixels>,
+    end: usize,
+) -> Option<Rgba> {
     // A rounded ancestor could cut away some of the quad; the rectangular
     // content mask alone does not certify that the backdrop covers it.
     if scene
         .fast_rounded_clip
         .scopes
         .iter()
-        .any(|scope| scope.shape.bounds.intersects(&viewport))
+        .any(|scope| scope.operations.start < end && scope.shape.bounds.intersects(&viewport))
     {
         return None;
     }
     // The window can have transparent decorations around an opaque chat.
-    background::bake_operations(&scene.paint_operations, viewport)
+    background::bake_operations(scene.paint_operations.get(..end)?, viewport)
 }
 
 fn list_tile_viewport(viewport: Bounds<ScaledPixels>, translation: Point<ScaledPixels>) -> bool {
@@ -539,7 +547,6 @@ pub(crate) fn insert_tile_quads(
         generation: record.generation,
         background: record.background,
         tile_size: TILE_SIZE,
-        scroll_surface: layer.rows.list && layer.rows.raster_tiles,
         content: record.content.clone(),
         dirty_tiles: record.dirty_tiles.clone(),
     };

@@ -415,7 +415,7 @@ impl Composition {
         composition.renderers_need_recreation = true;
         composition.scroll_surface_unavailable = false;
         if let Some(surface) = &mut composition.scroll_surface {
-            surface.hide();
+            surface.invalidate();
         }
     }
 }
@@ -594,7 +594,7 @@ impl WaylandComposition {
         if (self.size != size || self.scale != scale)
             && let Some(surface) = &mut self.scroll_surface
         {
-            surface.hide();
+            surface.invalidate();
         }
         self.size = size;
         self.scale = scale;
@@ -782,7 +782,7 @@ pub(crate) fn set_composition_order(
         .context("composition has no GPUI base surface")?;
     let mut composition = state.fast_composition.0.borrow_mut();
     if let Some(surface) = &mut composition.scroll_surface {
-        surface.hide();
+        surface.invalidate();
     }
 
     let active_gpui_surfaces = surfaces

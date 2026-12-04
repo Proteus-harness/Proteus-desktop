@@ -426,7 +426,6 @@ mod tests {
             generation: 1,
             background: crate::Rgba::default(),
             tile_size: 32,
-            scroll_surface: false,
             content: source.into(),
             dirty_tiles: Vec::new(),
         };

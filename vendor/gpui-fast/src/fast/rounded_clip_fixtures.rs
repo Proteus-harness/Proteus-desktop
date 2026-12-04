@@ -214,7 +214,6 @@ pub(super) fn tiled_scene(
         generation: 1,
         background: gpui::rgba(0xffffffff),
         tile_size: 512,
-        scroll_surface: false,
         content: content.into(),
         dirty_tiles: Vec::new(),
     };

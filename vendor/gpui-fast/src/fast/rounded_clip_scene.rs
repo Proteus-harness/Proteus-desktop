@@ -70,7 +70,6 @@ pub(crate) fn compile(scene: &mut Scene) {
                     generation: 0,
                     background: Rgba::default(),
                     tile_size: 0,
-                    scroll_surface: false,
                     content: LayerContent::from(child),
                     dirty_tiles: Vec::new(),
                 });
@@ -109,6 +108,7 @@ pub(crate) fn compile(scene: &mut Scene) {
     );
     let mut compiled = stack.pop().unwrap();
     compiled.paint_operations = operations;
+    compiled.scroll_viewports = mem::take(&mut scene.scroll_viewports);
     compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
     compiled.fast_rounded_clip.compiled = true;
     compiled.sort_scratch = mem::take(&mut scene.sort_scratch);
@@ -129,7 +129,6 @@ fn geometry(shape: Shape) -> LayerFrame {
             a: r.bottom_left.height.0,
         },
         tile_size: 0,
-        scroll_surface: false,
         content: Scene::default().into(),
         dirty_tiles: Vec::new(),
     }

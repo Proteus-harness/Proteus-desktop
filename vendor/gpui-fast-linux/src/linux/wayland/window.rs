@@ -122,7 +122,7 @@ pub struct WaylandWindowState {
     pub(crate) renderer: Option<WgpuRenderer>,
     pub(crate) fast_composition: crate::fast::composition::wayland::Composition,
     scroll_surface_enabled: bool,
-    scroll_surface_base: Option<gpui::ScrollSurface>,
+    scroll_surface_base: Option<(gpui::ScrollSurface, u64)>,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -2266,12 +2266,15 @@ impl PlatformWindow for WaylandWindow {
 
         let scroll =
             if state.scroll_surface_enabled && state.fast_composition.scroll_surface_supported() {
-                scene.scroll_surface()
+                scene
+                    .scroll_surface()
+                    .map(|scroll| (scroll, renderer.sprite_atlas_revision()))
             } else {
                 None
             };
         // The cached parent must still describe the pixels outside the
-        // history. A resize, output update, or changed chrome needs a base draw.
+        // history. A resize, output update, changed chrome or reused sprite
+        // atlas slot needs a base draw.
         let reuse_base = !state.redraw_requested
             && state.presentation == PresentationState::Presented
             && scroll.is_some()
@@ -2298,7 +2301,7 @@ impl PlatformWindow for WaylandWindow {
         }
         let entered = pacing_trace::mark_renderer_start();
         let drew_scroll_surface = reuse_base
-            && scroll.is_some_and(|scroll| {
+            && scroll.is_some_and(|(scroll, _)| {
                 state
                     .fast_composition
                     .draw_scroll_surface(scene, renderer, scroll)
@@ -2312,11 +2315,16 @@ impl PlatformWindow for WaylandWindow {
         } else {
             if state.scroll_surface_enabled {
                 state.fast_composition.hide_scroll_surface();
+                if scroll.is_some() {
+                    pacing_trace::record(Pace::ScrollSurfaceFullFrame, || (scope(), 0));
+                }
             }
             let succeeded = renderer.draw(scene);
             state.scroll_surface_base = if succeeded { scroll } else { None };
             if succeeded && state.scroll_surface_enabled {
-                state.fast_composition.finish_scroll_surface_hide();
+                state
+                    .fast_composition
+                    .finish_scroll_surface_hide(scroll.map(|(scroll, _)| scroll.bounds));
             }
             succeeded
         };

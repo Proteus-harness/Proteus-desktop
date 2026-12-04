@@ -1,6 +1,6 @@
 //! A cropped presentation of the scene's opaque scroll viewport.
 
-use std::hash::Hasher;
+use std::{hash::Hasher, ops::Range};
 
 use collections::FxHasher;
 
@@ -8,7 +8,7 @@ use crate::{
     Bounds, DevicePixels, PolychromeSprite, Primitive, PrimitiveBatch, ScaledPixels, Scene,
     fast::{
         layers::{
-            paint::replay_layers,
+            paint::{list_tile_background, replay_layers},
             scene::{
                 LAYER_TILE_TEXTURE_BASE, decode_layer_tile, drawn_bounds, translate_primitive,
             },
@@ -31,42 +31,58 @@ pub struct ScrollSurface {
     pub exterior_key: u64,
 }
 
+pub(crate) struct ScrollViewport {
+    bounds: Bounds<ScaledPixels>,
+    operations: Range<usize>,
+}
+
 impl Scene {
-    /// Identifies a single opted-in raster list that can be presented on its
+    pub(crate) fn mark_scroll_viewport(&mut self, start: usize, bounds: Bounds<ScaledPixels>) {
+        let end = self.len();
+        if start < end && !bounds.is_empty() {
+            self.scroll_viewports.push(ScrollViewport {
+                bounds,
+                operations: start..end,
+            });
+        }
+    }
+
+    pub(crate) fn replay_scroll_viewports(&mut self, range: &Range<usize>, previous: &Scene) {
+        let origin = self.len();
+        self.scroll_viewports.extend(
+            previous
+                .scroll_viewports
+                .iter()
+                .filter(|viewport| {
+                    viewport.operations.start >= range.start && viewport.operations.end <= range.end
+                })
+                .map(|viewport| ScrollViewport {
+                    bounds: viewport.bounds,
+                    operations: (origin + (viewport.operations.start - range.start))
+                        ..(origin + (viewport.operations.end - range.start)),
+                }),
+        );
+    }
+
+    /// Identifies a single opted-in list that can be presented on its
     /// own surface without drawing the rest of the window again.
     pub fn scroll_surface(&self) -> Option<ScrollSurface> {
-        let mut candidates = self
-            .layers
-            .frames
+        let [marked] = self.scroll_viewports.as_slice() else {
+            return None;
+        };
+        let viewport = marked.bounds;
+        // Recheck the backdrop in this frame; a retained list can have a
+        // different parent background when it reuses its paint.
+        list_tile_background(self, viewport, marked.operations.start)?;
+
+        if self
+            .paint_operations
             .iter()
-            .filter(|frame| frame.scroll_surface);
-        let layer = candidates.next()?;
-        if candidates.next().is_some() {
+            .any(|operation| matches!(operation, PaintOperation::Primitive(Primitive::Surface(_))))
+        {
             return None;
         }
 
-        // Tile quads carry their actual masks after retained paint replay.
-        // A layer can occur in more than one range, so require one mask.
-        let mut viewport = None;
-        for operation in &self.paint_operations {
-            match operation {
-                PaintOperation::Primitive(Primitive::Surface(_)) => return None,
-                PaintOperation::Primitive(Primitive::PolychromeSprite(sprite)) => {
-                    let tile = decode_layer_tile(sprite.tile.texture_id, sprite.tile.tile_id);
-                    if tile.is_some_and(|(key, _)| key == layer.key) {
-                        let bounds = sprite.content_mask.bounds;
-                        if viewport
-                            .replace(bounds)
-                            .is_some_and(|previous| previous != bounds)
-                        {
-                            return None;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let viewport = viewport?;
         let bounds = Bounds::from_corners(
             point(
                 integer_pixel(viewport.left())?,
@@ -276,12 +292,12 @@ mod tests {
         let mut scene = Scene::default();
         let key = LayerKey(5);
         scene.insert_primitive(quad(rectangle(0., 0., 80., 100.), rgb(0x242424)));
+        let start = scene.len();
         scene.layers.frames.push(LayerFrame {
             key,
             generation: 1,
             background: rgb(0x242424),
             tile_size: 512,
-            scroll_surface: true,
             content: Scene::default().into(),
             dirty_tiles: Vec::new(),
         });
@@ -306,6 +322,7 @@ mod tests {
                 ),
             },
         });
+        scene.mark_scroll_viewport(start, viewport);
         scene
     }
 
@@ -361,10 +378,37 @@ mod tests {
                 .scroll_surface()
                 .is_none()
         );
-        let mut scene = tiled_scene(rectangle(9., 6., 50., 61.));
-        let mut duplicate = scene.layers.frames[0].clone();
-        duplicate.key = LayerKey(7);
-        scene.layers.frames.push(duplicate);
+        let viewport = rectangle(9., 6., 50., 61.);
+        let mut scene = tiled_scene(viewport);
+        let start = scene.len();
+        scene.insert_primitive(quad(viewport, rgb(0x555555)));
+        scene.mark_scroll_viewport(start, viewport);
         assert!(scene.scroll_surface().is_none());
+    }
+
+    #[test]
+    fn scroll_viewport_survives_direct_paint_and_replay_with_a_new_backdrop() {
+        let viewport = rectangle(9., 6., 50., 61.);
+        let mut direct = Scene::default();
+        let background = quad(rectangle(0., 0., 80., 100.), rgb(0x242424));
+        direct.insert_primitive(background);
+        let start = direct.len();
+        direct.mark_scroll_viewport(start, viewport);
+        assert!(direct.scroll_viewports.is_empty());
+        direct.insert_primitive(quad(rectangle(22., 18., 8., 12.), rgb(0x555555)));
+        direct.mark_scroll_viewport(start, viewport);
+        direct.finish();
+        assert!(direct.layers.frames.is_empty());
+        let expected = direct.scroll_surface().unwrap();
+
+        let mut reused = Scene::default();
+        reused.replay(start..direct.len(), &direct);
+        reused.finish();
+        assert!(reused.scroll_surface().is_none());
+        reused.clear();
+        reused.insert_primitive(background);
+        reused.replay(start..direct.len(), &direct);
+        reused.finish();
+        assert_eq!(reused.scroll_surface(), Some(expected));
     }
 }

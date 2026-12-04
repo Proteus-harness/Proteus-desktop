@@ -86,9 +86,6 @@ pub struct LayerFrame {
     pub background: Rgba,
     /// The side of a tile, in device pixels.
     pub tile_size: u32,
-    /// Whether this layer's rectangular, opaque list viewport can be
-    /// presented on its own platform surface.
-    pub scroll_surface: bool,
     /// The painted content in content space.
     pub content: LayerContent,
     /// The tiles whose content changed in this generation.

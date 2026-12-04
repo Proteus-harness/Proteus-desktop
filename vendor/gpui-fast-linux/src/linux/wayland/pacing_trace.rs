@@ -51,6 +51,7 @@ pub(super) enum Event {
     FrameRetryOrphan,
     RendererSucceeded,
     ScrollSurfaceSubmitted,
+    ScrollSurfaceFullFrame,
     RendererRejected,
     RendererRecovery,
     RendererUnavailable,

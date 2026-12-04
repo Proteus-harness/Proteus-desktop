@@ -1,8 +1,12 @@
-use gpui::{Bounds, DevicePixels, Scene, ScrollSurface, Size};
+use std::{rc::Rc, time::Duration};
+
+use gpui::{Bounds, DevicePixels, Scene, ScrollSurface, Size, Task};
 use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::{Composition, Globals, WaylandSubsurface, raw_window};
+
+const UNMAPPED_TARGET_GRACE: Duration = Duration::from_secs(2);
 
 /// The independently rendered history viewport. A synchronized commit keeps
 /// it in the same transaction as the window, even when the window keeps its
@@ -10,7 +14,16 @@ use super::{Composition, Globals, WaylandSubsurface, raw_window};
 pub(super) struct WaylandScrollSurface {
     subsurface: WaylandSubsurface,
     target: Option<ScrollTarget>,
-    hide_pending: bool,
+    visibility: ScrollVisibility,
+    retire_after_hide: bool,
+    retirement: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrollVisibility {
+    Hidden,
+    Visible,
+    Hiding,
 }
 
 struct ScrollTarget {
@@ -32,7 +45,9 @@ impl WaylandScrollSurface {
         Ok(Self {
             subsurface,
             target: None,
-            hide_pending: false,
+            visibility: ScrollVisibility::Hidden,
+            retire_after_hide: false,
+            retirement: None,
         })
     }
 
@@ -65,22 +80,42 @@ impl WaylandScrollSurface {
     }
 
     pub(super) fn hide(&mut self) {
-        if self.target.is_none() || self.hide_pending {
+        if self.visibility != ScrollVisibility::Visible {
             return;
         }
-        self.hide_pending = true;
+        self.visibility = ScrollVisibility::Hiding;
         self.subsurface.surface.attach(None, 0, 0);
         self.subsurface.surface.commit();
     }
 
-    fn finish_hide(&mut self) {
-        if self.hide_pending {
+    pub(super) fn invalidate(&mut self) {
+        self.hide();
+        if self.visibility == ScrollVisibility::Hiding {
+            self.retire_after_hide = true;
+        } else {
             self.release_target();
-            self.hide_pending = false;
         }
     }
 
+    /// Returns whether to start the retirement timer for a newly hidden target.
+    fn finish_hide(&mut self, viewport: Option<Bounds<DevicePixels>>) -> bool {
+        let just_hidden = self.visibility == ScrollVisibility::Hiding;
+        if just_hidden {
+            self.visibility = ScrollVisibility::Hidden;
+        }
+        if std::mem::take(&mut self.retire_after_hide)
+            || self.target.as_ref().is_some_and(|target| {
+                viewport.is_some_and(|bounds| bounds != target.bounds)
+                    || target.renderer.device_lost()
+            })
+        {
+            self.release_target();
+        }
+        just_hidden && self.target.is_some()
+    }
+
     fn release_target(&mut self) {
+        self.retirement = None;
         if let Some(mut target) = self.target.take() {
             target.renderer.destroy();
         }
@@ -139,7 +174,15 @@ impl Composition {
             }
         }
         let surface = composition.scroll_surface.as_mut().unwrap();
-        if surface.hide_pending {
+        if surface.visibility == ScrollVisibility::Hiding {
+            return false;
+        }
+        if surface.target.as_ref().is_some_and(|target| {
+            target.bounds != bounds
+                || target.renderer.device_lost()
+                || target.renderer.viewport_size() != bounds.size
+        }) {
+            surface.invalidate();
             return false;
         }
         if surface.target.is_none()
@@ -152,13 +195,15 @@ impl Composition {
             return false;
         }
         let target = surface.target.as_mut().unwrap();
-        if target.bounds != bounds
-            || target.renderer.device_lost()
-            || target.renderer.viewport_size() != bounds.size
+        if target.renderer.viewport_size() != bounds.size
+            || !target.renderer.draw(&scene.cropped_scroll_surface(bounds))
         {
+            surface.invalidate();
             return false;
         }
-        target.renderer.draw(&scene.cropped_scroll_surface(bounds))
+        surface.visibility = ScrollVisibility::Visible;
+        surface.retirement = None;
+        true
     }
 
     /// Queue unmapping for the same parent commit that restores the normal
@@ -170,11 +215,30 @@ impl Composition {
     }
 
     /// Call after the parent has committed the full frame.
-    pub(crate) fn finish_scroll_surface_hide(&self) {
-        if let Some(surface) = &mut self.0.borrow_mut().scroll_surface {
-            // The parent may still wait for a GPU fence. Keep the protocol
-            // role so the server unmaps it with the synchronized null buffer.
-            surface.finish_hide();
+    pub(crate) fn finish_scroll_surface_hide(&self, viewport: Option<Bounds<DevicePixels>>) {
+        let composition = &mut *self.0.borrow_mut();
+        let Some(surface) = &mut composition.scroll_surface else {
+            return;
+        };
+        // The server applies the synchronized null buffer with the parent.
+        // Keep one compatible swapchain through brief fallbacks so the next
+        // scroll frame does not pay to configure it again.
+        if surface.finish_hide(viewport) {
+            let owner = Rc::downgrade(&self.0);
+            surface.retirement = Some(composition.globals.executor.spawn(async move {
+                smol::Timer::after(UNMAPPED_TARGET_GRACE).await;
+                let Some(owner) = owner.upgrade() else {
+                    return;
+                };
+                if let Some(surface) = &mut owner.borrow_mut().scroll_surface
+                    && surface.visibility == ScrollVisibility::Hidden
+                {
+                    if let Some(task) = surface.retirement.take() {
+                        task.detach();
+                    }
+                    surface.release_target();
+                }
+            }));
         }
     }
 }

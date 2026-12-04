@@ -1087,6 +1087,11 @@ impl WgpuRenderer {
         &self.atlas
     }
 
+    /// Changes when sprite atlas allocations can be recycled or lost.
+    pub fn sprite_atlas_revision(&self) -> u64 {
+        self.atlas.reuse_revision()
+    }
+
     pub fn supports_dual_source_blending(&self) -> bool {
         self.core().is_some_and(|core| core.dual_source_blending)
     }
