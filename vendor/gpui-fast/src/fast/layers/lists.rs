@@ -1982,6 +1982,7 @@ pub(crate) fn place_list_item(
     state: &crate::StateInner,
     ix: usize,
     origin: &mut Point<Pixels>,
+    last_placement: &mut Option<(usize, Pixels)>,
 ) {
     if !LIST_LAYERS {
         return;
@@ -2008,9 +2009,26 @@ pub(crate) fn place_list_item(
         return;
     };
     let heights = |row: usize| row_height(state, &rows.rows, row, scale_factor);
-    if let Some(y) = row_top(anchor, anchor_origin.y, ix, heights) {
+    if let Some(y) = continue_row_top((anchor, anchor_origin.y), ix, last_placement, heights) {
         origin.y = y;
     }
+}
+
+/// Continue the same left-to-right additions when placing later rows in
+/// this prepaint pass. A focused row can be appended out of order; place
+/// it from the anchor as before. No prefix survives an autoscroll retry.
+fn continue_row_top(
+    anchor: (usize, Pixels),
+    ix: usize,
+    last_placement: &mut Option<(usize, Pixels)>,
+    height: impl FnMut(usize) -> Option<Pixels>,
+) -> Option<Pixels> {
+    let (from, y) = last_placement
+        .filter(|&(previous, _)| anchor.0 <= previous && previous <= ix)
+        .unwrap_or(anchor);
+    let y = row_top(from, y, ix, height)?;
+    *last_placement = Some((ix, y));
+    Some(y)
 }
 
 /// The height of a `list`'s row `row`: as the list measured it, or as the
@@ -2053,6 +2071,30 @@ fn row_top(
         }
     }
     Some(top)
+}
+
+#[test]
+fn continued_row_tops_match_positions_from_the_anchor() {
+    let heights = [
+        Some(px(0.25)),
+        Some(px(3.75)),
+        Some(px(0.5)),
+        Some(px(5.5)),
+        None,
+        Some(px(6.25)),
+    ];
+    for anchor in [(0, px(0.125)), (2, px(-16777216.)), (5, px(0.5))] {
+        let mut previous = None;
+        for ix in [0, 3, 4, 5, 5, 4, 1, 3, 0, 6] {
+            let height = |ix: usize| heights[ix];
+            let expected = row_top(anchor.0, anchor.1, ix, height);
+            let actual = continue_row_top(anchor, ix, &mut previous, height);
+            assert_eq!(
+                actual.map(|y| y.0.to_bits()),
+                expected.map(|y| y.0.to_bits())
+            );
+        }
+    }
 }
 
 /// Ends the layout and prepaint of the rows of the `list` of `state`, laid

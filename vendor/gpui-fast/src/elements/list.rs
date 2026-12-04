@@ -1403,12 +1403,14 @@ impl StateInner {
                     &layout_response.scroll_top,
                     &mut item_origin,
                 );
+                let mut last_placement = None;
                 for item in &mut layout_response.item_layouts {
                     crate::fast::layers::lists::place_list_item(
                         window,
                         self,
                         item.index,
                         &mut item_origin,
+                        &mut last_placement,
                     );
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         item.element.prepaint_at(item_origin, window, cx);
