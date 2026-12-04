@@ -769,8 +769,20 @@ impl Node {
                 &[]
             }
             Node::Picker { options, .. } => {
-                let values: std::collections::HashSet<_> =
-                    options.iter().map(|o| o.value.to_string()).collect();
+                // JSON strings are a disjoint encoding from all other values.
+                // Compare their decoded text without allocating quoted copies.
+                #[derive(Hash, PartialEq, Eq)]
+                enum Key<'a> {
+                    Text(&'a str),
+                    Json(String),
+                }
+                let values: std::collections::HashSet<_> = options
+                    .iter()
+                    .map(|option| match &option.value {
+                        Value::String(text) => Key::Text(text),
+                        other => Key::Json(other.to_string()),
+                    })
+                    .collect();
                 if options.len() > MAX_NODES
                     || values.len() != options.len()
                     || options.iter().filter(|o| o.selected).count() > 1

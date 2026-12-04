@@ -557,6 +557,20 @@ fn picker_keeps_arbitrary_values_but_rejects_ambiguous_selection() {
 }
 
 #[test]
+fn picker_values_keep_text_and_encoded_json_distinct() {
+    let picker = |values: &[Value]| {
+        let options: Vec<_> = values
+            .iter()
+            .map(|value| json!({"label":"item", "value":value, "selected":false}))
+            .collect();
+        parse(json!({"type":"picker", "id":"models", "action":"choose", "options":options}))
+    };
+    assert!(picker(&[json!("1"), json!(1), json!(1.0), json!(-0.0), json!(0.0)]).is_ok());
+    let escaped = json!("模型\n\"");
+    assert!(picker(&[escaped.clone(), escaped]).is_err());
+}
+
+#[test]
 fn sortable_owns_stable_ids_and_validates_all_nested_controls() {
     let input =
         json!({"type":"input","id":"query","value":"","placeholder":"Search","action":"query"});
