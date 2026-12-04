@@ -476,21 +476,33 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         anchor: TooltipAnchor,
         body: impl Fn(&mut Window, &mut App) -> E + 'static,
     ) -> Self {
+        self.tip_element_observing_at(anchor, None, body)
+    }
+
+    fn tip_element_observing_at<E: IntoElement>(
+        self,
+        anchor: TooltipAnchor,
+        observer: Option<HoverObserver>,
+        body: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
         let body = Rc::new(body);
-        self.tip_at(anchor, move |window, cx| {
+        self.tip_resolved_observing(anchor, observer, move |_, _| {
             let body = body.clone();
-            Tooltip::element(move |window, cx| {
-                div()
-                    .min_w_0()
-                    .max_w(prefs::scaled(MAX_WIDTH - 20.))
-                    .whitespace_normal()
-                    .child(body(window, cx))
-            })
-            .font_family(cx.theme().font_family.clone())
-            .m_0()
-            .max_w(prefs::scaled(MAX_WIDTH))
-            .whitespace_normal()
-            .build(window, cx)
+            Some(Rc::new(move |window, cx| {
+                let body = body.clone();
+                Tooltip::element(move |window, cx| {
+                    div()
+                        .min_w_0()
+                        .max_w(prefs::scaled(MAX_WIDTH - 20.))
+                        .whitespace_normal()
+                        .child(body(window, cx))
+                })
+                .font_family(cx.theme().font_family.clone())
+                .m_0()
+                .max_w(prefs::scaled(MAX_WIDTH))
+                .whitespace_normal()
+                .build(window, cx)
+            }))
         })
     }
 }

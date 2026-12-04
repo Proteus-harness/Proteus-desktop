@@ -1,11 +1,15 @@
 //! A gutter for jumping between turns in a paged or live chat.
 
-use std::{ops::Range, path::PathBuf};
+use std::{ops::Range, path::PathBuf, rc::Rc};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, Placement};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTurns;
+use proteus_tabs::ChatKey;
 
 use super::{
     Chat,
@@ -14,13 +18,18 @@ use super::{
 use crate::api::Api;
 use crate::transcript::{Entry, Role};
 use crate::ui::{
+    context::RightClickMenu as _,
     format, prefs,
     tip::{Tip as _, TooltipAnchor},
 };
 
-const MARK_HEIGHT: f32 = 12.;
+mod bookmarks;
+use bookmarks::{bookmark_menu, next_bookmark_request, toggle_bookmark};
+
+const MARK_HEIGHT: f32 = 9.;
 const TOP_INSET: f32 = 16.;
 const MAX_MARKS: usize = 64;
+const BOOKMARK_HEIGHT: f32 = 20.;
 
 pub(super) struct Timeline {
     chat: WeakEntity<Chat>,
@@ -30,6 +39,10 @@ pub(super) struct Timeline {
     built_for: Option<(u64, Option<HistoryRange>)>,
     height: Option<Pixels>,
     active: Range<usize>,
+    hovered: Option<usize>,
+    held_center: Option<usize>,
+    session: Option<ChatKey>,
+    bookmark_request: u64,
     indexed: usize,
     resident: Vec<usize>,
 }
@@ -80,6 +93,10 @@ impl Timeline {
             built_for: None,
             height: None,
             active: 0..0,
+            hovered: None,
+            held_center: None,
+            session: None,
+            bookmark_request: 0,
             indexed: 0,
             resident: Vec::new(),
         }
@@ -95,6 +112,7 @@ impl Timeline {
         let range = document_range(chat);
         self.built_for != Some((revision, range))
             || self.height != height
+            || self.session.as_ref() != Some(&chat.session.key)
             || self.index_source(chat).is_some()
             || self.marks().len() >= 2
                 && self.active
@@ -115,6 +133,11 @@ impl Timeline {
         let (height, revision) = scroller.timeline_position();
         let range = document_range(chat);
         self.update(revision, range, chat);
+        if self.session.as_ref() != Some(&chat.session.key) {
+            self.session = Some(chat.session.key.clone());
+            self.hovered = None;
+            self.held_center = None;
+        }
         self.height = height;
         self.active = if self.marks().len() >= 2 {
             visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
@@ -300,37 +323,67 @@ impl Timeline {
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.chat.upgrade().is_none() {
+        let Some(session) = self.session.as_ref() else {
             return Empty.into_any_element();
-        }
+        };
         // Layout synchronizes the discrete turn range so a pixel scroll
         // within those turns can retain the marker subtree.
         let room = prefs::unscaled(self.height.unwrap_or(window.viewport_size().height), window)
-            - TOP_INSET * 2.;
+            - TOP_INSET * 2.
+            - BOOKMARK_HEIGHT;
         let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
         let marks = self.marks();
-        if capacity.min(marks.len()) < 2 {
+        let saved = prefs::current(cx).sessions.bookmarks(session);
+        let has_bookmarks = saved.is_some_and(|marks| !marks.is_empty());
+        if capacity.min(marks.len()) == 0 && !has_bookmarks {
             return Empty.into_any_element();
         }
+        let center = self
+            .held_center
+            .unwrap_or_else(|| active_center(&self.active));
+        let hovered = self.hovered.and_then(|row| {
+            let turn = marks.partition_point(|&position| position < row);
+            (turn < marks.len() && marks.at(turn) == row).then_some(turn)
+        });
 
         v_flex()
+            .id("chat-timeline")
             .absolute()
             .left_1()
             .top(prefs::scaled(TOP_INSET))
             .bottom(prefs::scaled(TOP_INSET))
-            .w_4()
-            .justify_center()
-            .overflow_hidden()
-            .children(
-                display_marks(marks.len(), capacity, self.active.clone()).map(|turn| {
+            .w(prefs::scaled(19.))
+            .on_hover(cx.listener(|this, entered: &bool, _, cx| {
+                let held = entered.then(|| active_center(&this.active));
+                if this.held_center != held {
+                    this.held_center = held;
+                    if !entered {
+                        this.hovered = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(v_flex().flex_1().justify_center().children(
+                display_marks(marks.len(), capacity, center).map(|turn| {
+                    let row = marks.at(turn);
                     marker(
                         &self.chat,
-                        marks.at(turn),
+                        row,
                         turn,
                         self.active.contains(&turn),
+                        hovered.map(|hovered| hovered.abs_diff(turn)),
+                        saved.is_some_and(|saved| saved.contains_key(&row)),
                         cx,
                     )
                 }),
+            ))
+            .child(
+                div()
+                    .h(prefs::scaled(BOOKMARK_HEIGHT))
+                    .flex_none()
+                    .when(has_bookmarks, |slot| {
+                        slot.child(bookmark_menu(&self.chat, cx))
+                    }),
             )
             .into_any_element()
     }
@@ -414,46 +467,35 @@ fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
     first..end
 }
 
-fn display_marks(
-    count: usize,
-    capacity: usize,
-    active: Range<usize>,
-) -> impl Iterator<Item = usize> {
+fn active_center(active: &Range<usize>) -> usize {
+    active.start + active.len() / 2
+}
+
+fn display_marks(count: usize, capacity: usize, center: usize) -> Range<usize> {
     let slots = count.min(capacity);
-    let visible = active.len().min(slots);
-    let free = slots - visible;
-    let before = active.start;
-    let after = count - active.end;
-
-    // Show visible turns individually and distribute the leftover marks
-    // between turns above and below the viewport.
-    let above = if before == 0 || free == 0 {
-        0
-    } else if after == 0 {
-        free
-    } else {
-        let proportional = (free * before + (before + after) / 2) / (before + after);
-        if free > 1 {
-            proportional.clamp(1, free - 1)
-        } else {
-            proportional
-        }
-    };
-    let below = free - above;
-    (0..above)
-        .map(move |i| sample(i, above, before))
-        .chain((0..visible).map(move |i| active.start + sample(i, visible, active.len())))
-        .chain((0..below).map(move |i| count - 1 - sample(below - 1 - i, below, after)))
+    let start = center.saturating_sub(slots / 2).min(count - slots);
+    start..start + slots
 }
 
-fn sample(index: usize, slots: usize, count: usize) -> usize {
-    index * (count - 1) / (slots - 1).max(1)
-}
-
-fn marker(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, active: bool, cx: &App) -> Button {
+fn marker(
+    chat: &WeakEntity<Chat>,
+    row: usize,
+    ordinal: usize,
+    active: bool,
+    hover_distance: Option<usize>,
+    bookmarked: bool,
+    cx: &Context<Timeline>,
+) -> impl IntoElement {
     let anchor = TooltipAnchor::default().with_placement(Placement::Right);
     let theme = cx.theme();
-    let mark_color = if active {
+    let width = match hover_distance {
+        Some(0) => 16.,
+        Some(1) => 12.,
+        Some(2) => 9.,
+        Some(3) => 7.,
+        _ => 6.,
+    };
+    let mark_color = if active || hover_distance == Some(0) {
         if theme.mode.is_dark() {
             white()
         } else {
@@ -462,60 +504,100 @@ fn marker(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, active: bool, cx:
     } else {
         theme.muted_foreground.opacity(0.6)
     };
-    let hover_color = if active {
-        mark_color
-    } else {
-        theme.muted_foreground
-    };
+    let hover = cx.weak_entity();
     let preview_chat = chat.clone();
-    let click_chat = chat.clone();
+    let jump_chat = chat.clone();
+    let bookmark_chat = chat.clone();
     Button::new(ElementId::NamedInteger("chat-turn".into(), row as u64))
         .accessibility_label(format!("К сообщению пользователя {}", ordinal + 1))
         .w_full()
-        .h(prefs::scaled(MARK_HEIGHT))
-        .flex_none()
-        .group("chat-timeline-mark")
+        .h_full()
+        .justify_start()
         .cursor_pointer()
         .child(
             div()
                 .relative()
-                .w(prefs::scaled(6.))
+                .w(prefs::scaled(width))
                 .h(prefs::scaled(2.))
                 .bg(mark_color)
-                .group_hover("chat-timeline-mark", move |style| style.bg(hover_color))
-                .child(
-                    // Extend the painted line without changing hover layout.
-                    div()
-                        .absolute()
-                        .left(prefs::scaled(6.))
-                        .top_0()
-                        .w(prefs::scaled(4.))
-                        .h_full()
-                        .group_hover("chat-timeline-mark", move |style| style.bg(hover_color)),
-                ),
+                .when(bookmarked, |mark| {
+                    mark.child(
+                        div()
+                            .absolute()
+                            .right(prefs::scaled(-3.))
+                            .top_0()
+                            .size(prefs::scaled(2.))
+                            .bg(theme.foreground),
+                    )
+                }),
         )
         .tip_anchor(anchor.clone())
-        .tip_element_at(anchor, move |_, cx| {
-            preview(&preview_chat, row, ordinal, cx)
-        })
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            let _ = click_chat.update(cx, |chat, cx| {
-                let range = document_range(chat);
-                let loaded = loaded_user_row(chat, row, range);
-                let can_seek = range.is_some_and(|range| {
-                    row < range.total && !(range.start..range.start + range.rows).contains(&row)
-                }) && chat.history.turn_cursor().is_some()
-                    && chat.api.is_some();
-                chat.scroller.update(cx, |scroll, cx| {
-                    if let Some(local) = loaded {
-                        scroll.jump_to_loaded_row(local, range.map(|_| row), cx);
-                    } else if can_seek {
-                        scroll.scroll_to_history(ScrollTarget { row, fraction: 0. }, cx);
+        .tip_element_observing_at(
+            anchor,
+            Some(Rc::new(move |entered, _, cx| {
+                let _ = hover.update(cx, |this, cx| {
+                    let previous = this.hovered;
+                    if *entered {
+                        this.hovered = Some(row);
+                    } else if previous == Some(row) {
+                        this.hovered = None;
+                    }
+                    if this.hovered != previous {
+                        cx.notify();
                     }
                 });
+            })),
+            move |_, cx| preview(&preview_chat, row, ordinal, bookmarked, cx),
+        )
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = jump_chat.update(cx, |chat, cx| {
+                next_bookmark_request(chat, cx);
+                jump(chat, row, cx);
             });
         })
+        .right_click_menu(move |menu, _, _| {
+            let chat = bookmark_chat.clone();
+            let label = if bookmarked {
+                "Убрать закладку"
+            } else {
+                "Добавить закладку"
+            };
+            let icon = if bookmarked {
+                IconName::BookmarkMinus
+            } else {
+                IconName::BookmarkPlus
+            };
+            menu.item(
+                PopupMenuItem::new(label)
+                    .icon(Icon::new(icon))
+                    .on_click(move |_, _, cx| {
+                        let _ = chat.update(cx, |chat, cx| toggle_bookmark(chat, row, ordinal, cx));
+                    }),
+            )
+        })
+        .trigger_style(
+            StyleRefinement::default()
+                .w_full()
+                .h(prefs::scaled(MARK_HEIGHT))
+                .flex_none(),
+        )
+}
+
+fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {
+    let range = document_range(chat);
+    let loaded = loaded_user_row(chat, row, range);
+    let can_seek = range.is_some_and(|range| {
+        row < range.total && !(range.start..range.start + range.rows).contains(&row)
+    }) && chat.history.turn_cursor().is_some()
+        && chat.api.is_some();
+    chat.scroller.update(cx, |scroll, cx| {
+        if let Some(local) = loaded {
+            scroll.jump_to_loaded_row(local, range.map(|_| row), cx);
+        } else if can_seek {
+            scroll.scroll_to_history(ScrollTarget { row, fraction: 0. }, cx);
+        }
+    });
 }
 
 fn loaded_user_row(chat: &Chat, row: usize, range: Option<HistoryRange>) -> Option<usize> {
@@ -524,7 +606,7 @@ fn loaded_user_row(chat: &Chat, row: usize, range: Option<HistoryRange>) -> Opti
     (entry.role == Role::User).then_some(local)
 }
 
-fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, cx: &App) -> Div {
+fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, bookmarked: bool, cx: &App) -> Div {
     let content = chat
         .read_with(cx, |chat, _| {
             let row = loaded_user_row(chat, row, document_range(chat))?;
@@ -555,15 +637,24 @@ fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, cx: &App) -> Div
                         prompt
                     }),
             )
-            .children(
-                reply.map(|reply| div().text_color(cx.theme().muted_foreground).child(reply)),
+            .children(reply.map(|reply| div().text_color(cx.theme().muted_foreground).child(reply)))
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if bookmarked {
+                        "ПКМ — убрать закладку"
+                    } else {
+                        "ПКМ — добавить закладку"
+                    }),
             ),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AppTranscriptTurns, TurnRows, display_marks, sample, valid_index, visible_marks};
+    use super::{
+        AppTranscriptTurns, TurnRows, active_center, display_marks, valid_index, visible_marks,
+    };
 
     #[::core::prelude::v1::test]
     fn turn_index_only_retries_on_stream_recovery() {
@@ -715,7 +806,7 @@ mod tests {
         for (rows, expected) in [(71..83, 5..7), (19..30, 1..3), (91..105, 7..8)] {
             let active = visible_marks(marks, rows);
             assert_eq!(active, expected);
-            let displayed: Vec<_> = display_marks(marks.len(), 12, active)
+            let displayed: Vec<_> = display_marks(marks.len(), 12, active_center(&active))
                 .map(|turn| marks.at(turn))
                 .collect();
             assert_eq!(displayed, index.user_rows);
@@ -734,28 +825,58 @@ mod tests {
         }
     }
     #[test]
-    fn crowded_timeline_keeps_both_ends_and_never_duplicates_a_turn() {
-        for marks in 2..=64 {
-            for count in marks..=marks + 100 {
-                let selected: Vec<_> = (0..marks)
-                    .map(|index| sample(index, marks, count))
-                    .collect();
-                assert_eq!(selected[0], 0);
-                assert_eq!(selected[marks - 1], count - 1);
-                assert!(selected.windows(2).all(|pair| pair[0] < pair[1]));
-            }
+    fn crowded_timeline_moves_a_bounded_contiguous_window() {
+        assert_eq!(display_marks(0, 16, 0), 0..0);
+        assert_eq!(display_marks(2, 16, 1), 0..2);
+        assert_eq!(display_marks(100_000, 16, 0), 0..16);
+        assert_eq!(display_marks(100_000, 16, 500), 492..508);
+        assert_eq!(display_marks(100_000, 16, 501), 493..509);
+        assert_eq!(display_marks(100_000, 16, 99_999), 99_984..100_000);
+    }
+
+    #[test]
+    fn crowded_timeline_keeps_visible_turns_in_the_window() {
+        for active in [0..3, 17..20, 83..86, 97..100] {
+            let shown = display_marks(100, 16, active_center(&active));
+            assert_eq!(shown.len(), 16);
+            assert!(shown.start <= active.start && shown.end >= active.end);
         }
     }
 
     #[test]
-    fn crowded_timeline_reserves_one_mark_per_visible_turn() {
-        for active in [0..3, 17..20, 83..86, 97..100] {
-            let shown: Vec<_> = display_marks(100, 16, active.clone()).collect();
-            assert_eq!(shown.len(), 16);
-            assert_eq!(shown.first(), Some(&0));
-            assert_eq!(shown.last(), Some(&99));
-            assert!(shown.windows(2).all(|pair| pair[0] < pair[1]));
-            assert_eq!(shown.into_iter().filter(|i| active.contains(i)).count(), 3);
-        }
+    fn only_the_same_revision_or_its_certified_prefix_can_reuse_a_bookmark_row() {
+        use proteus_contracts::app_protocol::{AppTranscriptBase, AppTranscriptCursor};
+
+        let cursor = AppTranscriptCursor {
+            revision: "now".into(),
+            before: 50,
+            base: Some(AppTranscriptBase {
+                revision: "previous".into(),
+                common_prefix: 24,
+            }),
+        };
+        assert!(super::bookmarks::bookmark_revision_matches(
+            &cursor,
+            Some("now"),
+            36
+        ));
+        assert!(super::bookmarks::bookmark_revision_matches(
+            &cursor,
+            Some("previous"),
+            23
+        ));
+        assert!(!super::bookmarks::bookmark_revision_matches(
+            &cursor,
+            Some("previous"),
+            24
+        ));
+        assert!(!super::bookmarks::bookmark_revision_matches(
+            &cursor,
+            Some("old"),
+            3
+        ));
+        assert!(!super::bookmarks::bookmark_revision_matches(
+            &cursor, None, 3
+        ));
     }
 }

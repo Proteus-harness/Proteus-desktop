@@ -3,7 +3,7 @@
 //! session goes to the server and only forgets the marks here.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use crate::conversations::ConversationSummary;
 use proteus_tabs::ChatKey;
@@ -20,6 +20,17 @@ pub struct SessionMark {
     pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     order: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bookmarks: Option<Arc<BTreeMap<usize, TurnBookmark>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnBookmark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    pub title: String,
 }
 
 impl SessionMark {
@@ -60,6 +71,25 @@ fn key(conversation: &ChatKey) -> String {
 impl SessionMarks {
     pub fn get(&self, dir: &ChatKey) -> SessionMark {
         self.0.get(&key(dir)).cloned().unwrap_or_default()
+    }
+
+    pub fn bookmarks(&self, dir: &ChatKey) -> Option<&BTreeMap<usize, TurnBookmark>> {
+        self.0.get(&key(dir))?.bookmarks.as_deref()
+    }
+
+    pub fn set_bookmark(&mut self, dir: &ChatKey, row: usize, bookmark: Option<TurnBookmark>) {
+        self.change(dir, |mark| {
+            if let Some(bookmark) = bookmark {
+                Arc::make_mut(mark.bookmarks.get_or_insert_with(Default::default))
+                    .insert(row, bookmark);
+            } else if let Some(bookmarks) = &mut mark.bookmarks {
+                let bookmarks = Arc::make_mut(bookmarks);
+                bookmarks.remove(&row);
+                if bookmarks.is_empty() {
+                    mark.bookmarks = None;
+                }
+            }
+        });
     }
 
     fn change(&mut self, dir: &ChatKey, change: impl FnOnce(&mut SessionMark)) {
@@ -929,6 +959,30 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn turn_bookmarks_roundtrip_with_session_metadata_and_forget_with_it() {
+        let session = key("/s/bookmarked");
+        let mut marks = SessionMarks::default();
+        let bookmark = super::TurnBookmark {
+            message_id: Some(uuid::Uuid::from_u128(17)),
+            revision: Some("saved".into()),
+            title: "Original message".into(),
+        };
+        marks.set_bookmark(&session, 62, Some(bookmark.clone()));
+        let encoded = serde_json::to_string(&marks).unwrap();
+        let mut reopened: SessionMarks = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            reopened.bookmarks(&session).unwrap().get(&62),
+            Some(&bookmark)
+        );
+
+        reopened.set_bookmark(&session, 62, None);
+        assert_eq!(reopened, SessionMarks::default());
+        reopened.set_bookmark(&session, 62, Some(bookmark));
+        reopened.forget(&session);
+        assert_eq!(reopened, SessionMarks::default());
     }
 
     #[test]
