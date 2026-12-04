@@ -525,9 +525,7 @@ impl Chat {
 
     pub(super) fn apply_history_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.sync_height_rebase(cx);
-        for change in changes {
-            self.apply_change(change, cx);
-        }
+        self.apply_changes(changes, cx);
         self.scroller.update(cx, |state, cx| {
             state.set_archived(self.history.archived(), cx);
         });

@@ -335,13 +335,32 @@ impl Chat {
     }
 
     pub(super) fn apply_change(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.apply_changes([change], cx);
+    }
+
+    /// The transcript already contains the final window of these edits.
+    /// Reconcile its row-indexed state at the first splice, while applying
+    /// every splice to the native list to preserve its measured anchor.
+    pub(super) fn apply_changes(
+        &mut self,
+        changes: impl IntoIterator<Item = Change>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut needs_reconcile = true;
+        for change in changes {
+            let reconcile = reconciles_rows(change) && std::mem::take(&mut needs_reconcile);
+            self.apply_row_change(change, reconcile, cx);
+        }
+    }
+
+    fn apply_row_change(&mut self, change: Change, reconcile: bool, cx: &mut Context<Self>) {
         let entries = self
             .codex
             .as_ref()
             .and_then(|binding| binding.archive.as_ref())
             .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
             .entries();
-        if reconciles_rows(change) {
+        if reconcile {
             self.row_positions.clear();
             self.row_positions.extend(
                 entries
