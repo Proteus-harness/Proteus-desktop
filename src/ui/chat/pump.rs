@@ -16,6 +16,12 @@ use crate::transcript::Change;
 #[path = "pump/tests.rs"]
 mod tests;
 
+#[derive(Clone, Copy)]
+enum RowUpdate {
+    AssistantDelta,
+    General,
+}
+
 fn settled_error(before: &AppExecutionState, after: &AppExecutionState) -> Option<String> {
     let AppRun {
         run_id,
@@ -72,7 +78,7 @@ impl Chat {
                 BatchItem::Text(run) => {
                     let outcome = self.session.apply_text_run(run);
                     for change in outcome.layout_changes() {
-                        self.apply_live_change(change, cx);
+                        self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
                     }
                     for change in outcome.event_changes() {
                         cx.emit(ChatEvent::entries_changed(change));
@@ -298,7 +304,7 @@ impl Chat {
         if let Some(changes) = display_changes {
             self.apply_history_baseline(changes, cx);
         } else {
-            self.apply_live_change(change, cx);
+            self.apply_live_change(change, RowUpdate::General, cx);
         }
         if refresh_context {
             self.load_context(cx);
@@ -312,14 +318,14 @@ impl Chat {
         shown
     }
 
-    fn apply_live_change(&mut self, change: Change, cx: &mut Context<Self>) {
+    fn apply_live_change(&mut self, change: Change, update: RowUpdate, cx: &mut Context<Self>) {
         if change == Change::None {
             return;
         }
         if self.history.archived() {
             self.invalidate_archived_live_heights(cx);
         } else {
-            self.apply_change(change, cx);
+            self.apply_row_change(change, reconciles_rows(change), update, cx);
         }
         if matches!(change, Change::Pushed | Change::Spliced { .. }) {
             self.sync_history_range(cx);
@@ -349,11 +355,17 @@ impl Chat {
         let mut needs_reconcile = true;
         for change in changes {
             let reconcile = reconciles_rows(change) && std::mem::take(&mut needs_reconcile);
-            self.apply_row_change(change, reconcile, cx);
+            self.apply_row_change(change, reconcile, RowUpdate::General, cx);
         }
     }
 
-    fn apply_row_change(&mut self, change: Change, reconcile: bool, cx: &mut Context<Self>) {
+    fn apply_row_change(
+        &mut self,
+        change: Change,
+        reconcile: bool,
+        update: RowUpdate,
+        cx: &mut Context<Self>,
+    ) {
         let entries = self
             .codex
             .as_ref()
@@ -406,7 +418,12 @@ impl Chat {
                         }
                     }
                     Change::Updated(row) => {
-                        scroller.remeasure_items(layout.chain.unwrap_or(row..row + 1), cx);
+                        let rows = layout.chain.unwrap_or(row..row + 1);
+                        match update {
+                            // TextRun can only update an existing Assistant row.
+                            RowUpdate::AssistantDelta => scroller.remeasure_text(rows, cx),
+                            RowUpdate::General => scroller.remeasure_items(rows, cx),
+                        }
                     }
                     _ => unreachable!("row layout contains a push or update"),
                 });

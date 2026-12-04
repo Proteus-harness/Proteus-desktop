@@ -560,11 +560,28 @@ impl ChatScroller {
     }
 
     pub(super) fn remeasure_items(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        // External providers can update a resident row's role in place.
+        self.remeasure_rows(range, true, cx);
+    }
+
+    /// A streamed text revision can change the visible geometry, not which
+    /// resident rows start turns. Keep the Timeline's existing turn index.
+    pub(super) fn remeasure_text(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.remeasure_rows(range, false, cx);
+    }
+
+    fn remeasure_rows(
+        &mut self,
+        range: Range<usize>,
+        roles_may_change: bool,
+        cx: &mut Context<Self>,
+    ) {
         if range.start > range.end || range.end > self.row_count() {
             return;
         }
-        // External providers can update a resident row's role in place.
-        self.turn_revision = self.turn_revision.wrapping_add(1);
+        if roles_may_change {
+            self.turn_revision = self.turn_revision.wrapping_add(1);
+        }
         // Native remeasurement retains the previous item size as a hint.
         // Keep the completed layout's wheel credit: repeated content replies
         // must not postpone every queued step until all renderers fall idle.
