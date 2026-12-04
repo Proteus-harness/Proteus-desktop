@@ -84,13 +84,15 @@ pub(in crate::ui) fn folder_name(path: &Path) -> String {
 /// Use the shortest parent suffix that separates each namesake from its peers.
 /// Only compare the rows in this menu; callbacks still receive their original paths.
 fn recent_labels(paths: &[&Path]) -> Vec<String> {
-    let names: Vec<_> = paths.iter().map(|path| folder_name(path)).collect();
-    let mut labels = names.clone();
+    let mut labels: Vec<_> = paths.iter().map(|path| folder_name(path)).collect();
+    // Peers always use the original captions. Only stage the rows which
+    // need a suffix; a menu of distinct folders can return its labels as-is.
+    let mut suffixes = Vec::new();
     for (i, &path) in paths.iter().enumerate() {
         let mut peers = paths
             .iter()
             .enumerate()
-            .filter_map(|(j, &other)| (other != path && names[i] == names[j]).then_some(other))
+            .filter_map(|(j, &other)| (other != path && labels[i] == labels[j]).then_some(other))
             .peekable();
         if peers.peek().is_none() {
             continue;
@@ -101,19 +103,30 @@ fn recent_labels(paths: &[&Path]) -> Vec<String> {
             .filter_map(|base| path.strip_prefix(base).ok())
             .find(|suffix| !peers.clone().any(|other| other.ends_with(suffix)))
             .unwrap_or(path);
-        labels[i] = suffix
+        if suffixes.is_empty() {
+            suffixes.reserve_exact(paths.len());
+        }
+        suffixes.push((i, suffix));
+    }
+    suffixes.retain(|&(i, suffix)| {
+        let label = suffix
             .to_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{suffix:?}"));
-    }
+        if label == labels[i] {
+            false
+        } else {
+            labels[i] = label;
+            true
+        }
+    });
     // A quoted non-UTF-8 spelling can also be someone else's literal filename.
     // Keep the literal name; distinguish only a changed caption when necessary.
-    for i in 0..labels.len() {
-        if labels[i] != names[i]
-            && labels
-                .iter()
-                .enumerate()
-                .any(|(j, label)| paths[i] != paths[j] && label == &labels[i])
+    for (i, _) in suffixes {
+        if labels
+            .iter()
+            .enumerate()
+            .any(|(j, label)| paths[i] != paths[j] && label == &labels[i])
         {
             let mut label = format!("{}. {}", i + 1, labels[i]);
             while labels.contains(&label) {
@@ -140,6 +153,22 @@ mod tests {
         assert_eq!(
             recent_labels(&paths),
             ["a/shared/app", "b/shared/app", "other/app", "notes"]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn exact_duplicates_and_roots_keep_their_original_order_and_caption() {
+        let paths = [
+            Path::new("/"),
+            Path::new("/work/notes"),
+            Path::new("/work/notes"),
+            Path::new("/work/app"),
+            Path::new("/other/app"),
+            Path::new("/tmp/logs"),
+        ];
+        assert_eq!(
+            recent_labels(&paths),
+            ["/", "notes", "notes", "work/app", "other/app", "logs"]
         );
     }
 
