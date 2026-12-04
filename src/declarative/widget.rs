@@ -618,7 +618,7 @@ fn rich_html<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Node {
-    pub fn visit(&self, each: &mut impl FnMut(&Node)) {
+    pub fn visit<'a>(&'a self, each: &mut impl FnMut(&'a Node)) {
         each(self);
         match self {
             Node::SettingRow { control, .. } => control.visit(each),

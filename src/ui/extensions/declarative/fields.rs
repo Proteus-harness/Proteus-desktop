@@ -154,93 +154,94 @@ impl Fields {
 
 impl DeclarativeView {
     pub(super) fn prune_fields(&mut self, root: &Node) {
+        // The accepted root outlives this temporary membership set.
         let mut ids = HashSet::new();
         self.fields.shared_rich_text.clear();
         self.fields.shared_content.clear();
         let tracks_layout = self.layout_owner.is_some();
         root.visit(&mut |node| match node {
             Node::RichText { id, .. } => {
-                if !ids.insert((11, id.clone())) && tracks_layout {
+                if !ids.insert((11, id.as_str())) && tracks_layout {
                     self.fields.shared_rich_text.insert(id.clone());
                 }
             }
             Node::Content { id, .. } => {
-                if !ids.insert((12, id.clone())) && tracks_layout {
+                if !ids.insert((12, id.as_str())) && tracks_layout {
                     self.fields.shared_content.insert(id.clone());
                 }
             }
             Node::Input { id, .. } => {
-                ids.insert((0, id.clone()));
+                ids.insert((0, id.as_str()));
             }
             Node::Code { id, .. } => {
-                ids.insert((1, id.clone()));
+                ids.insert((1, id.as_str()));
             }
             Node::Terminal { id, .. } => {
-                ids.insert((2, id.clone()));
+                ids.insert((2, id.as_str()));
             }
             Node::Tree { id, .. } => {
-                ids.insert((3, id.clone()));
+                ids.insert((3, id.as_str()));
             }
             Node::Graph { id, .. } => {
-                ids.insert((4, id.clone()));
+                ids.insert((4, id.as_str()));
             }
             Node::Steps { id, .. } => {
-                ids.insert((5, id.clone()));
+                ids.insert((5, id.as_str()));
             }
             Node::Lanes { id, .. } => {
-                ids.insert((6, id.clone()));
+                ids.insert((6, id.as_str()));
             }
             Node::List { id, .. } => {
-                ids.insert((7, id.clone()));
+                ids.insert((7, id.as_str()));
             }
             Node::Diff { id, .. } => {
-                ids.insert((8, id.clone()));
+                ids.insert((8, id.as_str()));
             }
             Node::Picker { id, .. } => {
-                ids.insert((10, id.clone()));
+                ids.insert((10, id.as_str()));
             }
             Node::Disclosure { id, .. } => {
-                ids.insert((9, id.clone()));
+                ids.insert((9, id.as_str()));
             }
             _ => {}
         });
         self.fields
             .rich_text
-            .retain(|id, _| ids.contains(&(11, id.clone())));
+            .retain(|id, _| ids.contains(&(11, id.as_str())));
         self.fields
             .contents
-            .retain(|id, _| ids.contains(&(12, id.clone())));
+            .retain(|id, _| ids.contains(&(12, id.as_str())));
         self.fields
             .inputs
-            .retain(|id, _| ids.contains(&(0, id.clone())));
+            .retain(|id, _| ids.contains(&(0, id.as_str())));
         self.fields
             .codes
-            .retain(|id, _| ids.contains(&(1, id.clone())));
+            .retain(|id, _| ids.contains(&(1, id.as_str())));
         self.fields
             .terminals
-            .retain(|id, _| ids.contains(&(2, id.clone())));
+            .retain(|id, _| ids.contains(&(2, id.as_str())));
         self.fields
             .trees
-            .retain(|id, _| ids.contains(&(3, id.clone())));
+            .retain(|id, _| ids.contains(&(3, id.as_str())));
         self.fields
             .graphs
-            .retain(|id, _| ids.contains(&(4, id.clone())));
-        self.steps.retain(|id, _| ids.contains(&(5, id.clone())));
+            .retain(|id, _| ids.contains(&(4, id.as_str())));
+        self.steps.retain(|id, _| ids.contains(&(5, id.as_str())));
         self.fields
             .lanes
-            .retain(|id, _| ids.contains(&(6, id.clone())));
+            .retain(|id, _| ids.contains(&(6, id.as_str())));
         self.fields
             .lists
-            .retain(|id, _| ids.contains(&(7, id.clone())));
+            .retain(|id, _| ids.contains(&(7, id.as_str())));
         self.fields
             .diffs
-            .retain(|id, _| ids.contains(&(8, id.clone())));
+            .retain(|id, _| ids.contains(&(8, id.as_str())));
         self.fields
             .pickers
-            .retain(|id, _| ids.contains(&(10, id.clone())));
+            .retain(|id, _| ids.contains(&(10, id.as_str())));
         self.fields
             .disclosures
-            .retain(|id, _| ids.contains(&(9, id.clone())));
+            .retain(|id, _| ids.contains(&(9, id.as_str())));
     }
 
     pub(super) fn prepare_fields(
