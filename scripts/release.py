@@ -35,6 +35,13 @@ def paths():
             for name, spec in SPECS.items()}
 
 
+def checkout_pin(name, spec, destination):
+    if git(destination, "remote", "get-url", "origin") != spec["url"]:
+        raise SystemExit(f"Unexpected source origin: {name}")
+    run(["git", "fetch", "--depth=1", "origin", spec["rev"]], destination)
+    run(["git", "checkout", "--detach", spec["rev"]], destination)
+
+
 def prepare():
     """Ignore siblings and ambient source overrides; CI always builds committed pins."""
     lines = []
@@ -43,12 +50,17 @@ def prepare():
             raise SystemExit(f"{name} must pin a full commit SHA")
         destination = BUILD / "sources" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if not destination.exists():
-            run(["git", "clone", "--filter=blob:none", "--no-checkout", spec["url"], destination])
-        if git(destination, "remote", "get-url", "origin") != spec["url"]:
-            raise SystemExit(f"Unexpected source origin: {name}")
-        run(["git", "fetch", "--depth=1", "origin", spec["rev"]], destination)
-        run(["git", "checkout", "--detach", spec["rev"]], destination)
+        if destination.exists():
+            checkout_pin(name, spec, destination)
+        else:
+            # A fresh CI checkout needs one pinned tree, not the default
+            # branch history. Leave no partial source directory on failure.
+            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+                staged = Path(temporary) / "checkout"
+                run(["git", "init", "--quiet", "--object-format=sha1", staged], Path(temporary))
+                run(["git", "remote", "add", "origin", spec["url"]], staged)
+                checkout_pin(name, spec, staged)
+                staged.rename(destination)
         lines.append(f"{spec['env']}={destination}")
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a") as output:

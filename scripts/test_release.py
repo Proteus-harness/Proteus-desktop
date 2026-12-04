@@ -77,6 +77,59 @@ class ReleaseSourcesTests(unittest.TestCase):
                 for component, root in (("desktop", self.desktop), ("core", self.source["harness"]),
                                         ("modules", self.source["modules"]), ("extensions", self.source["extensions"]))}
 
+    def test_prepare_fetches_exact_historical_and_non_default_branch_pins(self):
+        build = self.desktop / "build"
+        env_file = build / "github.env"
+        for index, (name, source) in enumerate(self.source.items()):
+            self.specs[name]["url"] = source.as_uri()
+            if index == 1:
+                release.run(["git", "checkout", "-b", "non-default"], source)
+                (source / "branch-only.txt").write_text("pinned branch")
+                self.commit(source)
+                self.specs[name]["rev"] = release.git(source, "rev-parse", "HEAD")
+                release.run(["git", "checkout", "-"], source)
+            (source / "not-in-pin.txt").write_text("unrelated branch tip")
+            self.commit(source)
+        with patch.dict(os.environ, {"GITHUB_ENV": str(env_file)}):
+            release.prepare()
+        published = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+        for name, spec in self.specs.items():
+            checkout = build / "sources" / name
+            self.assertEqual(published[spec["env"]], str(checkout))
+            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), spec["rev"])
+            self.assertEqual(release.git(checkout, "rev-parse", "HEAD^{tree}"),
+                             release.git(self.source[name], "rev-parse", spec["rev"] + "^{tree}"))
+            self.assertEqual(release.git(checkout, "status", "--porcelain"), "")
+            self.assertEqual(release.git(checkout, "rev-parse", "--is-shallow-repository"), "true")
+            self.assertFalse((checkout / "not-in-pin.txt").exists())
+        with patch.dict(os.environ, published | {"GITHUB_ENV": str(env_file)}):
+            self.assertEqual(set(release.check_sources()), set(self.specs))
+            release.prepare()
+        self.assertEqual({path.name for path in (build / "sources").iterdir()}, set(self.specs))
+
+    def test_prepare_leaves_no_partial_checkout_on_missing_pin_and_checks_origin(self):
+        env_file = self.desktop / "github.env"
+        name, source = next(iter(self.source.items()))
+        spec = self.specs[name]
+        spec["url"] = source.as_uri()
+        valid = spec["rev"]
+        spec["rev"] = "f" * 40
+        with patch.dict(os.environ, {"GITHUB_ENV": str(env_file)}):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.prepare()
+            parent = self.desktop / "build" / "sources"
+            self.assertEqual(list(parent.iterdir()), [])
+            self.assertFalse(env_file.exists())
+
+            spec["rev"] = valid
+            checkout = parent / name
+            release.run(["git", "init", "--quiet", checkout])
+            release.run(["git", "remote", "add", "origin", self.desktop.as_uri()], checkout)
+            with self.assertRaisesRegex(SystemExit, "Unexpected source origin"):
+                release.prepare()
+            self.assertEqual(release.git(checkout, "remote", "get-url", "origin"), self.desktop.as_uri())
+            self.assertFalse(env_file.exists())
+
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
         self.assertEqual(release.check_sources("v0.1.0-alpha.2"), self.source)
 
