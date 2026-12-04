@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use gpui::{HighlightStyle, Hsla, Rems, StyleRefinement, rems};
+use gpui::{HighlightStyle, Hsla, Refineable as _, Rems, StyleRefinement, rems};
 
 use crate::ColorTokens;
 
@@ -26,7 +26,7 @@ pub struct TextViewStyle {
     table_cell: StyleRefinement,
     inline_code: HighlightStyle,
     /// Explicit inline code refinements, applied after theme and surface colors.
-    inline_code_style: StyleRefinement,
+    inline_code_style: Option<Arc<StyleRefinement>>,
     /// Explicit list marker refinements, applied after theme and surface colors.
     list_style: StyleRefinement,
     /// Explicit blockquote refinements, applied after theme and surface colors.
@@ -100,7 +100,7 @@ impl TextViewStyle {
                 background_color: Some(colors.accent),
                 ..Default::default()
             },
-            inline_code_style: StyleRefinement::default(),
+            inline_code_style: None,
             list_style: StyleRefinement::default(),
             blockquote_style: StyleRefinement::default(),
             table_background: None,
@@ -193,7 +193,8 @@ impl TextViewStyle {
     /// font sizes are ignored. Explicit refinements also take precedence on
     /// inverted surfaces.
     pub fn with_inline_code_style(mut self, style: StyleRefinement) -> Self {
-        self.inline_code_style = normalize_inline_code_style(style);
+        self.inline_code_style =
+            explicit_inline_code_style(normalize_inline_code_style(style)).map(Arc::new);
         self
     }
 
@@ -328,7 +329,31 @@ impl TextViewStyle {
 
     /// Explicit inline code typography and box refinements.
     pub fn inline_code_style(&self) -> &StyleRefinement {
+        self.inline_code_style
+            .as_deref()
+            .unwrap_or(&DEFAULT_INLINE_CODE_STYLE)
+    }
+
+    pub(super) fn shared_inline_code_style(&self) -> &Option<Arc<StyleRefinement>> {
         &self.inline_code_style
+    }
+
+    /// Merge the local override without giving identical redraws a new owner.
+    pub(super) fn refining_inline_code_style(
+        &self,
+        refinement: &StyleRefinement,
+        retained: &Self,
+    ) -> Self {
+        let mut code = self.inline_code_style().clone();
+        code.refine(refinement);
+        let code = normalize_inline_code_style(code);
+        let mut style = self.clone();
+        style.inline_code_style = if retained.inline_code_style() == &code {
+            retained.inline_code_style.clone()
+        } else {
+            explicit_inline_code_style(code).map(Arc::new)
+        };
+        style
     }
 
     /// Explicit list marker refinements.
@@ -423,6 +448,13 @@ fn oklab_lightness(color: Hsla) -> f32 {
     0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s
 }
 
+static DEFAULT_INLINE_CODE_STYLE: LazyLock<StyleRefinement> =
+    LazyLock::new(StyleRefinement::default);
+
+fn explicit_inline_code_style(style: StyleRefinement) -> Option<StyleRefinement> {
+    (style != *DEFAULT_INLINE_CODE_STYLE).then_some(style)
+}
+
 /// Drop an invalid font size before it can replace an inherited value or
 /// make retained style equality fail every frame (NaN is never equal).
 pub(super) fn normalize_inline_code_style(mut style: StyleRefinement) -> StyleRefinement {
@@ -440,6 +472,32 @@ mod tests {
     use gpui::{Styled as _, px};
 
     use super::*;
+
+    #[test]
+    fn equal_refinements_keep_the_resolved_owner_and_inherit_unspecified_fields() {
+        let base = TextViewStyle::default()
+            .with_inline_code_style(StyleRefinement::default().border_color(gpui::blue()));
+        let local = StyleRefinement::default()
+            .text_size(px(17.))
+            .bg(gpui::red());
+        let first = base.refining_inline_code_style(&local, &TextViewStyle::default());
+        let next = base.refining_inline_code_style(&local, &first);
+        assert!(first == next);
+        assert!(Arc::ptr_eq(
+            first.inline_code_style.as_ref().unwrap(),
+            next.inline_code_style.as_ref().unwrap(),
+        ));
+        assert_eq!(
+            next.inline_code_style().border_color,
+            base.inline_code_style().border_color
+        );
+        let changed = base.refining_inline_code_style(&local.clone().text_size(px(19.)), &next);
+        assert_ne!(
+            changed.inline_code_style().text.font_size,
+            next.inline_code_style().text.font_size
+        );
+        assert!(base.inline_code_style().background.is_none());
+    }
 
     #[test]
     fn selection_layout_fingerprint_covers_callback_table_and_theme_fields() {

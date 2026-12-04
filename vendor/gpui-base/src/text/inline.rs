@@ -50,7 +50,7 @@ pub(super) struct InlineHighlight {
     pub(super) font_family: Option<SharedString>,
     pub(super) font_size_scale: Option<f32>,
     /// Typography and box refinements for an inline code span.
-    pub(super) code_style: Option<StyleRefinement>,
+    pub(super) code_style: Option<Arc<StyleRefinement>>,
 }
 
 impl InlineHighlight {
@@ -224,11 +224,15 @@ pub(super) fn fade_highlights(
             continue;
         };
         if let Some(code) = &mut highlight.code_style {
-            if let Some(background) = code.background.as_ref().and_then(gpui::Fill::color) {
-                code.background = Some(background.opacity(1. - fade_out).into());
-            }
-            if let Some(border) = &mut code.border_color {
-                border.fade_out(fade_out);
+            let background = code.background.as_ref().and_then(gpui::Fill::color);
+            if background.is_some() || code.border_color.is_some() {
+                let code = Arc::make_mut(code);
+                if let Some(background) = background {
+                    code.background = Some(background.opacity(1. - fade_out).into());
+                }
+                if let Some(border) = &mut code.border_color {
+                    border.fade_out(fade_out);
+                }
             }
         }
         let style = &mut highlight.style;
@@ -1949,17 +1953,31 @@ mod fade_highlights_tests {
     #[test]
     fn fades_inline_code_style_background_and_border() {
         let code = InlineHighlight {
-            code_style: Some(
+            code_style: Some(Arc::new(
                 StyleRefinement::default()
                     .bg(gpui::red())
                     .border_color(gpui::blue()),
-            ),
+            )),
             ..InlineHighlight::from(HighlightStyle {
                 background_color: Some(gpui::red()),
                 ..Default::default()
             })
         };
+        let source = code.code_style.clone().unwrap();
         let combined = fade_highlights(vec![(0..4, code)], &[(0..4, 0.75)]);
+        assert_eq!(source.border_color.unwrap().a, 1.);
+        assert_eq!(
+            source
+                .background
+                .as_ref()
+                .unwrap()
+                .color()
+                .unwrap()
+                .as_solid()
+                .unwrap()
+                .a,
+            1.
+        );
 
         let (_, faded) = &combined[0];
         assert_eq!(faded.style.background_color.unwrap().a, 0.25);

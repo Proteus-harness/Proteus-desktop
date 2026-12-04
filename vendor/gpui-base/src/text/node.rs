@@ -2047,7 +2047,7 @@ struct TableColumnWidths {
     rem_size: Pixels,
     mono_family: SharedString,
     inline_code: HighlightStyle,
-    inline_code_style: gpui::StyleRefinement,
+    inline_code_style: Option<Arc<gpui::StyleRefinement>>,
     /// Maxima from ordinary text only. Custom cells may shrink after an update.
     widths: Vec<f32>,
     custom_cells: Vec<(usize, usize)>,
@@ -2793,7 +2793,11 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
         style: highlight,
         font_family,
         font_size_scale: mark.code.then_some(0.875),
-        code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
+        code_style: if mark.code {
+            node_cx.style.shared_inline_code_style().clone()
+        } else {
+            None
+        },
     }
 }
 
@@ -3384,7 +3388,7 @@ fn measure_table_columns(
                     && cached.rem_size == rem_size
                     && cached.mono_family == mono_family
                     && cached.inline_code == inline_code
-                    && &cached.inline_code_style == node_cx.style.inline_code_style()
+                    && &cached.inline_code_style == node_cx.style.shared_inline_code_style()
                     && cached.text_system.ptr_eq(&text_system)
                     && cached.window_id == window_id
                     && cached.scale_factor == scale_factor
@@ -3404,7 +3408,7 @@ fn measure_table_columns(
             rem_size,
             mono_family,
             inline_code,
-            inline_code_style: node_cx.style.inline_code_style().clone(),
+            inline_code_style: node_cx.style.shared_inline_code_style().clone(),
             widths,
             custom_cells,
         });

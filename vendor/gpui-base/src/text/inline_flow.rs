@@ -1620,8 +1620,10 @@ fn code_background(
         .iter()
         .find_map(|(_, h)| h.code_style.clone())
         .unwrap_or_default();
-    if style.background.is_none() {
-        style.background = color.map(Into::into);
+    if style.background.is_none()
+        && let Some(color) = color
+    {
+        Arc::make_mut(&mut style).background = Some(color.into());
     }
     for (_, highlight) in highlights.iter_mut() {
         highlight.style.background_color = None;
@@ -1652,7 +1654,7 @@ fn code_background(
             point(Pixels::ZERO, baseline - cap_height - top),
             size(fragment_size.width, cap_height + top + bottom),
         ),
-        style: Arc::new(style),
+        style,
     })
 }
 
@@ -2594,7 +2596,7 @@ mod tests {
             ..Default::default()
         };
         let explicit_code = InlineHighlight {
-            code_style: Some(StyleRefinement::default().text_size(rems(1.))),
+            code_style: Some(Arc::new(StyleRefinement::default().text_size(rems(1.)))),
             ..code.clone()
         };
         let combined = combine_highlights(
@@ -3283,7 +3285,7 @@ mod tests {
                                     font_family: Some(family.to_string().into()),
                                     font_size_scale: Some(0.875),
                                     code_style: explicit_padding
-                                        .then(|| StyleRefinement::default().py(px(1.))),
+                                        .then(|| Arc::new(StyleRefinement::default().py(px(1.)))),
                                     style: HighlightStyle {
                                         background_color: Some(gpui::green()),
                                         underline: Some(underline),
@@ -3366,7 +3368,7 @@ mod tests {
                 let highlight = InlineHighlight {
                     font_family: Some(MONO.into()),
                     font_size_scale: Some(0.875),
-                    code_style: Some(code_style.clone()),
+                    code_style: Some(Arc::new(code_style.clone())),
                     style: HighlightStyle {
                         background_color: Some(gpui::green()),
                         ..Default::default()

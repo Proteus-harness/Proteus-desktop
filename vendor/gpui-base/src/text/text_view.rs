@@ -711,9 +711,8 @@ impl Element for TextView {
         }
         let inline_style;
         if let Some(refinement) = &self.inline_code_style {
-            let mut style = text_view_style.inline_code_style().clone();
-            style.refine(refinement);
-            inline_style = text_view_style.clone().with_inline_code_style(style);
+            let retained = &state.read(cx).text_view_style;
+            inline_style = text_view_style.refining_inline_code_style(refinement, retained);
             text_view_style = &inline_style;
         }
         let block_style;
