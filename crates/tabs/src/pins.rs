@@ -2,6 +2,27 @@
 //! others.
 
 use super::layout::TabLayout;
+use super::pane::Pane;
+
+impl Pane {
+    /// Same close actions when the caller already knows this tab's position.
+    pub fn close_availability_at(&self, at: usize) -> (bool, bool) {
+        close_availability_of(self.unpinned_neighbors_at(at))
+    }
+
+    fn unpinned_neighbors_at(&self, at: usize) -> (&[String], &[String]) {
+        if at >= self.tabs.len() {
+            return (&[], &[]);
+        }
+        let left = self.tabs.get(self.pinned..at).unwrap_or_default();
+        let right = self.tabs.get(self.pinned.max(at + 1)..).unwrap_or_default();
+        (left, right)
+    }
+}
+
+fn close_availability_of((left, right): (&[String], &[String])) -> (bool, bool) {
+    (!left.is_empty() || !right.is_empty(), !right.is_empty())
+}
 
 impl TabLayout {
     /// Pins or unpins a tab; a pinned preview becomes a regular tab.
@@ -31,17 +52,14 @@ impl TabLayout {
 
     /// Whether "close others" and "close to the right" would each close a tab.
     pub fn close_availability(&self, id: &str) -> (bool, bool) {
-        let (left, right) = self.unpinned_neighbors(id);
-        (!left.is_empty() || !right.is_empty(), !right.is_empty())
+        close_availability_of(self.unpinned_neighbors(id))
     }
 
     /// Eligible tabs on each side of `id`, in the owning pane's strip order.
     fn unpinned_neighbors(&self, id: &str) -> (&[String], &[String]) {
         for pane in self.panes() {
             if let Some(at) = pane.position(id) {
-                let left = pane.tabs.get(pane.pinned..at).unwrap_or_default();
-                let right = pane.tabs.get(pane.pinned.max(at + 1)..).unwrap_or_default();
-                return (left, right);
+                return pane.unpinned_neighbors_at(at);
             }
         }
         (&[], &[])

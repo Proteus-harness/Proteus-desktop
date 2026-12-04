@@ -8,9 +8,9 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::menu;
+use super::menu::TabMenu;
 use crate::shortcuts::Command;
-use crate::tabs::{self, PaneId, TabLayout};
+use crate::tabs::{self, PaneId};
 use crate::ui::chat::ChatState;
 use crate::ui::fade::faded;
 use crate::ui::kit;
@@ -167,7 +167,7 @@ impl Workspace {
         pane: PaneId,
         id: &str,
         state: TabState,
-        layout: &TabLayout,
+        menu: TabMenu,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -192,7 +192,6 @@ impl Workspace {
         };
         let tooltip = label.tooltip.clone();
         let anchor = TooltipAnchor::default();
-        let menu = menu::TabMenu::new(pane, id, state.pinned, layout);
         let (click_id, close_id, middle_id) = (id.to_string(), id.to_string(), id.to_string());
         let workspace = cx.weak_entity();
         let close_keys = state

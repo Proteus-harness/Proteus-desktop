@@ -6,7 +6,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
-use crate::tabs::{Edge, PaneId, TabLayout};
+use crate::tabs::{Edge, Pane, PaneId, TabLayout};
 use crate::ui::workspace::Workspace;
 
 /// What the context menu of one tab offers, read from the layout when the
@@ -22,12 +22,38 @@ pub(super) struct TabMenu {
 
 impl TabMenu {
     pub(super) fn new(pane: PaneId, id: &str, pinned: bool, layout: &TabLayout) -> Self {
-        let (has_others, has_right) = layout.close_availability(id);
+        Self::with_actions(
+            pane,
+            id,
+            pinned,
+            layout.can_split(id, pane),
+            layout.close_availability(id),
+        )
+    }
+
+    /// Resident tabs are traversed in their owning pane's actual strip order.
+    pub(super) fn for_position(pane: &Pane, at: usize, can_split: bool) -> Self {
+        Self::with_actions(
+            pane.id,
+            &pane.tabs[at],
+            at < pane.pinned,
+            can_split,
+            pane.close_availability_at(at),
+        )
+    }
+
+    fn with_actions(
+        pane: PaneId,
+        id: &str,
+        pinned: bool,
+        can_split: bool,
+        (has_others, has_right): (bool, bool),
+    ) -> Self {
         Self {
             pane,
-            id: id.to_string().into(),
+            id: id.into(),
             pinned,
-            can_split: layout.can_split(id, pane),
+            can_split,
             has_others,
             has_right,
         }

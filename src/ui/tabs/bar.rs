@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::arrange::{self, Frame};
+use super::menu::TabMenu;
 use super::tab::{BAR_HEIGHT, DraggedTab, MAX_WIDTH, TabState, min_width};
 use crate::tabs::{Pane, TabLayout};
 use crate::ui::motion::{BASE, Collapse, glide};
@@ -30,9 +31,12 @@ impl Workspace {
             .map(|(strip, _)| strip.clone())
             .unwrap_or_default();
         let frame = arrange::frame(&self.tab_arrangement, pane, layout, cx);
+        let can_split = pane.tabs.len() > 1 && !layout.is_locked(pane.id);
         let tabs = match &frame.dragging {
-            Some(dragging) => self.render_dragged_strip(pane, layout, &frame, dragging, cx),
-            None => self.render_strip_tabs(pane, layout, cx),
+            Some(dragging) => {
+                self.render_dragged_strip(pane, layout, &frame, dragging, can_split, cx)
+            }
+            None => self.render_strip_tabs(pane, layout, can_split, cx),
         };
         h_flex()
             .relative()
@@ -89,6 +93,7 @@ impl Workspace {
         &self,
         pane: &Pane,
         layout: &TabLayout,
+        can_split: bool,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let now = Instant::now();
@@ -98,7 +103,7 @@ impl Workspace {
             .enumerate()
             .map(|(ix, tab)| {
                 let shown = self.tab_motion.entering(tab, now).unwrap_or(1.);
-                self.strip_tab(pane, tab, tab_state(pane, ix, layout), shown, layout, cx)
+                self.strip_tab(pane, ix, shown, layout, can_split, cx)
             })
             .collect::<Vec<_>>();
         for (leaving, shown) in self.tab_motion.leaving(pane.id, now) {
@@ -108,7 +113,8 @@ impl Workspace {
                 preview: false,
                 pinned: leaving.pinned,
             };
-            let element = self.render_tab(pane.id, &leaving.id, state, layout, cx);
+            let menu = TabMenu::new(pane.id, &leaving.id, state.pinned, layout);
+            let element = self.render_tab(pane.id, &leaving.id, state, menu, cx);
             let ix = leaving.index.min(tabs.len());
             let min = min_width(leaving.pinned);
             tabs.insert(
@@ -127,13 +133,15 @@ impl Workspace {
         layout: &TabLayout,
         frame: &Frame,
         dragging: &str,
+        can_split: bool,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let mut dragged = frame
             .open_gap
             .and(dragged_state(dragging, layout))
             .map(|state| {
-                self.render_tab(pane.id, dragging, state, layout, cx)
+                let menu = TabMenu::new(pane.id, dragging, state.pinned, layout);
+                self.render_tab(pane.id, dragging, state, menu, cx)
                     .into_any_element()
             });
         let mut gap = |index: usize| {
@@ -157,7 +165,7 @@ impl Workspace {
                 continue;
             }
             row.push(gap(index));
-            row.push(self.strip_tab(pane, tab, tab_state(pane, ix, layout), 1., layout, cx));
+            row.push(self.strip_tab(pane, ix, 1., layout, can_split, cx));
             index += 1;
         }
         row.push(gap(index));
@@ -168,13 +176,16 @@ impl Workspace {
     fn strip_tab(
         &self,
         pane: &Pane,
-        tab: &str,
-        state: TabState,
+        ix: usize,
         shown: f32,
         layout: &TabLayout,
+        can_split: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let element = self.render_tab(pane.id, tab, state, layout, cx);
+        let tab = &pane.tabs[ix];
+        let state = tab_state(pane, ix, layout);
+        let menu = TabMenu::for_position(pane, ix, can_split);
+        let element = self.render_tab(pane.id, tab, state, menu, cx);
         let id = tab.to_string();
         let arrangement = self.tab_arrangement.clone();
         let measured = div()
