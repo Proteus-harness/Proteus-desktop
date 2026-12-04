@@ -2140,32 +2140,31 @@ impl Window {
                         .log_err();
                 }
 
-                handle
-                    .update(&mut cx, |_, window, _| {
-                        if window.invalidator.is_dirty()
-                            || !window.next_frame_callbacks.borrow().is_empty()
-                            || window.scene_animation_interval.get().is_some()
-                        {
-                            window.platform_window.schedule_frame();
-                        }
-                    })
-                    .with_context(|| {
-                        format!(
-                            "scheduling follow-up frame for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                let needs_follow_up = || {
+                    invalidator.is_dirty()
+                        || !next_frame_callbacks.borrow().is_empty()
+                        || scene_animation_interval.get().is_some()
+                };
+                if needs_follow_up() {
+                    handle
+                        .update(&mut cx, |_, window, _| {
+                            window.platform_window.schedule_frame()
+                        })
+                        .with_context(|| {
+                            format!(
+                                "scheduling follow-up frame for window {:?}",
+                                handle.window_id()
+                            )
+                        })
+                        .log_err();
+                }
 
                 // Platforms that stop requesting frames for idle windows only
                 // deliver another request after a wakeup. If demand remains
                 // after this frame (the window was re-invalidated mid-draw, or
                 // animations scheduled next-frame callbacks), re-arm the frame
                 // source explicitly.
-                if invalidator.is_dirty()
-                    || !next_frame_callbacks.borrow().is_empty()
-                    || scene_animation_interval.get().is_some()
-                {
+                if needs_follow_up() {
                     invalidator.wake_platform();
                 }
                 #[cfg(feature = "profiler")]
