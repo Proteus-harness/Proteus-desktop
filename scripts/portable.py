@@ -177,6 +177,29 @@ def _ordinary_directory(directory):
     return stat.S_ISDIR(mode) and mode & (ordinary | special) == ordinary
 
 
+def _ignore_replaced_binary(base, name):
+    bin_dir = base / "bin"
+    binary = bin_dir / name
+    if not _ordinary_directory(bin_dir):
+        return None
+    try:
+        mode = binary.lstat().st_mode
+        # copy2 retains destination-only xattrs on an overwrite. Keep the old
+        # staging path for unusual files, attributes and inherited directory ACLs.
+        special = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
+        if (not stat.S_ISREG(mode) or mode & (stat.S_IRWXU | special) != stat.S_IRWXU
+                or not os.access(binary, os.R_OK)
+                or any(os.listxattr(path, follow_symlinks=False) for path in (bin_dir, binary))):
+            return None
+    except OSError:
+        return None
+
+    def ignore(directory, _names):
+        return (name,) if Path(directory) == bin_dir else ()
+
+    return ignore
+
+
 def _ignore_replaced_extensions(base):
     share = base / "share"
     if not all(map(_ordinary_directory, (share, share / "extensions"))):
@@ -250,7 +273,11 @@ def _update(args, selected):
         if not complete:
             ignore = None
             if base_input.absolute() == base:
-                if selected == ("extensions",):
+                if selected in (("desktop",), ("desktop", "core")) and base == PORTABLE:
+                    ignore = _ignore_replaced_binary(base, "proteus-native")
+                elif selected == ("core",) and base == PORTABLE:
+                    ignore = _ignore_replaced_binary(base, "proteus")
+                elif selected == ("extensions",):
                     ignore = _ignore_replaced_extensions(base)
                 elif selected == ("modules",) and base == PORTABLE:
                     # Worker names depend on manifests; only plan from the

@@ -1,8 +1,10 @@
 """Final portable compatibility gate with inert files and synthetic builders."""
 import contextlib
+import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -440,6 +442,54 @@ class PortableCompatibilityTests(unittest.TestCase):
 
         with patch.object(self.portable.shutil, "copytree", side_effect=observed_tree):
             yield reads
+
+    def test_desktop_only_skips_overwritten_binary_and_keeps_aliases(self):
+        base = self.portable.PORTABLE
+        binary = base / "bin/proteus-native"
+        binary.write_bytes(b"old image")
+        hardlink = base / "bin/kept-image"
+        hardlink.hardlink_to(binary)
+        (base / "bin/desktop-alias").symlink_to(binary.name)
+
+        with self.copied_from(base) as reads:
+            self.run_main([])
+        self.assertNotIn("bin/proteus-native", reads)
+        self.assertEqual(reads["bin/kept-image"], len(b"old image"))
+        self.assertEqual(hardlink.read_bytes(), b"old image")
+        alias = base / "bin/desktop-alias"
+        self.assertEqual(alias.readlink(), Path(binary.name))
+        self.assertEqual(alias.read_bytes(), binary.read_bytes())
+        self.assertNotEqual(binary.read_bytes(), hardlink.read_bytes())
+
+    def test_desktop_skip_keeps_the_ordinary_path_for_unusual_binaries(self):
+        base = self.portable.PORTABLE
+        binary = base / "bin/proteus-native"
+        def plan(path):
+            return self.portable._ignore_replaced_binary(path, "proteus-native")
+        binary.chmod(0o555)
+        self.assertIsNone(plan(base))
+        binary.chmod(0o755)
+        for attributed in (binary, binary.parent):
+            with patch.object(os, "listxattr", side_effect=lambda path, **_: ["x"] if path == attributed else []):
+                self.assertIsNone(plan(base))
+        binary.rename(binary.with_name("linked-native"))
+        binary.symlink_to("linked-native")
+        self.assertIsNone(plan(base))
+
+    def test_desktop_install_disk_full_keeps_the_old_ready_package(self):
+        base = self.portable.PORTABLE
+        before = snapshot(base)
+
+        def fail(stage, _flags):
+            self.assertFalse((stage / "bin/proteus-native").exists())
+            raise OSError(errno.ENOSPC, "synthetic out of disk space")
+
+        self.portable.install_desktop.side_effect = fail
+        with self.assertRaisesRegex(OSError, "out of disk space"):
+            self.run_main([])
+        self.assertEqual(snapshot(base), before)
+        self.assertEqual(list(base.parent.glob("Proteus.next-*")), [])
+        self.portable.publish.assert_not_called()
 
     def test_extensions_only_does_not_copy_payload_replaced_by_bundle(self):
         base = self.root / "ready-base"
