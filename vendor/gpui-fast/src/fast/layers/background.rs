@@ -26,14 +26,14 @@ pub(crate) fn bake(
     if !window_opaque {
         return None;
     }
-    bake_operations(&scene.paint_operations, viewport)
+    opaque_quad(&scene.paint_operations, viewport).map(|quad| quad.background.solid.into())
 }
 
-/// [`bake`] over `operations`, the ones painted under the viewport.
-pub(crate) fn bake_operations(
+/// The opaque quad proven to back the viewport in these paint operations.
+pub(crate) fn opaque_quad(
     operations: &[PaintOperation],
     viewport: Bounds<ScaledPixels>,
-) -> Option<Rgba> {
+) -> Option<&Quad> {
     // The primitive drawn last over the viewport, and how many share its
     // draw order, whose drawing order among themselves is by kind.
     let mut top: Option<(DrawOrder, &Primitive)> = None;
@@ -62,7 +62,7 @@ pub(crate) fn bake_operations(
     if sharing_top != 1 || !covers(quad, viewport) {
         return None;
     }
-    Some(quad.background.solid.into())
+    Some(quad)
 }
 
 fn covers(quad: &Quad, viewport: Bounds<ScaledPixels>) -> bool {

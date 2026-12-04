@@ -17,8 +17,8 @@
 
 use crate::{
     App, AtlasTile, Bounds, ContentMask, Corners, DevicePixels, GlobalElementId, Overflow, Pixels,
-    Point, PolychromeSprite, PrepaintStateIndex, Rgba, ScaledPixels, Scene, Size, Style, TileCoord,
-    Window, WindowBackgroundAppearance,
+    Point, PolychromeSprite, PrepaintStateIndex, Quad, Rgba, ScaledPixels, Scene, Size, Style,
+    TileCoord, Window, WindowBackgroundAppearance,
     fast::{
         dependencies::{DependencyRecording, RenderDependencies},
         layers::{
@@ -428,12 +428,13 @@ pub(crate) fn insert_layer(
         if layer.rows.raster_content_supported
             && layer.rows.raster_tiles
             && list_tile_viewport(viewport, translation)
-            && let Some(background) = list_tile_background(
+            && let Some(backdrop) = list_tile_backdrop(
                 &window.next_frame.scene,
                 viewport,
                 window.next_frame.scene.len(),
             )
         {
+            let background = backdrop.background.solid.into();
             let background_changed = record.background != background;
             let layer = window.fast_layers.layers.get_mut(id).unwrap();
             let dirtied = if background_changed {
@@ -484,11 +485,11 @@ pub(crate) fn insert_layer(
     policy::note_work(window, id, 0.);
 }
 
-pub(crate) fn list_tile_background(
+pub(crate) fn list_tile_backdrop(
     scene: &Scene,
     viewport: Bounds<ScaledPixels>,
     end: usize,
-) -> Option<Rgba> {
+) -> Option<&Quad> {
     // A rounded ancestor could cut away some of the quad; the rectangular
     // content mask alone does not certify that the backdrop covers it.
     if scene
@@ -500,7 +501,7 @@ pub(crate) fn list_tile_background(
         return None;
     }
     // The window can have transparent decorations around an opaque chat.
-    background::bake_operations(scene.paint_operations.get(..end)?, viewport)
+    background::opaque_quad(scene.paint_operations.get(..end)?, viewport)
 }
 
 fn list_tile_viewport(viewport: Bounds<ScaledPixels>, translation: Point<ScaledPixels>) -> bool {

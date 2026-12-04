@@ -8,7 +8,7 @@ use crate::{
     Bounds, DevicePixels, PolychromeSprite, Primitive, PrimitiveBatch, ScaledPixels, Scene,
     fast::{
         layers::{
-            paint::{list_tile_background, replay_layers},
+            paint::{list_tile_backdrop, replay_layers},
             scene::{
                 LAYER_TILE_TEXTURE_BASE, decode_layer_tile, drawn_bounds, translate_primitive,
             },
@@ -70,10 +70,25 @@ impl Scene {
         let [marked] = self.scroll_viewports.as_slice() else {
             return None;
         };
-        let viewport = marked.bounds;
+        let mut viewport = marked.bounds;
         // Recheck the backdrop in this frame; a retained list can have a
         // different parent background when it reuses its paint.
-        list_tile_background(self, viewport, marked.operations.start)?;
+        let backdrop = list_tile_backdrop(self, viewport, marked.operations.start)?;
+
+        // The scrollbar can extend below the rows onto the composer. Include
+        // that strip when the same opaque pane continues underneath it.
+        let pane_bottom = backdrop
+            .bounds
+            .intersect(&backdrop.content_mask.bounds)
+            .bottom();
+        let through_scrollbar =
+            Bounds::from_corners(viewport.origin, point(viewport.right(), pane_bottom));
+        if pane_bottom > viewport.bottom()
+            && list_tile_backdrop(self, through_scrollbar, marked.operations.start)
+                .is_some_and(|extended_backdrop| std::ptr::eq(backdrop, extended_backdrop))
+        {
+            viewport = through_scrollbar;
+        }
 
         if self
             .paint_operations
@@ -410,5 +425,20 @@ mod tests {
         reused.replay(start..direct.len(), &direct);
         reused.finish();
         assert_eq!(reused.scroll_surface(), Some(expected));
+    }
+
+    #[test]
+    fn scroll_surface_includes_a_thumb_below_the_rows_on_the_same_backdrop() {
+        let viewport = rectangle(9., 6., 50., 61.);
+        let frame = |thumb_top| {
+            let mut scene = tiled_scene(viewport);
+            scene.insert_primitive(quad(rectangle(55., thumb_top, 3., 12.), rgb(0x555555)));
+            scene.finish();
+            scene.scroll_surface().unwrap()
+        };
+
+        let before = frame(72.);
+        assert_eq!(before.bounds.bottom(), DevicePixels(100));
+        assert_eq!(before, frame(85.));
     }
 }
