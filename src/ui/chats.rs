@@ -2,7 +2,7 @@
 //! that commands and extensions address, and the session list around them.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -67,15 +67,8 @@ impl Workspace {
         for dir in resumed {
             self.insert_chat(dir, window, cx);
         }
-        let restored: std::collections::HashSet<_> =
-            dirs.iter().map(|dir| dir.to_string_lossy()).collect();
-        self.update_tabs(cx, |layout| {
-            // Compare the exact text used by tabs::chat, not normalized Paths.
-            layout.retain(|id| {
-                tabs::chat_dir(id)
-                    .is_none_or(|dir| restored.contains(dir.to_string_lossy().as_ref()))
-            })
-        });
+        let stale = stale_catalog_tabs(&self.layout, dirs.iter().map(PathBuf::as_path), |_| false);
+        self.update_tabs(cx, |layout| retain_catalog_tabs(layout, &stale));
     }
 
     /// Opens a resumed or new session as a regular tab with the keyboard in
@@ -644,22 +637,12 @@ impl Workspace {
                                     .baseline(&summary.session_dir, activity.status);
                             }
                         }
-                        // Match the same lossy text as tabs::chat without
-                        // building a prefixed String for every catalog row.
-                        let known: std::collections::HashSet<_> = sessions
-                            .iter()
-                            .map(|session| session.session_dir.to_string_lossy())
-                            .collect();
-                        let open: std::collections::HashSet<_> =
-                            this.chats.keys().cloned().collect();
-                        this.update_tabs(cx, move |layout| {
-                            layout.retain(|id| {
-                                tabs::chat_dir(id).is_none_or(|dir| {
-                                    known.contains(dir.to_string_lossy().as_ref())
-                                        || open.contains(id)
-                                })
-                            });
-                        });
+                        let stale = stale_catalog_tabs(
+                            &this.layout,
+                            sessions.iter().map(|row| row.session_dir.as_path()),
+                            |id| this.chats.contains_key(id),
+                        );
+                        this.update_tabs(cx, |layout| retain_catalog_tabs(layout, &stale));
                         this.sessions_arrived
                             .get_or_insert_with(std::time::Instant::now);
                         this.set_sessions(sessions, cx);
@@ -730,6 +713,42 @@ impl Workspace {
     }
 }
 
+/// Catalog membership only matters for tabs without a loaded chat. Match the
+/// exact lossy text in the tab ID, not Path equality (which normalizes separators).
+fn stale_catalog_tabs<'a>(
+    layout: &TabLayout,
+    dirs: impl IntoIterator<Item = &'a Path>,
+    mut loaded: impl FnMut(&str) -> bool,
+) -> HashSet<String> {
+    let mut missing: HashSet<_> = layout
+        .panes()
+        .into_iter()
+        .flat_map(|pane| pane.tabs.iter())
+        .filter_map(|id| {
+            tabs::chat_dir(id)
+                .and_then(Path::to_str)
+                .filter(|_| !loaded(id))
+        })
+        .collect();
+    if !missing.is_empty() {
+        for dir in dirs {
+            missing.remove(dir.to_string_lossy().as_ref());
+            if missing.is_empty() {
+                break;
+            }
+        }
+    }
+    missing.into_iter().map(str::to_owned).collect()
+}
+
+fn retain_catalog_tabs(layout: &mut TabLayout, stale: &HashSet<String>) {
+    layout.retain(|id| {
+        tabs::chat_dir(id)
+            .and_then(Path::to_str)
+            .is_none_or(|dir| !stale.contains(dir))
+    });
+}
+
 /// The catalogue owns listed workspaces; keep overrides for unlisted live chats.
 fn forget_catalogued_projects(
     projects: &mut HashMap<PathBuf, PathBuf>,
@@ -747,6 +766,32 @@ fn forget_catalogued_projects(
 mod tests {
     use super::{AppSessionSummary, HashMap, PathBuf, forget_catalogued_projects};
     use proteus_contracts::domain::new_session_id;
+
+    #[test]
+    fn catalog_keeps_loaded_tabs_and_matches_saved_tab_text_exactly() {
+        use super::{Path, TabLayout, retain_catalog_tabs, stale_catalog_tabs, tabs};
+
+        let listed = tabs::chat(Path::new("/s//listed"));
+        let different = tabs::chat(Path::new("/s/listed"));
+        let loaded = tabs::chat(Path::new("/s/unlisted-live"));
+        let mut layout = TabLayout::default();
+        for id in [
+            &listed,
+            &different,
+            &loaded,
+            "codex:existing",
+            "files:project",
+        ] {
+            layout.open(id, |_| false);
+        }
+        let stale = stale_catalog_tabs(&layout, [Path::new("/s//listed")], |id| id == loaded);
+        retain_catalog_tabs(&mut layout, &stale);
+        assert!(!layout.contains(&different));
+        for id in [&listed, &loaded, "codex:existing", "files:project"] {
+            assert!(layout.contains(id));
+        }
+        assert!(layout.validate().is_ok());
+    }
 
     #[test]
     fn catalog_prunes_only_project_overrides_owned_by_listed_sessions() {
