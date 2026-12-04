@@ -72,26 +72,37 @@ fn session_projection_shares_tool_payloads_and_preserves_wire_bytes() {
     ));
 
     let update = session_projection::changed(&session, Change::Updated(1)).unwrap();
+    let session_dir = std::path::Path::new("synthetic");
     let wire = Outgoing::SessionUpdate {
         context: "window",
-        session_dir: std::path::Path::new("synthetic"),
+        session_dir,
         update: &update,
     };
     let before = serde_json::to_vec(&wire).unwrap();
-    for _ in 0..8 {
+    for index in 0..8 {
         let subscriber = wire.clone();
         let Outgoing::SessionUpdate {
-            update: Update::Entries { entries, .. },
-            ..
+            context,
+            session_dir: directory,
+            update: shared,
         } = &subscriber
         else {
+            panic!("expected session update");
+        };
+        assert_eq!(*context, "window");
+        assert!(std::ptr::eq(*directory, session_dir));
+        assert!(std::ptr::eq(*shared, &update));
+        let Update::Entries { entries, .. } = shared else {
             panic!("expected entries update");
         };
         assert!(Arc::ptr_eq(
             entries[0].tool.as_ref().unwrap(),
             session.transcript.entries()[1].tool.as_ref().unwrap(),
         ));
-        assert_eq!(serde_json::to_vec(&subscriber).unwrap(), before);
+        // The other clones borrow the same complete serialization input.
+        if index == 0 {
+            assert_eq!(serde_json::to_vec(&subscriber).unwrap(), before);
+        }
     }
 }
 
