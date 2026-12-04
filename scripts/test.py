@@ -135,10 +135,12 @@ def main(args):
     else:
         env = prepare_desktop(ROOT, args, env)
     selection = [] if explicit_selection(args) else ["--workspace"]
-    result = subprocess.call(["cargo", "test", "--locked", *selection, *args], cwd=ROOT, env=env)
+    cargo_args = args[:args.index("--")] if "--" in args else args
+    command = ["cargo", "test"] if "--locked" in cargo_args else ["cargo", "test", "--locked"]
+    result = subprocess.call([*command, *selection, *args], cwd=ROOT, env=env)
     conformance = conformance_args(args) if extensions_enabled else None
     if result == 0 and conformance is not None:
-        return subprocess.call(["cargo", "test", "--locked", *conformance], cwd=ROOT, env=env)
+        return subprocess.call([*command, *conformance], cwd=ROOT, env=env)
     return result
 
 

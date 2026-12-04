@@ -180,6 +180,26 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(env["PROTEUS_EXTENSIONS_DIR"], str(EXTENSIONS / "packages"))
         self.assertEqual([c.args[0] for c in self.runner.check.call_args_list], [ROOT, EXTENSIONS])
 
+    def test_explicit_lock_is_not_inserted_twice(self):
+        args = ["-p", "proteus-tabs", "--locked", "--lib"]
+        self.runner.main(args)
+        self.runner.subprocess.call.assert_called_once()
+        self.assertEqual(self.runner.subprocess.call.call_args.args[0], ["cargo", "test", *args])
+
+        runner = load_runner()
+        runner.main(["--extensions", "--release", "--locked"])
+        commands = [call.args[0] for call in runner.subprocess.call.call_args_list]
+        self.assertEqual(commands, [
+            ["cargo", "test", "--workspace", "--release", "--locked"],
+            ["cargo", "test", "--release", "--locked", "-p", "proteus-native", "--bin",
+             "proteus-native", runner.CONFORMANCE, "--", "--ignored", "--exact"],
+        ])
+
+        runner = load_runner()
+        runner.main(["--", "--locked"])
+        self.assertEqual(runner.subprocess.call.call_args.args[0],
+                         ["cargo", "test", "--locked", "--workspace", "--", "--locked"])
+
     def test_build_extensions_is_the_only_build_opt_in(self):
         self.runner.main(["--build-extensions", "--release"])
         env = self.runner.subprocess.call.call_args.kwargs["env"]
