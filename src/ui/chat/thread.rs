@@ -1,5 +1,6 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (переход от строки субагента к его чату).
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
@@ -284,25 +285,20 @@ impl Chat {
                 cx,
             ),
             (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
-                let (role, description) = crate::transcript::subagent::task_caption(tool);
-                let agent = AppTranscriptSubagent {
-                    child_thread_id: tool.metadata["child_thread_id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    session: crate::transcript::subagent::task_session(tool),
-                    role: format::clip(role, 80),
-                    description: description.map(|description| format::clip(description, 200)),
-                    status: crate::transcript::subagent::task_status(tool).to_owned(),
-                    iterations: None,
-                    tools: Vec::new(),
-                };
-                render_subagent(entry.key, &agent, self.session.connected, cx)
+                render_subagent(
+                    entry.key,
+                    SubagentSource::Task(tool),
+                    self.session.connected,
+                    cx,
+                )
             }
             (_, Role::System, Some(tool), _) => render_tool(self, entry, tool, expanded, false, cx),
-            (_, Role::System, None, Some(agent)) => {
-                render_subagent(entry.key, agent, self.session.connected, cx)
-            }
+            (_, Role::System, None, Some(agent)) => render_subagent(
+                entry.key,
+                SubagentSource::Progress(agent),
+                self.session.connected,
+                cx,
+            ),
             (_, Role::System, None, None) => render_note(entry, cx),
         };
         let body = if entry.role == Role::User {
@@ -630,26 +626,64 @@ fn render_note(entry: &Entry, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+enum SubagentSource<'a> {
+    Task(&'a AppTranscriptTool),
+    Progress(&'a AppTranscriptSubagent),
+}
+
 fn render_subagent(
     key: u64,
-    agent: &AppTranscriptSubagent,
+    source: SubagentSource<'_>,
     connected: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
+    use crate::transcript::subagent::{task_caption, task_session, task_status};
+    let (role, description, lifecycle, child_thread_id, session) = match source {
+        SubagentSource::Task(tool) => {
+            let (role, description) = task_caption(tool);
+            let description = description
+                .map(|text| {
+                    let mut text = format::clip(text, 200);
+                    // Keep the old second trim at the cap without producing
+                    // another owned copy of the caption.
+                    text.truncate(text.trim_end().len());
+                    text
+                })
+                .filter(|text| !text.is_empty());
+            (
+                SharedString::from(format::clip(role, 80)),
+                description,
+                task_status(tool),
+                tool.metadata["child_thread_id"]
+                    .as_str()
+                    .unwrap_or_default(),
+                task_session(tool).map(Cow::Owned),
+            )
+        }
+        SubagentSource::Progress(agent) => (
+            SharedString::from(agent.role.as_str()),
+            agent
+                .description
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .map(|text| format::clip(text, 200)),
+            agent.status.as_str(),
+            agent.child_thread_id.as_str(),
+            agent.session.as_ref().map(Cow::Borrowed),
+        ),
+    };
+    let link = session
+        .filter(|session| session.session_dir.is_absolute())
+        .map(|session| (child_thread_id.to_owned(), session.into_owned()));
     let theme = cx.theme();
     // Agent lifecycle statuses mapped onto the tool status icons.
-    let status = match crate::transcript::subagent::status(&agent.status) {
+    let status = match crate::transcript::subagent::status(lifecycle) {
         "running" => "running",
         "completed" | "done" => "done",
         "errored" | "failed" => "failed",
         _ => "interrupted",
     };
-    let session = agent
-        .session
-        .clone()
-        .filter(|session| session.session_dir.is_absolute());
-    let available = session.is_some();
-    let child_thread_id = agent.child_thread_id.clone();
+    let available = link.is_some();
     let action = if available {
         "Открыть чат субагента в соседней панели"
     } else {
@@ -664,12 +698,12 @@ fn render_subagent(
         .gap_2()
         .py_1()
         .text_sm()
-        .when(available, |row| {
+        .when_some(link, |row, (child_thread_id, session)| {
             row.chat_disclosure(cx)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(ChatEvent::OpenSubagent {
                         child_thread_id: child_thread_id.clone(),
-                        session: session.clone().expect("available child session"),
+                        session: session.clone(),
                     });
                 }))
         })
@@ -677,7 +711,7 @@ fn render_subagent(
             row.text_color(theme.chat_secondary_foreground)
                 .hover(|style| style.text_color(theme.foreground))
         })
-        .child(if agent.status == "unknown" {
+        .child(if lifecycle == "unknown" {
             Icon::new(gpui_kit::assets::IconName::MessageSquare)
                 .small()
                 .tone(IconTone::Muted)
@@ -687,20 +721,11 @@ fn render_subagent(
         })
         .child(
             div().min_w_0().max_w(relative(0.35)).font_semibold().child(
-                caption(row_id("subagent-role", key), agent.role.clone())
-                    .description(Some(action.into())),
+                caption(row_id("subagent-role", key), role).description(Some(action.into())),
             ),
         )
-        .when_some(
-            agent.description.as_deref().filter(|text| !text.is_empty()),
-            |row, description| {
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(faded(format::clip(description, 200))),
-                )
-            },
-        )
+        .when_some(description, |row, description| {
+            row.child(div().flex_1().min_w_0().child(faded(description)))
+        })
         .into_any_element()
 }
