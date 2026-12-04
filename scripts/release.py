@@ -161,7 +161,7 @@ def source_archive(source, destination, records):
                     raise subprocess.CalledProcessError(snapshot.returncode, args)
                 if read_error is not None:
                     raise read_error
-        with tarfile.open(destination, "w:gz") as archive:
+        with tarfile.open(destination, "w:gz", compresslevel=8) as archive:
             archive.add(exported, arcname="sources")
 
 
