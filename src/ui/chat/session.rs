@@ -22,7 +22,8 @@ pub(in crate::ui) struct Session {
     pub(super) pending_cursor: PendingCursor,
     pub transcript: Transcript,
     pub execution: AppExecutionState,
-    pub pending: Option<AppPendingRequests>,
+    /// Complete server snapshot, shared unchanged with extension projections.
+    pub pending: Option<Arc<AppPendingRequests>>,
     pub connected: bool,
     pub link_error: Option<SharedString>,
     /// This session's server closed its stream; the shared Core may still live.

@@ -25,7 +25,8 @@ pub struct State {
     pub config: Option<Arc<ConfigSummary>>,
     pub context: Option<Context>,
     pub execution: AppExecutionState,
-    pub pending: Option<AppPendingRequests>,
+    #[serde(serialize_with = "serialize_shared")]
+    pub pending: Option<Arc<AppPendingRequests>>,
     pub activity: Option<AppSessionActivity>,
 }
 

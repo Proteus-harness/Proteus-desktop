@@ -32,10 +32,9 @@ fn session_shutdown_only_emits_session_state_and_preserves_shared_api_identity()
                 error: None,
             });
             session.feedback.execution(&session.execution);
-            session.pending = Some(AppPendingRequests::new(
-                uuid::Uuid::from_u128(1),
-                "observed-stream".into(),
-            ));
+            session.pending = Some(
+                AppPendingRequests::new(uuid::Uuid::from_u128(1), "observed-stream".into()).into(),
+            );
             Chat::base(
                 // Reconnect exercises local state without issuing config HTTP.
                 // The shared API identity is attached before session Shutdown.

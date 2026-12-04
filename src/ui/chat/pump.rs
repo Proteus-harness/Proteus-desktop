@@ -262,7 +262,7 @@ impl Chat {
                             .any(|request| &request.approval_id == id)
                     });
                     session.feedback.queued(&snapshot.queued_user_messages);
-                    session.pending = Some(*snapshot);
+                    session.pending = Some(snapshot.into());
                 }
                 if let Some(pending) = &session.pending {
                     self.user_input.retain(pending);
