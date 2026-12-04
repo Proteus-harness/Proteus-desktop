@@ -3,7 +3,7 @@
 //! existing project chat; an explicit restart replaces the server.
 
 use crate::ui::kit::ButtonLabel as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
@@ -257,50 +257,46 @@ impl Launcher {
 
     fn render_picker(&self, error: Option<SharedString>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let recent: Vec<PathBuf> = prefs::current(cx)
-            .recent
-            .iter()
-            .map(Path::to_path_buf)
-            .collect();
-        let rows =
-            recent.into_iter().enumerate().map(|(index, path)| {
-                let exists = path.is_dir();
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                let shown = path.display().to_string();
-                h_flex()
-                    .id(("recent-workspace", index))
-                    .px_3()
-                    .py_2()
-                    .gap_3()
-                    .items_center()
-                    .rounded(theme.radius)
-                    .when(exists, |row| {
-                        row.cursor_pointer()
-                            .pressable(cx)
-                            .hover(|row| row.bg(theme.list_hover))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open(path.clone(), window, cx)
-                            }))
-                    })
-                    .when(!exists, |row| row.opacity(0.5))
-                    .child(Icon::new(Lucide::Folder).small().tone(IconTone::Muted))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(div().text_sm().font_medium().child(faded(name)))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                faded(if exists {
-                                    shown
-                                } else {
-                                    format!("{shown} · папка не найдена")
-                                }),
-                            )),
-                    )
-            });
-        let has_recent = prefs::current(cx).recent.iter().next().is_some();
+        let mut recent = prefs::current(cx).recent.iter().peekable();
+        let has_recent = recent.peek().is_some();
+        let rows = recent.enumerate().map(|(index, path)| {
+            let exists = path.is_dir();
+            let name = chrome::folder_name(path);
+            let shown = if exists {
+                path.display().to_string()
+            } else {
+                format!("{} · папка не найдена", path.display())
+            };
+            h_flex()
+                .id(("recent-workspace", index))
+                .px_3()
+                .py_2()
+                .gap_3()
+                .items_center()
+                .rounded(theme.radius)
+                .when(exists, |row| {
+                    let path = path.to_path_buf();
+                    row.cursor_pointer()
+                        .pressable(cx)
+                        .hover(|row| row.bg(theme.list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open(path.clone(), window, cx)
+                        }))
+                })
+                .when(!exists, |row| row.opacity(0.5))
+                .child(Icon::new(Lucide::Folder).small().tone(IconTone::Muted))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(div().text_sm().font_medium().child(faded(name)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(faded(shown)),
+                        ),
+                )
+        });
         v_flex()
             .size_full()
             .items_center()
