@@ -92,6 +92,7 @@ pub(super) struct ChatScroller {
     middle: MiddleScroll,
     history_edges: (bool, bool),
     archived: bool,
+    unseen_live_edit: bool,
     renderer_generation: u64,
     height_key: Option<HeightCacheKey>,
     height_load: Option<Task<()>>,
@@ -207,6 +208,7 @@ impl ChatScroller {
             middle: MiddleScroll::default(),
             history_edges: (false, false),
             archived: false,
+            unseen_live_edit: false,
             renderer_generation: 0,
             height_key: None,
             height_load: None,
@@ -483,9 +485,12 @@ impl ChatScroller {
         &mut self,
         range: Option<HistoryRange>,
         seeking: bool,
+        unseen_live_edit: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.scrollbar.set_range(range, seeking) {
+        let edit_changed =
+            std::mem::replace(&mut self.unseen_live_edit, unseen_live_edit) != unseen_live_edit;
+        if self.scrollbar.set_range(range, seeking) || edit_changed {
             cx.notify();
         }
     }
@@ -744,7 +749,7 @@ impl ChatScroller {
     fn scrolled_up(&self) -> bool {
         // Collapsing a row retains blank room to keep the viewport steady.
         // Only actual content below the viewport warrants a jump button.
-        self.archived
+        (self.archived && (self.unseen_live_edit || !self.scrollbar.document_tail_loaded()))
             || !self.following
                 && if self.footer.visible() {
                     self.list.bounds_for_item(self.row_count()).map_or_else(
@@ -1182,7 +1187,7 @@ impl RenderOnce for ChatList {
             (
                 state.list.clone(),
                 state.scrollbar.clone(),
-                state.archived || state.show_jump,
+                state.show_jump,
                 state.row_count(),
                 state.wheel.layout_ready.clone(),
                 state.middle.origin(),

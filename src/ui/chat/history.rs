@@ -56,6 +56,8 @@ pub(super) struct History {
 struct HistoryWindow {
     start: usize,
     transcript: Transcript,
+    /// A live edit overlapped rows in this frozen reading window.
+    unseen_edit: bool,
 }
 
 impl HistoryWindow {
@@ -212,6 +214,20 @@ impl History {
         self.archive.is_some()
     }
 
+    pub(super) fn note_live_change(&mut self, change: Change) -> bool {
+        let row = match change {
+            Change::Updated(row) | Change::Spliced { start: row, .. } => self.live_start() + row,
+            Change::None | Change::Pushed => return false,
+        };
+        let Some(window) = &mut self.archive else {
+            return false;
+        };
+        if row >= window.end() || (row < window.start && matches!(change, Change::Updated(_))) {
+            return false;
+        }
+        !std::mem::replace(&mut window.unseen_edit, true)
+    }
+
     /// Independent readers keep this exact revision without changing the UI window.
     pub(super) fn copy_cursor(&self, live: &Transcript) -> Option<AppTranscriptCursor> {
         self.request(Direction::Older, live)
@@ -278,6 +294,7 @@ impl History {
             (Some(_), _) => self.latest(live),
             (None, _) => vec![change],
         };
+        self.note_live_change(change);
         self.cursor = next;
         self.epoch += 1;
         self.loading = false;
@@ -409,6 +426,7 @@ impl History {
         self.archive = Some(HistoryWindow {
             start: page.start,
             transcript,
+            unseen_edit: false,
         });
         if !removed.is_empty() {
             changes.push(Change::Spliced {
@@ -516,6 +534,7 @@ impl History {
         self.archive = Some(HistoryWindow {
             start: page.start,
             transcript,
+            unseen_edit: false,
         });
         self.seek = None;
         Some((changes, target))
@@ -598,8 +617,13 @@ impl Chat {
 
     pub(super) fn sync_history_range(&self, cx: &mut Context<Self>) {
         let range = self.history.range(&self.session.transcript);
+        let unseen_edit = self
+            .history
+            .archive
+            .as_ref()
+            .is_some_and(|window| window.unseen_edit);
         self.scroller.update(cx, |state, cx| {
-            state.set_history_range(range, self.history.seek.is_some(), cx);
+            state.set_history_range(range, self.history.seek.is_some(), unseen_edit, cx);
         });
     }
 

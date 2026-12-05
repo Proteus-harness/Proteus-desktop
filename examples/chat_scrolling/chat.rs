@@ -106,6 +106,7 @@ impl Fixture {
                     total: ROWS,
                 }),
                 false,
+                false,
                 cx,
             );
             scroller.scroll_to_history(

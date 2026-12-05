@@ -798,6 +798,66 @@ fn archived_wheel_movement_stays_paused_and_an_explicit_jump_still_works() {
 }
 
 #[test]
+fn a_visible_tail_in_history_hides_the_jump_until_new_content_arrives() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    let range = HistoryRange {
+        start: 166,
+        rows: 3,
+        total: 169,
+    };
+    let scroller = cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut state = ChatScroller::new(true);
+            state.list.splice(0..0, 3);
+            state.set_archived(true, cx);
+            state.set_history_range(Some(range), false, false, cx);
+            state
+        })
+    });
+    let view = cx.update(|_, cx| {
+        cx.new(|_| DisclosureRows {
+            scroller: scroller.clone(),
+            height: Default::default(),
+        })
+    });
+    cx.draw(point(px(0.), px(0.)), size(px(300.), px(600.)), |_, _| {
+        view.clone().into_any_element()
+    });
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            assert!(state.list.bounds_for_item(2).is_some());
+            assert!(!state.scrolled_up());
+            assert!(!state.following);
+
+            state.set_history_range(
+                Some(HistoryRange {
+                    total: 170,
+                    ..range
+                }),
+                false,
+                false,
+                cx,
+            );
+            assert!(state.scrolled_up());
+
+            state.set_history_range(Some(range), false, true, cx);
+            assert!(state.scrolled_up());
+
+            state.set_history_range(None, false, false, cx);
+            assert!(
+                state.scrolled_up(),
+                "an archive without a known range can hide newer rows"
+            );
+        });
+    });
+}
+
+#[test]
 fn wheel_after_a_seek_cancels_positioning_but_horizontal_child_input_does_not() {
     let mut state = folded_tail(true);
     state.scrollbar.set_offset(point(px(0.), px(-30.)));

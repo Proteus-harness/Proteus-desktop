@@ -324,12 +324,13 @@ impl Chat {
         if change == Change::None {
             return;
         }
+        let unseen_edit = self.history.note_live_change(change);
         if self.history.archived() {
             self.invalidate_archived_live_heights(cx);
         } else {
             self.apply_row_change(change, reconciles_rows(change), update, cx);
         }
-        if matches!(change, Change::Pushed | Change::Spliced { .. }) {
+        if unseen_edit || matches!(change, Change::Pushed | Change::Spliced { .. }) {
             self.sync_history_range(cx);
         }
     }

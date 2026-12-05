@@ -137,6 +137,13 @@ impl HistoryScrollbar {
         self.state.get().range.is_some()
     }
 
+    pub(super) fn document_tail_loaded(&self) -> bool {
+        self.state
+            .get()
+            .range
+            .is_some_and(|range| range.start + range.rows == range.total)
+    }
+
     pub(super) fn document_start(&self) -> usize {
         self.state.get().range.map_or(0, |range| range.start)
     }

@@ -327,6 +327,35 @@ fn overlapping_live_tail_keeps_older_visible_rows_until_the_anchor_reaches_live(
 }
 
 #[test]
+fn overlapping_history_can_hide_a_live_edit_without_gaining_a_row() {
+    let (mut history, mut live) = fixture();
+    let requested = history.request(Direction::Older, &live).unwrap();
+    history
+        .accept_page(&live, Direction::Older, &requested, page(900, 950), 0..2)
+        .unwrap();
+    assert!(history.at_live_tail(&live));
+    assert!(!history.archive.as_ref().unwrap().unseen_edit);
+    assert!(!history.note_live_change(Change::Pushed));
+
+    let mut revised = rows(950, 1000);
+    revised.last_mut().unwrap().text = "updated live reply".into();
+    history.apply(&mut live, revised, Some(cursor("first", 950)));
+    assert!(history.at_live_tail(&live));
+    assert!(history.archive.as_ref().unwrap().unseen_edit);
+    assert_eq!(
+        &*history.displayed(&live).entries().last().unwrap().text,
+        "row 999"
+    );
+
+    history.latest(&live);
+    assert!(history.archive.is_none());
+    assert_eq!(
+        &*history.displayed(&live).entries().last().unwrap().text,
+        "updated live reply"
+    );
+}
+
+#[test]
 fn byte_budget_counts_tool_payloads_and_preserves_visible_rows() {
     let (mut history, live) = fixture();
     let requested = history.request(Direction::Older, &live).unwrap();
