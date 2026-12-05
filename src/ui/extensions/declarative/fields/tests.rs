@@ -54,7 +54,7 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
             view.prepare_fields(&input("new-change", Some("new-submit"), 7), window, cx);
             let retained = &view.fields.inputs["note"];
             assert!(matches!(&retained.state, Text::Area(state) if state.entity_id() == native));
-            assert_eq!(retained.state.value(cx).as_ref(), "unsent draft");
+            assert_eq!(retained.state.text(cx), "unsent draft");
             assert_eq!(state.read(cx).selected_text().to_string(), "unsent");
             assert_eq!(retained.lines, 7);
             assert_eq!(

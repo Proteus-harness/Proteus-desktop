@@ -7,7 +7,7 @@ use super::widget_action::WidgetAction;
 use super::{terminal::TerminalView, view::DeclarativeView};
 use crate::declarative::widget::Node;
 use crate::ui::layout_readiness::Token;
-use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, Rope, TextareaState};
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -23,10 +23,10 @@ pub(super) enum Text {
 }
 
 impl Text {
-    pub fn value(&self, cx: &App) -> SharedString {
+    pub fn text<'a>(&self, cx: &'a App) -> &'a Rope {
         match self {
-            Text::Line(state) => state.read(cx).value(),
-            Text::Area(state) => state.read(cx).value(),
+            Text::Line(state) => state.read(cx).text(),
+            Text::Area(state) => state.read(cx).text(),
         }
     }
 
@@ -446,7 +446,7 @@ impl DeclarativeView {
                     }
                     if input.value != *value {
                         input.value = value.clone();
-                        if input.state.value(cx).as_ref() != value {
+                        if input.state.text(cx) != value.as_str() {
                             input.state.set_value(value.clone(), window, cx);
                         }
                     }

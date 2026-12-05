@@ -5,6 +5,7 @@
 //! are compact. A `panel_editor` is the editor area under them: a line on
 //! top and the editor background behind a `flush` input and its bar.
 
+use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -121,7 +122,7 @@ impl DeclarativeView {
                 .fields
                 .inputs
                 .get(id)
-                .is_some_and(|input| input.state.value(cx).matches('\n').count() >= *lines),
+                .is_some_and(|input| input.state.text(cx).lines_len() > *lines),
             _ => false,
         });
         v_flex()
