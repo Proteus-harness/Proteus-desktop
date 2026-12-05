@@ -309,7 +309,7 @@ impl HistoryScrollbar {
         }
         self.geometry.borrow_mut().release_pin();
         if released && let Some(range) = self.state.get().range {
-            self.refresh_geometry(range);
+            self.refresh_geometry(range, self.max_offset());
         }
     }
 
@@ -328,7 +328,7 @@ impl HistoryScrollbar {
         state.waiting = false;
         state.local = Some(target);
         self.state.set(state);
-        self.refresh_geometry(range);
+        self.refresh_geometry(range, self.max_offset());
         // Resident drag positions already have real pixel geometry. Do not
         // publish a frame at row offset zero before applying its fraction.
         if target.fraction == 0. || self.native_height(target.row).is_some() {
@@ -369,7 +369,7 @@ impl HistoryScrollbar {
             item_ix: index,
             offset_in_item: height * target.fraction,
         });
-        self.refresh_geometry(range);
+        self.refresh_geometry(range, self.max_offset());
         if let Some((requested, position)) = state.displayed
             && requested == target
         {
@@ -428,9 +428,8 @@ impl HistoryScrollbar {
         (self.height() - self.list.viewport_bounds().size.height).max(px(0.))
     }
 
-    fn refresh_geometry(&self, range: HistoryRange) {
+    fn refresh_geometry(&self, range: HistoryRange, max: Pixels) {
         let unit = self.unit();
-        let max = self.max_offset();
         self.geometry.borrow_mut().refresh_observed(
             &self.list,
             range,
@@ -564,7 +563,8 @@ impl ScrollbarHandle for HistoryScrollbar {
         let held_height = self.height();
         let max = (held_height - self.list.viewport_bounds().size.height).max(px(0.));
         let offset = (-offset.y).clamp(px(0.), max);
-        self.refresh_geometry(range);
+        // Clamp and map the target using one snapshot of the extent.
+        self.refresh_geometry(range, max);
         let ordinal = f32::from(offset / self.unit());
         let target = if offset >= max {
             ScrollTarget {
@@ -602,7 +602,7 @@ impl ScrollbarHandle for HistoryScrollbar {
         state.seek_height = Some(height);
         self.state.set(state);
         if let Some(range) = state.range {
-            self.refresh_geometry(range);
+            self.refresh_geometry(range, self.max_offset());
             self.geometry
                 .borrow_mut()
                 .pin(self.list.logical_scroll_top(), position);
