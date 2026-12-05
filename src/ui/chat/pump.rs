@@ -7,7 +7,7 @@ use proteus_contracts::domain::Event as RuntimeEvent;
 
 use super::context_usage::ContextUsage;
 use super::row_layout::{reconciles_rows, row_layout, spliced_tool_runs};
-use super::stream_batch::{BatchItem, batches, ready_batch, yield_after_batch};
+use super::stream_batch::{BatchItem, ReadyBatch, ready_batch, yield_after_batch};
 use super::{Chat, ChatEvent};
 use crate::connection::PumpItem;
 use crate::transcript::Change;
@@ -70,23 +70,25 @@ pub(super) fn start(events: async_channel::Receiver<PumpItem>, cx: &mut Context<
 
 impl Chat {
     /// Partition only the already-ready batch; no timer delays incoming text.
-    pub(super) fn apply_batch(&mut self, batch: Vec<PumpItem>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn apply_batch(
+        &mut self,
+        batch: impl Into<ReadyBatch>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut shown = false;
-        for item in batches(batch) {
-            match item {
-                BatchItem::Barrier(item) => shown |= self.apply(item, cx),
-                BatchItem::Text(run) => {
-                    let outcome = self.session.apply_text_run(run);
-                    for change in outcome.layout_changes() {
-                        self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
-                    }
-                    for change in outcome.event_changes() {
-                        cx.emit(ChatEvent::entries_changed(change));
-                    }
-                    shown |= outcome.shown();
+        batch.into().for_each(|item| match item {
+            BatchItem::Barrier(item) => shown |= self.apply(item, cx),
+            BatchItem::Text(run) => {
+                let outcome = self.session.apply_text_run(run);
+                for change in outcome.layout_changes() {
+                    self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
                 }
+                for change in outcome.event_changes() {
+                    cx.emit(ChatEvent::entries_changed(change));
+                }
+                shown |= outcome.shown();
             }
-        }
+        });
         shown
     }
 

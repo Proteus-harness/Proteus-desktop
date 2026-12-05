@@ -8,15 +8,20 @@ const MAX_READY_EVENTS: usize = 256;
 pub(super) fn ready_batch(
     first: PumpItem,
     events: &async_channel::Receiver<PumpItem>,
-) -> Vec<PumpItem> {
-    let mut batch = vec![first];
-    for _ in 1..MAX_READY_EVENTS {
+) -> ReadyBatch {
+    let Ok(second) = events.try_recv() else {
+        return ReadyBatch::One(first);
+    };
+    let mut batch = Vec::with_capacity(4);
+    batch.push(first);
+    batch.push(second);
+    for _ in 2..MAX_READY_EVENTS {
         let Ok(item) = events.try_recv() else {
             break;
         };
         batch.push(item);
     }
-    batch
+    ReadyBatch::Many(batch)
 }
 
 /// A ready receiver must not keep the foreground task in one unbounded poll.
@@ -39,6 +44,38 @@ pub(super) enum BatchItem {
     Barrier(PumpItem),
 }
 
+pub(super) enum ReadyBatch {
+    One(PumpItem),
+    Many(Vec<PumpItem>),
+}
+
+impl From<Vec<PumpItem>> for ReadyBatch {
+    fn from(items: Vec<PumpItem>) -> Self {
+        Self::Many(items)
+    }
+}
+
+impl ReadyBatch {
+    pub(super) fn for_each(self, mut apply: impl FnMut(BatchItem)) {
+        match self {
+            Self::One(item) => apply(BatchItem::from_item(item)),
+            Self::Many(items) => batches(items).for_each(apply),
+        }
+    }
+}
+
+impl BatchItem {
+    fn from_item(item: PumpItem) -> Self {
+        let PumpItem::Event(event) = item else {
+            return Self::Barrier(item);
+        };
+        match TextRun::new(event) {
+            Ok(run) => Self::Text(run),
+            Err(event) => Self::Barrier(PumpItem::Event(event)),
+        }
+    }
+}
+
 pub(super) struct Batches {
     items: std::iter::Peekable<std::vec::IntoIter<PumpItem>>,
 }
@@ -53,13 +90,9 @@ impl Iterator for Batches {
     type Item = BatchItem;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let item = self.items.next()?;
-        let PumpItem::Event(event) = item else {
-            return Some(BatchItem::Barrier(item));
-        };
-        let mut run = match TextRun::new(event) {
-            Ok(run) => run,
-            Err(event) => return Some(BatchItem::Barrier(PumpItem::Event(event))),
+        let mut run = match BatchItem::from_item(self.items.next()?) {
+            BatchItem::Text(run) => run,
+            barrier => return Some(barrier),
         };
         while matches!(self.items.peek(), Some(PumpItem::Event(event)) if run.accepts(event)) {
             let Some(PumpItem::Event(event)) = self.items.next() else {

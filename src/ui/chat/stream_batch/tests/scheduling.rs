@@ -28,14 +28,13 @@ fn ready_batches_leave_overflow_in_fifo_order_including_barriers() {
     drop(send);
     let first = receive.try_recv().unwrap();
     let first = ready_batch(first, &receive);
-    assert_eq!(first.len(), MAX_READY_EVENTS);
     assert_eq!(receive.len(), MAX_READY_EVENTS + 3);
     let mut actual = Vec::new();
     let mut lengths = Vec::new();
     let mut current = Some(first);
     while let Some(batch) = current.take() {
-        lengths.push(batch.len());
-        for item in batches(batch) {
+        let before = actual.len();
+        batch.for_each(|item| {
             match item {
                 BatchItem::Text(run) => actual.extend(
                     run.into_events()
@@ -44,7 +43,8 @@ fn ready_batches_leave_overflow_in_fifo_order_including_barriers() {
                 ),
                 BatchItem::Barrier(item) => actual.push(wire(&item)),
             }
-        }
+        });
+        lengths.push(actual.len() - before);
         current = receive
             .try_recv()
             .ok()
@@ -58,7 +58,7 @@ fn ready_batches_leave_overflow_in_fifo_order_including_barriers() {
 fn partial_batch_returns_without_waiting_for_the_budget() {
     let (send, receive) = async_channel::unbounded();
     let batch = ready_batch(PumpItem::Connected, &receive);
-    assert_eq!(batch.len(), 1);
+    assert!(matches!(batch, ReadyBatch::One(PumpItem::Connected)));
     assert!(!receive.is_closed());
     assert!(
         send.try_send(PumpItem::Disconnected("later".into()))
@@ -98,7 +98,7 @@ fn text_reducer_matches_unbatched_oracle_across_ready_limits() {
     let (mut actual, _) = ready();
     let (mut expected, _) = ready();
     while let Ok(first) = receive.try_recv() {
-        for item in batches(ready_batch(first, &receive)) {
+        ready_batch(first, &receive).for_each(|item| {
             let BatchItem::Text(run) = item else {
                 panic!("text-only fixture")
             };
@@ -112,7 +112,7 @@ fn text_reducer_matches_unbatched_oracle_across_ready_limits() {
                 changes
             );
             assert_eq!(observed_rows(&actual), observed_rows(&expected));
-        }
+        });
     }
     assert_eq!(&*actual.transcript.entries()[0].text, source);
 }
