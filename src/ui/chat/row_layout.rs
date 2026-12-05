@@ -48,7 +48,10 @@ pub(super) fn row_context(
     }
     if range.start + range.rows < range.total {
         let last = entries.len() - 1;
-        context.trailing = if compact {
+        context.trailing = if context.leading.end == entries.len() {
+            // Both edges clip the same run; the leading scan found it already.
+            context.leading.clone()
+        } else if compact {
             crate::transcript::tool_run(entries, last).unwrap_or(last..last + 1)
         } else {
             last..last + 1
