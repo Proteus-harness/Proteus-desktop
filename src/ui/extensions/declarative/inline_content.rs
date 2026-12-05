@@ -9,7 +9,11 @@ use crate::declarative::widget::InlineContent;
 use crate::ui::extensions::Host;
 use gpui_kit::base::text::{MarkdownExtensions, MarkdownNode};
 use gpui_kit::*;
-use std::{cell::OnceCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 struct Slot {
     language: String,
@@ -32,6 +36,21 @@ pub(super) struct Slots {
 }
 
 impl Slots {
+    fn remove_missing(&mut self, specifications: &[InlineContent]) -> bool {
+        let before = self.slots.len();
+        // A small resident set can find every key early in a growing
+        // document; only index larger, reasonably balanced passes.
+        if before >= 64 && (32..=before.saturating_mul(2)).contains(&specifications.len()) {
+            let retained: HashSet<&str> =
+                specifications.iter().map(|slot| slot.id.as_str()).collect();
+            self.slots.retain(|id, _| retained.contains(id.as_str()));
+        } else {
+            self.slots
+                .retain(|id, _| specifications.iter().any(|slot| slot.id == *id));
+        }
+        before != self.slots.len()
+    }
+
     pub(super) fn sync(
         &mut self,
         id: &str,
@@ -46,10 +65,7 @@ impl Slots {
         if specifications.is_empty() && self.slots.is_empty() {
             return;
         }
-        let before = self.slots.len();
-        self.slots
-            .retain(|id, _| specifications.iter().any(|slot| slot.id == *id));
-        let mut changed = before != self.slots.len();
+        let mut changed = self.remove_missing(specifications);
         // Only materialize the shared context if a child can consume it.
         let languages = routes.languages.get_or_init(|| content::languages(cx));
         let context = || {
