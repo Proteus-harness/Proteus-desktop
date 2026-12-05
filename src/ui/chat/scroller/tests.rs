@@ -275,7 +275,14 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
     });
     cx.update(|_, cx| {
         scroller.update(cx, |state, _| {
-            let after = state.hold.as_ref().unwrap().until.unwrap() + Duration::from_millis(1);
+            let Some(Hold::Rows {
+                until: Some(deadline),
+                ..
+            }) = state.hold
+            else {
+                panic!("expected a disclosure in motion");
+            };
+            let after = deadline + Duration::from_millis(1);
             state.step(after, true);
         })
     });
@@ -298,6 +305,15 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
 
 #[test]
 fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
+    collapse_near_the_end(false);
+}
+
+#[test]
+fn closing_a_tool_chain_releases_visible_room_after_the_final_collapse_layout() {
+    collapse_near_the_end(true);
+}
+
+fn collapse_near_the_end(tool_chain: bool) {
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
@@ -343,14 +359,25 @@ fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
     cx.update(|_, cx| {
         assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
     });
-    cx.update(|_, cx| scroller.update(cx, |state, cx| state.toggled(3..4, true, cx)));
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            if tool_chain {
+                state.tool_chain_toggled(3..4, false, true, cx);
+            } else {
+                state.toggled(3..4, true, cx);
+            }
+        })
+    });
     draw(cx);
     height.set(px(100.));
     cx.update(|_, cx| {
         scroller.update(cx, |state, _| {
             // The render performs the frame step just before laying out the
             // new height. Advance the deadline without adding a second step.
-            state.hold.as_mut().unwrap().until = Some(Instant::now());
+            let Some(Hold::Rows { until, .. }) = &mut state.hold else {
+                panic!("expected a disclosure in motion");
+            };
+            *until = Some(Instant::now());
         });
     });
     draw(cx);
@@ -359,10 +386,42 @@ fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
         assert_eq!(state.list.logical_scroll_top(), anchor);
         assert!(state.tail.height() > px(0.));
     });
-    draw(cx);
-    cx.update(|_, cx| {
-        assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
-    });
+    if tool_chain {
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, _| {
+                let visible = state.list.viewport_bounds().bottom()
+                    - state.list.bounds_for_item(state.row_count()).unwrap().top()
+                    - super::EDGE * 2.;
+                let now = Instant::now();
+                state.last_frame = Some(now - Duration::from_millis(16));
+                state.step(now, true);
+                assert!(state.tail.height() > px(0.));
+                assert!(state.tail.height() < visible);
+            })
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, _| {
+                let now = Instant::now();
+                state.last_frame = Some(now - Duration::from_millis(100));
+                state.step(now, true);
+                assert_eq!(state.tail.height(), px(0.));
+                assert!(state.hold.is_none());
+            })
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            let state = scroller.read(cx);
+            assert!(state.list.logical_scroll_top().item_ix < anchor.item_ix);
+            assert!(state.gap(None) <= super::SETTLED);
+            assert!(!state.following);
+        });
+    } else {
+        draw(cx);
+        cx.update(|_, cx| {
+            assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
+        });
+    }
 }
 
 #[test]
@@ -831,9 +890,10 @@ fn wheel_down_respects_disabled_automatic_following() {
 fn wheel_down_releases_disclosure_room_at_the_natural_content_end() {
     let mut state = folded_tail(true);
     state.tail.hold(px(600.));
-    state.hold = Some(Hold {
+    state.hold = Some(Hold::Rows {
         rows: 0..1,
         until: Some(Instant::now() + Duration::from_secs(1)),
+        release_tail: true,
     });
     state.user_scroll(point(px(0.), px(30.)));
     assert!(state.hold.is_none());

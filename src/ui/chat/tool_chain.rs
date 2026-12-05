@@ -44,8 +44,9 @@ impl Chat {
             let reveal = chain_reveal_key(cx.entity_id(), head);
             let animated = motion::moves(cx) && !cx.reduce_motion();
             motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
-            self.scroller
-                .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.tool_chain_toggled(rows, open, animated, cx)
+            });
         }
         cx.notify();
     }

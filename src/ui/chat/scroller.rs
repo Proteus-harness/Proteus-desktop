@@ -8,8 +8,8 @@
 //! remains below) and resumes once the view reaches the end again.
 //!
 //! While a disclosure changes height, an empty tail keeps the list from
-//! clamping its scroll position to the smaller content. Scrolling up consumes
-//! that room; an explicit downward gesture releases it at the natural end.
+//! clamping its scroll position to the smaller content. Closing a tool group
+//! releases its reserve after the last disclosure layout.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -123,11 +123,17 @@ enum FrameStep {
     Layout,
 }
 
-/// Rows whose height animates after the user toggled them.
-struct Hold {
-    rows: Range<usize>,
-    // Instant changes reserve the anchor only until the next list layout.
-    until: Option<Instant>,
+/// Keep the reading anchor during a disclosure and its final layout.
+enum Hold {
+    Rows {
+        rows: Range<usize>,
+        // Instant changes reserve the anchor only until the next layout.
+        until: Option<Instant>,
+        release_tail: bool,
+    },
+    ReleaseTail {
+        animated: bool,
+    },
 }
 
 fn newer_edge(start: usize, threshold: usize, mut row_visible: impl FnMut(usize) -> bool) -> bool {
@@ -600,15 +606,36 @@ impl ChatScroller {
     /// list stops following meanwhile: the row stays under the pointer and
     /// grows downwards instead of being pulled up after the end.
     pub(super) fn toggled(&mut self, rows: Range<usize>, animated: bool, cx: &mut Context<Self>) {
+        self.hold_disclosure(rows, animated, false, cx);
+    }
+
+    pub(super) fn tool_chain_toggled(
+        &mut self,
+        rows: Range<usize>,
+        open: bool,
+        animated: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.hold_disclosure(rows, animated, !open, cx);
+    }
+
+    fn hold_disclosure(
+        &mut self,
+        rows: Range<usize>,
+        animated: bool,
+        release_tail: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.scrollbar.exclude_disk(rows.clone());
         self.wheel.clear();
         self.following = false;
         if self.tail.hold(self.list.viewport_bounds().size.height) {
             self.remeasure_tail();
         }
-        self.hold = Some(Hold {
+        self.hold = Some(Hold::Rows {
             rows: rows.clone(),
             until: animated.then(|| Instant::now() + motion::SLOW + HOLD_TAIL),
+            release_tail,
         });
         self.remeasure_items(rows, cx);
     }
@@ -872,7 +899,7 @@ impl ChatScroller {
         if self.hold(now, offset) {
             return FrameStep::Layout;
         }
-        let tail_changed = self.settle_tail();
+        let tail_changed = self.settle_tail(animate, dt);
         let mut moved = wheeling;
         let mut geometry_changed = had_hold || tail_changed;
         if let Some(gap) = gap {
@@ -953,20 +980,44 @@ impl ChatScroller {
         }
     }
 
-    fn settle_tail(&mut self) -> bool {
+    fn settle_tail(&mut self, animate: bool, dt: f32) -> bool {
+        let release = match self.hold {
+            Some(Hold::ReleaseTail { animated }) => Some(animated && animate),
+            _ => None,
+        };
         if self.tail.height() <= px(0.) {
+            if release.is_some() {
+                self.hold = None;
+            }
             return false;
         }
         let Some(tail) = self.list.bounds_for_item(self.row_count()) else {
             // The list stopped measuring before reaching its last row:
             // natural content still fills the viewport without this tail.
             self.clear_tail();
+            if release.is_some() {
+                self.hold = None;
+            }
             return true;
         };
         // bounds_for_item excludes list padding. Both edges count toward
         // filling its viewport, just as the page padding counts in Floor.
-        let visible = self.list.viewport_bounds().bottom() - tail.top() - EDGE * 2.;
-        let changed = self.tail.settle(visible);
+        let viewport = self.list.viewport_bounds();
+        let visible = viewport.bottom() - tail.top() - EDGE * 2.;
+        let remaining = match release {
+            Some(true) => {
+                // Only the visible surplus needs to close. Native layout
+                // clamps only the part of the anchor past the shrinking end.
+                let step = viewport.size.height * (dt / motion::FAST.as_secs_f32());
+                visible.min(self.tail.height()) - step.max(px(1.))
+            }
+            Some(false) => px(0.),
+            None => visible,
+        };
+        let changed = self.tail.settle(remaining);
+        if release.is_some() && self.tail.height() <= px(0.) {
+            self.hold = None;
+        }
         if changed {
             self.remeasure_tail();
         }
@@ -976,20 +1027,23 @@ impl ChatScroller {
     /// One frame of a held list; false once nothing is held. The list does
     /// not scroll while held.
     fn hold(&mut self, now: Instant, offset: Pixels) -> bool {
-        let Some(hold) = &self.hold else {
+        let Some(Hold::Rows {
+            rows,
+            until,
+            release_tail,
+        }) = &self.hold
+        else {
             return false;
         };
-        let Some(until) = hold.until else {
-            self.hold = None;
-            return true;
-        };
-        if now >= until {
-            let rows = hold.rows.clone();
-            self.hold = None;
-            if rows.end <= self.row_count() {
+        if until.is_none_or(|deadline| now >= deadline) {
+            if until.is_some() && rows.end <= self.row_count() {
+                let rows = rows.clone();
                 self.scrollbar.invalidate(rows.clone());
                 self.list.remeasure_items(rows);
             }
+            self.hold = release_tail.then_some(Hold::ReleaseTail {
+                animated: until.is_some(),
+            });
             // The disclosure can keep its full height until its last frame.
             // Lay out the settled rows before trimming the scroll reserve.
             return true;
