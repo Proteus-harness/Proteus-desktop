@@ -68,11 +68,13 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
         if not isinstance(message, dict):
             invalid = True
             continue
-        if message.get("reason") == "build-finished":
+        reason = message.get("reason")
+        if reason == "build-finished":
             finished += 1
             if message.get("success") is not True:
                 invalid = True
-        if message.get("reason") == "compiler-message":
+            continue
+        if reason == "compiler-message":
             details = message.get("message")
             if not isinstance(details, dict):
                 invalid = True
@@ -83,7 +85,8 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
                 continue
             if diagnostic:
                 print(diagnostic, end="" if diagnostic.endswith("\n") else "\n", file=sys.stderr)
-        if message.get("reason") != "compiler-artifact":
+            continue
+        if reason != "compiler-artifact":
             continue
         target = message.get("target")
         profile = message.get("profile")
