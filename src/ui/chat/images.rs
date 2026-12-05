@@ -117,16 +117,22 @@ impl SentImages {
         }
         let mut missing = Vec::new();
         for image in images {
-            if self.by_id.get(&image.id).is_some_and(|slot| {
-                let key = &slot.key;
-                key.connection != connection
-                    || key.dir.as_path() != dir
-                    || key.id.as_str() != image.id.as_str()
-                    || key.edge != edge
-            }) {
-                self.by_id.remove(&image.id);
-            }
-            if let Some(slot) = self.by_id.get_mut(&image.id) {
+            let slot = match self.by_id.get_mut(&image.id) {
+                Some(slot)
+                    if slot.key.connection == connection
+                        && slot.key.dir.as_path() == dir
+                        && slot.key.id == image.id
+                        && slot.key.edge == edge =>
+                {
+                    Some(slot)
+                }
+                Some(_) => {
+                    self.by_id.remove(&image.id);
+                    None
+                }
+                None => None,
+            };
+            if let Some(slot) = slot {
                 if let Some(image) =
                     SHARED.with(|shared| shared.borrow_mut().cache.get(&slot.key, &slot.owner))
                 {
