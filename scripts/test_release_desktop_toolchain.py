@@ -80,7 +80,7 @@ other = []
              patch.object(portable.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")):
             portable.install_core(self.root / "stage", self.root / "core", ["--release"])
         prepare.assert_not_called()
-        self.assertNotIn("environ", build.call_args.kwargs)
+        self.assertEqual(build.call_args.kwargs["environ"]["CARGO_PROFILE_RELEASE_STRIP"], "none")
 
     def test_cargo_receives_prepared_environment_without_mutating_parent(self):
         output = self.root / "native"

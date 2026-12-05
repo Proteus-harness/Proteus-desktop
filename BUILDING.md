@@ -105,6 +105,25 @@ Desktop нужно восстановить его явной пересборк
 hook SDK; сервер Core это не собирает. Для обычной правки UI не нужны pull всех
 репозиториев, сборка Core или полный межрепозиторный gate.
 
+## Отдельные символы релиза
+
+Для упаковки Linux-релиза нужны `objcopy` и `readelf` из GNU binutils.
+`portable.py` сохраняет символы при сборке Cargo и выносит их из новых
+исполняемых ELF-файлов выбранных компонентов. Копии для запуска попадают
+в `build/Proteus`, файлы символов — в `build/debug/.build-id/` по GNU build ID.
+Режим `--debug` использует обычную упаковку отладочной сборки.
+`--reuse-binaries` и перенос невыбранных компонентов копируют готовые
+исполняемые файлы байт в байт.
+
+Для диагностики используйте `build/debug` или каталог с `.build-id` из архива
+`Proteus-<version>-linux-<arch>-debug.tar.gz` той же поставки. Укажите этот
+каталог в GDB перед загрузкой исполняемого файла.
+
+```gdb
+set debug-file-directory /absolute/path/to/debug-root
+file /absolute/path/to/Proteus/bin/proteus-native
+```
+
 ## Запуск и проверки
 
 ```sh
@@ -235,7 +254,7 @@ Git-штамп Desktop отслеживает HEAD и текущую ссылк�
 Штамп остаётся short HEAD: отдельные tags и dirty-файлы не добавляют version
 или dirty suffix. Механизм штампа не меняет профиль и выбор компонентов.
 
-Обычный release сохраняет `opt-level=3`, ThinLTO и strip. Только часто
+Обычный release сохраняет `opt-level=3` и ThinLTO. Только часто
 изменяемый пакет `proteus-native` использует 16 codegen units и incremental;
 профили зависимостей сохраняются. Это ускоряет повторную генерацию кода,
 но требует дополнительного кэша в `target/release/incremental` и может

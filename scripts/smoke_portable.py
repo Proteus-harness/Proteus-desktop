@@ -15,6 +15,7 @@ import urllib.request
 import uuid
 
 from component_names import SOURCE_NAMES
+from release_symbols import binary_paths, build_id, is_elf
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -68,6 +69,11 @@ def probe(archive, extensions):
             bundle.extractall(relocated, filter="data")
         portable = relocated / "Proteus"
         source_manifest = json.loads((portable / "share/release-sources.json").read_text())
+        portable_root = portable.resolve()
+        elf_build_ids = {
+            path.relative_to(portable_root).as_posix(): build_id(path)
+            for path in binary_paths(portable_root) if is_elf(path)
+        }
         env = os.environ.copy()
         for key in list(env):
             if key.startswith("PROTEUS_"):
@@ -225,6 +231,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return {"status": "passed", "checks": checks, "source_manifest": source_manifest,
                 "archive": archive.name, "archive_sha256": digest,
+                "elf_build_ids": elf_build_ids,
                 "scope": "synthetic headless; native window and live provider not exercised"}
 
 

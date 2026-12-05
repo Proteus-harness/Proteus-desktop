@@ -14,7 +14,9 @@ import tomllib
 from pathlib import Path
 
 from component_names import SOURCE_NAMES
+from portable_state import publish, update_lock
 from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
+from release_symbols import build_id, debug_file, is_elf
 from sources import staged_checkout
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -163,6 +165,21 @@ def source_archive(source, destination, records):
             archive.add(exported, arcname="sources")
 
 
+def release_symbol_files(inventory, debug_root):
+    if not isinstance(inventory, dict) or not inventory or any(
+        not isinstance(identifier, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){2,}", identifier)
+        for identifier in inventory.values()
+    ):
+        raise SystemExit("Portable smoke evidence has no valid ELF build IDs; rerun release smoke")
+    files = []
+    for identifier in sorted(set(inventory.values())):
+        path = debug_file(debug_root, identifier)
+        if path.resolve() != path or not is_elf(path) or build_id(path) != identifier:
+            raise SystemExit(f"Missing or mismatched symbols for ELF build ID {identifier}: {path}")
+        files.append(path)
+    return files
+
+
 def assets():
     source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
     portable = BUILD / "Proteus"
@@ -182,30 +199,36 @@ def assets():
     smoke_record = json.loads(smoke_bytes.decode("utf-8"))
     if smoke_record.get("source_manifest") != embedded or smoke_record.get("status") != "passed":
         raise SystemExit("Portable smoke evidence does not match this release")
+    debug_root = (BUILD / "debug").resolve()
+    symbols = release_symbol_files(smoke_record.get("elf_build_ids"), debug_root)
     distribution = BUILD / "release"
-    shutil.rmtree(distribution, ignore_errors=True)
-    distribution.mkdir()
-    staged_archive = distribution / binary_archive.name
-    shutil.copy2(binary_archive, staged_archive)
-    with staged_archive.open("rb") as stream:
-        archive_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if smoke_record.get("archive_sha256") != archive_digest:
-        raise SystemExit("Release archive differs from the successfully relocated archive")
-    # Export the committed sources only for a portable that passed smoke.
-    sources = distribution / f"{stem}-sources.tar.gz"
-    source_archive(source, sources, embedded["sources"])
-    (distribution / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
-    shutil.copy2(portable / "share/licenses/README.txt", distribution / "LICENSES.txt")
-    (distribution / "release-smoke.json").write_bytes(smoke_bytes)
-    checksums = []
-    for path in sorted(distribution.iterdir()):
-        if path == staged_archive:
-            digest = archive_digest  # These staged bytes were checked against smoke.
-        else:
-            with path.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        checksums.append(f"{digest}  {path.name}")
-    (distribution / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
+    with update_lock(distribution), tempfile.TemporaryDirectory(dir=BUILD, prefix=".release.") as temporary:
+        stage = Path(temporary) / "release"
+        stage.mkdir()
+        staged_archive = stage / binary_archive.name
+        shutil.copy2(binary_archive, staged_archive)
+        with staged_archive.open("rb") as stream:
+            archive_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if smoke_record.get("archive_sha256") != archive_digest:
+            raise SystemExit("Release archive differs from the successfully relocated archive")
+        # Export the committed sources only for a portable that passed smoke.
+        source_archive(source, stage / f"{stem}-sources.tar.gz", embedded["sources"])
+        with tarfile.open(stage / f"{stem}-linux-{machine}-debug.tar.gz", "w:gz", compresslevel=8) as archive:
+            for path in symbols:
+                archive.add(path, arcname=path.relative_to(debug_root).as_posix())
+        (stage / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
+        shutil.copy2(portable / "share/licenses/README.txt", stage / "LICENSES.txt")
+        (stage / "release-smoke.json").write_bytes(smoke_bytes)
+        checksums = []
+        for path in sorted(stage.iterdir()):
+            if path == staged_archive:
+                digest = archive_digest  # These staged bytes were checked against smoke.
+            else:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            checksums.append(f"{digest}  {path.name}")
+        (stage / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
+        publish(stage, distribution)
     print(f"Release assets: {distribution}")
 
 

@@ -187,7 +187,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.write_manifest = lambda stage, *roots: put(stage / "share/release-sources.json",
                                                     json.dumps(record(self.state, self.protocol, self.features)))
 
-        def package(command, cwd):
+        def package(command, cwd, *, env=None):
             target = Path(command[command.index("--bundle") + 1])
             if cwd == self.source["modules"]:
                 module_files(target)
@@ -478,12 +478,12 @@ class PortableCompatibilityTests(unittest.TestCase):
                     (base / name).write_text("old binary")
                 package = self.portable.run.side_effect
 
-                def check_binaries(command, cwd):
+                def check_binaries(command, cwd, *, env=None):
                     bundle = Path(command[command.index("--bundle") + 1])
                     stage = bundle if cwd == self.source["modules"] else bundle.parent.parent
                     for name in omitted:
                         self.assertEqual((stage / name).read_text(), "inert fixture")
-                    package(command, cwd)
+                    package(command, cwd, env=env)
 
                 with patch.object(os, "listxattr", return_value=[]), \
                      patch.object(self.portable, "run", check_binaries), \

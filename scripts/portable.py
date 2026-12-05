@@ -7,6 +7,7 @@ An explicit --full bootstraps all components. --plan never builds or clones.
 import argparse
 from contextlib import nullcontext
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCOD
                             publish, read_record, update_lock, verify_extension_source)
 from runtime_paths import desktop_compatibility
 from release_metadata import install_component_notices, source_record, version, write_manifest
+from release_symbols import binary_paths, split_symbols
 
 NATIVE = Path(__file__).resolve().parent.parent
 BUILD = NATIVE / "build"
@@ -34,9 +36,9 @@ PORTABLE = BUILD / "Proteus"
 ASSETS = Path(__file__).resolve().parent / "portable"
 
 
-def run(command, cwd):
+def run(command, cwd, *, env=None):
     print("+", " ".join(command), flush=True)
-    subprocess.run(command, cwd=cwd, check=True)
+    subprocess.run(command, cwd=cwd, check=True, env=env)
 
 
 def install_file(source, target, executable=False):
@@ -48,6 +50,8 @@ def install_file(source, target, executable=False):
 
 def install_desktop(stage, flags):
     environment = prepare_desktop(NATIVE, flags)
+    if "--release" in flags:
+        environment["CARGO_PROFILE_RELEASE_STRIP"] = "none"
     client = build_binary(NATIVE, "proteus-native", "proteus-native", flags,
                           NATIVE / "Cargo.toml", environ=environment)
     install_file(client, stage / "bin/proteus-native", True)
@@ -62,15 +66,46 @@ def install_desktop(stage, flags):
 
 
 def install_core(stage, core, flags):
+    environment = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "none"} if "--release" in flags else None
     agent = build_binary(core, "proteus-core", "proteus", flags,
-                         core / "crates/proteus-core/Cargo.toml")
+                         core / "crates/proteus-core/Cargo.toml", environ=environment)
     install_file(agent, stage / "bin/proteus", True)
     shutil.rmtree(stage / "share/configs", ignore_errors=True)
     copy_tracked(core, "configs", stage / "share/configs", required=False)
 
 
+def split_packaged_symbols(stage, selected, debug_root):
+    """Update only rebuilt programs and record their final shipped digests."""
+    root = stage.resolve()
+    programs = set()
+    for component, binary in (("desktop", "proteus-native"), ("core", "proteus")):
+        if component in selected:
+            programs.add(stage / "bin" / binary)
+    module_programs = {}
+    if "modules" in selected:
+        for manifest in (stage / "share/modules").glob("*/module.json"):
+            relative = bundled_module_program(manifest)
+            if relative != OPENCODE_LAUNCHER and manifest.resolve().is_relative_to(root):
+                module_programs[manifest] = stage / relative
+        programs.update(module_programs.values())
+    if "extensions" in selected:
+        extensions = stage / "share/extensions"
+        programs.update(path for path in binary_paths(stage) if path.is_relative_to(extensions))
+    # A ready base may contain symlinks. Only stage-local files may be processed.
+    replaced = split_symbols(
+        (path for path in sorted(programs) if path.resolve().is_relative_to(root)), debug_root,
+    )
+    for manifest, binary in module_programs.items():
+        if binary in replaced:
+            spec = json.loads(manifest.read_text())
+            with binary.open("rb") as contents:
+                spec["sha256"] = hashlib.file_digest(contents, "sha256").hexdigest()
+            manifest.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n")
+
+
 def assemble(stage, selected, roots, profile, base_record=None):
     flags = [] if profile == "debug" else ["--release"]
+    release_env = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "none"}
     for component in selected:
         if component == "desktop":
             install_desktop(stage, flags)
@@ -80,15 +115,18 @@ def assemble(stage, selected, roots, profile, base_record=None):
             clear_modules(stage)
             modules = roots["modules"]
             run([sys.executable, str(modules / "package.py"), "--profile",
-                 "dev" if profile == "debug" else "release", "--bundle", str(stage)], modules)
+                 "dev" if profile == "debug" else "release", "--bundle", str(stage)], modules,
+                env=release_env if flags else None)
             # Hook SDK is copied as source; selecting modules never compiles Core.
             assemble_modules(roots["core"], modules, stage)
         elif component == "extensions":
             shutil.rmtree(stage / "share/extensions", ignore_errors=True)
             extensions = roots["extensions"]
             run([sys.executable, str(extensions / "package.py"), "--bundle",
-                 str(stage / "share/extensions")], extensions)
+                 str(stage / "share/extensions")], extensions, env=release_env if flags else None)
         install_component_notices(stage, SOURCE_NAMES[component], roots[component])
+    if profile == "release":
+        split_packaged_symbols(stage, selected, BUILD / "debug")
     if base_record is None:
         # Official full release metadata keeps exactly the release.py manifest schema.
         write_manifest(stage, NATIVE, roots["core"], roots["modules"], roots["extensions"])

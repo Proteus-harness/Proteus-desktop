@@ -50,7 +50,7 @@ jobs:
           VERIFY_SECTION: ${{ matrix.section }}
         run: |
           sudo apt-get update
-          packages=(build-essential pkg-config clang lld libssl-dev bubblewrap ripgrep)
+          packages=(build-essential binutils pkg-config clang lld libssl-dev bubblewrap ripgrep)
           if [[ "$VERIFY_SECTION" == desktop ]]; then
             packages+=(libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xkb-dev
                        libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev
@@ -108,7 +108,7 @@ jobs:
       - name: Install Linux build and sandbox dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential pkg-config clang lld libssl-dev bubblewrap ripgrep libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libvulkan-dev libegl1-mesa-dev
+          sudo apt-get install --no-install-recommends -y build-essential binutils pkg-config clang lld libssl-dev bubblewrap ripgrep libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libvulkan-dev libegl1-mesa-dev
       - name: Require working bubblewrap namespaces
         run: |
           # This is an ephemeral hosted runner. Ubuntu AppArmor otherwise blocks
@@ -140,7 +140,7 @@ jobs:
         run: python3 scripts/portable.py --full
       - name: Relocate archive and exercise synthetic runtime
         run: python3 scripts/release.py smoke
-      - name: Package exact sources, provenance, notices and checksums
+      - name: Package exact sources, debug symbols, provenance, notices and checksums
         run: python3 scripts/release.py assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,6 +1,7 @@
 """Stdlib-only regression tests; no Cargo, npm, builds or product binaries run."""
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -293,10 +294,14 @@ class PortableSelectionTests(unittest.TestCase):
     def fake_build(self, root, package, binary, flags, manifest, *, environ=None):
         self.built.append((package, flags))
         if package == "proteus-native":
-            self.assertEqual(environ, {"ZIG": "/prepared/zig"})
+            self.assertEqual(environ["ZIG"], "/prepared/zig")
+        if "--release" in flags:
+            self.assertEqual(environ["CARGO_PROFILE_RELEASE_STRIP"], "none")
         return self.client
 
-    def fake_run(self, command, cwd):
+    def fake_run(self, command, cwd, *, env=None):
+        if env is not None:
+            self.assertEqual(env["CARGO_PROFILE_RELEASE_STRIP"], "none")
         self.executed.append((command, cwd))
         destination = Path(command[command.index("--bundle") + 1])
         if cwd.name == "extensions":
@@ -359,6 +364,22 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertEqual(self.record()["module_sdk_source"]["commit"], "current-Proteus-core")
         self.assertFalse((self.portable.PORTABLE / "bin/old-module").exists())
         self.assertFalse((self.portable.PORTABLE / "share/modules/old").exists())
+
+    def test_release_hashes_describe_the_final_stripped_module(self):
+        def split(programs, _debug_root):
+            only_worker, = programs
+            self.assertEqual(only_worker.name, "new-module")
+            only_worker.write_bytes(b"stripped")
+            return {only_worker}
+
+        with patch.object(self.portable, "split_symbols", side_effect=split):
+            self.invoke("--components", "modules")
+
+        worker = self.portable.PORTABLE / "bin/new-module"
+        expected = hashlib.sha256(worker.read_bytes()).hexdigest()
+        spec = json.loads((self.portable.PORTABLE / "share/modules/new/module.json").read_text())
+        self.assertEqual(spec["sha256"], expected)
+        self.assertEqual(self.record()["binary_sha256"]["new-module"], expected)
 
     def test_core_and_modules_record_the_same_selected_core_source_once(self):
         core_root = self.root / "harness"
@@ -497,7 +518,8 @@ class PortableSelectionTests(unittest.TestCase):
             path.mkdir(parents=True)
         self.install_component_notices.side_effect = notices
         def core(stage, root, flags):
-            self.fake_build(root, "proteus-core", "proteus", flags, root / "Cargo.toml")
+            self.fake_build(root, "proteus-core", "proteus", flags, root / "Cargo.toml",
+                            environ={"CARGO_PROFILE_RELEASE_STRIP": "none"})
             self.copy_file(self.client, stage / "bin/proteus", executable=True)
             path = stage / "share/configs/profile"
             path.parent.mkdir(parents=True)

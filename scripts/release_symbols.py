@@ -1,0 +1,102 @@
+"""Split Linux ELF symbols from staged portable executables."""
+
+import filecmp
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+
+
+def binary_paths(stage):
+    """Find the shipped binaries without traversing linked directories."""
+    stage = stage.resolve()
+    for directory in (stage / "bin", stage / "share/extensions"):
+        if directory.resolve() != directory:
+            raise SystemExit(f"Unexpected linked binary directory: {directory}")
+    yield from (path for path in sorted((stage / "bin").glob("*")) if path.is_file())
+    for manifest in sorted((stage / "share/extensions").glob("*/extension.json")):
+        if manifest.resolve() != manifest:
+            raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
+        try:
+            command = json.loads(manifest.read_text())["command"]
+            if not isinstance(command, list) or not command:
+                raise ValueError("missing executable")
+            relative = Path(command[0])
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"invalid executable path: {relative}")
+            program = manifest.parent / relative
+            if program.parent.resolve() != program.parent:
+                raise ValueError(f"linked executable directory: {program.parent}")
+        except (OSError, TypeError, KeyError, ValueError) as error:
+            raise SystemExit(f"Cannot locate extension executable in {manifest}: {error}") from error
+        yield program
+
+
+def is_elf(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(4) == b"\x7fELF"
+
+
+def _binutils(*args):
+    try:
+        return subprocess.check_output(
+            args, text=True, stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"},
+        )
+    except FileNotFoundError as error:
+        raise SystemExit(f"Install GNU binutils for Linux release packaging: missing {args[0]}") from error
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"{error}: {error.stderr.strip()}") from error
+
+
+def build_id(path):
+    matches = re.findall(r"\bBuild ID: ([a-fA-F0-9]+)[ \t]*$", _binutils("readelf", "-nW", path), re.M)
+    if len(matches) != 1 or len(matches[0]) < 4 or len(matches[0]) % 2:
+        raise SystemExit(f"No unique GNU build ID in {path}; rebuild with a linker build ID")
+    return matches[0].lower()
+
+
+def debug_file(debug_root, identifier):
+    return debug_root / ".build-id" / identifier[:2] / f"{identifier[2:]}.debug"
+
+
+def split_symbols(programs, debug_root):
+    """Save each ELF's symbols before replacing the staged executable."""
+    replaced = set()
+    for program in programs:
+        if not is_elf(program):
+            continue
+        identifier = build_id(program)
+        debug = debug_file(debug_root, identifier)
+        sections = _binutils("readelf", "-SW", program)
+        if re.search(r"\]\s+\.gnu_debuglink\s", sections):
+            if not is_elf(debug) or build_id(debug) != identifier:
+                raise SystemExit(f"Missing or mismatched separate symbols for {program}: {debug}")
+            continue
+        if not re.search(r"\]\s+(?:\.symtab|\.debug_info|\.zdebug_info)\s", sections):
+            raise SystemExit(f"{program} has no symbols to extract; rebuild with Cargo strip = \"none\"")
+
+        mode = stat.S_IMODE(program.stat().st_mode)
+        debug.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=debug.parent) as debug_work, \
+             tempfile.TemporaryDirectory(dir=program.parent) as binary_work:
+            companion = Path(debug_work) / debug.name
+            stripped = Path(binary_work) / program.name
+            _binutils("objcopy", "--only-keep-debug", program, companion)
+            _binutils("objcopy", "--strip-all", f"--add-gnu-debuglink={companion}", program, stripped)
+            if build_id(companion) != identifier or build_id(stripped) != identifier:
+                raise SystemExit(f"GNU build ID changed while separating symbols for {program}")
+            companion.chmod(mode & 0o666)
+            stripped.chmod(mode)
+            try:
+                os.link(companion, debug)
+            except FileExistsError:
+                if debug.is_symlink() or not filecmp.cmp(companion, debug, shallow=False):
+                    raise SystemExit(f"Conflicting symbols for GNU build ID {identifier}: {debug}")
+            os.replace(stripped, program)
+        replaced.add(program)
+    return replaced

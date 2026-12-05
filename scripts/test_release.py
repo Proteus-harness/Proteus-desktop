@@ -43,6 +43,12 @@ class ReleaseSourcesTests(unittest.TestCase):
             cls.commit(path)
             (path / "ignored-secret.txt").write_text("must never enter source archive")
             cls.revisions[name] = release.git(path, "rev-parse", "HEAD")
+        elf = cls.template / "test-elf"
+        cls.symbols = cls.template / "test-elf.debug"
+        subprocess.run(["cc", "-g", "-Wl,--build-id=sha1", "-x", "c", "-o", elf, "-"],
+                       input="int main(void) { return 0; }\n", text=True, check=True)
+        cls.symbol_id = release.build_id(elf)
+        subprocess.run(["objcopy", "--only-keep-debug", elf, cls.symbols], check=True)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="proteus-release-test-")
@@ -281,15 +287,22 @@ class ReleaseSourcesTests(unittest.TestCase):
         (build / "Proteus/share/licenses/README.txt").write_text("licenses")
         archive = build / f"Proteus-0.1.0-alpha.2-linux-{os.uname().machine}.tar.gz"
         archive.write_bytes(b"smoked archive")
+        symbols = release.debug_file(build / "debug", self.symbol_id)
+        symbols.parent.mkdir(parents=True)
+        shutil.copy2(self.symbols, symbols)
         (build / "verification").mkdir()
         (build / "verification/release-smoke.json").write_text(json.dumps({
             "status": "passed", "source_manifest": record,
             "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "elf_build_ids": {"bin/proteus": self.symbol_id, "bin/proteus-native": self.symbol_id},
         }))
         return archive, record
 
     def test_release_assets_use_the_validated_version_and_smoke_bytes(self):
         archive, record = self.release_assets_fixture()
+        stale = release.debug_file(archive.parent / "debug", "0" * 40)
+        stale.parent.mkdir(exist_ok=True)
+        stale.write_bytes(b"another build")
         with patch.object(release, "manifest", return_value=record), \
              patch.object(release, "version", wraps=release.version) as read_version:
             release.assets()
@@ -298,6 +311,11 @@ class ReleaseSourcesTests(unittest.TestCase):
         source_archive = distribution / f"Proteus-{record['version']}-sources.tar.gz"
         with tarfile.open(source_archive) as sources:
             self.assertIn("sources/Proteus-core/LICENSE", sources.getnames())
+        debug_archive = distribution / f"Proteus-{record['version']}-linux-{os.uname().machine}-debug.tar.gz"
+        symbol = release.debug_file(Path("."), self.symbol_id).as_posix()
+        with tarfile.open(debug_archive) as symbols:
+            self.assertEqual(symbols.getnames(), [symbol])
+            self.assertEqual(symbols.extractfile(symbol).read(), self.symbols.read_bytes())
         self.assertEqual((distribution / archive.name).read_bytes(), archive.read_bytes())
         self.assertEqual(json.loads((distribution / "release-sources.json").read_text()), record)
         checksums = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -305,6 +323,35 @@ class ReleaseSourcesTests(unittest.TestCase):
         recorded = dict(line.split("  ", 1)[::-1]
                         for line in (distribution / "SHA256SUMS").read_text().splitlines())
         self.assertEqual(recorded, checksums)
+
+    def test_missing_or_mismatched_symbols_leave_the_previous_release_alone(self):
+        archive, record = self.release_assets_fixture()
+        build = archive.parent
+        previous = build / "release/SHA256SUMS"
+        previous.parent.mkdir()
+        previous.write_bytes(b"previous release checksums")
+        symbol = release.debug_file(build / "debug", self.symbol_id)
+        symbol.unlink()
+        smoke = build / "verification/release-smoke.json"
+        proof = json.loads(smoke.read_bytes())
+        with patch.object(release, "manifest", return_value=record), \
+             patch.object(release, "source_archive") as export:
+            with self.assertRaisesRegex(SystemExit, "Missing or mismatched symbols"):
+                release.assets()
+            other_id = "0" * 40
+            mismatched_symbol = release.debug_file(build / "debug", other_id)
+            mismatched_symbol.parent.mkdir(exist_ok=True)
+            shutil.copy2(self.symbols, mismatched_symbol)
+            proof["elf_build_ids"] = {"bin/proteus": other_id}
+            smoke.write_text(json.dumps(proof))
+            with self.assertRaisesRegex(SystemExit, "Missing or mismatched symbols"):
+                release.assets()
+            proof["elf_build_ids"] = {}
+            smoke.write_text(json.dumps(proof))
+            with self.assertRaisesRegex(SystemExit, "no valid ELF build IDs"):
+                release.assets()
+        export.assert_not_called()
+        self.assertEqual(previous.read_bytes(), b"previous release checksums")
 
     def test_stale_archive_cannot_reuse_smoke_evidence(self):
         archive, record = self.release_assets_fixture()

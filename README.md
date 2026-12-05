@@ -56,11 +56,12 @@ Proteus-agent (ныне Proteus-core).
 ## Сборка на Linux
 
 Версия Rust указана в [rust-toolchain.toml](rust-toolchain.toml). Для упаковки
-поставляемых JavaScript-хуков нужен Node.js 22.18+. Для линковки на Linux нужны dev-пакеты xcb,
-xkbcommon (с x11), fontconfig и freetype; в Fedora:
+поставляемых JavaScript-хуков нужен Node.js 22.18+, для упаковки релиза —
+GNU binutils. Для линковки на Linux нужны dev-пакеты xcb, xkbcommon (с x11),
+fontconfig и freetype. На Fedora установите пакеты следующей командой.
 
 ```bash
-sudo dnf install libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel \
+sudo dnf install binutils libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel \
   fontconfig-devel freetype-devel
 ```
 
@@ -455,10 +456,14 @@ cargo run --locked --release --example history_scrollbar -- \
   --mixed-heights --probe build/verification/history-scrollbar-motion.json
 ```
 
-В `build/release/` и GitHub prerelease попадают versioned portable, архив
-точных tracked-исходников четырёх репозиториев, `release-sources.json`,
-`release-smoke.json`, `LICENSES.txt` и `SHA256SUMS`. Smoke-отчёт привязан к SHA256
-проверенного архива. Публикация сначала загружает файлы в draft и только затем
+В `build/release/` и GitHub prerelease попадают versioned portable, отдельный
+архив `Proteus-<version>-linux-<arch>-debug.tar.gz` с символами проверенной
+поставки, архив точных tracked-исходников четырёх репозиториев,
+`release-sources.json`, `release-smoke.json`, `LICENSES.txt` и `SHA256SUMS`.
+В `SHA256SUMS` входит и архив символов. Для запуска достаточно portable.
+Как подключить символы к GDB, описано в [руководстве по сборке](BUILDING.md#отдельные-символы-релиза).
+Smoke-отчёт привязан к SHA256 проверенного архива.
+Публикация сначала загружает файлы в draft и только затем
 открывает prerelease; сбой загрузки оставляет draft для повторного запуска.
 Уже опубликованный релиз workflow не перезаписывает.
 
