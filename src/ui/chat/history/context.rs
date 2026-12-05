@@ -53,14 +53,15 @@ impl ContextSeek {
                 ..self.target
             });
         };
-        let context = super::super::row_layout::row_context(
-            entries,
-            compact,
-            Some(range),
-            super::super::stamp::last_visible,
-        );
-        let Some(direction) = seek_context(range, self.target).or_else(|| context.missing(row))
-        else {
+        let Some(direction) = seek_context(range, self.target).or_else(|| {
+            super::super::row_layout::row_context(
+                entries,
+                compact,
+                Some(range),
+                super::super::stamp::last_visible,
+            )
+            .missing(row)
+        }) else {
             return ContextStep::Complete;
         };
         if self.rows >= CACHE_ROWS || self.bytes >= CACHE_BYTES {
