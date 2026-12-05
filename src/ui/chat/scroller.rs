@@ -433,11 +433,11 @@ impl ChatScroller {
     }
 
     pub(super) fn timeline_rows(&self) -> Range<usize> {
-        let start = self.list.logical_scroll_top().item_ix.min(self.row_count());
-        let viewport = self.list.viewport_bounds();
-        measured_timeline_rows(start..self.row_count(), viewport, |row| {
-            self.list.bounds_for_item(row)
-        })
+        let end = self.row_count();
+        self.list
+            .with_item_bounds(|start, viewport, bounds_for_row| {
+                measured_timeline_rows(start.min(end)..end, viewport, bounds_for_row)
+            })
     }
 
     fn page_edges(&self) -> (bool, bool) {

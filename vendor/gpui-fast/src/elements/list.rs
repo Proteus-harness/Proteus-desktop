@@ -17,7 +17,7 @@ use crate::{
 use collections::VecDeque;
 use refineable::Refineable as _;
 use std::{cell::RefCell, ops::Range, rc::Rc};
-use sum_tree::{Bias, Dimensions, SumTree};
+use sum_tree::{Bias, Cursor, Dimensions, SumTree};
 
 pub(crate) type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
 
@@ -778,6 +778,46 @@ impl ListState {
 
         let scroll_top = cursor.start().1.0 + scroll_top.offset_in_item;
 
+        Self::bounds_at(cursor, bounds, padding, scroll_top, ix)
+    }
+
+    /// Read several item bounds relative to the same layout and logical
+    /// scroll top. The callback must not mutate this list while it is borrowed.
+    pub fn with_item_bounds<R>(
+        &self,
+        read: impl FnOnce(usize, Bounds<Pixels>, &mut dyn FnMut(usize) -> Option<Bounds<Pixels>>) -> R,
+    ) -> R {
+        let state = &*self.0.borrow();
+        crate::fast::layers::invalidate::note_offset_read(&state.version);
+
+        let bounds = state.last_layout_bounds.unwrap_or_default();
+        let padding = state.last_padding.unwrap_or_default();
+        let scroll_top = state.logical_scroll_top();
+        let mut anchor = None;
+        let mut bounds_for_row = |ix| {
+            if ix < scroll_top.item_ix {
+                return None;
+            }
+            let (cursor, top) = anchor.get_or_insert_with(|| {
+                let mut cursor = state.items.cursor::<Dimensions<Count, Height>>(());
+                cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
+                let top = cursor.start().1.0 + scroll_top.offset_in_item;
+                (cursor, top)
+            });
+            // Each query starts at the anchor. Walking one cursor across
+            // rows changes the grouping of floating-point height sums.
+            Self::bounds_at(cursor.clone(), bounds, padding, *top, ix)
+        };
+        read(scroll_top.item_ix, bounds, &mut bounds_for_row)
+    }
+
+    fn bounds_at(
+        mut cursor: Cursor<'_, '_, ListItem, Dimensions<Count, Height>>,
+        bounds: Bounds<Pixels>,
+        padding: Edges<Pixels>,
+        scroll_top: Pixels,
+        ix: usize,
+    ) -> Option<Bounds<Pixels>> {
         cursor.seek_forward(&Count(ix), Bias::Right);
         if let Some(&ListItem::Measured { size, .. }) = cursor.item() {
             let &Dimensions(Count(count), Height(top), _) = cursor.start();
