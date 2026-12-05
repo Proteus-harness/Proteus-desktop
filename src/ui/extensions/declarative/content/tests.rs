@@ -374,6 +374,7 @@ fn unstarted_content(
             show_source: false,
             body: false,
             body_layout: None,
+            pending_body_source: None,
             layout_ready,
         }
     });
@@ -449,6 +450,92 @@ impl ContentView {
     pub(in crate::ui) fn test_payload(&self) -> (&str, Option<u64>) {
         (self.content.source.as_str(), self.content.source_revision)
     }
+}
+
+#[::core::prelude::v1::test]
+fn completed_body_keeps_its_provisional_height_until_source_timeout() {
+    use super::*;
+    use crate::declarative::widget::Node;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let (content, runtime) = window.update(|window, cx| {
+        let (content, runtime) = unstarted_content(
+            Content {
+                language: "fixture".into(),
+                source: "# Heading\n\n**Long wrapped Markdown source** "
+                    .repeat(12)
+                    .into(),
+                context: serde_json::Value::Null,
+                source_revision: Some(0),
+            },
+            window,
+            cx,
+        );
+        content.update(cx, |content, _| {
+            content.body = true;
+            content.body_layout = Some(Rc::default());
+            content.pending_body_source = Some(PendingBodySource::default());
+        });
+        (content, runtime)
+    });
+    runtime.update(window, |runtime, _| runtime.error = None);
+
+    let draw = |window: &mut ::gpui::VisualTestContext| {
+        window.draw(point(px(0.), px(0.)), size(px(180.), px(800.)), |_, _| {
+            content.clone().into_any_element()
+        });
+        content.read_with(window, |view, _| {
+            let wait = view.pending_body_source.as_ref().unwrap();
+            (
+                view.body_layout.as_ref().unwrap().get().unwrap(),
+                wait.timeout.is_some(),
+                wait.expired,
+            )
+        })
+    };
+    let (waiting, scheduled, expired) = draw(window);
+    assert!(!waiting.ready && scheduled && !expired);
+    window.run_until_parked();
+    window
+        .executor()
+        .advance_clock(BODY_SOURCE_WAIT - Duration::from_millis(1));
+    let (_, scheduled, expired) = draw(window);
+    assert!(scheduled && !expired);
+    window.executor().advance_clock(Duration::from_millis(1));
+    window.run_until_parked();
+    let (source, scheduled, expired) = draw(window);
+    assert!(!source.ready && !scheduled && expired);
+    assert!(waiting.height > px(20.));
+    assert_eq!(waiting.height, source.height);
+
+    window.update(|_, cx| {
+        content.read(cx).rendered.clone().update(cx, |view, cx| {
+            view.show(
+                serde_json::from_value::<Node>(json!({"type": "text", "text": "Formatted"}))
+                    .unwrap(),
+                0,
+                Default::default(),
+                cx,
+            );
+        });
+    });
+    let (formatted, scheduled, expired) = draw(window);
+    assert!(formatted.ready && !scheduled && !expired);
+    assert!(formatted.height < waiting.height);
+
+    window.update(|_, cx| {
+        content.read(cx).rendered.clone().update(cx, |view, cx| {
+            view.fail("rendering failed".into(), 0, cx);
+        });
+    });
+    let (failed, scheduled, expired) = draw(window);
+    assert!(failed.ready && !scheduled && !expired);
+    assert!(failed.height > formatted.height);
 }
 
 #[::core::prelude::v1::test]

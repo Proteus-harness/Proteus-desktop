@@ -1,7 +1,7 @@
 //! Generic retained chat and document content. Registration belongs to
 //! packages; the native shell only owns source, copy, fallback and lifetime.
 
-use std::{borrow::Cow, cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::Cell, collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -245,6 +245,14 @@ struct BodyLayout {
     ready: bool,
 }
 
+const BODY_SOURCE_WAIT: Duration = Duration::from_millis(750);
+
+#[derive(Default)]
+struct PendingBodySource {
+    timeout: Option<Task<()>>,
+    expired: bool,
+}
+
 pub(in crate::ui) struct ContentView {
     rendered: Entity<DeclarativeView>,
     content: Arc<Content>,
@@ -253,6 +261,7 @@ pub(in crate::ui) struct ContentView {
     show_source: bool,
     body: bool,
     body_layout: Option<Rc<Cell<Option<BodyLayout>>>>,
+    pending_body_source: Option<PendingBodySource>,
     layout_ready: crate::ui::layout_readiness::Token,
     _rendered: Subscription,
     _resize: Subscription,
@@ -307,6 +316,7 @@ impl ContentView {
             show_source: false,
             body: false,
             body_layout: None,
+            pending_body_source: None,
             layout_ready,
         }
     }
@@ -336,6 +346,38 @@ impl ContentView {
     pub(in crate::ui) fn observe_body_layout(mut self) -> Self {
         self.body_layout = Some(Rc::default());
         self
+    }
+
+    /// Give a completed chat reply a bounded chance to format before showing source.
+    pub(in crate::ui) fn defer_body_source(mut self, defer: bool) -> Self {
+        self.pending_body_source = defer.then(PendingBodySource::default);
+        self
+    }
+
+    fn hide_pending_body_source(&mut self, pending: bool, cx: &mut Context<Self>) -> bool {
+        let Some(wait) = self.pending_body_source.as_mut() else {
+            return false;
+        };
+        if !pending {
+            *wait = PendingBodySource::default();
+            return false;
+        }
+        if wait.expired {
+            return false;
+        }
+        if wait.timeout.is_none() {
+            wait.timeout = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BODY_SOURCE_WAIT).await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(wait) = view.pending_body_source.as_mut() {
+                        wait.expired = true;
+                        wait.timeout = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        true
     }
 
     /// Nested content routing is generic; a renderer never names a package.
@@ -488,10 +530,12 @@ impl Render for ContentView {
             .then(|| view.preferred_width())
             .flatten()
             .map(super::code_geometry::Width::Preview);
+        let waiting = self.hide_pending_body_source(raw && !layout_ready, cx);
         let body = v_flex()
             .w_full()
             .min_w_0()
             .gap_1()
+            .when(waiting, |body| body.invisible())
             .when_some(error, |view, error| {
                 view.child(
                     div()
@@ -503,7 +547,11 @@ impl Render for ContentView {
                         ))),
                 )
             })
-            .child(if raw {
+            .child(if waiting {
+                // SelectableText uses the same shaping for the visible source.
+                // Preserve its provisional height without registering a selection run.
+                StyledText::new(source_label(&self.content.source)).into_any_element()
+            } else if raw {
                 let source = source_label(&self.content.source);
                 width = Some(super::code_geometry::Width::Source(source.clone()));
                 if self.body {

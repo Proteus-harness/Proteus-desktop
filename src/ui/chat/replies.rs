@@ -149,9 +149,11 @@ impl Replies {
         let host =
             Host::new(workspace.clone(), renderer).for_chat(cx.weak_entity(), session.clone());
         let host = if readonly { host.content_only() } else { host };
+        let defer_body_source = media_type == MARKDOWN && !entry.streaming;
         let view = cx.new(|cx| {
             content::ContentView::body(host, key.to_string(), payload, languages, window, cx)
                 .observe_body_layout()
+                .defer_body_source(defer_body_source)
         });
         let changes = cx.subscribe(&view, move |chat, _, _: &content::LayoutChanged, cx| {
             chat.remeasure_row(key, cx)
