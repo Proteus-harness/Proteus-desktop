@@ -163,10 +163,9 @@ def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = N
     # A relative override can name another cache after a directory change.
     if any(value is not None and not Path(value).is_absolute() for value in cache_context.values()):
         cache_context["cwd"] = str(Path.cwd())
-    specification = {"zig": zig, "version": ZIG_VERSION, "packages": PACKAGES,
+    specification = {"zig": zig, "version": ZIG_VERSION,
+                     "packages": [list(package) for package in PACKAGES],
                      "cache_context": cache_context}
-    # JSON represents package tuples as lists; compare canonical JSON shapes.
-    specification = json.loads(json.dumps(specification))
     try:
         if receipt_valid(json.loads(report.read_text()), specification):
             return environment
