@@ -1416,15 +1416,25 @@ fn end_row(window: &mut Window, list: Option<usize>) {
             // out other rows claimed, and those laying it out claimed.
             let log = engine.claimed_keys_since(0);
             let row_layouts = &frame.row_layouts;
-            let others = |at: usize| {
-                row_layouts
+            let mut keys = Vec::new();
+            if *mark < log.len() {
+                // Skip spans in the log instead of asking every layout about every key.
+                let excluded: Vec<_> = row_layouts
                     .iter()
-                    .any(|layout| layout.row != row && layout.keys.contains(&at))
-            };
-            let mut keys: Vec<u64> = (*mark..log.len())
-                .filter(|at| !others(*at))
-                .map(|at| log[at])
-                .collect();
+                    .filter(|layout| layout.row != row)
+                    .filter_map(|layout| {
+                        let span = layout.keys.start.max(*mark)..layout.keys.end.min(log.len());
+                        (!span.is_empty()).then_some(span)
+                    })
+                    .collect();
+                if excluded.is_empty() {
+                    keys.extend_from_slice(&log[*mark..]);
+                } else {
+                    for span in outside_spans(*mark..log.len(), excluded) {
+                        keys.extend_from_slice(&log[span]);
+                    }
+                }
+            }
             if let Some(layout) = row_layouts.iter().rev().find(|layout| layout.row == row) {
                 // Those it claimed since the row before it are taken above.
                 let before = layout.keys.start..layout.keys.end.min(*mark);
