@@ -68,9 +68,25 @@ impl Measurements {
 
     pub fn invalidate(&mut self, rows: Range<usize>) {
         self.epoch = self.epoch.wrapping_add(1);
-        for index in rows {
-            if let Some(height) = self.pending.get_mut(index) {
-                *height = None;
+        if rows.start == 0 && rows.end >= self.pending.len() {
+            self.pending.fill(None);
+            self.fraction_ready.fill(false);
+            self.dirty.clear();
+            return;
+        }
+        if rows.len() == 1 {
+            // A streamed edit can follow a drain with no pending height.
+            // In that case not one dirty index can refer to this row.
+            let Some(height) = self.pending.get_mut(rows.start) else {
+                return;
+            };
+            self.fraction_ready[rows.start] = false;
+            if height.take().is_none() {
+                return;
+            }
+        } else {
+            for index in rows.start..rows.end.min(self.pending.len()) {
+                self.pending[index] = None;
                 self.fraction_ready[index] = false;
             }
         }
