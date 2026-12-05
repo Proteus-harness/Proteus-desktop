@@ -165,7 +165,7 @@ pub(super) fn render<'a>(
             .children(
                 cells
                     .iter()
-                    .map(|cell| div().flex_1().min_w_0().child(faded(cell.clone()))),
+                    .map(|cell| div().flex_1().min_w_0().child(faded(cell.as_str()))),
             )
     };
     v_flex()
