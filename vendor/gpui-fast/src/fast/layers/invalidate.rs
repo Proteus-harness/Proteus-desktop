@@ -481,16 +481,20 @@ pub(crate) fn offset_reads_len() -> usize {
 /// stretches in `nested`, which lie within it, in order.
 pub(crate) fn offset_reads_in<'a>(
     range: &Range<usize>,
-    nested: impl Iterator<Item = &'a Range<usize>>,
+    mut nested: impl Iterator<Item = &'a Range<usize>>,
 ) -> (OffsetReads, OffsetReads) {
     if range.is_empty() {
         return (OffsetReads::default(), OffsetReads::default());
     }
     OFFSET_READS.with_borrow(|log| {
         let all = OffsetReads::of(&log.reads[range.clone()]);
+        // Without nested recordings these are also exactly the own reads.
+        let Some(first) = nested.next() else {
+            return (all.clone(), all);
+        };
         let mut own = Vec::new();
         let mut cursor = range.start;
-        for nested in nested {
+        for nested in std::iter::once(first).chain(nested) {
             if nested.start > cursor {
                 own.extend_from_slice(&log.reads[cursor..nested.start]);
             }
@@ -1157,6 +1161,30 @@ mod tests {
             read_at: version.get(),
             read,
         }
+    }
+
+    #[test]
+    fn flat_scroll_read_recording_shares_the_normalized_reads() {
+        use super::{OFFSET_READS, begin_offset_reads, end_offset_reads, offset_reads_in};
+        use std::rc::Rc;
+
+        let version = StateVersion::default();
+        let start = begin_offset_reads();
+        OFFSET_READS.with_borrow_mut(|log| {
+            log.reads.push(read(&version, Read::AtEnd(Some(false))));
+            version.bump();
+            log.reads.push(read(&version, Read::AtEnd(Some(true))));
+        });
+        let (all, own) = offset_reads_in(&(start..start + 2), std::iter::empty());
+        end_offset_reads();
+        assert!(Rc::ptr_eq(all.0.as_ref().unwrap(), own.0.as_ref().unwrap()));
+
+        let mut recorded = own.iter();
+        let only = recorded.next().unwrap();
+        assert_eq!(only.version.id(), version.id());
+        assert_eq!(only.read_at, 0);
+        assert_eq!(only.read, Read::Offset);
+        assert!(recorded.next().is_none());
     }
 
     #[test]
