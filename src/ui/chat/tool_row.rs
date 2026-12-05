@@ -446,7 +446,11 @@ fn detail_section(title: impl Into<SharedString>, body: impl IntoElement, cx: &A
 
 /// Keep compact values alongside their names and display long strings in
 /// the same bounded, selectable surface as tool commands and results.
-fn argument_details(fold: &Fold<'_>, tool: &AppTranscriptTool, cx: &App) -> Vec<AnyElement> {
+fn argument_details<'a>(
+    fold: &'a Fold<'a>,
+    tool: &'a AppTranscriptTool,
+    cx: &'a App,
+) -> impl Iterator<Item = AnyElement> + 'a {
     let key = fold.key;
     let theme = cx.theme();
     let args = tool_args(tool);
@@ -478,44 +482,42 @@ fn argument_details(fold: &Fold<'_>, tool: &AppTranscriptTool, cx: &App) -> Vec<
                 .map(|text| code_block(row_id("tool-paths", key), text, cx).into_any_element())
         });
     let mono = theme.mono_font_family.clone();
-    let rows = tool_display::other_args(args, subject_key)
-        .into_iter()
-        .map(|(name, value)| {
-            let part = BlockPart::Argument(name.to_owned().into());
-            let value_id = part.id("argument", key);
-            match value {
-                ArgumentValue::Block(text) => {
-                    let block = fold.block(
-                        part,
-                        text,
-                        |text| code_block(value_id.clone(), text, cx),
-                        cx,
-                    );
-                    detail_section(name.to_owned(), block, cx).into_any_element()
-                }
-                ArgumentValue::Inline(value) => h_flex()
-                    .gap_2()
-                    .items_start()
-                    .min_w_0()
-                    .text_xs()
-                    .font_family(mono.clone())
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.4))
-                            .text_color(theme.muted_foreground)
-                            .child(faded(format!("{name}:"))),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(SelectableText::new(value_id, value)),
-                    )
-                    .into_any_element(),
+    let rows = tool_display::other_args(args, subject_key).map(move |(name, value)| {
+        let part = BlockPart::Argument(name.to_owned().into());
+        let value_id = part.id("argument", key);
+        match value {
+            ArgumentValue::Block(text) => {
+                let block = fold.block(
+                    part,
+                    text,
+                    |text| code_block(value_id.clone(), text, cx),
+                    cx,
+                );
+                detail_section(name.to_owned(), block, cx).into_any_element()
             }
-        });
-    full_subject.into_iter().chain(rows).collect()
+            ArgumentValue::Inline(value) => h_flex()
+                .gap_2()
+                .items_start()
+                .min_w_0()
+                .text_xs()
+                .font_family(mono.clone())
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(relative(0.4))
+                        .text_color(theme.muted_foreground)
+                        .child(faded(format!("{name}:"))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(SelectableText::new(value_id, value)),
+                )
+                .into_any_element(),
+        }
+    });
+    full_subject.into_iter().chain(rows)
 }
 
 pub(super) fn plan_list<'a>(steps: impl IntoIterator<Item = PlanStep<'a>>, cx: &App) -> Div {

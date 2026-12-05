@@ -14,7 +14,8 @@ fn known_tools_name_the_action_and_its_subject() {
         other_args(
             &json!({"workdir": "/w", "cmd": "ls", "max_output_tokens": 400, "skip": null, "justification": "j"}),
             command.subject_key.as_deref()
-        ),
+        )
+        .collect::<Vec<_>>(),
         vec![
             ("justification", ArgumentValue::Inline("j".to_owned())),
             ("workdir", ArgumentValue::Inline("/w".to_owned()))
@@ -66,7 +67,7 @@ fn expanded_string_arguments_keep_long_text_and_line_breaks() {
         "timeout_ms": 1000,
     });
     assert_eq!(
-        other_args(&args, Some("cmd")),
+        other_args(&args, Some("cmd")).collect::<Vec<_>>(),
         [
             ("boundary", ArgumentValue::Inline(boundary)),
             ("content", ArgumentValue::Block(multiline)),
@@ -98,7 +99,7 @@ fn code_mode_uses_the_complete_script_as_its_disclosed_subject() {
     assert_eq!(headline.subject_key.as_deref(), Some("code"));
     assert_eq!(args["code"].as_str(), Some(code.as_str()));
     assert_eq!(
-        other_args(&args, headline.subject_key.as_deref()),
+        other_args(&args, headline.subject_key.as_deref()).collect::<Vec<_>>(),
         [("timeout_ms", ArgumentValue::Inline("1000".to_owned()))]
     );
 }

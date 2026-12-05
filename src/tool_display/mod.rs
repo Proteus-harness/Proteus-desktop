@@ -149,19 +149,21 @@ pub enum ArgumentValue<'a> {
 pub fn other_args<'a>(
     args: &'a Value,
     subject_key: Option<&str>,
-) -> Vec<(&'a str, ArgumentValue<'a>)> {
-    let Some(map) = args.as_object() else {
-        return Vec::new();
-    };
+) -> impl ExactSizeIterator<Item = (&'a str, ArgumentValue<'a>)> + use<'a> {
     // Live rows and snapshots need the same lexical ordering even when
     // serde_json preserves insertion order. Only the first MAX_ARGS can be shown.
     let mut selected: [Option<(&String, &Value)>; MAX_ARGS] = [None; MAX_ARGS];
     let mut len = 0;
-    for (key, value) in map.iter().filter(|(key, value)| {
-        !value.is_null()
-            && Some(key.as_str()) != subject_key
-            && !TUNING_ARGS.contains(&key.as_str())
-    }) {
+    for (key, value) in args
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| {
+            !value.is_null()
+                && Some(key.as_str()) != subject_key
+                && !TUNING_ARGS.contains(&key.as_str())
+        })
+    {
         if len == MAX_ARGS && selected[MAX_ARGS - 1].is_some_and(|(last, _)| last < key) {
             continue;
         }
@@ -173,14 +175,10 @@ pub fn other_args<'a>(
         len = (len + 1).min(MAX_ARGS);
     }
 
-    let mut args = Vec::with_capacity(len);
-    args.extend(
-        selected
-            .into_iter()
-            .flatten()
-            .map(|(key, value)| (key.as_str(), argument_value(value))),
-    );
-    args
+    selected.into_iter().take(len).map(|entry| {
+        let (key, value) = entry.expect("selected argument prefix");
+        (key.as_str(), argument_value(value))
+    })
 }
 
 pub fn patch_text(args: &Value) -> Option<&str> {
