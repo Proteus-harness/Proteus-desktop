@@ -110,7 +110,21 @@ pub(crate) const LIST_ROW_NODE_LINGER_MAX: usize = 8192;
 /// The age below which unclaimed row nodes are kept in `frame`: at most
 /// [`LIST_ROW_NODE_LINGER_FRAMES`], and less while keeping every node that
 /// young would keep more than [`LIST_ROW_NODE_LINGER_MAX`] of them.
-fn row_node_linger_frames(retained: &FxHashMap<u64, RetainedNode>, frame: u64) -> u64 {
+fn row_node_linger_frames(
+    retained: &FxHashMap<u64, RetainedNode>,
+    frame: u64,
+    claimed_this_frame: usize,
+) -> u64 {
+    // Only unclaimed nodes can consume the linger budget. If even keeping
+    // them all fits, their ages cannot shorten the normal retention period.
+    if retained
+        .len()
+        .checked_sub(claimed_this_frame)
+        .is_some_and(|unclaimed| unclaimed <= LIST_ROW_NODE_LINGER_MAX)
+    {
+        return LIST_ROW_NODE_LINGER_FRAMES;
+    }
+
     let mut by_age = [0_usize; LIST_ROW_NODE_LINGER_FRAMES as usize];
     for node in retained.values().filter(|node| node.lingers) {
         let age = frame - node.claimed_in_frame;
@@ -976,7 +990,11 @@ pub(crate) fn release_unclaimed_nodes(engine: &mut TaffyLayoutEngine) {
     // nothing to sweep.
     if retention.retained.len() != retention.claimed_this_frame {
         let frame = retention.frame;
-        let linger_frames = row_node_linger_frames(&retention.retained, frame);
+        let linger_frames = row_node_linger_frames(
+            &retention.retained,
+            frame,
+            retention.claimed_this_frame,
+        );
         let taffy = &mut engine.taffy;
         let unstretched_styles = &mut retention.unstretched_styles;
         let robbed_parents = &mut retention.robbed_parents;
