@@ -5,7 +5,7 @@ use crate::{
     TextSelectionEvent, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
     TextSelectionSnapshot,
 };
-use gpui::{App, Bounds, EntityId, Hitbox, Pixels, Point, WeakEntity, Window};
+use gpui::{App, Bounds, EntityId, Hitbox, Pixels, Point, SharedString, WeakEntity, Window};
 
 use super::{
     TextViewState, inline::InlineSelectionProjection,
@@ -347,6 +347,7 @@ impl TextViewSelectionAdapter {
         bounds: Bounds<Pixels>,
         scroll_offset: Point<Pixels>,
         self_scroll: bool,
+        scroll_identity: Option<SharedString>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -357,6 +358,7 @@ impl TextViewSelectionAdapter {
             .in_paint_order()
             .with_text_bounds(frame.text_bounds.clone())
             .with_self_scroll(self_scroll)
+            .with_scroll_identity(scroll_identity)
             .with_rendered_element(&self.selection, window, cx);
         let registration = match frame.selection_edges {
             Some((start, end)) => registration.with_selection_edges(start, end),

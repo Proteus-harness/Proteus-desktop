@@ -152,6 +152,7 @@ pub(crate) fn handle_link_click(
 #[derive(Clone)]
 pub struct TextView {
     id: ElementId,
+    scroll_identity: Option<SharedString>,
     format: Option<TextViewFormat>,
     text: Option<SharedString>,
     pub(crate) state: Option<Entity<TextViewState>>,
@@ -211,6 +212,7 @@ impl TextView {
     ) -> Self {
         Self {
             id: ElementId::Name(state.entity_id().to_string().into()),
+            scroll_identity: None,
             state: Some(state.clone()),
             format: None,
             text: None,
@@ -238,6 +240,7 @@ impl TextView {
     pub fn markdown(id: impl Into<ElementId>, markdown: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            scroll_identity: None,
             format: Some(TextViewFormat::Markdown),
             text: Some(markdown.into()),
             text_view_style: None,
@@ -265,6 +268,7 @@ impl TextView {
     pub fn html(id: impl Into<ElementId>, html: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            scroll_identity: None,
             format: Some(TextViewFormat::Html),
             text: Some(html.into()),
             text_view_style: None,
@@ -334,6 +338,12 @@ impl TextView {
     /// Set whether the text view is selectable, default is true.
     pub fn selectable(mut self, selectable: bool) -> Self {
         self.selectable = selectable;
+        self
+    }
+
+    /// A document identity stable across a virtual list recreating this view.
+    pub fn with_scroll_identity(mut self, identity: Option<SharedString>) -> Self {
+        self.scroll_identity = identity;
         self
     }
 
@@ -964,6 +974,7 @@ impl Element for TextView {
                 content_bounds,
                 scroll_offset,
                 self_scroll,
+                self.scroll_identity.clone(),
                 window,
                 cx,
             );

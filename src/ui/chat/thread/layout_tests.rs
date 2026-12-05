@@ -6,24 +6,24 @@ use std::{cell::Cell, rc::Rc};
 #[::core::prelude::v1::test]
 fn folded_chain_skips_the_chat_update_for_its_measured_tail() {
     let rows = 10..310;
-    let folded = ChainRender {
+    let folded = ChainRender::Folded(FoldedChain {
         key: 10,
         rows: rows.clone(),
         open: false,
         moving: None,
-    };
-    let moving = ChainRender {
+    });
+    let moving = ChainRender::Folded(FoldedChain {
         key: 10,
         rows: rows.clone(),
         open: true,
         moving: Some("chain".into()),
-    };
-    let open = ChainRender {
+    });
+    let open = ChainRender::Folded(FoldedChain {
         key: 10,
         rows: rows.clone(),
         open: true,
         moving: None,
-    };
+    });
     let updates = |chain: &ChainRender| rows.clone().filter(|index| !chain.hides(*index)).count();
     assert_eq!(updates(&folded), 1);
     assert_eq!(updates(&moving), 1);

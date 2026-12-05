@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(super) struct RichText {
     state: Entity<TextViewState>,
     html: Arc<String>,
+    scroll_identity: Option<SharedString>,
     slots: super::inline_content::Slots,
     _changed: Subscription,
 }
@@ -22,6 +23,7 @@ impl RichText {
     fn new(
         html: &Arc<String>,
         select_across_table_cells: bool,
+        scroll_identity: Option<SharedString>,
         cx: &mut Context<DeclarativeView>,
     ) -> Self {
         let state = cx.new(|cx| {
@@ -33,6 +35,7 @@ impl RichText {
         Self {
             state,
             html: Arc::clone(html),
+            scroll_identity,
             slots: super::inline_content::Slots::default(),
             _changed: changed,
         }
@@ -63,6 +66,7 @@ impl RichText {
             None => TextView::new(&self.state),
         };
         view.selectable(true)
+            .with_scroll_identity(self.scroll_identity.clone())
             .inline_code_style(StyleRefinement::default().bg(transparent_black()).px_0())
             .into_any_element()
     }
@@ -102,11 +106,14 @@ impl DeclarativeView {
         cx: &mut Context<Self>,
     ) {
         let host = self.host(cx);
-        let mut text = self
-            .fields
-            .rich_text
-            .remove(id)
-            .unwrap_or_else(|| RichText::new(html, self.is_embedded_content(), cx));
+        let mut text = self.fields.rich_text.remove(id).unwrap_or_else(|| {
+            RichText::new(
+                html,
+                self.is_embedded_content(),
+                self.chat_scroll_identity(id, cx),
+                cx,
+            )
+        });
         text.set_html(html, cx);
         text.slots.sync(
             id,

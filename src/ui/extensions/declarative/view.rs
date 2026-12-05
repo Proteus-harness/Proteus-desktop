@@ -216,6 +216,14 @@ impl DeclarativeView {
         self.surface == SurfaceKind::Content
     }
 
+    pub(super) fn chat_scroll_identity(&self, node: &str, cx: &App) -> Option<SharedString> {
+        let (address, _) = self.view.rsplit_once('@')?;
+        let row: u64 = address.strip_prefix("content:")?.parse().ok()?;
+        let host = self.host(cx)?;
+        let chat = host.chat(cx)?.entity_id();
+        Some(format!("{chat}:{row}:{}:{node}", host.extension()).into())
+    }
+
     pub(super) fn host(&self, cx: &App) -> Option<crate::ui::extensions::Host> {
         self.runtime.read(cx).host_for(&self.view).cloned()
     }

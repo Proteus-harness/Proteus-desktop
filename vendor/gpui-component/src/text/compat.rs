@@ -116,6 +116,11 @@ impl TextView {
         self.inner = self.inner.selectable(value);
         self
     }
+    /// Identifies a selectable document across remounts in a virtual list.
+    pub fn with_scroll_identity(mut self, identity: Option<SharedString>) -> Self {
+        self.inner = self.inner.with_scroll_identity(identity);
+        self
+    }
     /// Refines inline code typography, background, border, radius, and padding
     /// over the resolved theme or explicit style. Other layout properties are
     /// ignored. Unspecified properties are inherited.

@@ -76,6 +76,7 @@ pub(super) struct ChatScroller {
     last_logical_offset: Option<ListOffset>,
     last_frame: Option<Instant>,
     frame_step_window: Option<WindowId>,
+    selection_owner: Option<WeakEntity<FocusHandle>>,
     /// Content changed since the last frame; the new size is known only after
     /// the next layout.
     dirty: bool,
@@ -189,6 +190,7 @@ impl ChatScroller {
             last_logical_offset: None,
             last_frame: None,
             frame_step_window: None,
+            selection_owner: None,
             dirty: false,
             size: None,
             turn_revision: 0,
@@ -766,7 +768,7 @@ impl ChatScroller {
                     // frame can use the ordinary offset-only invalidation.
                     state.step_middle(now, window.is_window_active(), cx);
                     let follow_changed = state.following != was_following;
-                    let step = state.step_frame(now, cx);
+                    let step = state.step_frame(now, window, cx);
                     match step {
                         _ if follow_changed => cx.notify(),
                         FrameStep::Idle => {}
@@ -795,8 +797,29 @@ impl ChatScroller {
         }
     }
 
-    fn step_frame(&mut self, now: Instant, cx: &mut Context<Self>) -> FrameStep {
+    fn step_frame(&mut self, now: Instant, window: &Window, cx: &mut Context<Self>) -> FrameStep {
+        let before = self.list.logical_scroll_top();
         let step = self.step(now, motion::plays(cx));
+        let after = self.list.logical_scroll_top();
+        if let Some(owner) = &self.selection_owner
+            && before != after
+        {
+            let toward_start =
+                (after.item_ix, after.offset_in_item) < (before.item_ix, before.offset_in_item);
+            gpui_kit::base::TextSelection::prepare_virtual_scroll(
+                owner,
+                self.list.viewport_bounds(),
+                toward_start,
+                window,
+                cx,
+            );
+            gpui_kit::base::TextSelection::preserve_on_scroll(
+                owner,
+                self.list.viewport_bounds(),
+                window,
+                cx,
+            );
+        }
         let edges = self.page_edges();
         if edges.0 && !self.history_edges.0 {
             cx.emit(HistoryEdge(Direction::Older));
@@ -1062,8 +1085,9 @@ impl RenderOnce for ChatList {
             |_, cx| cx.focus_handle(),
         );
         let focus = selection_focus.read(cx).clone();
-        let selection_owner = selection_focus.downgrade();
+        let drag_owner = selection_focus.downgrade();
         let (running, middle_active) = self.state.update(cx, |state, cx| {
+            state.selection_owner = Some(drag_owner.clone());
             let gap_changed = state.set_reading_gap(reading_gap);
             if state.update_footer(footer_state) || gap_changed {
                 cx.notify();
@@ -1077,7 +1101,10 @@ impl RenderOnce for ChatList {
             } else {
                 let now = Instant::now();
                 let middle_active = state.step_middle(now, window.is_window_active(), cx);
-                (state.step_frame(now, cx) != FrameStep::Idle, middle_active)
+                (
+                    state.step_frame(now, window, cx) != FrameStep::Idle,
+                    middle_active,
+                )
             }
         });
         if running {
@@ -1145,6 +1172,7 @@ impl RenderOnce for ChatList {
         let laid_out_scroller = self.state.downgrade();
         let laid_out_timeline = self.timeline.clone();
         let viewport_origin = list_state.viewport_bounds().origin;
+        let drag_list = list_state.clone();
         let jump = self.state.update(cx, |state, cx| {
             let status = jump::JumpStatus::new(self.running, state.footer.thinking, scrolled_up);
             if scrolled_up && state.jump.is_none() {
@@ -1165,6 +1193,17 @@ impl RenderOnce for ChatList {
             .size_full()
             .min_h_0()
             .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                if event.click_count == 1 && !event.modifiers.shift {
+                    gpui_kit::base::TextSelection::begin_virtual_scroll(
+                        &drag_owner,
+                        drag_list.viewport_bounds(),
+                        event.position,
+                        window,
+                        cx,
+                    );
+                }
+            })
             .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
                 press.update(cx, |state, cx| {
                     state.begin_middle(event.position, window, cx)
@@ -1173,11 +1212,10 @@ impl RenderOnce for ChatList {
                 cx.stop_propagation();
             })
             .on_scroll(move |event, window, cx| {
-                let viewport = wheel.update(cx, |state, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                wheel.update(cx, |state, cx| {
                     let was_following = state.following;
-                    if let Some(canceled) =
-                        state.user_scroll(event.delta.pixel_delta(window.line_height()))
-                    {
+                    if let Some(canceled) = state.user_scroll(delta) {
                         if canceled {
                             cx.emit(HistorySeekCanceled);
                         }
@@ -1194,19 +1232,8 @@ impl RenderOnce for ChatList {
                         } else {
                             cx.notify();
                         }
-                        Some(state.list.viewport_bounds())
-                    } else {
-                        None
                     }
                 });
-                if let Some(viewport) = viewport {
-                    gpui_kit::base::TextSelection::preserve_on_scroll(
-                        &selection_owner,
-                        viewport,
-                        window,
-                        cx,
-                    );
-                }
             })
             .child(middle::boundary(self.state.clone()))
             .child(
