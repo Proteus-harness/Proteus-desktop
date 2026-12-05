@@ -56,14 +56,40 @@ impl LaneRows {
             .sum();
         if sum > 0. { sum } else { 0.01 }
     }
-    fn slot(&self, i: usize, cx: &App) -> Stateful<Div> {
+    fn visible_columns(&self) -> impl DoubleEndedIterator<Item = (usize, &Column)> {
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.visible[*i])
+    }
+
+    fn slots(&self) -> impl Iterator<Item = (usize, &Column, f32)> {
+        let total = self.total();
+        self.visible_columns()
+            .map(move |(i, column)| (i, column, self.weights[i] / total))
+    }
+
+    fn grips(&self) -> impl Iterator<Item = (usize, f32)> {
+        let total = self.total();
+        let mut columns = self.visible_columns();
+        // A separator only belongs between two visible columns.
+        let _ = columns.next_back();
+        // Match the initial value and order of f32::sum used for a column prefix.
+        let mut left = -0.0_f32;
+        columns.map(move |(i, _)| {
+            left += self.weights[i];
+            (i, left / total)
+        })
+    }
+
+    fn slot(i: usize, width: f32, cx: &App) -> Stateful<Div> {
         div()
             .id(("graph-column", i))
             .relative()
             .flex_none()
             .min_w_0()
             .h_full()
-            .w(relative(self.weights[i] / self.total()))
+            .w(relative(width))
             .border_r_1()
             .border_color(cx.theme().border.opacity(0.6))
             .overflow_hidden()
@@ -145,37 +171,31 @@ impl Kind for LaneRows {
                 true,
                 cx,
             ))
-            .children(
-                self.columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.visible[*i])
-                    .map(|(i, column)| {
-                        let cell = self.slot(i, cx);
-                        let text = row.cells.get(i).cloned().unwrap_or_default();
-                        let content = h_flex()
-                            .size_full()
-                            .gap_1p5()
-                            .px_2()
+            .children(self.slots().map(|(i, column, width)| {
+                let cell = Self::slot(i, width, cx);
+                let text = row.cells.get(i).cloned().unwrap_or_default();
+                let content = h_flex()
+                    .size_full()
+                    .gap_1p5()
+                    .px_2()
+                    .min_w_0()
+                    .when(column.kind == ColumnKind::Mono, |r| {
+                        r.font_family(theme.mono_font_family.clone()).text_xs()
+                    })
+                    .when(column.kind == ColumnKind::Person, |r| {
+                        r.child(super::person::avatar(&text, 14., cx))
+                    })
+                    .child(
+                        div()
                             .min_w_0()
-                            .when(column.kind == ColumnKind::Mono, |r| {
-                                r.font_family(theme.mono_font_family.clone()).text_xs()
-                            })
-                            .when(column.kind == ColumnKind::Person, |r| {
-                                r.child(super::person::avatar(&text, 14., cx))
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(crate::ui::fade::caption("cell-caption", text)),
-                            );
-                        if column.kind == ColumnKind::Graph {
-                            cell.child(self.graph(row, cx))
-                        } else {
-                            cell.child(content)
-                        }
-                    }),
-            )
+                            .child(crate::ui::fade::caption("cell-caption", text)),
+                    );
+                if column.kind == ColumnKind::Graph {
+                    cell.child(self.graph(row, cx))
+                } else {
+                    cell.child(content)
+                }
+            }))
             .when(ring, |r| r.child(crate::ui::selection::focus(cx)))
             .when_some(row.hint.clone(), |r, hint| r.tip_text(hint))
     }
@@ -215,24 +235,11 @@ impl Kind for LaneRows {
                     cx.notify();
                 },
             ))
-            .children(
-                self.columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.visible[*i] && self.visible[i + 1..].iter().any(|v| *v))
-                    .map(|(i, _)| {
-                        let left = self.weights[..=i]
-                            .iter()
-                            .zip(&self.visible[..=i])
-                            .filter(|(_, v)| **v)
-                            .map(|(w, _)| w)
-                            .sum::<f32>()
-                            / self.total();
-                        column_grip(cx.entity_id(), i, cx)
-                            .left(relative(left))
-                            .ml(prefs::scaled(-1.))
-                    }),
-            )
+            .children(self.grips().map(|(i, left)| {
+                column_grip(cx.entity_id(), i, cx)
+                    .left(relative(left))
+                    .ml(prefs::scaled(-1.))
+            }))
     }
     fn header(&self, cx: &mut Context<Lanes>) -> Option<AnyElement> {
         let view = cx.weak_entity();
@@ -247,16 +254,10 @@ impl Kind for LaneRows {
             .border_color(cx.theme().border)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .children(
-                self.columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.visible[*i])
-                    .map(|(i, c)| {
-                        self.slot(i, cx)
-                            .child(h_flex().size_full().px_2().child(faded(c.label.clone())))
-                    }),
-            );
+            .children(self.slots().map(|(i, c, width)| {
+                Self::slot(i, width, cx)
+                    .child(h_flex().size_full().px_2().child(faded(c.label.clone())))
+            }));
         Some(
             header
                 .right_click_menu(move |menu, _, _| {
