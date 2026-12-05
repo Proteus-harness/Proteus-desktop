@@ -246,6 +246,7 @@ struct BodyLayout {
 }
 
 const BODY_SOURCE_WAIT: Duration = Duration::from_millis(750);
+const PROVISIONAL_BODY_BYTES: usize = 4 * 1024;
 
 #[derive(Default)]
 struct PendingBodySource {
@@ -535,7 +536,6 @@ impl Render for ContentView {
             .w_full()
             .min_w_0()
             .gap_1()
-            .when(waiting, |body| body.invisible())
             .when_some(error, |view, error| {
                 view.child(
                     div()
@@ -548,9 +548,27 @@ impl Render for ContentView {
                 )
             })
             .child(if waiting {
-                // SelectableText uses the same shaping for the visible source.
-                // Preserve its provisional height without registering a selection run.
-                StyledText::new(source_label(&self.content.source)).into_any_element()
+                // The provisional layout must not shape the full source of a
+                // long reply on the UI thread while the renderer is working.
+                let source = self.content.source.as_str();
+                let prefix = &source[..source.floor_char_boundary(PROVISIONAL_BODY_BYTES)];
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .invisible()
+                            .child(StyledText::new(SharedString::from(prefix))),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Форматирование…"),
+                    )
+                    .into_any_element()
             } else if raw {
                 let source = source_label(&self.content.source);
                 width = Some(super::code_geometry::Width::Source(source.clone()));

@@ -14,8 +14,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, ElementId, Entity,
     Focusable as _, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Refineable as _, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, div,
-    px, size,
+    Point, Refineable as _, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas,
+    div, px, size,
 };
 
 #[derive(Default)]
@@ -31,6 +31,7 @@ struct MenuState {
 }
 
 type Build = std::rc::Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+type RightClickFilter = fn(Point<Pixels>, &Window, &App) -> bool;
 
 /// An element with a menu that opens below it on a right click.
 #[derive(IntoElement)]
@@ -39,6 +40,7 @@ pub(crate) struct ContextMenu {
     trigger: Trigger,
     build: Build,
     style: StyleRefinement,
+    right_click_filter: Option<RightClickFilter>,
     at_pointer: bool,
     settings_selector: bool,
     floating: bool,
@@ -64,6 +66,7 @@ pub(crate) fn menu_button(
         trigger: Trigger::Button(button, caret),
         build: std::rc::Rc::new(build),
         style: StyleRefinement::default(),
+        right_click_filter: None,
         at_pointer: false,
         settings_selector: false,
         floating: false,
@@ -87,6 +90,7 @@ pub(crate) fn split_button(
         trigger: Trigger::Split(main, arrow, chevron_color, disabled),
         build: std::rc::Rc::new(build),
         style: StyleRefinement::default(),
+        right_click_filter: None,
         at_pointer: false,
         settings_selector: false,
         floating: false,
@@ -125,6 +129,11 @@ impl ContextMenu {
         self
     }
 
+    pub(crate) fn only_on_right_click(mut self, filter: RightClickFilter) -> Self {
+        self.right_click_filter = Some(filter);
+        self
+    }
+
     /// Styles the wrapper that takes part in the parent layout, where
     /// `w_full` or `flex_none` of the element must be repeated.
     pub(crate) fn trigger_style(mut self, style: StyleRefinement) -> Self {
@@ -155,6 +164,7 @@ impl RenderOnce for ContextMenu {
         let disabled = matches!(&self.trigger, Trigger::Split(_, _, _, true));
         let align_end = self.align_end || matches!(&self.trigger, Trigger::Split(..));
         let at_pointer = self.at_pointer;
+        let right_click_filter = self.right_click_filter;
         let (click_state, click_build) = (state.clone(), build.clone());
         let trigger = match self.trigger {
             Trigger::Element(element) => element,
@@ -226,6 +236,9 @@ impl RenderOnce for ContextMenu {
                 .size_full(),
             )
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                if right_click_filter.is_some_and(|filter| !filter(event.position, window, cx)) {
+                    return;
+                }
                 cx.stop_propagation();
                 if !disabled {
                     opened.update(cx, |state, _| {
@@ -375,6 +388,7 @@ pub(crate) trait RightClickMenu: InteractiveElement + IntoElement + Sized + 'sta
             trigger: Trigger::Element(self.into_any_element()),
             build: std::rc::Rc::new(build),
             style: StyleRefinement::default(),
+            right_click_filter: None,
             at_pointer: false,
             settings_selector: false,
             floating: false,

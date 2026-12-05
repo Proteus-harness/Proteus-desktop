@@ -203,6 +203,35 @@ impl TextSelectionSnapshot {
     pub const fn coverage(&self) -> TextSelectionCoverage {
         self.coverage
     }
+
+    /// A synthetic offscreen endpoint can fall inside a mounted row. The
+    /// declared coverage is authoritative for that participant's paint band.
+    fn fit_participant(mut self, id: EntityId, bounds: Bounds<Pixels>) -> Self {
+        let top = point(bounds.left(), bounds.top() - px(1.));
+        let bottom = point(bounds.left(), bounds.bottom() + px(1.));
+        if let Some(points) = &mut self.window_points {
+            match self.coverage {
+                TextSelectionCoverage::Bounded => {}
+                TextSelectionCoverage::Full => {
+                    points.anchor = top;
+                    points.cursor = bottom;
+                }
+                TextSelectionCoverage::FromStart | TextSelectionCoverage::ToEnd => {
+                    let remote = if self.anchor.entity_id() == Some(id) {
+                        &mut points.cursor
+                    } else {
+                        &mut points.anchor
+                    };
+                    *remote = if self.coverage == TextSelectionCoverage::FromStart {
+                        top
+                    } else {
+                        bottom
+                    };
+                }
+            }
+        }
+        self
+    }
 }
 
 /// Retained element state proving a participant is still in the window.
@@ -1311,6 +1340,11 @@ impl ParticipantRegistration {
             self.participant.entity_id().as_u64(),
         )
     }
+
+    fn list_position(&self) -> (usize, Pixels, Pixels) {
+        let (row, top, _, left, _) = self.order(true);
+        (row, top, left)
+    }
 }
 
 #[derive(Clone)]
@@ -1459,6 +1493,7 @@ struct ScrollSelection {
     owner: WeakEntity<FocusHandle>,
     text: String,
     projections: HashMap<ScrollParticipant, ScrollProjection>,
+    full_rows: Range<usize>,
     parked: bool,
 }
 
@@ -1470,9 +1505,25 @@ struct ScrollDrag {
     pointer: Point<Pixels>,
     toward: Option<SelectionEdge>,
     retained: Vec<Entity<SelectableTextState>>,
-    anchor: Option<(ScrollParticipant, SelectionEdge)>,
-    parts: HashMap<ScrollParticipant, (ParticipantOrder, String)>,
+    anchor: Option<DetachedScrollAnchor>,
+    parts: HashMap<ScrollParticipant, ScrollFragment>,
     source: Option<VirtualListCopySource>,
+}
+
+struct DetachedScrollAnchor {
+    participant: ScrollParticipant,
+    edge: SelectionEdge,
+    position: (usize, Pixels, Pixels),
+}
+
+impl DetachedScrollAnchor {
+    fn includes(&self, registration: &ParticipantRegistration) -> bool {
+        let position = registration.list_position();
+        match self.edge {
+            SelectionEdge::Start => position >= self.position,
+            SelectionEdge::End => position <= self.position,
+        }
+    }
 }
 
 impl ScrollDrag {
@@ -1520,6 +1571,41 @@ struct ScrollProjection {
     id: EntityId,
     snapshot: TextSelectionSnapshot,
     origin: Point<Pixels>,
+}
+
+struct ScrollFragment {
+    order: ParticipantOrder,
+    text: String,
+    projection: ScrollProjection,
+}
+
+impl ScrollProjection {
+    fn new(
+        id: EntityId,
+        geometry: &TextSelectionRegistration,
+        snapshot: TextSelectionSnapshot,
+    ) -> Self {
+        Self {
+            id,
+            snapshot: snapshot.with_selecting(false),
+            origin: geometry.bounds.origin + geometry.scroll_offset,
+        }
+    }
+
+    fn restore(self, id: EntityId, geometry: &TextSelectionRegistration) -> TextSelectionSnapshot {
+        let mut snapshot = self.snapshot;
+        for endpoint in [&mut snapshot.anchor, &mut snapshot.cursor] {
+            if endpoint.entity_id == Some(self.id) {
+                endpoint.entity_id = Some(id);
+            }
+        }
+        let delta = geometry.bounds.origin + geometry.scroll_offset - self.origin;
+        if let Some(points) = &mut snapshot.window_points {
+            points.anchor += delta;
+            points.cursor += delta;
+        }
+        snapshot.fit_participant(id, geometry.bounds)
+    }
 }
 
 impl ScrollParticipant {
@@ -2053,7 +2139,7 @@ impl WindowSelectionState {
         &mut self,
         stale: &[(EntityId, WeakEntity<SelectableTextState>)],
         cx: &mut App,
-    ) -> Vec<(ScrollParticipant, CopyItem)> {
+    ) -> Vec<(ScrollParticipant, CopyItem, ScrollProjection)> {
         let Some(drag) = &mut self.scroll_drag else {
             return Vec::new();
         };
@@ -2082,7 +2168,11 @@ impl WindowSelectionState {
             if coverage.is_some_and(|coverage| {
                 coverage == expected || coverage == TextSelectionCoverage::Bounded
             }) {
-                drag.anchor = Some((ScrollParticipant::of(id, &registration.registration), edge));
+                drag.anchor = Some(DetachedScrollAnchor {
+                    participant: ScrollParticipant::of(id, &registration.registration),
+                    edge,
+                    position: registration.list_position(),
+                });
                 // A single frame can move a short anchor row past the cursor.
                 // Copy through its departing edge, using the last painted runs.
                 if coverage == Some(TextSelectionCoverage::Bounded)
@@ -2094,7 +2184,7 @@ impl WindowSelectionState {
                 }
             }
         }
-        if let Some((anchor_key, edge)) = &drag.anchor {
+        if let Some(anchor) = &drag.anchor {
             let visible = |key: &ScrollParticipant| {
                 participants
                     .iter()
@@ -2104,8 +2194,8 @@ impl WindowSelectionState {
                     })
                     .and_then(|(_, registration)| registration.participant.upgrade())
             };
-            if toward == *edge {
-                if let Some(participant) = visible(anchor_key) {
+            if toward == anchor.edge {
+                if let Some(participant) = visible(&anchor.participant) {
                     if let Some(anchor) = &mut self.anchor {
                         anchor.participant = Some(participant.downgrade());
                     }
@@ -2119,13 +2209,20 @@ impl WindowSelectionState {
                     .iter()
                     .filter_map(|(id, _)| {
                         let registration = participants.get(id)?;
+                        if !anchor.includes(registration) {
+                            return None;
+                        }
                         let participant = registration.participant.upgrade()?;
                         let key = ScrollParticipant::of(*id, &registration.registration);
                         if visible(&key).is_some() || drag.parts.contains_key(&key) {
                             return None;
                         }
-                        let item = participant.read(cx).copy_item(registration.order(true), None)?;
-                        Some((key, item))
+                        let participant = participant.read(cx);
+                        let snapshot = participant.snapshot()?;
+                        let item = participant.copy_item(registration.order(true), None)?;
+                        let projection =
+                            ScrollProjection::new(*id, &registration.registration, snapshot);
+                        Some((key, item, projection))
                     })
                     .collect();
             }
@@ -2191,12 +2288,12 @@ impl WindowSelectionState {
             let retained = drag
                 .parts
                 .iter()
-                .filter_map(|(key, (order, text))| {
+                .filter_map(|(key, part)| {
                     (!visible.contains(key)).then(|| CopyItem {
-                        order: *order,
+                        order: part.order,
                         identity: Some(key.clone()),
                         callback: None,
-                        fallback: text.clone(),
+                        fallback: part.text.clone(),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -2249,11 +2346,11 @@ impl WindowSelectionState {
         let anchor_endpoint = self.anchor.as_ref()?;
         let cursor_endpoint = self.cursor.as_ref()?;
         let anchor = if let Some(drag) = &self.scroll_drag
-            && let Some((_, edge)) = &drag.anchor
+            && let Some(anchor) = &drag.anchor
         {
             point(
                 drag.viewport.left(),
-                match edge {
+                match anchor.edge {
                     SelectionEdge::Start => drag.viewport.top() - px(1.),
                     SelectionEdge::End => drag.viewport.bottom() + px(1.),
                 },
@@ -2976,35 +3073,44 @@ impl WindowSelectionState {
 
         let participants = self.participants.borrow();
         let registration = participants.get(&id)?;
-        if let Some(selection) = self.parked_scroll_selection() {
-            let geometry = &registration.registration;
-            let ScrollProjection {
-                id: previous,
-                mut snapshot,
-                origin,
-            } = *selection
-                .projections
-                .get(&ScrollParticipant::of(id, geometry))?;
-            for endpoint in [&mut snapshot.anchor, &mut snapshot.cursor] {
-                if endpoint.entity_id == Some(previous) {
-                    endpoint.entity_id = Some(id);
-                }
-            }
-            let delta = geometry.bounds.origin + geometry.scroll_offset - origin;
-            if let Some(points) = &mut snapshot.window_points {
-                points.anchor += delta;
-                points.cursor += delta;
-            }
-            return Some(snapshot);
+        let geometry = &registration.registration;
+        if geometry.scope != self.active_scope {
+            return None;
         }
-        (registration.registration.scope == self.active_scope
-            && self.participates(id, registration)
+        if let Some(selection) = self.parked_scroll_selection() {
+            if let Some(projection) = selection
+                .projections
+                .get(&ScrollParticipant::of(id, geometry))
+            {
+                return Some(projection.restore(id, geometry));
+            }
+            if geometry.list_row.is_some_and(|row| {
+                row.owner == selection.owner.entity_id() && selection.full_rows.contains(&row.index)
+            }) {
+                // A row may not have painted at all while the pointer passed
+                // it. Interior rows still belong to the completed range.
+                let endpoint = TextSelectionEndpoint::new(None, Point::default());
+                let mut snapshot = TextSelectionSnapshot::new(endpoint, endpoint);
+                snapshot.coverage = TextSelectionCoverage::Full;
+                snapshot.window_points = Some(TextSelectionWindowPoints {
+                    anchor: Point::default(),
+                    cursor: Point::default(),
+                });
+                return Some(snapshot.fit_participant(id, geometry.bounds));
+            }
+            return None;
+        }
+        (self.participates(id, registration)
             && self.single_participant().is_none_or(|single| single == id))
         .then(|| self.snapshot())
         .flatten()
         .map(|mut snapshot| {
             snapshot.coverage = self.coverage_for(id);
-            snapshot
+            if self.scroll_drag.is_some() {
+                snapshot.fit_participant(id, geometry.bounds)
+            } else {
+                snapshot
+            }
         })
     }
 
@@ -3030,13 +3136,13 @@ impl WindowSelectionState {
     }
 
     fn coverage_for(&self, id: EntityId) -> TextSelectionCoverage {
-        if let Some((_, edge)) = self
+        if let Some(anchor) = self
             .scroll_drag
             .as_ref()
             .and_then(|drag| drag.anchor.as_ref())
         {
             return if self.cursor.as_ref().and_then(SelectionEndpoint::entity_id) == Some(id) {
-                match edge {
+                match anchor.edge {
                     SelectionEdge::Start => TextSelectionCoverage::FromStart,
                     SelectionEdge::End => TextSelectionCoverage::ToEnd,
                 }
@@ -3078,7 +3184,10 @@ impl WindowSelectionState {
             if !drag.owns(&registration.registration) {
                 return false;
             }
-            if let Some((_, edge)) = &drag.anchor {
+            if let Some(anchor) = &drag.anchor {
+                if !anchor.includes(registration) {
+                    return false;
+                }
                 let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id)
                 else {
                     return false;
@@ -3086,7 +3195,7 @@ impl WindowSelectionState {
                 return self.participants.borrow().get(&cursor).is_some_and(|cursor| {
                     let position = registration.order(true);
                     let cursor_position = cursor.order(true);
-                    match edge {
+                    match anchor.edge {
                         SelectionEdge::Start => position <= cursor_position,
                         SelectionEdge::End => position >= cursor_position,
                     }
@@ -3367,6 +3476,75 @@ impl TextSelection {
         })
     }
 
+    /// Tests the selected glyphs at the pointer in the active scope.
+    /// A context menu can use this without changing the current selection.
+    pub fn is_selected_at(position: Point<Pixels>, window: &Window, cx: &App) -> bool {
+        let Some(state) = WindowSelectionState::existing(window, cx) else {
+            return false;
+        };
+        let state = state.read(cx);
+        state
+            .participants
+            .borrow()
+            .iter()
+            .any(|(&id, registration)| {
+                let geometry = &registration.registration;
+                if geometry.scope != state.active_scope
+                    || !geometry.hitbox.is_hovered(window)
+                    || !geometry.hitbox.content_mask.bounds.contains(&position)
+                    || !geometry
+                        .text_bounds
+                        .iter()
+                        .any(|bounds| bounds.contains(&position))
+                {
+                    return false;
+                }
+                let Some(participant) = registration.participant.upgrade() else {
+                    return false;
+                };
+                let participant = participant.read(cx);
+                let Some(snapshot) = state.participant_snapshot(id) else {
+                    return participant.local_selection;
+                };
+                let Some(points) = snapshot.window_points else {
+                    return false;
+                };
+                if !state.touch_select_all
+                    && state.table_cell_anchor.get().is_some_and(|(anchor, cell)| {
+                        snapshot.anchor == anchor && !cell.contains(&position)
+                    })
+                {
+                    return false;
+                }
+
+                let runs = participant.runs.borrow();
+                if runs.is_empty() {
+                    // Embedded code editors report row hitboxes instead of runs.
+                    return geometry.text_bounds.iter().any(|bounds| {
+                        bounds.contains(&position)
+                            && point_in_selection_band(
+                                point(position.x, bounds.top()),
+                                px(0.),
+                                points.anchor,
+                                points.cursor,
+                                bounds.size.height,
+                            )
+                    });
+                }
+                runs.iter().any(|run| {
+                    run.bounds.contains(&position)
+                        && run
+                            .layout
+                            .index_for_position(position)
+                            .ok()
+                            .is_some_and(|index| {
+                                selection_range_for_run(run, points.anchor, points.cursor)
+                                    .is_some_and(|range| range.contains(&index))
+                            })
+                })
+            })
+    }
+
     /// Returns the currently selected text in logical document order.
     pub fn selected_text(window: &mut Window, cx: &mut App) -> String {
         let Some(state) = live_text_selection_state(window, cx) else {
@@ -3377,7 +3555,10 @@ impl TextSelection {
         }
         let state = state.read(cx);
         let items = state.copy_items(cx);
-        let source = state.scroll_drag.as_ref().and_then(|drag| drag.source.clone());
+        let source = state
+            .scroll_drag
+            .as_ref()
+            .and_then(|drag| drag.source.clone());
         resolve_copy_items(items, source.as_ref(), cx)
     }
 
@@ -3456,29 +3637,47 @@ impl TextSelection {
         else {
             return;
         };
-        if !viewport.contains(&points.anchor) && !viewport.contains(&points.cursor) {
+        let drag = current.scroll_drag.as_ref();
+        if drag.is_some_and(|drag| drag.owner.entity_id() != owner.entity_id())
+            || (drag.is_none()
+                && !viewport.contains(&points.anchor)
+                && !viewport.contains(&points.cursor))
+        {
             return;
         }
-        let projections = current
-            .participants
-            .borrow()
-            .iter()
-            .filter_map(|(&id, registration)| {
-                let participant = registration.participant.upgrade()?;
-                let snapshot = participant.read(cx).snapshot?;
+        let mut projections = HashMap::new();
+        let mut first = usize::MAX;
+        let mut last = 0;
+        if let Some(drag) = drag {
+            for (key, part) in &drag.parts {
+                projections.insert(key.clone(), part.projection);
+                first = first.min(part.order.0);
+                last = last.max(part.order.0);
+            }
+        }
+        {
+            let participants = current.participants.borrow();
+            for (&id, registration) in participants.iter() {
+                let Some(snapshot) = current.participant_snapshot(id) else {
+                    continue;
+                };
                 let geometry = &registration.registration;
-                Some((
+                projections.insert(
                     ScrollParticipant::of(id, geometry),
-                    ScrollProjection {
-                        id,
-                        snapshot,
-                        origin: geometry.bounds.origin + geometry.scroll_offset,
-                    },
-                ))
-            })
-            .collect();
+                    ScrollProjection::new(id, geometry, snapshot),
+                );
+                if let Some(row) = geometry
+                    .list_row
+                    .filter(|row| row.owner == owner.entity_id())
+                {
+                    first = first.min(row.index);
+                    last = last.max(row.index);
+                }
+            }
+        }
         let items = current.copy_items(cx);
-        let source = current.scroll_drag.as_ref().and_then(|drag| drag.source.clone());
+        let source = drag.and_then(|drag| drag.source.clone());
+        let parked = drag.is_some();
         let text = resolve_copy_items(items, source.as_ref(), cx);
         if !text.is_empty() {
             state.update(cx, |state, _| {
@@ -3486,7 +3685,8 @@ impl TextSelection {
                     owner: owner.clone(),
                     text,
                     projections,
-                    parked: false,
+                    full_rows: first.saturating_add(1)..last,
+                    parked,
                 });
             });
         }
@@ -3922,8 +4122,15 @@ fn schedule_selection_frame(
                 // confinement, so resolve it outside the entity update.
                 let parts = parts
                     .into_iter()
-                    .map(|(key, item)| {
-                        (key, (item.order, item.callback.map_or(item.fallback, |copy| copy(cx))))
+                    .map(|(key, item, projection)| {
+                        (
+                            key,
+                            ScrollFragment {
+                                order: item.order,
+                                text: item.callback.map_or(item.fallback, |copy| copy(cx)),
+                                projection,
+                            },
+                        )
                     })
                     .collect::<Vec<_>>();
                 state.update(cx, |state, _| {
@@ -5016,6 +5223,15 @@ mod tests {
 
     #[gpui::test]
     fn virtual_drag_copies_detached_text_and_rejoins_the_recreated_anchor(cx: &mut TestAppContext) {
+        virtual_drag_across_recycled_rows(cx, false);
+    }
+
+    #[gpui::test]
+    fn finished_virtual_drag_repaints_its_recreated_rows(cx: &mut TestAppContext) {
+        virtual_drag_across_recycled_rows(cx, true);
+    }
+
+    fn virtual_drag_across_recycled_rows(cx: &mut TestAppContext, finish_before_return: bool) {
         let window = cx.add_window(|_, cx| WindowSelectionView {
             selection: TextSelectionHandle::new("unused", cx),
         });
@@ -5103,6 +5319,9 @@ mod tests {
         let recreated = cx.update(|cx| TextSelectionHandle::new("first", cx));
         window
             .update(cx, |_, window, cx| {
+                let outside = TextSelectionHandle::new("outside the original range", cx);
+                state.read(cx).register_quietly(&outside, registration(0, -40.));
+                assert!(state.read(cx).participant_snapshot(outside.entity_id()).is_none());
                 assert_eq!(
                     TextSelection::selected_text(window, cx),
                     "first\nsecond\nthird"
@@ -5118,6 +5337,39 @@ mod tests {
                         Some(TextSelectionCoverage::Full)
                     );
                     state.register_quietly(&second, registration(2, 0.));
+                }
+                if finish_before_return {
+                    TextSelection::end(window, cx);
+                    TextSelection::preserve_on_scroll(&owner.downgrade(), viewport, window, cx);
+                    state.update(cx, |state, cx| {
+                        assert!(state.park_scroll_selection(window, cx).is_empty());
+                        state.register_participant(recreated.clone(), registration(1, 10.), cx);
+                        let snapshot = state.participant_snapshot(recreated.entity_id()).unwrap();
+                        assert_eq!(snapshot.coverage(), TextSelectionCoverage::ToEnd);
+                        assert_eq!(snapshot.anchor().entity_id(), Some(recreated.entity_id()));
+                        let points = snapshot.window_points().unwrap();
+                        assert_eq!(points.anchor(), point(px(1.), px(15.)));
+                        assert!(points.cursor().y > px(30.));
+
+                        let interior = TextSelectionHandle::new("interior", cx);
+                        state.register_participant(
+                            interior.clone(),
+                            registration(2, 30.).with_scroll_identity(Some("new rendering".into())),
+                            cx,
+                        );
+                        let snapshot = state.participant_snapshot(interior.entity_id()).unwrap();
+                        assert_eq!(snapshot.coverage(), TextSelectionCoverage::Full);
+                        let points = snapshot.window_points().unwrap();
+                        assert!(points.anchor().y < px(30.));
+                        assert!(points.cursor().y > px(50.));
+                    });
+                    assert_eq!(
+                        TextSelection::selected_text(window, cx),
+                        "first\nsecond\nthird"
+                    );
+                    TextSelection::clear(window, cx);
+                    assert_eq!(TextSelection::selected_text(window, cx), "");
+                    return;
                 }
                 TextSelection::prepare_virtual_scroll(
                     &owner.downgrade(),
@@ -5136,6 +5388,9 @@ mod tests {
                 schedule_selection_frame(&state, window, cx);
             })
             .unwrap();
+        if finish_before_return {
+            return;
+        }
         cx.run_until_parked();
         window
             .update(cx, |_, window, cx| {
@@ -6722,6 +6977,27 @@ mod tests {
             let _ = window.draw(cx);
             TextSelection::selected_text(window, cx)
         })
+    }
+
+    #[gpui::test]
+    fn selected_hit_test_distinguishes_text_on_the_same_line(cx: &mut TestAppContext) {
+        let text = "alpha beta gamma";
+        let (_, cx) = cx.add_window_view(|_, _| SelectableTextsView { texts: vec![text] });
+        painted_selection(cx);
+        press_at(text, 7, 2, false, cx);
+        release(2, cx);
+        assert_eq!(painted_selection(cx), "beta");
+
+        for (index, expected) in [(7, true), (1, false), (13, false)] {
+            let position = cx.update(|window, cx| painted_position(text, index, window, cx));
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+            cx.update(|window, cx| {
+                assert_eq!(
+                    TextSelection::is_selected_at(position, window, cx),
+                    expected
+                );
+            });
+        }
     }
 
     #[gpui::test]

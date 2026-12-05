@@ -22,6 +22,7 @@ use gpui_kit::*;
 use super::history::Direction;
 use super::row_layout::RowContext;
 use crate::ui::floor::TailFloor;
+use crate::ui::kit::SelectionCopyMenu as _;
 use crate::ui::motion;
 
 #[path = "scroller/footer.rs"]
@@ -1341,6 +1342,12 @@ impl RenderOnce for ChatList {
                         )),
                 )
             })
+            .selection_copy_menu()
+            .only_on_right_click(gpui_kit::base::TextSelection::is_selected_at)
+            .at_pointer()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
     }
 }
 
