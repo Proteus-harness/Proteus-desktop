@@ -8,11 +8,21 @@ impl Transcript {
         offset: Option<usize>,
         text: &str,
     ) -> Change {
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.message_id == Some(message_id) && entry.role == Role::Reasoning)
-        {
+        let mut answer = None;
+        let existing = self.entries.iter().enumerate().find_map(|(index, entry)| {
+            if entry.message_id != Some(message_id) {
+                return None;
+            }
+            match entry.role {
+                Role::Reasoning => Some(index),
+                Role::Assistant => {
+                    answer.get_or_insert(index);
+                    None
+                }
+                _ => None,
+            }
+        });
+        if let Some(index) = existing {
             if offset.is_none() && text.trim().is_empty() {
                 return self.remove(index..index + 1);
             }
@@ -60,11 +70,7 @@ impl Transcript {
         self.stop_streaming();
         // A provider may disclose reasoning only in the authoritative response.
         // Its display order still precedes the answer sharing this item id.
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.message_id == Some(message_id) && entry.role == Role::Assistant)
-            .unwrap_or(self.entries.len());
+        let index = answer.unwrap_or(self.entries.len());
         let tail = index == self.entries.len();
         let key = self.allocate_key();
         self.entries.insert(
