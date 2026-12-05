@@ -570,16 +570,35 @@ fn ahead(toward_end: Option<bool>) -> (f32, f32) {
 
 /// The rows of `needed` that `held` lacks, in runs.
 fn plan(held: &BTreeSet<usize>, needed: Range<usize>) -> RowPlan {
-    let mut render: Vec<Range<usize>> = Vec::new();
-    for row in needed {
-        if !held.contains(&row) {
-            match render.last_mut() {
-                Some(run) if run.end == row => run.end = row + 1,
-                _ => render.push(row..row + 1),
+    let mut render = Vec::new();
+    if !needed.is_empty() {
+        // The held rows are already sorted. Emit the gaps without looking
+        // up each individual row in the tree.
+        let mut start = needed.start;
+        for &row in held.range(needed.clone()) {
+            if start < row {
+                render.push(start..row);
             }
+            start = row + 1;
+        }
+        if start < needed.end {
+            render.push(start..needed.end);
         }
     }
     RowPlan { render }
+}
+
+#[cfg(test)]
+#[test]
+fn row_plan_preserves_order_and_excludes_held_rows() {
+    let held = [1, 3, 4, 7, 8, usize::MAX].into_iter().collect();
+    assert_eq!(plan(&held, 2..9).render, [2..3, 5..7]);
+    assert_eq!(plan(&held, 6..7).render, [6..7]);
+    assert!(plan(&held, 4..4).render.is_empty());
+    let (start, end) = (9, 2);
+    assert!(plan(&held, start..end).render.is_empty());
+    let end = usize::MAX;
+    assert_eq!(plan(&held, end - 1..end).render, [end - 1..end]);
 }
 
 /// The rows a list's layer may hold after a frame that needs `needed`,
