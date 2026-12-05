@@ -46,6 +46,10 @@ impl Token {
     /// Only a weak dependency is retained. Reject cycles rather than letting
     /// observation walk an invalid content topology forever.
     pub(crate) fn set_parent(&self, parent: &Token) -> bool {
+        // Retained inline views can rebind the same already-validated edge.
+        if self.0.parent.borrow().readiness.as_ptr() == Rc::as_ptr(&parent.0) {
+            return true;
+        }
         let mut ancestor = Some(parent.0.clone());
         while let Some(current) = ancestor {
             if Rc::ptr_eq(&self.0, &current) {
