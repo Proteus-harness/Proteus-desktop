@@ -72,7 +72,7 @@ mod kit {
         false
     }
 
-    use gpui_kit::{App, ElementId, component::button::Button};
+    use gpui_kit::{App, ElementId, Pixels, Point, Window, component::button::Button};
     pub fn button(id: impl Into<ElementId>) -> Button {
         Button::new(id)
     }
@@ -82,4 +82,21 @@ mod kit {
         }
     }
     impl Hint for Button {}
+
+    // The scrolling probe leaves popup chrome inert.
+    pub trait SelectionCopyMenu: Sized {
+        fn selection_copy_menu(self) -> Self {
+            self
+        }
+
+        fn only_on_right_click(self, _: fn(Point<Pixels>, &Window, &App) -> bool) -> Self {
+            self
+        }
+
+        fn at_pointer(self) -> Self {
+            self
+        }
+    }
+
+    impl<E: gpui_kit::InteractiveElement> SelectionCopyMenu for E {}
 }
