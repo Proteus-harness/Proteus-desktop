@@ -12,6 +12,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 const NODE_WIDTH: f32 = 180.;
 const NODE_HEIGHT: f32 = 64.;
 
+type EdgeLine = (Point<f32>, Point<f32>, Hsla, bool, bool);
+
 enum Drag {
     Pan(Point<Pixels>, Point<Pixels>),
     Node(String, Point<Pixels>, Point<f32>),
@@ -68,6 +70,43 @@ impl Graph {
             .copied()
             .unwrap_or(point(node.x, node.y))
     }
+    fn edge_lines(&self, border: Hsla, primary: Hsla) -> Vec<EdgeLine> {
+        if self.edges.is_empty() {
+            return Vec::new();
+        }
+
+        let mut positions: HashMap<&str, (Point<f32>, bool)> =
+            HashMap::with_capacity(self.nodes.len());
+        let mut any_selected = false;
+        for node in self.nodes.iter() {
+            let (at, selected) = positions.entry(node.id.as_str()).or_default();
+            // Duplicate ids still use the last position and count as selected
+            // if any occurrence is selected.
+            *at = self.position(node);
+            *selected |= node.selected;
+            any_selected |= node.selected;
+        }
+
+        let mut lines: Vec<_> = self
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let &(from, from_selected) = positions.get(edge.from.as_str())?;
+                let &(to, to_selected) = positions.get(edge.to.as_str())?;
+                let linked = from_selected || to_selected;
+                let color = match (any_selected, linked) {
+                    (false, _) => border,
+                    (true, true) => primary,
+                    (true, false) => border.opacity(0.35),
+                };
+                Some((from, to, color, linked, edge.from == edge.to))
+            })
+            .collect();
+        // Draw selected edges last without reordering edges of equal priority.
+        lines.sort_by_key(|line| line.3);
+        lines
+    }
+
     fn zoom_at(&mut self, factor: f32, position: Option<Point<Pixels>>) {
         let Some(area) = self.area.get() else {
             return;
@@ -121,39 +160,7 @@ impl Render for Graph {
             theme.muted_foreground,
             theme.primary,
         );
-        let positions: HashMap<_, _> = self
-            .nodes
-            .iter()
-            .map(|node| (node.id.clone(), self.position(node)))
-            .collect();
-        let chosen: std::collections::HashSet<_> = self
-            .nodes
-            .iter()
-            .filter(|node| node.selected)
-            .map(|node| node.id.as_str())
-            .collect();
-        // Edges of the selected node stand out; the rest fade behind them.
-        let mut lines: Vec<_> = self
-            .edges
-            .iter()
-            .filter_map(|edge| {
-                let linked =
-                    chosen.contains(edge.from.as_str()) || chosen.contains(edge.to.as_str());
-                let color = match (chosen.is_empty(), linked) {
-                    (true, _) => border,
-                    (false, true) => primary,
-                    (false, false) => border.opacity(0.35),
-                };
-                Some((
-                    *positions.get(&edge.from)?,
-                    *positions.get(&edge.to)?,
-                    color,
-                    linked,
-                    edge.from == edge.to,
-                ))
-            })
-            .collect();
-        lines.sort_by_key(|line| line.3);
+        let lines = self.edge_lines(border, primary);
         let edges = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
