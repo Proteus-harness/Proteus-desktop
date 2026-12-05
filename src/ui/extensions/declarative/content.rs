@@ -100,13 +100,22 @@ pub(in crate::ui) fn body_routes<const N: usize>(
     formats: [&str; N],
     cx: &App,
 ) -> ([Option<&'static str>; N], Vec<LanguageBinding>) {
-    let contributors: Vec<_> = active_contributors(cx).collect();
-    let renderers =
-        formats.map(|media_type| first_format(media_type, contributors.iter().copied()));
-    (
-        renderers,
-        language_entries(contributors.into_iter()).collect(),
-    )
+    let mut renderers = [None; N];
+    let mut languages = Vec::new();
+    for (id, content) in active_contributors(cx) {
+        for (format, renderer) in formats.iter().zip(&mut renderers) {
+            if renderer.is_none() && content.formats.iter().any(|claimed| claimed == *format) {
+                *renderer = Some(id);
+            }
+        }
+        languages.extend(
+            content
+                .languages
+                .iter()
+                .map(|language| (language.as_str(), id)),
+        );
+    }
+    (renderers, languages)
 }
 
 fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde_json::Value> {
