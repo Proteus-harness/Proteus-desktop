@@ -404,6 +404,21 @@ impl Chat {
         );
     }
 
+    pub(super) fn resend_queued(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
+        if self.session.running() || !self.session.connected {
+            return;
+        }
+        let dir = self.session.dir.clone();
+        self.call(
+            cx,
+            move |api| api.resend_queued(&dir, message_id),
+            |this, _, cx| {
+                this.show_latest(cx);
+                cx.emit(ChatEvent::Sent);
+            },
+        );
+    }
+
     /// Sends the answers given so far; `dismiss` sends none at all.
     pub(super) fn submit_user_input(
         &mut self,

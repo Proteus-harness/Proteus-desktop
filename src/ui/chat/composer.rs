@@ -180,7 +180,9 @@ impl Chat {
                                 .iter()
                                 .map(|draft| render_saved(draft, self.attachments_loading, cx)),
                         )
-                        .children(queued.iter().map(|message| render_queued(message, cx)))
+                        .children(queued.iter().map(|message| {
+                            render_queued(message, session.connected && !running, cx)
+                        }))
                 }),
             )
             .children(self.render_attachments(cx))
@@ -356,7 +358,11 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
         )
 }
 
-fn render_queued(message: &AppQueuedUserMessage, cx: &Context<Chat>) -> impl IntoElement {
+fn render_queued(
+    message: &AppQueuedUserMessage,
+    can_resend: bool,
+    cx: &Context<Chat>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let message_id = message.message_id;
     let images = (message.image_count > 0).then(|| format!("+{} img", message.image_count));
@@ -367,7 +373,23 @@ fn render_queued(message: &AppQueuedUserMessage, cx: &Context<Chat>) -> impl Int
         .rounded(theme.radius)
         .bg(theme.muted)
         .text_xs()
-        .child(Icon::new(IconName::Inbox).xsmall().tone(IconTone::Muted))
+        .child(
+            Icon::new(IconName::Inbox)
+                .xsmall()
+                .tone(if message.retained {
+                    IconTone::Warning
+                } else {
+                    IconTone::Muted
+                }),
+        )
+        .when(message.retained, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child("Черновик"),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -377,10 +399,30 @@ fn render_queued(message: &AppQueuedUserMessage, cx: &Context<Chat>) -> impl Int
         .when_some(images, |row, images| {
             row.child(div().text_color(theme.muted_foreground).child(images))
         })
+        .when(message.retained, |row| {
+            row.child(
+                kit::button(SharedString::from(format!("resend-queued-{message_id}")))
+                    .icon(IconName::ArrowUp)
+                    .hint("Отправить черновик", cx)
+                    .quiet(cx)
+                    .xsmall()
+                    .disabled(!can_resend)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.resend_queued(message_id, cx)),
+                    ),
+            )
+        })
         .child(
             kit::button(SharedString::from(format!("unqueue-{message_id}")))
                 .icon(IconName::Close)
-                .hint("Убрать из очереди", cx)
+                .hint(
+                    if message.retained {
+                        "Удалить черновик"
+                    } else {
+                        "Убрать из очереди"
+                    },
+                    cx,
+                )
                 .quiet(cx)
                 .xsmall()
                 .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(message_id, cx))),

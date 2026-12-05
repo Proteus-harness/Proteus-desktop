@@ -6086,7 +6086,7 @@ dependencies = [
 [[package]]
 name = "proteus-contracts"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=5f47abc619b0086c0a09ab52d82eb2e65f59977a#5f47abc619b0086c0a09ab52d82eb2e65f59977a"
+source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=52222101f566875c8ca102a522130fa172d3bede#52222101f566875c8ca102a522130fa172d3bede"
 dependencies = [
  "anyhow",
  "async-trait",

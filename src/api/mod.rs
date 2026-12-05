@@ -10,8 +10,9 @@ use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use proteus_contracts::app_protocol::http::{
     ApprovalRequest, CancelRequest, DeleteQueuedMessageRequest, DeleteSessionRequest,
-    NewSessionRequest, ResumeSessionRequest, ResumeUpdate, SendRequest, SessionOpened,
-    SetConfigBuilderRequest, SetSessionSettingRequest, UserInputRequest,
+    NewSessionRequest, ResendRetainedMessageRequest, ResumeSessionRequest, ResumeUpdate,
+    SendRequest, SessionOpened, SetConfigBuilderRequest, SetSessionSettingRequest,
+    UserInputRequest,
 };
 use proteus_contracts::app_protocol::settings::SessionSettingUpdate;
 use proteus_contracts::app_protocol::{
@@ -295,6 +296,15 @@ impl Api {
             message_id,
         };
         self.command_ack("/queue/delete", None, &body)
+    }
+
+    pub fn resend_queued(&self, session_dir: &Path, message_id: MessageId) -> Result<()> {
+        let body = ResendRetainedMessageRequest {
+            id: Some(request_id("queue-resend")),
+            session_dir: session_dir.to_path_buf(),
+            message_id,
+        };
+        self.command_ack("/queue/resend", None, &body)
     }
 
     pub fn config(&self, session_dir: &Path) -> Result<ConfigSummary> {
