@@ -2,6 +2,7 @@
 """Export Proteus settings and restore them on another machine (Python 3.11+)."""
 import argparse
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -361,13 +362,13 @@ def with_native_go(data):
     return text.encode('utf-8') if tomllib.loads(text) == expected else data
 
 
-def with_idle_workers(data, stock_path):
+def with_idle_workers(data, stock_path, *, load_stock=tomllib.loads):
     for option in ('release_when_idle', 'release_after_discovery'):
-        data = with_worker_option(data, stock_path, option)
+        data = with_worker_option(data, stock_path, option, load_stock=load_stock)
     return data
 
 
-def with_worker_option(data, stock_path, option):
+def with_worker_option(data, stock_path, option, *, load_stock=tomllib.loads):
     """Apply a stock lifecycle setting only to matching component launches."""
     # The migration inserts this spelling. Keep repeated launches on a byte scan.
     if re.search(rb'(?m)^\[components\.[\w-]+\]\r?\n' + option.encode() + rb'\s*=', data):
@@ -379,7 +380,7 @@ def with_worker_option(data, stock_path, option):
     components = expected.get('components', {})
     if expected.get('include') or any(option in c for c in components.values()):
         return data
-    stock = tomllib.loads(stock_path.read_text(encoding='utf-8')).get('components', {})
+    stock = load_stock(stock_path.read_text(encoding='utf-8')).get('components', {})
     updated = set()
     for name, component in components.items():
         reference = stock.get(name, {})
@@ -421,7 +422,7 @@ def matches_stock_hook_component(component, stock):
                     for name, spec in hooks.items()))
 
 
-def with_stock_hook_events(data, stock_path):
+def with_stock_hook_events(data, stock_path, *, load_stock=tomllib.loads):
     """Scope installed stock hooks to the events declared by the bundled profile."""
     if b'hooks' not in data or not stock_path.is_file():
         return data
@@ -430,7 +431,7 @@ def with_stock_hook_events(data, stock_path):
     modules = profile.get('modules', {})
     if profile.get('include') or not modules.get('hooks') or 'hook_events' in modules:
         return data
-    stock = tomllib.loads(stock_path.read_text(encoding='utf-8'))
+    stock = load_stock(stock_path.read_text(encoding='utf-8'))
     stock_events = stock.get('modules', {}).get('hook_events', {})
     events = {}
     for name, component in profile.get('components', {}).items():
@@ -528,8 +529,15 @@ def upgrade_storage(args):
     updated = {path: with_session_storage(path, original, home) for path in profiles}
     if args.operation == 'upgrade-startup':
         stock = Path(__file__).parent / 'configs/config.toml'
-        updated = {path: with_stock_hook_events(with_idle_workers(with_native_go(data), stock), stock)
-                   for path, data in updated.items()}
+        # Keep a fresh read at each use, but don't reparse unchanged stock text.
+        load_stock = lru_cache(maxsize=1)(tomllib.loads)
+        updated = {
+            path: with_stock_hook_events(
+                with_idle_workers(with_native_go(data), stock, load_stock=load_stock),
+                stock, load_stock=load_stock,
+            )
+            for path, data in updated.items()
+        }
     apply_settings(settings_state_dir(args, home), updated, args.dry_run, action='update')
 
 
