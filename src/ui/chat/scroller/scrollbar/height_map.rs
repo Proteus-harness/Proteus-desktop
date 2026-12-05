@@ -458,11 +458,13 @@ impl HeightMap {
             self.invalidate_all();
             return;
         }
-        let (left, rest) = split(&self.tree, rows.start);
-        let (middle, right) = split(&rest, rows.len());
-        if !middle.iter().any(|span| span.kind == Kind::Measured) {
+        // A pending layout may already have marked these heights stale.
+        // Inspect the range without constructing replacement trees first.
+        if !self.has_measured(&rows) {
             return;
         }
+        let (left, rest) = split(&self.tree, rows.start);
+        let (middle, right) = split(&rest, rows.len());
         let mut stale = SumTree::new(());
         for span in middle.iter() {
             stale = join(
@@ -481,6 +483,21 @@ impl HeightMap {
             );
         }
         self.assign(join(join(left, stale), right));
+    }
+
+    fn has_measured(&self, rows: &Range<usize>) -> bool {
+        if self.tree.summary().measured == 0 {
+            return false;
+        }
+        let mut cursor = self.tree.cursor::<Position>(());
+        cursor.seek(&Row(rows.start), Bias::Right);
+        while let Some(span) = cursor.item().filter(|_| cursor.start().rows < rows.end) {
+            if span.kind == Kind::Measured {
+                return true;
+            }
+            cursor.next();
+        }
+        false
     }
 
     pub fn exclude_disk(&mut self, rows: Range<usize>) {
