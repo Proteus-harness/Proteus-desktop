@@ -446,11 +446,14 @@ impl TurnRows<'_> {
     }
 
     fn partition_point(self, before: impl Fn(&usize) -> bool) -> usize {
-        let saved = self.saved.partition_point(&before);
-        if saved == self.saved.len() {
-            saved + self.resident.partition_point(before)
+        // A viewport in the live tail is past every saved turn. Route by
+        // the boundary instead of searching the saved index and then the tail.
+        if let Some((last, prefix)) = self.saved.split_last()
+            && !before(last)
+        {
+            prefix.partition_point(before)
         } else {
-            saved
+            self.saved.len() + self.resident.partition_point(before)
         }
     }
 }
