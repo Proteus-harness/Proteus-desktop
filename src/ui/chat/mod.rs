@@ -394,9 +394,13 @@ impl Chat {
                 .submit_on_secondary_enter()
         });
         let subscriptions = vec![
-            cx.subscribe(&scroller, |this, _, event: &scroller::HistoryEdge, cx| {
-                this.load_history(event.0, cx)
-            }),
+            cx.subscribe(
+                &scroller,
+                |this, _, event: &scroller::HistoryEdge, cx| match *event {
+                    scroller::HistoryEdge::Page(direction) => this.load_history(direction, cx),
+                    scroller::HistoryEdge::StartupFill => this.fill_startup_tail(cx),
+                },
+            ),
             cx.subscribe(&scroller, |this, _, _: &scroller::LatestRequested, cx| {
                 this.show_latest(cx)
             }),

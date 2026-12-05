@@ -6,7 +6,7 @@ use std::time::Instant;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use super::ChatScroller;
+use super::{ChatScroller, StartupFill};
 use crate::ui::prefs;
 
 const MAX_SPEED: f32 = 9000.;
@@ -79,6 +79,7 @@ impl ChatScroller {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.startup_fill = StartupFill::Done;
         self.wheel.clear();
         self.hold = None;
         let deadzone = prefs::scaled(12.).to_pixels(window.rem_size());

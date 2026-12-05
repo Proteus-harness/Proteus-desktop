@@ -337,6 +337,41 @@ impl History {
         Some(cursor)
     }
 
+    fn prepend_startup_page(
+        &mut self,
+        live: &mut Transcript,
+        requested: &AppTranscriptCursor,
+        page: AppTranscriptPage,
+    ) -> Option<Change> {
+        let cursor = self.cursor.as_mut()?;
+        let count = page.messages.len();
+        if self.archive.is_some()
+            || cursor.before != requested.before
+            || cursor.revision != requested.revision
+            || page.revision != cursor.revision
+            || count == 0
+            || count > PAGE_ROWS
+            || page.start.checked_add(count) != Some(cursor.before)
+            || live.entries().len().saturating_add(count) > CACHE_ROWS
+        {
+            return None;
+        }
+        let change = live.prepend(page.messages);
+        if live
+            .entries()
+            .iter()
+            .try_fold(CACHE_BYTES, |left, row| {
+                left.checked_sub(row.retained_bytes())
+            })
+            .is_none()
+        {
+            live.remove(0..count);
+            return None;
+        }
+        cursor.before = page.start;
+        Some(change)
+    }
+
     fn accept_page(
         &mut self,
         live: &Transcript,
@@ -611,8 +646,14 @@ impl Chat {
             .cursor
             .as_ref()
             .and_then(|cursor| height_key::key(&self.session, cursor));
-        self.scroller
-            .update(cx, |state, cx| state.bind_height_cache(height_key, cx));
+        self.scroller.update(cx, |state, cx| {
+            state.bind_height_cache(height_key, cx);
+            // A cached preview can render before there is a backend to page.
+            // Wait for the authoritative SSE baseline to spend the budget.
+            if self.session.durable_id().is_some() {
+                state.start_tail_fill(self.history.live_start() > 0, cx);
+            }
+        });
     }
 
     pub(super) fn sync_history_range(&self, cx: &mut Context<Self>) {
@@ -802,15 +843,37 @@ impl Chat {
             }
             return;
         };
-        let Some(request) = self.begin_history_request(false) else {
+        if self
+            .request_history_page(cursor, direction, false, cx)
+            .is_none()
+        {
             self.stop_history_context(cx);
+        }
+    }
+
+    pub(super) fn fill_startup_tail(&mut self, cx: &mut Context<Self>) {
+        let direction = Direction::Older;
+        if !self.history.request_pending()
+            && self.scroller.read(cx).accepting_tail_fill()
+            && let Some(cursor) = self.history.request(direction, &self.session.transcript)
+            && self
+                .request_history_page(cursor, direction, true, cx)
+                .is_some()
+        {
             return;
-        };
-        let Some(api) = self.api.clone() else {
-            self.finish_history_request(request, cx);
-            self.stop_history_context(cx);
-            return;
-        };
+        }
+        self.finish_startup_tail(false, cx);
+    }
+
+    fn request_history_page(
+        &mut self,
+        cursor: AppTranscriptCursor,
+        direction: Direction,
+        startup: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let api = self.api.clone()?;
+        let request = self.begin_history_request(false)?;
         let dir = self.session.dir.clone();
         cx.spawn(async move |this, cx| {
             let requested = cursor.clone();
@@ -820,6 +883,32 @@ impl Chat {
                 .await;
             this.update(cx, |this, cx| {
                 if !this.finish_history_request(request, cx) {
+                    return;
+                }
+                if startup {
+                    let change = if this.scroller.read(cx).accepting_tail_fill()
+                        && this.history.seek.is_none()
+                        && this.history.context_seek.is_none()
+                    {
+                        page.ok().and_then(|page| {
+                            this.history.prepend_startup_page(
+                                &mut this.session.transcript,
+                                &cursor,
+                                page,
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(change) = change {
+                        this.apply_history_changes(vec![change], cx);
+                    }
+                    this.finish_startup_tail(change.is_some(), cx);
+                    if this.history.seek.is_some() {
+                        this.load_history_seek(cx);
+                    } else {
+                        this.resume_history_context(cx);
+                    }
                     return;
                 }
                 if this.history.seek.is_some() {
@@ -853,6 +942,13 @@ impl Chat {
             .ok();
         })
         .detach();
+        Some(())
+    }
+
+    fn finish_startup_tail(&mut self, applied: bool, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |state, cx| {
+            state.finish_tail_fill(applied, self.history.live_start() > 0, cx)
+        });
     }
 
     fn history_changed(&mut self, cx: &mut Context<Self>) {

@@ -52,6 +52,7 @@ const GLIDE_SECONDS: f32 = 0.08;
 const JUMP_VIEWPORTS: f32 = 2.;
 const SETTLED: Pixels = px(0.5);
 const EDGE: Pixels = px(8.);
+const STARTUP_FILL_PAGES: u8 = 2;
 /// Frames past a disclosure's motion during which the list still holds.
 const HOLD_TAIL: Duration = Duration::from_millis(50);
 
@@ -91,6 +92,7 @@ pub(super) struct ChatScroller {
     wheel: WheelScroll,
     middle: MiddleScroll,
     history_edges: (bool, bool),
+    startup_fill: StartupFill,
     archived: bool,
     unseen_live_edit: bool,
     renderer_generation: u64,
@@ -108,7 +110,10 @@ pub(super) struct ChatScroller {
     jump: Option<Entity<jump::JumpButton>>,
 }
 
-pub(super) struct HistoryEdge(pub Direction);
+pub(super) enum HistoryEdge {
+    Page(Direction),
+    StartupFill,
+}
 impl EventEmitter<HistoryEdge> for ChatScroller {}
 pub(super) struct LatestRequested;
 impl EventEmitter<LatestRequested> for ChatScroller {}
@@ -116,6 +121,14 @@ pub(super) struct HistorySeek(pub ScrollTarget);
 impl EventEmitter<HistorySeek> for ChatScroller {}
 pub(super) struct HistorySeekCanceled;
 impl EventEmitter<HistorySeekCanceled> for ChatScroller {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupFill {
+    Waiting,
+    Measure(u8),
+    Loading(u8),
+    Done,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameStep {
@@ -207,6 +220,7 @@ impl ChatScroller {
             wheel: WheelScroll::default(),
             middle: MiddleScroll::default(),
             history_edges: (false, false),
+            startup_fill: StartupFill::Waiting,
             archived: false,
             unseen_live_edit: false,
             renderer_generation: 0,
@@ -330,6 +344,7 @@ impl ChatScroller {
         if self.autoscroll == autoscroll {
             return;
         }
+        self.startup_fill = StartupFill::Done;
         self.autoscroll = autoscroll;
         self.scroll_direction = None;
         self.following = autoscroll && self.tail.height() <= SETTLED && self.gap(None) <= SETTLED;
@@ -342,6 +357,7 @@ impl ChatScroller {
         if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
             return None;
         }
+        self.startup_fill = StartupFill::Done;
         let older = delta.y > px(0.);
         self.scroll_direction = Some(if older {
             Direction::Older
@@ -409,6 +425,7 @@ impl ChatScroller {
         if archived != self.archived {
             self.archived = archived;
             if archived {
+                self.startup_fill = StartupFill::Done;
                 self.following = false;
             } else {
                 self.list.remeasure();
@@ -537,6 +554,7 @@ impl ChatScroller {
     }
 
     fn prepare_jump(&mut self, cx: &mut Context<Self>) {
+        self.startup_fill = StartupFill::Done;
         self.stop_middle(cx);
         self.following = false;
         self.scroll_direction = None;
@@ -549,6 +567,75 @@ impl ChatScroller {
     pub(super) fn history_ready(&mut self, cx: &mut Context<Self>) {
         self.history_edges = (false, false);
         cx.notify();
+    }
+
+    pub(super) fn start_tail_fill(&mut self, has_older: bool, cx: &mut Context<Self>) {
+        // The initial saved preview does not consume this budget. An
+        // authoritative baseline invalidates any page already in flight.
+        self.startup_fill = match self.startup_fill {
+            StartupFill::Waiting if has_older => StartupFill::Measure(STARTUP_FILL_PAGES),
+            StartupFill::Measure(left) if has_older => StartupFill::Measure(left),
+            _ => StartupFill::Done,
+        };
+        if matches!(self.startup_fill, StartupFill::Measure(_)) {
+            self.list.scroll_to_end();
+            self.changed(cx);
+        }
+    }
+
+    fn startup_tail_underfilled(&self) -> bool {
+        let top = self.list.logical_scroll_top();
+        !self.list.is_scrollbar_dragging()
+            && self.hold.is_none()
+            && self.tail.height() <= SETTLED
+            && top.item_ix == 0
+            && top.offset_in_item <= SETTLED
+            && self
+                .list
+                .bounds_for_item(self.row_count())
+                .is_some_and(|footer| {
+                    footer.bottom() + EDGE * 4. < self.list.viewport_bounds().bottom()
+                })
+    }
+
+    fn measure_startup_tail(&mut self, cx: &mut Context<Self>) {
+        let StartupFill::Measure(left) = self.startup_fill else {
+            return;
+        };
+        if self.startup_tail_underfilled() {
+            self.startup_fill = StartupFill::Loading(left - 1);
+            cx.emit(HistoryEdge::StartupFill);
+        } else {
+            self.startup_fill = StartupFill::Done;
+        }
+    }
+
+    pub(super) fn accepting_tail_fill(&self) -> bool {
+        matches!(self.startup_fill, StartupFill::Loading(_)) && self.startup_tail_underfilled()
+    }
+
+    pub(super) fn finish_tail_fill(
+        &mut self,
+        applied: bool,
+        has_older: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.startup_fill = match self.startup_fill {
+            StartupFill::Loading(left) if applied && has_older && left > 0 => {
+                StartupFill::Measure(left)
+            }
+            _ => StartupFill::Done,
+        };
+        if applied {
+            // Prepending keeps the prior anchor. Open at the natural end of
+            // the now measured window, preserving the following preference.
+            self.list.scroll_to_end();
+            self.last_offset = None;
+            self.changed(cx);
+        }
+        // An explicit wheel edge may have fired while the request gate was
+        // occupied. Let the next frame handle it as ordinary archive paging.
+        self.history_ready(cx);
     }
 
     /// A server baseline cancels the matching request even when its identical
@@ -631,6 +718,7 @@ impl ChatScroller {
         release_tail: bool,
         cx: &mut Context<Self>,
     ) {
+        self.startup_fill = StartupFill::Done;
         self.scrollbar.exclude_disk(rows.clone());
         self.wheel.clear();
         self.following = false;
@@ -647,6 +735,7 @@ impl ChatScroller {
 
     /// Bring the latest row into view; follows again when autoscroll is on.
     pub(super) fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.startup_fill = StartupFill::Done;
         self.stop_middle(cx);
         if self.scrollbar.cancel_target() {
             cx.emit(HistorySeekCanceled);
@@ -855,9 +944,9 @@ impl ChatScroller {
         }
         let edges = self.page_edges();
         if edges.0 && !self.history_edges.0 {
-            cx.emit(HistoryEdge(Direction::Older));
+            cx.emit(HistoryEdge::Page(Direction::Older));
         } else if edges.1 && !self.history_edges.1 {
-            cx.emit(HistoryEdge(Direction::Newer));
+            cx.emit(HistoryEdge::Page(Direction::Newer));
         }
         self.history_edges = edges;
         step
@@ -1238,6 +1327,7 @@ impl RenderOnce for ChatList {
         let wheel = self.state.clone();
         let resized = self.state.clone();
         let press = self.state.clone();
+        let selection = self.state.clone();
         let laid_out_scrollbar = scrollbar.clone();
         let laid_out_scroller = self.state.downgrade();
         let laid_out_timeline = self.timeline.clone();
@@ -1264,6 +1354,7 @@ impl RenderOnce for ChatList {
             .min_h_0()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                selection.update(cx, |state, _| state.startup_fill = StartupFill::Done);
                 if event.click_count == 1 && !event.modifiers.shift {
                     gpui_kit::base::TextSelection::begin_virtual_scroll(
                         &drag_owner,
@@ -1345,14 +1436,16 @@ impl RenderOnce for ChatList {
                                 }
                                 // Read row bounds after layout so the list owner can
                                 // reuse its rows for scroll-only frames.
-                                let jump_visibility = laid_out_scroller
+                                let (jump_visibility, startup_fill) = laid_out_scroller
                                     .read_with(cx, |state, _| {
                                         let visible = state.scrolled_up();
-                                        (visible != state.show_jump).then_some(visible)
+                                        (
+                                            (visible != state.show_jump).then_some(visible),
+                                            matches!(state.startup_fill, StartupFill::Measure(_)),
+                                        )
                                     })
-                                    .ok()
-                                    .flatten();
-                                if settle_seek || jump_visibility.is_some() {
+                                    .unwrap_or_default();
+                                if settle_seek || jump_visibility.is_some() || startup_fill {
                                     let scroller = laid_out_scroller.clone();
                                     // The current rows have already been positioned. Apply
                                     // the measured fraction after this draw has finished.
@@ -1365,6 +1458,9 @@ impl RenderOnce for ChatList {
                                             }
                                             if repositioned || jump_visibility.is_some() {
                                                 cx.notify();
+                                            }
+                                            if startup_fill {
+                                                state.measure_startup_tail(cx);
                                             }
                                         });
                                     });

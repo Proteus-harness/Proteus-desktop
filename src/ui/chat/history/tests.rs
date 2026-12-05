@@ -44,6 +44,80 @@ fn fixture() -> (History, Transcript) {
 }
 
 #[test]
+fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
+    let (mut history, mut live) = fixture();
+    let first_live = live.entries()[0].key;
+    for end in [950, 900] {
+        let requested = history.request(Direction::Older, &live).unwrap();
+        assert_eq!(requested.before, end);
+        let adjacent = page(end - 50, end);
+        assert_eq!(
+            history.prepend_startup_page(&mut live, &requested, adjacent),
+            Some(Change::Spliced {
+                start: 0,
+                removed: 0,
+                inserted: 50
+            })
+        );
+    }
+    live.push_user(None, "a new live reply", Vec::new());
+    assert_eq!(live.entries()[100].key, first_live);
+    assert_eq!(
+        live.entries().last().unwrap().text.as_ref(),
+        "a new live reply"
+    );
+    assert!(history.at_live_tail(&live));
+    assert!(!history.archived());
+    assert_eq!(
+        history.range(&live).unwrap(),
+        HistoryRange {
+            start: 850,
+            rows: 151,
+            total: 1001
+        }
+    );
+}
+
+#[test]
+fn startup_pages_reject_stale_nonadjacent_and_over_budget_responses() {
+    let (mut history, mut live) = fixture();
+    let requested = history.request(Direction::Older, &live).unwrap();
+    assert!(
+        history
+            .prepend_startup_page(&mut live, &requested, page(899, 949))
+            .is_none()
+    );
+    let mut oversized = page(900, 950);
+    oversized.messages[0].text = "x".repeat(super::CACHE_BYTES);
+    assert!(
+        history
+            .prepend_startup_page(&mut live, &requested, oversized)
+            .is_none()
+    );
+    assert_eq!(
+        history.request(Direction::Older, &live).unwrap().before,
+        950
+    );
+    assert_eq!(live.entries().len(), 50);
+
+    history.apply(&mut live, rows(950, 1000), Some(cursor("second", 950)));
+    assert!(
+        history
+            .prepend_startup_page(&mut live, &requested, page(900, 950))
+            .is_none()
+    );
+
+    history.apply(&mut live, rows(800, 1000), Some(cursor("first", 800)));
+    let requested = history.request(Direction::Older, &live).unwrap();
+    assert!(
+        history
+            .prepend_startup_page(&mut live, &requested, page(750, 800))
+            .is_none()
+    );
+    assert_eq!(live.entries().len(), CACHE_ROWS);
+}
+
+#[test]
 fn height_document_rebases_are_separate_from_paging_and_distant_seeks() {
     let (mut history, mut live) = fixture();
     assert_eq!(history.take_height_rebase(), Some(None));

@@ -1,4 +1,4 @@
-use super::{ChatScroller, Direction, FooterState, HistoryRange, Hold, ScrollTarget};
+use super::{ChatScroller, Direction, FooterState, HistoryRange, Hold, ScrollTarget, StartupFill};
 use gpui_kit::component::scroll::ScrollbarHandle as _;
 use gpui_kit::{AppContext as _, ListOffset, point, px, size};
 use gpui_kit::{Context, Entity, IntoElement, Render, Styled, Window, div};
@@ -38,6 +38,100 @@ fn timeline_counts_only_measured_rows_that_intersect_the_padded_viewport() {
 struct DisclosureRows {
     scroller: Entity<ChatScroller>,
     height: std::rc::Rc<std::cell::Cell<gpui_kit::Pixels>>,
+}
+
+#[test]
+fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
+    struct Rows(gpui_kit::ListState);
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::list(self.0.clone(), |row, _, _| {
+                div()
+                    .h(px(if row % 10 == 0 { 20. } else { 0. }))
+                    .into_any_element()
+            })
+            .size_full()
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    let cx = app.add_empty_window();
+    let scroller = cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut state = ChatScroller::new(false);
+            state.list.splice(0..0, 50);
+            state.start_tail_fill(true, cx);
+            assert!(!state.startup_tail_underfilled(), "requires real layout");
+            state
+        })
+    });
+    let view = cx.update(|_, cx| cx.new(|cx| Rows(scroller.read(cx).list.clone())));
+    let draw = |cx: &mut ::gpui::VisualTestContext, height| {
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(height)), |_, _| {
+            view.clone().into_any_element()
+        });
+    };
+    draw(cx, 600.);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            state.measure_startup_tail(cx);
+            assert!(state.accepting_tail_fill());
+            state.list.splice(0..0, 50);
+            state.finish_tail_fill(true, true, cx);
+        });
+    });
+    draw(cx, 600.);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            state.measure_startup_tail(cx);
+            assert!(state.accepting_tail_fill());
+            state.list.splice(0..0, 50);
+            state.finish_tail_fill(true, true, cx);
+        });
+    });
+    draw(cx, 600.);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            assert!(state.startup_tail_underfilled());
+            state.measure_startup_tail(cx);
+            assert!(
+                !state.accepting_tail_fill(),
+                "two pages exhausted the budget"
+            );
+
+            state.startup_fill = StartupFill::Waiting;
+            state.start_tail_fill(true, cx);
+        });
+    });
+    draw(cx, 600.);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            state.measure_startup_tail(cx);
+            assert!(state.accepting_tail_fill());
+            state.user_scroll(point(px(0.), px(20.)));
+            assert!(
+                !state.accepting_tail_fill(),
+                "a wheel gesture owns the viewport"
+            );
+            state.history_edges = (true, false);
+            state.finish_tail_fill(false, true, cx);
+            assert_eq!(state.history_edges, (false, false));
+
+            state.startup_fill = StartupFill::Waiting;
+            state.start_tail_fill(true, cx);
+        });
+    });
+    draw(cx, 180.);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            state.measure_startup_tail(cx);
+            assert!(
+                !state.accepting_tail_fill(),
+                "full viewport needs no speculative load"
+            );
+        });
+    });
 }
 
 #[test]
