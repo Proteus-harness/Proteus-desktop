@@ -96,8 +96,11 @@ impl Kind for ListRows {
                     .bg(theme.secondary)
                     .child(Icon::new(icon).xsmall())
             }));
-        let parts: Vec<&String> = row.meta.iter().filter(|part| !part.is_empty()).collect();
-        let last = parts.len().saturating_sub(1);
+        let mut parts = row.meta.iter().filter(|part| !part.is_empty()).peekable();
+        let parts = std::iter::from_fn(|| {
+            let part = parts.next()?;
+            Some((part, parts.peek().is_some()))
+        });
         let dot = || div().flex_none().opacity(0.5).child("•");
         let second = h_flex()
             .w_full()
@@ -106,17 +109,16 @@ impl Kind for ListRows {
             .text_xs()
             .text_color(muted)
             .when(row.avatar, |line| line.child(avatar(cx)))
-            .children(parts.iter().enumerate().flat_map(|(n, part)| {
-                let text = div()
-                    .when(n == 0 && last > 0, |text| text.min_w_0())
-                    .when(n > 0 || last == 0, |text| text.flex_none())
-                    .child(caption(("list-meta", n), (*part).clone()).anchor(anchor.clone()));
-                let mut pieces = vec![text.into_any_element()];
-                if n < last {
-                    pieces.push(dot().into_any_element());
-                }
-                pieces
-            }));
+            .when(!row.meta.is_empty(), |line| {
+                line.children(parts.enumerate().flat_map(|(n, (part, has_next))| {
+                    let text = div()
+                        .when(n == 0 && has_next, |text| text.min_w_0())
+                        .when(n > 0 || !has_next, |text| text.flex_none())
+                        .child(caption(("list-meta", n), part.clone()).anchor(anchor.clone()));
+                    std::iter::once(text.into_any_element())
+                        .chain(has_next.then(|| dot().into_any_element()))
+                }))
+            });
         let additional = |hint: &str| {
             let hint = hint.trim();
             !hint.is_empty()
