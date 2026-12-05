@@ -71,6 +71,17 @@ pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
 /// Rows whose look may change when row `ix` changes: the whole run of tool
 /// rows around it, since a growing run can start folding.
 pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
+    // A live reasoning row at the end cannot fold until it settles or a
+    // subsequent tool arrives. Don't rescan preceding calls on each delta.
+    if let Some((tail, previous)) = entries.split_last()
+        && ix == previous.len()
+        && tail.streaming
+        && tail.role == Role::Reasoning
+        && tail.tool.is_none()
+        && tail.subagent.is_none()
+    {
+        return ix..ix + 1;
+    }
     let mut rows = tool_chain(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
     if let Some(entry) = entries.get(ix) {
         if entry.tool.is_some() && !is_tool(entry) {
