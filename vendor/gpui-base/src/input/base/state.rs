@@ -1527,6 +1527,14 @@ impl<M: InputModeKind> InputBaseState<M> {
                     return String::new();
                 };
                 let editor = editor.read(cx);
+                if editor
+                    .document_selection
+                    .as_ref()
+                    .and_then(|selection| selection.snapshot(cx))
+                    .is_some_and(|snapshot| snapshot.coverage() == TextSelectionCoverage::Full)
+                {
+                    return editor.text.to_string();
+                }
                 editor
                     .last_bounds
                     .zip(editor.last_layout.as_ref())

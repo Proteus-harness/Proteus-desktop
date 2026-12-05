@@ -468,6 +468,14 @@ impl TextViewState {
         self.committed_revision >= self.full_update_revision
     }
 
+    pub(super) fn whole_document_for_copy(&self) -> String {
+        if self.effective_format() == SelectionFormat::Plain {
+            self.parsed_content.document.text()
+        } else {
+            self.source().to_string()
+        }
+    }
+
     /// Return the selected text, with `blocks` bounding which top-level blocks
     /// the selection covers.
     ///
@@ -478,11 +486,7 @@ impl TextViewState {
         let format = self.effective_format();
 
         if self.select_all {
-            if format != SelectionFormat::Plain {
-                return self.source().to_string();
-            }
-
-            return self.parsed_content.document.text();
+            return self.whole_document_for_copy();
         }
 
         // A multi-click stores the plain text it selected, which is a shortcut

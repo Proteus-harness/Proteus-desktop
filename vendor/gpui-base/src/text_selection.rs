@@ -1,17 +1,18 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
-    FocusHandle, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
+    AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId,
+    EventEmitter, FocusHandle, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
     InspectorElementId, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Style,
-    Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window, point, px,
+    Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window, WindowId, point, px,
 };
 
 use crate::text_boundary::{line_range_at, word_range_at};
@@ -228,6 +229,7 @@ pub struct TextSelectionRegistration {
     rendered: Option<WeakEntity<RenderedMarker>>,
     scroll_key: Option<GlobalElementId>,
     scroll_identity: Option<SharedString>,
+    list_row: Option<SelectionListRow>,
 }
 
 impl TextSelectionRegistration {
@@ -247,6 +249,7 @@ impl TextSelectionRegistration {
             rendered: None,
             scroll_key: None,
             scroll_identity: None,
+            list_row: None,
         }
     }
 
@@ -691,24 +694,56 @@ pub enum TextSelectionEvent {
     TouchSelectionChanged,
 }
 
+type ParticipantOrder = (usize, Pixels, u64, Pixels, u64);
+
+/// Retrieves the source of fully covered rows that have no rendered text
+/// available for the clipboard, using absolute list positions.
+pub type VirtualListCopySource = Rc<dyn Fn(Range<usize>, &App) -> Vec<Arc<str>>>;
+
 struct CopyItem {
-    document_order: u64,
+    order: ParticipantOrder,
+    identity: Option<ScrollParticipant>,
     callback: Option<CopyCallback>,
     fallback: String,
 }
 
-fn resolve_copy_items(mut items: Vec<CopyItem>, cx: &mut App) -> String {
-    items.sort_by_key(|item| item.document_order);
-    items
-        .into_iter()
-        .map(|item| {
-            item.callback
-                .map(|callback| callback(cx))
-                .unwrap_or(item.fallback)
-        })
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+fn resolve_copy_items(
+    mut items: Vec<CopyItem>,
+    source: Option<&VirtualListCopySource>,
+    cx: &mut App,
+) -> String {
+    items.sort_by_key(|item| item.order);
+    let mut seen = HashSet::new();
+    let mut joined = Vec::new();
+    let mut previous = None;
+    for item in items {
+        if item.identity.as_ref().is_some_and(|key| seen.contains(key)) {
+            continue;
+        }
+        let text = item
+            .callback
+            .map(|callback| callback(cx))
+            .unwrap_or(item.fallback);
+        if text.trim().is_empty() {
+            continue;
+        }
+        if let Some(source) = source {
+            let row = item.order.0;
+            if let Some(past_end) = previous
+                && past_end < row
+            {
+                joined.extend(
+                    source(past_end..row, cx)
+                        .into_iter()
+                        .map(|text| text.to_string()),
+                );
+            }
+            previous = Some(row + 1);
+        }
+        seen.extend(item.identity);
+        joined.push(text);
+    }
+    joined.join("\n")
 }
 
 fn dispatch_clear_handlers(handlers: Vec<ClearHandler>, cx: &mut App) {
@@ -880,15 +915,29 @@ impl SelectableTextState {
         }
     }
 
-    fn copy_item(&self, document_order: u64) -> Option<CopyItem> {
-        (self.snapshot.is_some() || self.local_selection).then(|| CopyItem {
-            document_order,
-            callback: self.copy.clone(),
-            fallback: self
-                .projected_copy_text
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| self.fallback_copy_text.clone()),
+    fn copy_item(
+        &self,
+        order: ParticipantOrder,
+        identity: Option<ScrollParticipant>,
+    ) -> Option<CopyItem> {
+        (self.snapshot.is_some() || self.local_selection).then(|| {
+            let fully_selected = self
+                .snapshot
+                .is_some_and(|snapshot| snapshot.coverage == TextSelectionCoverage::Full);
+            let fallback = if fully_selected && !self.fallback_copy_text.is_empty() {
+                self.fallback_copy_text.clone()
+            } else {
+                self.projected_copy_text
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| self.fallback_copy_text.clone())
+            };
+            CopyItem {
+                order,
+                identity,
+                callback: self.copy.clone(),
+                fallback,
+            }
         })
     }
 
@@ -1021,6 +1070,11 @@ impl TextSelectionHandle {
         if let Some(scope) = current_text_selection_scope(window.window_handle().window_id(), cx) {
             registration.scope = scope;
         }
+        registration.list_row = cx
+            .try_global::<SelectionListContext>()
+            .and_then(|context| context.0.get())
+            .filter(|(id, _)| *id == window.window_handle().window_id())
+            .map(|(_, row)| row);
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return;
         };
@@ -1239,6 +1293,26 @@ struct ParticipantRegistration {
     generation: u64,
 }
 
+impl ParticipantRegistration {
+    fn order(&self, list_order: bool) -> ParticipantOrder {
+        let bounds = self.registration.bounds;
+        let (index, position) = if list_order {
+            self.registration.list_row.map_or((0, bounds.origin), |row| {
+                (row.index, bounds.origin - row.origin)
+            })
+        } else {
+            (0, Point::default())
+        };
+        (
+            index,
+            position.y,
+            self.document_order,
+            position.x,
+            self.participant.entity_id().as_u64(),
+        )
+    }
+}
+
 #[derive(Clone)]
 struct SelectionEndpoint {
     participant: Option<WeakEntity<SelectableTextState>>,
@@ -1397,7 +1471,8 @@ struct ScrollDrag {
     toward: Option<SelectionEdge>,
     retained: Vec<Entity<SelectableTextState>>,
     anchor: Option<(ScrollParticipant, SelectionEdge)>,
-    parts: Vec<(ScrollParticipant, String)>,
+    parts: HashMap<ScrollParticipant, (ParticipantOrder, String)>,
+    source: Option<VirtualListCopySource>,
 }
 
 impl ScrollDrag {
@@ -1416,19 +1491,28 @@ impl ScrollDrag {
         )
     }
 
-    fn includes(&self, bounds: Bounds<Pixels>) -> bool {
-        bounds.left() < self.viewport.right()
+    fn owns(&self, registration: &TextSelectionRegistration) -> bool {
+        registration
+            .list_row
+            .is_some_and(|row| row.owner == self.owner.entity_id())
+    }
+
+    fn on_screen(&self, registration: &TextSelectionRegistration) -> bool {
+        let bounds = registration.bounds;
+        self.owns(registration)
+            && bounds.left() < self.viewport.right()
             && bounds.right() > self.viewport.left()
             && bounds.top() < self.viewport.bottom()
             && bounds.bottom() > self.viewport.top()
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum ScrollParticipant {
     Entity(EntityId),
     Element(GlobalElementId),
     Text(SharedString),
+    ListRow(EntityId, usize, i32, i32),
 }
 
 #[derive(Clone, Copy)]
@@ -1442,6 +1526,15 @@ impl ScrollParticipant {
     fn of(id: EntityId, geometry: &TextSelectionRegistration) -> Self {
         if let Some(identity) = &geometry.scroll_identity {
             return Self::Text(identity.clone());
+        }
+        if let Some(row) = geometry.list_row {
+            let position = geometry.bounds.origin - row.origin;
+            return Self::ListRow(
+                row.owner,
+                row.index,
+                f32::from(position.y).round() as i32,
+                f32::from(position.x).round() as i32,
+            );
         }
         match &geometry.scroll_key {
             Some(key) => Self::Element(key.clone()),
@@ -1856,11 +1949,10 @@ impl WindowSelectionState {
             self.cursor = None;
         }
         self.stop_anchor_auto_scroll(cx);
-        if let Some(drag) = &mut self.scroll_drag {
+        if self.snapshot().is_none() {
+            self.scroll_drag = None;
+        } else if let Some(drag) = &mut self.scroll_drag {
             drag.retained.clear();
-            if drag.anchor.is_none() {
-                self.scroll_drag = None;
-            }
         }
         self.publish_snapshots(cx);
     }
@@ -2020,31 +2112,22 @@ impl WindowSelectionState {
                     drag.parts.clear();
                     drag.anchor = None;
                 } else {
-                    while drag
-                        .parts
-                        .last()
-                        .is_some_and(|(key, _)| visible(key).is_some())
-                    {
-                        drag.parts.pop();
-                    }
+                    drag.parts.retain(|key, _| visible(key).is_none());
                 }
             } else {
-                let mut parts = stale
+                return stale
                     .iter()
                     .filter_map(|(id, _)| {
                         let registration = participants.get(id)?;
                         let participant = registration.participant.upgrade()?;
-                        let item = participant
-                            .read(cx)
-                            .copy_item(registration.document_order)?;
-                        Some((ScrollParticipant::of(*id, &registration.registration), item))
+                        let key = ScrollParticipant::of(*id, &registration.registration);
+                        if visible(&key).is_some() || drag.parts.contains_key(&key) {
+                            return None;
+                        }
+                        let item = participant.read(cx).copy_item(registration.order(true), None)?;
+                        Some((key, item))
                     })
-                    .collect::<Vec<_>>();
-                parts.sort_by_key(|(_, item)| item.document_order);
-                if *edge == SelectionEdge::End {
-                    parts.reverse();
-                }
-                return parts;
+                    .collect();
             }
         }
         Vec::new()
@@ -2084,40 +2167,47 @@ impl WindowSelectionState {
     }
 
     fn copy_items(&self, cx: &App) -> Vec<CopyItem> {
-        self.participants
+        let list_order = self.scroll_drag.is_some();
+        let mut items = self
+            .participants
             .borrow()
-            .values()
-            .filter_map(|registration| {
+            .iter()
+            .filter_map(|(&id, registration)| {
                 let participant = registration.participant.upgrade()?;
-                participant.read(cx).copy_item(registration.document_order)
+                let identity =
+                    list_order.then(|| ScrollParticipant::of(id, &registration.registration));
+                participant
+                    .read(cx)
+                    .copy_item(registration.order(list_order), identity)
             })
-            .collect()
-    }
-
-    fn with_scrolled_text(&self, visible: String) -> String {
-        let Some(drag) = &self.scroll_drag else {
-            return visible;
-        };
-        let Some((_, edge)) = &drag.anchor else {
-            return visible;
-        };
-        let parts = drag.parts.iter().map(|(_, text)| text.as_str());
-        let join = |parts: Vec<_>| {
-            parts
-                .into_iter()
-                .filter(|text: &&str| !text.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        match edge {
-            SelectionEdge::Start => join(parts.chain([visible.as_str()]).collect()),
-            SelectionEdge::End => join([visible.as_str()].into_iter().chain(parts.rev()).collect()),
+            .collect::<Vec<_>>();
+        if let Some(drag) = &self.scroll_drag
+            && !drag.parts.is_empty()
+        {
+            let visible = items
+                .iter()
+                .filter_map(|item| item.identity.as_ref())
+                .collect::<HashSet<_>>();
+            let retained = drag
+                .parts
+                .iter()
+                .filter_map(|(key, (order, text))| {
+                    (!visible.contains(key)).then(|| CopyItem {
+                        order: *order,
+                        identity: Some(key.clone()),
+                        callback: None,
+                        fallback: text.clone(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            items.extend(retained);
         }
+        items
     }
 
     #[cfg(test)]
     fn selected_text(&self, cx: &mut App) -> String {
-        self.with_scrolled_text(resolve_copy_items(self.copy_items(cx), cx))
+        resolve_copy_items(self.copy_items(cx), None, cx)
     }
 
     /// Whether the current endpoints take in at least one character of some
@@ -2782,7 +2872,7 @@ impl WindowSelectionState {
             let participant_geometry = &registration.registration;
             let window = if let Some(drag) = self.scroll_drag.as_ref().filter(|_| self.is_selecting)
             {
-                if !drag.includes(participant_geometry.bounds) {
+                if !drag.on_screen(participant_geometry) {
                     continue;
                 }
                 window.filter(|window| {
@@ -2963,8 +3053,10 @@ impl WindowSelectionState {
         if anchor == cursor {
             return TextSelectionCoverage::Bounded;
         }
-        let anchor_order = self.participants.borrow()[&anchor].document_order;
-        let cursor_order = self.participants.borrow()[&cursor].document_order;
+        let list_order = self.scroll_drag.is_some();
+        let participants = self.participants.borrow();
+        let anchor_order = participants[&anchor].order(list_order);
+        let cursor_order = participants[&cursor].order(list_order);
         if id != anchor && id != cursor {
             TextSelectionCoverage::Full
         } else if (id == anchor) == (anchor_order < cursor_order) {
@@ -2981,18 +3073,25 @@ impl WindowSelectionState {
     }
 
     fn participates(&self, id: EntityId, registration: &ParticipantRegistration) -> bool {
-        if let Some(drag) = &self.scroll_drag
-            && let Some((_, edge)) = &drag.anchor
-        {
-            let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id) else {
+        // Keep rows in the list's clipped overdraw until they are recycled.
+        if let Some(drag) = &self.scroll_drag {
+            if !drag.owns(&registration.registration) {
                 return false;
-            };
-            let participants = self.participants.borrow();
-            return drag.includes(registration.registration.bounds)
-                && participants.get(&cursor).is_some_and(|cursor| match edge {
-                    SelectionEdge::Start => registration.document_order <= cursor.document_order,
-                    SelectionEdge::End => registration.document_order >= cursor.document_order,
+            }
+            if let Some((_, edge)) = &drag.anchor {
+                let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id)
+                else {
+                    return false;
+                };
+                return self.participants.borrow().get(&cursor).is_some_and(|cursor| {
+                    let position = registration.order(true);
+                    let cursor_position = cursor.order(true);
+                    match edge {
+                        SelectionEdge::Start => position <= cursor_position,
+                        SelectionEdge::End => position >= cursor_position,
+                    }
                 });
+            }
         }
         let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
             return false;
@@ -3006,13 +3105,12 @@ impl WindowSelectionState {
         let Some(cursor_registration) = self.participants.borrow().get(&cursor).cloned() else {
             return false;
         };
-        let start = anchor_registration
-            .document_order
-            .min(cursor_registration.document_order);
-        let end = anchor_registration
-            .document_order
-            .max(cursor_registration.document_order);
-        (start..=end).contains(&registration.document_order) || id == anchor || id == cursor
+        let list_order = self.scroll_drag.is_some();
+        let anchor_order = anchor_registration.order(list_order);
+        let cursor_order = cursor_registration.order(list_order);
+        let start = anchor_order.min(cursor_order);
+        let end = anchor_order.max(cursor_order);
+        (start..=end).contains(&registration.order(list_order)) || id == anchor || id == cursor
     }
 
     fn update_auto_scroll(
@@ -3241,6 +3339,17 @@ fn with_text_selection_scope<T>(
 pub struct TextSelection;
 
 impl TextSelection {
+    /// Identifies selectable content in a virtual list row. The row index
+    /// must keep its document position when earlier pages are loaded.
+    pub fn virtual_list_row(owner: EntityId, index: usize, element: AnyElement) -> AnyElement {
+        SelectionRowElement {
+            owner,
+            index,
+            element,
+        }
+        .into_any_element()
+    }
+
     /// Returns whether `position` hits selectable text in the active scope.
     ///
     /// Uses the current frame's registered text geometry and hitboxes without
@@ -3266,9 +3375,10 @@ impl TextSelection {
         if let Some(selection) = state.read(cx).parked_scroll_selection() {
             return selection.text.clone();
         }
-        let items = state.read(cx).copy_items(cx);
-        let visible = resolve_copy_items(items, cx);
-        state.read(cx).with_scrolled_text(visible)
+        let state = state.read(cx);
+        let items = state.copy_items(cx);
+        let source = state.scroll_drag.as_ref().and_then(|drag| drag.source.clone());
+        resolve_copy_items(items, source.as_ref(), cx)
     }
 
     /// Names the list viewport for the pointer gesture originating inside it.
@@ -3277,6 +3387,7 @@ impl TextSelection {
         owner: &WeakEntity<FocusHandle>,
         viewport: Bounds<Pixels>,
         position: Point<Pixels>,
+        source: Option<VirtualListCopySource>,
         window: &Window,
         cx: &mut App,
     ) {
@@ -3292,7 +3403,8 @@ impl TextSelection {
                     toward: None,
                     anchor: None,
                     retained: Vec::new(),
-                    parts: Vec::new(),
+                    parts: HashMap::new(),
+                    source,
                 });
             });
         }
@@ -3366,8 +3478,8 @@ impl TextSelection {
             })
             .collect();
         let items = current.copy_items(cx);
-        let visible = resolve_copy_items(items, cx);
-        let text = state.read(cx).with_scrolled_text(visible);
+        let source = current.scroll_drag.as_ref().and_then(|drag| drag.source.clone());
+        let text = resolve_copy_items(items, source.as_ref(), cx);
         if !text.is_empty() {
             state.update(cx, |state, _| {
                 state.scroll_selection = Some(ScrollSelection {
@@ -3508,6 +3620,99 @@ impl TextSelection {
 /// Mount one as the root's first child. Its stable `"window-text-selection"`
 /// element identity retains the window-local selection entity across frames.
 pub struct TextSelectionLayer;
+
+#[derive(Clone, Copy)]
+struct SelectionListRow {
+    owner: EntityId,
+    index: usize,
+    origin: Point<Pixels>,
+}
+
+#[derive(Default)]
+struct SelectionListContext(Cell<Option<(WindowId, SelectionListRow)>>);
+
+impl Global for SelectionListContext {}
+
+struct SelectionRowElement {
+    owner: EntityId,
+    index: usize,
+    element: AnyElement,
+}
+
+impl SelectionRowElement {
+    fn with_row(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        use_element: impl FnOnce(&mut AnyElement, &mut Window, &mut App),
+    ) {
+        let row = SelectionListRow {
+            owner: self.owner,
+            index: self.index,
+            origin: bounds.origin,
+        };
+        if cx.try_global::<SelectionListContext>().is_none() {
+            cx.set_global(SelectionListContext::default());
+        }
+        let previous = cx
+            .global::<SelectionListContext>()
+            .0
+            .replace(Some((window.window_handle().window_id(), row)));
+        use_element(&mut self.element, window, cx);
+        cx.global::<SelectionListContext>().0.set(previous);
+    }
+}
+
+impl Element for SelectionRowElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with_row(bounds, window, cx, |element, window, cx| {
+            element.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with_row(bounds, window, cx, AnyElement::paint);
+    }
+}
 
 pub(crate) fn text_selection_scope(
     scope: TextSelectionScopeId,
@@ -3717,7 +3922,9 @@ fn schedule_selection_frame(
                 // confinement, so resolve it outside the entity update.
                 let parts = parts
                     .into_iter()
-                    .map(|(key, item)| (key, item.callback.map_or(item.fallback, |copy| copy(cx))))
+                    .map(|(key, item)| {
+                        (key, (item.order, item.callback.map_or(item.fallback, |copy| copy(cx))))
+                    })
                     .collect::<Vec<_>>();
                 state.update(cx, |state, _| {
                     if let Some(drag) = &mut state.scroll_drag {
@@ -4826,7 +5033,7 @@ mod tests {
             .unwrap();
         let registration = |index: u64, y| {
             let bounds = Bounds::new(point(px(0.), px(y)), size(px(100.), px(20.)));
-            TextSelectionRegistration::new(
+            let mut registration = TextSelectionRegistration::new(
                 Hitbox {
                     id: HitboxId::placeholder(),
                     bounds,
@@ -4836,8 +5043,14 @@ mod tests {
                 bounds,
             )
             .with_scroll_identity(Some(format!("message-{index}").into()))
-            .with_document_order(index)
-            .with_text_bounds(vec![bounds])
+            .with_document_order(if index == 2 { 0 } else { index })
+            .with_text_bounds(vec![bounds]);
+            registration.list_row = Some(SelectionListRow {
+                owner: owner.entity_id(),
+                index: index as usize,
+                origin: bounds.origin,
+            });
+            registration
         };
         window
             .update(cx, |_, window, cx| {
@@ -4860,6 +5073,7 @@ mod tests {
                     &owner.downgrade(),
                     viewport,
                     point(px(1.), px(5.)),
+                    None,
                     window,
                     cx,
                 );
@@ -4894,6 +5108,17 @@ mod tests {
                     "first\nsecond\nthird"
                 );
                 assert!(state.read(cx).is_selecting);
+                // Overdraw can keep a covered row mounted outside the clip
+                // until a later frame has a chance to save its text.
+                {
+                    let state = state.read(cx);
+                    state.register_quietly(&second, registration(2, -20.));
+                    assert_eq!(
+                        state.participant_snapshot(second.entity_id()).map(|part| part.coverage()),
+                        Some(TextSelectionCoverage::Full)
+                    );
+                    state.register_quietly(&second, registration(2, 0.));
+                }
                 TextSelection::prepare_virtual_scroll(
                     &owner.downgrade(),
                     viewport,
@@ -6270,7 +6495,7 @@ mod tests {
             window.simulate_next_frame(cx);
 
             let items = selection_state.read(cx).copy_items(cx);
-            assert_eq!(resolve_copy_items(items, cx), "once");
+            assert_eq!(resolve_copy_items(items, None, cx), "once");
         });
     }
 

@@ -1014,6 +1014,7 @@ pub(super) struct ChatList {
     running: bool,
     scrollbar: bool,
     step_on_frame: bool,
+    copy_source: Option<gpui_kit::base::VirtualListCopySource>,
 }
 
 impl ChatList {
@@ -1032,6 +1033,7 @@ impl ChatList {
             running: false,
             scrollbar: true,
             step_on_frame: false,
+            copy_source: None,
         }
     }
 
@@ -1046,6 +1048,11 @@ impl ChatList {
 
     pub(super) fn row_context(mut self, context: RowContext) -> Self {
         self.row_context = context;
+        self
+    }
+
+    pub(super) fn copy_source(mut self, source: gpui_kit::base::VirtualListCopySource) -> Self {
+        self.copy_source = Some(source);
         self
     }
 
@@ -1086,6 +1093,8 @@ impl RenderOnce for ChatList {
         );
         let focus = selection_focus.read(cx).clone();
         let drag_owner = selection_focus.downgrade();
+        let selection_owner = selection_focus.entity_id();
+        let copy_source = self.copy_source;
         let (running, middle_active) = self.state.update(cx, |state, cx| {
             state.selection_owner = Some(drag_owner.clone());
             let gap_changed = state.set_reading_gap(reading_gap);
@@ -1154,11 +1163,12 @@ impl RenderOnce for ChatList {
                     true,
                 );
             }
-            measured_rows.measure_chat_row(
-                ix,
+            let row = gpui_kit::base::TextSelection::virtual_list_row(
+                selection_owner,
+                measured_rows.document_start() + ix,
                 render_row(ix, window, cx),
-                row_context.is_complete(ix),
-            )
+            );
+            measured_rows.measure_chat_row(ix, row, row_context.is_complete(ix))
         })
         .with_wheel_scrolling(false)
         .with_raster_tiles(cfg!(target_os = "linux"))
@@ -1199,6 +1209,7 @@ impl RenderOnce for ChatList {
                         &drag_owner,
                         drag_list.viewport_bounds(),
                         event.position,
+                        copy_source.clone(),
                         window,
                         cx,
                     );

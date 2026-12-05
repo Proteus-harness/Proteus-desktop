@@ -137,6 +137,10 @@ impl HistoryScrollbar {
         self.state.get().range.is_some()
     }
 
+    pub(super) fn document_start(&self) -> usize {
+        self.state.get().range.map_or(0, |range| range.start)
+    }
+
     pub fn set_range(&self, range: Option<HistoryRange>, seeking: bool) -> bool {
         let mut state = self.state.get();
         let changed = state.range != range;

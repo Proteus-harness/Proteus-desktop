@@ -213,12 +213,17 @@ impl TextViewSelectionAdapter {
                 // yet when input and Copy arrive in the same App update.
                 let mut current = VirtualBlockSelection::default();
                 current.update(state.selection_adapter.selection.snapshot(cx), selection_id);
+                let anchor_cell = state.selection_adapter.selection.table_cell_selection(cx);
+                if current.coverage == TextSelectionCoverage::Full && anchor_cell.is_none() {
+                    // The document is between the endpoints, even when
+                    // some of its native layouts are clipped or recycled.
+                    return state.whole_document_for_copy();
+                }
                 let previous = blocks_for_copy.borrow();
                 let range_changed = current.anchor != previous.anchor
                     || current.cursor != previous.cursor
                     || current.coverage != previous.coverage;
                 drop(previous);
-                let anchor_cell = state.selection_adapter.selection.table_cell_selection(cx);
                 // Gesture snapshots are current before paint. Refresh the rich
                 // document's byte ranges from its retained native layouts
                 // before its existing Plain/Source serializer reads them.

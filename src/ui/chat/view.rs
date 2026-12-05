@@ -2,6 +2,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::rc::Rc;
 use std::time::Instant;
 
 use super::Chat;
@@ -164,6 +165,7 @@ pub(super) struct ChatListView {
     pub(super) timeline: Entity<super::timeline::Timeline>,
     footer: FooterState,
     running: bool,
+    copy_source: gpui_kit::base::VirtualListCopySource,
     _scroll: Subscription,
 }
 
@@ -175,6 +177,34 @@ impl ChatListView {
     ) -> Self {
         let scroll = cx.observe(&scroller, |_, _, cx| cx.notify());
         let timeline = cx.new(|_| super::timeline::Timeline::new(chat.clone(), scroller.clone()));
+        let copy_chat = chat.clone();
+        let copy_source: gpui_kit::base::VirtualListCopySource = Rc::new(move |range, cx| {
+            let Some(chat) = copy_chat.upgrade() else {
+                return Vec::new();
+            };
+            let chat = chat.read(cx);
+            let start = chat
+                .history
+                .range(&chat.session.transcript)
+                .map_or(0, |range| range.start);
+            let entries = chat.display_transcript().entries();
+            let from = range.start.saturating_sub(start);
+            let to = range.end.saturating_sub(start).min(entries.len());
+            entries
+                .get(from..to)
+                .into_iter()
+                .flatten()
+                .filter(|entry| {
+                    matches!(
+                        entry.role,
+                        crate::transcript::Role::User | crate::transcript::Role::Assistant
+                    )
+                        && !entry.streaming
+                        && !entry.text.trim().is_empty()
+                })
+                .map(|entry| entry.text.clone())
+                .collect()
+        });
         Self {
             chat,
             scroller,
@@ -182,6 +212,7 @@ impl ChatListView {
             timeline,
             footer: FooterState::default(),
             running: false,
+            copy_source,
             _scroll: scroll,
         }
     }
@@ -200,6 +231,7 @@ impl Render for ChatListView {
             .step_on_frame()
             .timeline(self.timeline.clone())
             .row_context(self.row_context.clone())
+            .copy_source(self.copy_source.clone())
             .footer(self.footer.clone(), move |_, cx| {
                 chat.read(cx)
                     .render_feedback(thinking, cx)
