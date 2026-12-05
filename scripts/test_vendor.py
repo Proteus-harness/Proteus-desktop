@@ -40,7 +40,7 @@ def source_links(source, destination):
     entries = {entry.name: entry for entry in source.iterdir()
                if entry.name not in {"Cargo.toml", "Cargo.lock", "target", ".git"}}
     for entry in destination.iterdir():
-        if entry.is_symlink() and entry.name not in entries:
+        if entry.name not in entries and entry.is_symlink():
             entry.unlink()
     for name, entry in entries.items():
         link = destination / name
