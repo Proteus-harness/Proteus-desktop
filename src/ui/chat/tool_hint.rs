@@ -13,7 +13,6 @@ use crate::ui::tip::Tip;
 
 const ARGUMENTS: usize = 6;
 const PREVIEW_CHARS: usize = 600;
-const RECENT_CALLS: usize = 2;
 
 pub(super) fn row(
     trigger: impl Tip + IntoElement + Styled,
@@ -45,50 +44,6 @@ pub(super) fn row(
                         })
                 });
             tool.map_or_else(|| unavailable(cx), |tool| details(tool, PREVIEW_CHARS, cx))
-        })
-        .unwrap_or_else(|_| unavailable(cx))
-    })
-}
-
-pub(super) fn group(
-    trigger: impl Tip + IntoElement,
-    chat: WeakEntity<Chat>,
-    head: u64,
-    name: String,
-) -> impl IntoElement {
-    trigger.tip_element(move |_, cx| {
-        chat.read_with(cx, |chat, cx| {
-            let entries = chat.display_transcript().entries();
-            let Some(range) = entries
-                .iter()
-                .position(|entry| entry.key == head)
-                .and_then(|ix| crate::transcript::tool_chain(entries, ix))
-            else {
-                return unavailable(cx);
-            };
-            let mut matching = entries[range]
-                .iter()
-                .filter_map(|entry| entry.tool.as_ref())
-                .filter(|tool| tool.name == name);
-            // Keep the newest matches, then count the rest without scanning the tail again.
-            let recent: [_; RECENT_CALLS] = std::array::from_fn(|_| matching.next_back());
-            let shown = recent.iter().flatten().count();
-            let count = shown + matching.count();
-            v_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Вызовов: {count} · последние {shown}")),
-                )
-                .children(
-                    recent
-                        .into_iter()
-                        .rev()
-                        .flatten()
-                        .map(|tool| details(tool, PREVIEW_CHARS / RECENT_CALLS, cx)),
-                )
         })
         .unwrap_or_else(|_| unavailable(cx))
     })

@@ -1,5 +1,5 @@
-//! A folded run of tool calls: one line with the count, the distinct actions
-//! and the most urgent status; a click shows every call again.
+//! A tool chain shows its count and most urgent status in the header.
+//! Expand it to see the individual calls.
 
 use std::ops::Range;
 
@@ -9,7 +9,6 @@ use gpui_kit::*;
 use super::Chat;
 use super::tool_row::status_icon;
 use crate::transcript::{Entry, tool_chain};
-use crate::ui::fade::faded;
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
 
@@ -128,13 +127,7 @@ pub(super) fn render_chain_header(
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.chat_secondary_foreground;
-    let summary::Summary {
-        count,
-        status,
-        labels,
-        elapsed,
-    } = summary::summarize(entries, !open && connected);
-    let weak = cx.entity().downgrade();
+    let summary::Summary { count, status } = summary::summarize(entries);
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
         .font_family(cx.theme().font_family.clone())
@@ -143,36 +136,7 @@ pub(super) fn render_chain_header(
         .min_w_0()
         .chat_disclosure(cx)
         .child(status_icon(status, connected))
-        .child(
-            h_flex()
-                .min_w_0()
-                .child(div().flex_none().child(format!("Инструменты · {}", count)))
-                .children(elapsed),
-        )
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap_2()
-                .overflow_hidden()
-                .children(labels.into_iter().map(|(name, count)| {
-                    let display_name = crate::tool_display::display_name(name);
-                    let label = if count == 1 {
-                        display_name.to_owned()
-                    } else {
-                        format!("{display_name} ×{count}")
-                    };
-                    super::tool_hint::group(
-                        div()
-                            .id(SharedString::from(format!("tool-chain-name-{head}-{name}")))
-                            .flex_initial()
-                            .min_w_0()
-                            .child(faded(label)),
-                        weak.clone(),
-                        head,
-                        name.to_owned(),
-                    )
-                })),
-        )
+        .child(div().flex_none().child(format!("Инструменты · {count}")))
         .child(chevron(
             ElementId::NamedInteger("tool-chain-chevron".into(), head),
             open,
