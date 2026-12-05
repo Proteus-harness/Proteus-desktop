@@ -464,3 +464,23 @@ fn singleton_runs_preserve_real_reducer_state_and_logical_work() {
         }
     }
 }
+
+#[test]
+fn single_event_runs_visit_the_cursor_once_and_allow_empty_retention() {
+    for keep in [true, false] {
+        let item = event(0, "one", 8);
+        let address = &*item as *const AppServerEvent;
+        let mut run = TextRun::new(item).unwrap();
+        let mut visits = 0;
+        run.retain(|item| {
+            visits += 1;
+            assert!(std::ptr::eq(address, item));
+            keep
+        });
+        assert_eq!(visits, 1);
+        if !keep {
+            run.retain(|_| panic!("already removed"));
+        }
+        assert_eq!(run.into_events().len(), usize::from(keep));
+    }
+}

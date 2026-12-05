@@ -8,7 +8,13 @@ use super::{Change, Transcript};
 /// Only compatible text events can enter a run. Every other event is a barrier.
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct TextRun {
-    events: Vec<Box<AppServerEvent>>,
+    storage: Storage,
+}
+
+#[cfg_attr(test, derive(Clone))]
+enum Storage {
+    One(Option<Box<AppServerEvent>>),
+    Many(Vec<Box<AppServerEvent>>),
 }
 
 impl TextRun {
@@ -17,12 +23,12 @@ impl TextRun {
             return Err(event);
         }
         Ok(Self {
-            events: vec![event],
+            storage: Storage::One(Some(event)),
         })
     }
 
     pub fn accepts(&self, event: &AppServerEvent) -> bool {
-        let Some(first) = self.events.first().and_then(|event| delta(event)) else {
+        let Some(first) = self.events().first().and_then(|event| delta(event)) else {
             return false;
         };
         let Some(next) = delta(event) else {
@@ -38,17 +44,42 @@ impl TextRun {
 
     pub fn push(&mut self, event: Box<AppServerEvent>) {
         assert!(self.accepts(&event), "incompatible text run event");
-        self.events.push(event);
+        match &mut self.storage {
+            Storage::One(first) => {
+                let mut events = Vec::with_capacity(4);
+                events.push(first.take().expect("validated first text event"));
+                events.push(event);
+                self.storage = Storage::Many(events);
+            }
+            Storage::Many(events) => events.push(event),
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn into_events(self) -> Vec<Box<AppServerEvent>> {
-        self.events
+        match self.storage {
+            Storage::One(event) => event.into_iter().collect(),
+            Storage::Many(events) => events,
+        }
+    }
+
+    fn events(&self) -> &[Box<AppServerEvent>] {
+        match &self.storage {
+            Storage::One(event) => event.as_slice(),
+            Storage::Many(events) => events.as_slice(),
+        }
     }
 
     /// Keep the real cursor gate and its source order, including rejected events.
     pub fn retain(&mut self, mut accept: impl FnMut(&AppServerEvent) -> bool) {
-        self.events.retain(|event| accept(event));
+        match &mut self.storage {
+            Storage::One(event) => {
+                if event.as_ref().is_some_and(|item| !accept(item)) {
+                    *event = None;
+                }
+            }
+            Storage::Many(events) => events.retain(|event| accept(event)),
+        }
     }
 }
 
@@ -169,7 +200,8 @@ fn delta(event: &AppServerEvent) -> Option<Delta<'_>> {
 
 impl Transcript {
     pub(crate) fn apply_text_run(&mut self, run: &TextRun) -> TextRunOutcome {
-        let len = run.events.len();
+        let events = run.events();
+        let len = events.len();
         let unchanged = || TextRunOutcome {
             changes: Changes::Run {
                 row: 0,
@@ -178,11 +210,11 @@ impl Transcript {
             },
             feedback_changed: false,
         };
-        let Some(first) = run.events.first().and_then(|event| delta(event)) else {
+        let Some(first) = events.first().and_then(|event| delta(event)) else {
             return unchanged();
         };
         // Do not add a tail buffer to the common singleton arrival path.
-        if run.events.len() == 1 {
+        if len == 1 {
             let change = self.apply_runtime(first.envelope.thread_id, &first.envelope.event);
             self.stamp(change, first.envelope.timestamp_ms);
             return TextRunOutcome {
@@ -204,7 +236,7 @@ impl Transcript {
         let mut edit = DeltaEdit::new(base.as_deref().unwrap_or(""));
         let row = index.unwrap_or(self.entries.len());
         let mut created = None;
-        for (ordinal, event) in run.events.iter().enumerate() {
+        for (ordinal, event) in events.iter().enumerate() {
             let item = delta(event).expect("validated text event");
             if index.is_some() || created.is_some() {
                 edit.apply(item.offset, item.text);
