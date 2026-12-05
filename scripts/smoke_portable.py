@@ -35,15 +35,20 @@ def check_journal_evidence(journal):
     instructions = script_result = False
     hooks = ("codex_compact", "release_script")
     invoked = set()
-    for line in journal.splitlines():
+    lines = iter(journal.splitlines())
+    for line in lines:
         # Search the same decoded, re-encoded text as the smoke checks did
-        # previously. Parse even after finding every marker: a malformed tail
-        # must still fail, and each hook name must occur on an invocation row.
+        # previously. Each hook name must occur on an invocation row.
         record = json.dumps(json.loads(line))
         instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
         script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
         if len(invoked) < len(hooks) and "hook_invoked" in record:
             invoked.update(hook for hook in hooks if hook in record)
+        if instructions and script_result and len(invoked) == len(hooks):
+            break
+    # The tail still has to parse, but there are no remaining markers to find.
+    for line in lines:
+        json.loads(line)
     assert instructions
     assert script_result
     for hook in hooks:
