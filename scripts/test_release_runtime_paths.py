@@ -296,6 +296,26 @@ class RunTests(unittest.TestCase):
 class RunCliTests(unittest.TestCase):
     """Run the launcher and its real file checks, but never build or launch Core."""
 
+    @classmethod
+    def setUpClass(cls):
+        # These sources are read-only. All manifests, traces, PATH and HOME
+        # used at runtime remain private to each test case.
+        temporary = tempfile.TemporaryDirectory(prefix="proteus launcher ")
+        cls.addClassCleanup(temporary.cleanup)
+        native = Path(temporary.name) / "desktop"
+        scripts = native / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
+                     "terminal_toolchain"):
+            shutil.copyfile(HERE / f"{name}.py", scripts / f"{name}.py")
+        cls.launcher = scripts / "run.py"
+        # Keep toolchain selection real, without a Ghostty download or build.
+        (native / "Cargo.toml").write_text('[package]\nname = "proteus-native"\n')
+        protocol = native / "src/declarative/protocol.rs"
+        protocol.parent.mkdir(parents=True)
+        shutil.copyfile(HERE.parent / "src/declarative/protocol.rs", protocol)
+        cls.protocol = runtime.desktop_compatibility(native)["desktop_protocol"]
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="proteus runner ")
         self.addCleanup(temporary.cleanup)
@@ -303,19 +323,6 @@ class RunCliTests(unittest.TestCase):
         self.base = self.root / "base"
         self.trace = self.root / "cargo.txt"
         self.commands = self.root / "commands"
-        self.native = self.root / "desktop"
-        scripts = self.native / "scripts"
-        scripts.mkdir(parents=True)
-        for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
-                     "terminal_toolchain"):
-            shutil.copyfile(HERE / f"{name}.py", scripts / f"{name}.py")
-        self.launcher = scripts / "run.py"
-        # Keep toolchain selection real, without a Ghostty download or build.
-        (self.native / "Cargo.toml").write_text('[package]\nname = "proteus-native"\n')
-        protocol = self.native / "src/declarative/protocol.rs"
-        protocol.parent.mkdir(parents=True)
-        shutil.copyfile(HERE.parent / "src/declarative/protocol.rs", protocol)
-        self.protocol = load("runtime_paths").desktop_compatibility(self.native)["desktop_protocol"]
         extension = package(self.root, "extensions")
         binary(extension / "bin/sample")
         self.extension_manifest = extension / "extension.json"
