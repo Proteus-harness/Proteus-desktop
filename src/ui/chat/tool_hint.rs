@@ -66,26 +66,27 @@ pub(super) fn group(
             else {
                 return unavailable(cx);
             };
-            let matching = || {
-                entries[range.clone()]
-                    .iter()
-                    .filter_map(|entry| entry.tool.as_ref())
-                    .filter(|tool| tool.name == name)
-            };
-            let count = matching().count();
-            let mut recent: Vec<_> = matching().rev().take(RECENT_CALLS).collect();
-            recent.reverse();
+            let mut matching = entries[range]
+                .iter()
+                .filter_map(|entry| entry.tool.as_ref())
+                .filter(|tool| tool.name == name);
+            // Keep the newest matches, then count the rest without scanning the tail again.
+            let recent: [_; RECENT_CALLS] = std::array::from_fn(|_| matching.next_back());
+            let shown = recent.iter().flatten().count();
+            let count = shown + matching.count();
             v_flex()
                 .gap_2()
                 .child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("Вызовов: {count} · последние {}", recent.len())),
+                        .child(format!("Вызовов: {count} · последние {shown}")),
                 )
                 .children(
                     recent
                         .into_iter()
+                        .rev()
+                        .flatten()
                         .map(|tool| details(tool, PREVIEW_CHARS / RECENT_CALLS, cx)),
                 )
         })
