@@ -80,14 +80,18 @@ pub(super) fn turn_end(
     })
 }
 
-/// Local time in the turn footer, inheriting its secondary text color.
-pub(super) fn turn_time(time: Option<i64>) -> Option<AnyElement> {
+/// Local time in the message footer, inheriting its secondary text color.
+pub(super) fn message_time(time: Option<i64>, include_today_date: bool) -> Option<AnyElement> {
     let time = Local.timestamp_millis_opt(time?).single()?;
     let element = div()
         .flex_none()
         .px_1()
         .text_xs()
-        .child(short(time, Local::now()));
+        .child(if include_today_date {
+            time.format("%H:%M %d.%m.%Y").to_string()
+        } else {
+            short(time, Local::now())
+        });
     Some(element.into_any_element())
 }
 

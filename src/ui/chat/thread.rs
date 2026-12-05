@@ -19,7 +19,7 @@ use super::tool_row::{render_tool, status_icon};
 use super::{Chat, ChatEvent};
 use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group};
 use crate::ui::fade::{caption, faded};
-use crate::ui::kit::{Pressable as _, SelectionCopyMenu as _};
+use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
 
@@ -352,20 +352,13 @@ impl Chat {
         let body = if entry.role == Role::User {
             body
         } else {
-            let row = div()
+            div()
                 .w_full()
                 .when(chain.is_some_and(|chain| ix != chain.rows.start), |row| {
                     row.pl_4()
                 })
-                .child(body);
-            if entry.role == Role::Assistant {
-                row.into_any_element()
-            } else {
-                row.id(row_id("message-copy", key))
-                    .selection_copy_menu()
-                    .w_full()
-                    .into_any_element()
-            }
+                .child(body)
+                .into_any_element()
         };
         #[cfg(debug_assertions)]
         let trace_chain = chain.map(|chain| (chain.key, chain.moving.is_some()));
@@ -622,7 +615,7 @@ fn render_user(
         .when(has_text, |row| {
             row.child(
                 v_flex()
-                    .id(row_id("message-copy", entry.key))
+                    .id(row_id("user-bubble", entry.key))
                     .px_3()
                     .py_2()
                     .gap_1()
@@ -635,10 +628,10 @@ fn render_user(
                             .text_size(prefs::chat_text(cx))
                             .child(reply_element(entry.key, reply)),
                     )
-                    .selection_copy_menu()
                     .max_w(relative(0.85)),
             )
         })
+        .children(super::turn_footer::user_footer(entry, cx))
         .into_any_element()
 }
 

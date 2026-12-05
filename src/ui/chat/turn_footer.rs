@@ -1,5 +1,6 @@
-//! One compact copy/time row for a complete assistant turn.
+//! Compact copy and timestamp controls below chat messages.
 use super::{Chat, stamp};
+use crate::transcript::Entry;
 use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,6 +8,39 @@ use gpui_kit::*;
 use std::time::Duration;
 
 pub(super) const GROUP: &str = "turn-footer-owner";
+
+fn footer_row(cx: &App) -> Div {
+    h_flex()
+        .font_family(cx.theme().font_family.clone())
+        .h_5()
+        .gap_1()
+        .items_center()
+        .invisible()
+        .group_hover(GROUP, |style| style.visible())
+        .text_color(cx.theme().chat_secondary_foreground)
+}
+
+pub(super) fn user_footer(entry: &Entry, cx: &App) -> Option<AnyElement> {
+    let copyable = !entry.text.trim().is_empty();
+    let time = stamp::message_time(entry.time, true);
+    (copyable || time.is_some()).then(|| {
+        footer_row(cx)
+            .self_end()
+            .when(copyable, |row| {
+                row.child(
+                    kit::Clipboard::new(ElementId::NamedInteger(
+                        "copy-user-message".into(),
+                        entry.key,
+                    ))
+                    .value(SharedString::from(entry.text.clone()))
+                    .hint("Копировать сообщение", cx)
+                    .xsmall(),
+                )
+            })
+            .children(time)
+            .into_any_element()
+    })
+}
 
 #[derive(Default)]
 pub(super) struct CopyState {
@@ -29,15 +63,8 @@ impl Chat {
         let selected = self.turn_copy.key == Some(key);
         let pending = selected && self.turn_copy.pending;
         let copied = selected && self.turn_copy.copied;
-        h_flex()
+        footer_row(cx)
             .self_start()
-            .font_family(cx.theme().font_family.clone())
-            .h_5()
-            .gap_1()
-            .items_center()
-            .invisible()
-            .group_hover(GROUP, |style| style.visible())
-            .text_color(cx.theme().chat_secondary_foreground)
             .when(copyable, |row| {
                 row.child(
                     kit::button(ElementId::NamedInteger("copy-turn".into(), key))
@@ -62,7 +89,7 @@ impl Chat {
                         })),
                 )
             })
-            .children(stamp::turn_time(time))
+            .children(stamp::message_time(time, false))
             .into_any_element()
     }
 
