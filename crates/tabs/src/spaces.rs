@@ -166,6 +166,36 @@ impl ChatSpaces {
         }
     }
 
+    /// Drop unsent chat identities from the saved layout, keeping other tabs
+    /// opened in those areas.
+    pub fn omit_drafts(&mut self, drafts: &HashSet<String>) {
+        if drafts.is_empty() {
+            return;
+        }
+        for (id, layout) in self.roots.extract_if(.., |id, _| drafts.contains(id)) {
+            if self.active.as_ref() == Some(&id) {
+                self.active = None;
+                let mut active = Arc::unwrap_or_clone(layout);
+                active.include_window(&self.loose);
+                self.loose = active;
+            } else {
+                self.loose.include_window(&layout);
+            }
+        }
+        let omit = |layout: &mut TabLayout| {
+            layout.retain(|id| !drafts.contains(id));
+            layout.closed.retain(|tab| !drafts.contains(&tab.id));
+        };
+        omit(&mut self.loose);
+        for layout in self.roots.values_mut() {
+            if drafts.iter().any(|id| layout.contains(id))
+                || layout.closed.iter().any(|tab| drafts.contains(&tab.id))
+            {
+                omit(Arc::make_mut(layout));
+            }
+        }
+    }
+
     /// Move a migrated chat into its explicit area without leaving its old
     /// tab in another root. The destination's pane state is left untouched.
     pub fn extract_chat_except(&mut self, id: &str, root: &str) {

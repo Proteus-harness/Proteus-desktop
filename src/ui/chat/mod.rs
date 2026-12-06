@@ -91,6 +91,7 @@ pub(super) enum ChatEvent {
     RunSettled,
     /// Background read projections changed the saved session list.
     CatalogUpdated,
+    DraftSubmitted,
     /// Open this exact saved subagent conversation beside its parent.
     OpenSubagent {
         child_thread_id: String,

@@ -38,6 +38,24 @@ fn active_snapshot_reuses_a_saved_root_but_outlives_edits() {
 }
 
 #[test]
+fn omitting_a_draft_root_preserves_other_chats_and_documents() {
+    let mut live = populated();
+    live.select(SECOND);
+    live.select(FIRST);
+    let mut saved = live.clone();
+    saved.omit_drafts(&HashSet::from([FIRST.to_owned()]));
+
+    assert_eq!(saved.roots().collect::<Vec<_>>(), [SECOND]);
+    assert!(saved.active_root().is_none());
+    assert!(!saved.contains(FIRST));
+    assert!(saved.active_layout().contains(CHILD));
+    assert!(saved.active_layout().is_pinned("files:first.rs"));
+    assert_eq!(saved.validate(), Ok(()));
+    assert_eq!(live.active_root(), Some(FIRST));
+    assert!(live.contains(FIRST));
+}
+
+#[test]
 fn roots_keep_independent_layouts_focus_and_child_command_context() {
     let mut spaces = populated();
     let first = spaces.active_layout().clone();

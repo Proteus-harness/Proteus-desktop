@@ -154,6 +154,17 @@ impl Chat {
         let change = match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
                 crate::startup_trace::first("chat.snapshot.applied");
+                if snapshot
+                    .transcript
+                    .iter()
+                    .any(|message| message.role == "user")
+                    && self
+                        .api
+                        .as_ref()
+                        .is_some_and(|api| api.finish_session_draft(&session.dir))
+                {
+                    cx.emit(ChatEvent::DraftSubmitted);
+                }
                 let settled = session.snapshot_settles_run(&snapshot);
                 let error = settled
                     .then(|| settled_error(&session.execution, &snapshot.execution))
@@ -241,7 +252,7 @@ impl Chat {
                     .is_some_and(|api| api.finish_session_draft(&session.dir))
                 {
                     // An authoritative echo can arrive even if the HTTP reply is lost.
-                    cx.emit(ChatEvent::CatalogUpdated);
+                    cx.emit(ChatEvent::DraftSubmitted);
                 }
                 session.feedback.submitted(&text, &images);
                 let change = session.transcript.push_user(None, &text, images);

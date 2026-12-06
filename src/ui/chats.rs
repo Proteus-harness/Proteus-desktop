@@ -566,6 +566,10 @@ impl Workspace {
             ChatEvent::CatalogUpdated => {
                 self.refresh_sessions(cx);
             }
+            ChatEvent::DraftSubmitted => {
+                self.windows.persist(cx.entity_id(), &self.spaces, cx);
+                self.refresh_sessions(cx);
+            }
             ChatEvent::Activity {
                 session_dir,
                 activity,

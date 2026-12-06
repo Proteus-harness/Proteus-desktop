@@ -90,23 +90,20 @@ impl Api {
         self.drafts.hidden.lock().unwrap().insert(dir);
     }
 
+    pub(crate) fn session_drafts(&self) -> HashSet<PathBuf> {
+        self.drafts.hidden.lock().unwrap().clone()
+    }
+
     /// Acknowledged or echoed input is enough to show the row during a run.
     pub(crate) fn finish_session_draft(&self, dir: &Path) -> bool {
         self.drafts.hidden.lock().unwrap().remove(dir)
     }
 
     fn filter_session_drafts(&self, sessions: &mut Vec<AppSessionSummary>) {
-        let mut drafts = self.drafts.hidden.lock().unwrap();
+        let drafts = self.drafts.hidden.lock().unwrap();
         if !drafts.is_empty() {
             sessions.retain(|session| {
-                if session.message_count > 0 {
-                    // Recover visibility after a lost acknowledgement or an
-                    // accepted send from a different client.
-                    drafts.remove(&session.session_dir);
-                    true
-                } else {
-                    !drafts.contains(&session.session_dir)
-                }
+                session.message_count > 0 || !drafts.contains(&session.session_dir)
             });
         }
     }
@@ -309,6 +306,10 @@ impl Api {
 
     pub fn config(&self, session_dir: &Path) -> Result<ConfigSummary> {
         self.get("/config", Some(session_dir))
+    }
+
+    pub fn active_config(&self, session_dir: &Path) -> Result<ConfigSummary> {
+        self.get_with("/config", Some(session_dir), &[("catalog", "active")])
     }
 
     pub fn local_config(&self, session_dir: &Path) -> Result<ConfigSummary> {
@@ -739,7 +740,7 @@ mod connection_identity_tests {
         api.filter_session_drafts(&mut catalog);
         assert_eq!(catalog.len(), 3);
         assert_eq!(catalog[0], draft);
-        assert!(!other_window.finish_session_draft(&active.session_dir));
+        assert!(other_window.finish_session_draft(&active.session_dir));
     }
 }
 

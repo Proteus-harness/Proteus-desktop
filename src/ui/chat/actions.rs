@@ -48,6 +48,37 @@ impl Chat {
         let dir = self.session.dir.clone();
         self.call_result(
             cx,
+            move |api| api.active_config(&dir),
+            move |this, result, cx| {
+                if this.config_generation != generation {
+                    return;
+                }
+                if let Ok(mut config) = result {
+                    if let Some(previous) = &this.session.config {
+                        retain_cached_options(&mut config, previous, true);
+                    }
+                    let discover_inactive = config.model_options.iter().any(|option| {
+                        config
+                            .model
+                            .as_ref()
+                            .is_none_or(|model| option.provider != model.provider)
+                    });
+                    this.apply_config(config, cx);
+                    if !discover_inactive {
+                        return;
+                    }
+                }
+                this.refresh_full_config(cx);
+            },
+        );
+        config
+    }
+
+    fn refresh_full_config(&mut self, cx: &mut Context<Self>) {
+        let generation = self.config_generation;
+        let dir = self.session.dir.clone();
+        self.call_result(
+            cx,
             move |api| api.config(&dir),
             move |this, result, cx| {
                 if this.config_generation != generation {
@@ -61,7 +92,6 @@ impl Chat {
                 }
             },
         );
-        config
     }
 
     pub(super) fn load_context(&mut self, cx: &mut Context<Self>) {
@@ -198,7 +228,7 @@ impl Chat {
                                 .feedback
                                 .complete(&request_id, result.is_ok(), message_id);
                         if result.as_ref().is_ok_and(|(_, first_input)| *first_input) {
-                            cx.emit(ChatEvent::CatalogUpdated);
+                            cx.emit(ChatEvent::DraftSubmitted);
                         }
                         let Err(error) = result else {
                             cx.notify();
@@ -482,31 +512,13 @@ impl Chat {
 /// Keep discovered choices usable while the next catalog loads. The local
 /// reply determines which providers still exist and which model was applied.
 fn retain_local_catalog(local: &mut ConfigSummary, previous: &ConfigSummary) {
-    use std::collections::HashSet;
-
-    let providers: HashSet<_> = local
-        .model_options
-        .iter()
-        .map(|option| option.provider.as_str())
-        .collect();
-    let cached: Vec<_> = previous
-        .model_options
-        .iter()
-        .filter(|option| providers.contains(option.provider.as_str()))
-        .collect();
-    let keys: HashSet<_> = cached
-        .iter()
-        .map(|option| (option.provider.as_str(), option.name.as_str()))
-        .collect();
-    local
-        .model_options
-        .retain(|option| !keys.contains(&(option.provider.as_str(), option.name.as_str())));
-    local.model_options.extend(cached.iter().copied().cloned());
+    retain_cached_options(local, previous, false);
 
     let Some(model) = local.model.as_ref() else {
         return;
     };
-    let Some(option) = cached
+    let Some(option) = previous
+        .model_options
         .iter()
         .find(|option| option.provider == model.provider && option.name == model.name)
         .filter(|option| !option.reasoning_efforts.is_empty())
@@ -554,6 +566,36 @@ fn retain_local_catalog(local: &mut ConfigSummary, previous: &ConfigSummary) {
         .reasoning
         .effort_options
         .clone_from(&option.reasoning_efforts);
+}
+
+fn retain_cached_options(local: &mut ConfigSummary, previous: &ConfigSummary, inactive_only: bool) {
+    use std::collections::HashSet;
+
+    let providers: HashSet<_> = local
+        .model_options
+        .iter()
+        .map(|option| option.provider.as_str())
+        .collect();
+    let cached: Vec<_> = previous
+        .model_options
+        .iter()
+        .filter(|option| {
+            providers.contains(option.provider.as_str())
+                && (!inactive_only
+                    || local
+                        .model
+                        .as_ref()
+                        .is_none_or(|model| option.provider != model.provider))
+        })
+        .collect();
+    let keys: HashSet<_> = cached
+        .iter()
+        .map(|option| (option.provider.as_str(), option.name.as_str()))
+        .collect();
+    local
+        .model_options
+        .retain(|option| !keys.contains(&(option.provider.as_str(), option.name.as_str())));
+    local.model_options.extend(cached.iter().copied().cloned());
 }
 
 #[cfg(test)]

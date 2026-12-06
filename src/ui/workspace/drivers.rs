@@ -43,6 +43,10 @@ impl CoreState {
 }
 
 impl CoreSlot {
+    pub(super) fn current_api(&self) -> Option<Api> {
+        self.state.lock().unwrap().api().ok().flatten()
+    }
+
     pub(super) fn connect(&self, options: &LaunchOptions) -> Result<Api> {
         self.connect_with(|| connection::connect(options))
     }

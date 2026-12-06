@@ -142,22 +142,17 @@ fn initial_launch_uses_suggested_session_without_reading_the_catalog() {
 }
 
 #[test]
-fn launch_without_a_bootstrap_session_loads_catalog_but_starts_a_new_chat() {
+fn launch_without_a_bootstrap_session_starts_a_new_chat_without_waiting_for_catalog() {
     let server = Server::start_in_with_suggestion(&[("/sessions/unrelated", "/elsewhere")], false);
     let boot = restore(server.api(), None, TabLayout::default()).unwrap();
 
     assert_eq!(boot.startup, Some("/sessions/fresh-config".into()));
     assert!(boot.resumed.is_empty());
-    assert_eq!(boot.sessions.len(), 1);
-    assert_eq!(
-        boot.sessions[0].key,
-        ChatKey::Proteus("/sessions/unrelated".into())
-    );
+    assert!(boot.sessions.is_empty());
     assert_eq!(
         server.calls(),
         [
             ("/bootstrap".into(), Value::Null),
-            ("/sessions".into(), Value::Null),
             (
                 "/new-session".into(),
                 json!({"source_session_dir":null,"workspace":null}),

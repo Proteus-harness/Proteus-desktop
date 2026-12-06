@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use crate::agents::codex::{CodexService, Model, Opened};
 use crate::api::Api;
 use crate::connection::{self, BackendGuard};
-use crate::conversations::{AgentKind, ConversationSummary, from_proteus};
+use crate::conversations::{AgentKind, ConversationSummary};
 use crate::launch::{LaunchOptions, StartupIntent};
 use crate::tabs::{self, ChatKey, ChatSpaces, TabLayout};
 
@@ -278,7 +278,6 @@ fn restore_core(
     fallback: bool,
     required: &[ChatKey],
 ) -> Result<Boot> {
-    let mut sessions = Vec::new();
     let mut projects = HashMap::new();
     let resumed: Vec<PathBuf> = required
         .iter()
@@ -311,12 +310,7 @@ fn restore_core(
                 }
                 api.resume(&dir)?
             }
-            None => {
-                // Keep the catalog for the sidebar, not as a substitute for
-                // an explicit bootstrap suggestion.
-                sessions = api.sessions()?;
-                api.new_session(None, None)?
-            }
+            None => api.new_session(None, None)?,
         };
         projects.insert(opened.session_dir.clone(), opened.workspace_path);
         Some(opened.session_dir)
@@ -326,7 +320,6 @@ fn restore_core(
     Ok(Boot {
         api: Some(api),
         backend,
-        sessions: from_proteus(sessions),
         projects,
         restored,
         resumed,

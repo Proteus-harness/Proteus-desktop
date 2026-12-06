@@ -451,6 +451,14 @@ impl Group {
         for (_, layout) in windows {
             saved.include_window(layout);
         }
+        if let Some(api) = self.core.current_api() {
+            let drafts = api
+                .session_drafts()
+                .iter()
+                .map(|dir| tabs::chat(dir))
+                .collect();
+            saved.omit_drafts(&drafts);
+        }
         Some(saved)
     }
 }
