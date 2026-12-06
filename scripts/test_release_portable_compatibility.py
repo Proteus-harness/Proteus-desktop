@@ -48,6 +48,7 @@ def load_portable():
         "portable_modules": module("portable_modules", assemble=forbidden),
         "portable_state": state,
         "release_metadata": module("release_metadata", NOTICE_README="synthetic notices",
+            forge_build_environment=lambda _root: {},
             install_component_notices=forbidden, source_record=forbidden,
             version=forbidden, write_manifest=forbidden),
     }

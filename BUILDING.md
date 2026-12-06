@@ -10,7 +10,8 @@
 
 Команды выполняются из Proteus-desktop. База по умолчанию — `build/Proteus`;
 `--base /absolute/ready/Proteus` выбирает другую **полную готовую поставку**.
-Результат всегда устанавливается в `build/Proteus`, а не поверх внешнего `--base`.
+Обычная сборка публикуется в `build/Proteus`. Отдельный режим `--forge`
+публикуется в `build/Proteus-Forge`.
 
 | Изменение | Команда |
 |---|---|
@@ -61,6 +62,32 @@ python3 scripts/portable.py --components desktop extensions --base /absolute/rea
 файлом и заменяет прежний только после успешного закрытия gzip. Ошибка упаковки
 сохраняет прежний архив; права существующего файла сохраняются, у нового
 применяется обычная umask. Это не добавляет гарантию сохранности при потере питания.
+
+## Сборка с Forge
+
+Для экспериментальной сборки всех Rust-компонентов с Forge на Linux x86-64
+используйте Forge 0.1.4 и Rust 1.100.1. Установка тулчейна описана в
+[README Core](https://github.com/Proteus-harness/Proteus-core#локальная-сборка-с-forge).
+
+Из `GPUI/Client` в общем checkout Proteus:
+
+```sh
+repo=$(cd ../.. && pwd)
+PROTEUS_HARNESS_SOURCE="$repo/Harness/Core" \
+PROTEUS_MODULES_SOURCE="$repo/Harness/Modules" \
+PROTEUS_EXTENSIONS_SOURCE="$repo/GPUI/Extensions" \
+FORGE_HOME=/absolute/path/to/forge-0.1.4 \
+  "$repo/Harness/Core/scripts/with-forge" python3 scripts/portable.py \
+  --forge --full --no-archive
+```
+
+При следующих обновлениях `--forge` использует `build/Proteus-Forge` как базу
+по умолчанию. Если нужен Desktop из готовой совместимой поставки, передайте
+`--forge --components core modules extensions --base build/Proteus --no-archive`.
+Forge 0.1.3 останавливается при сборке SIMD-кода зависимости Desktop `pulp`.
+В `share/release-sources.json` полная сборка записывает версии в
+`build_environment`, частичная — для выбранных компонентов в
+`component_build_environment`. Архивы этого режима имеют имя `Proteus-Forge-*.tar.gz`.
 
 ## Граница готового компонента
 

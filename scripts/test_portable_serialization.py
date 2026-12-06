@@ -54,6 +54,7 @@ def load_portable():
         'portable_modules': module('portable_modules', assemble=forbidden),
         'portable_state': state,
         'release_metadata': module('release_metadata',
+            forge_build_environment=lambda _root: {},
             install_component_notices=forbidden, source_record=forbidden,
             version=forbidden, write_manifest=forbidden),
     }
@@ -273,6 +274,23 @@ class PortableSerializationTests(unittest.TestCase):
         portable.read_record = forbidden
         portable.main(['--components', 'core', '--plan'])
         self.assertFalse(portable.BUILD.exists())
+
+    def test_forge_publishes_to_a_separate_bundle_and_archive(self):
+        portable, _ = configure(self.root)
+        seed(portable.PORTABLE, 'old')
+        ordinary_archive = portable.archive()
+        with patch.dict(portable.os.environ, {'PROTEUS_FORGE_BINARY': '/fixture/forge'}):
+            portable.main(['--forge', '--components', 'core', 'modules', 'extensions',
+                           '--base', str(portable.PORTABLE)])
+        forge_portable = portable.BUILD / 'Proteus-Forge'
+        self.assertEqual((forge_portable / 'desktop.txt').read_text(), 'old')
+        self.assertEqual((forge_portable / 'core.txt').read_text(), 'new')
+        self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'old')
+        forge_archive, = portable.BUILD.glob('Proteus-Forge-*.tar.gz')
+        with tarfile.open(forge_archive) as saved:
+            self.assertEqual(saved.extractfile('Proteus/core.txt').read(), b'new')
+        with tarfile.open(ordinary_archive) as saved:
+            self.assertEqual(saved.extractfile('Proteus/core.txt').read(), b'old')
 
     def test_build_failure_releases_lock_and_preserves_base(self):
         portable, _ = configure(self.root)

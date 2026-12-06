@@ -426,6 +426,23 @@ class PortableSelectionTests(unittest.TestCase):
                                  original["sources"][self.portable.SOURCE_NAMES[reused]])
                 self.assertEqual(json.loads((self.base / "share/release-sources.json").read_text()), original)
 
+    def test_partial_rebuild_preserves_compiler_provenance_for_reused_components(self):
+        path = self.base / "share/release-sources.json"
+        base = json.loads(path.read_text())
+        original = {"forge": "forge previous"}
+        current = {"forge": "forge current"}
+        base["component_build_environment"] = {"extensions": original, "desktop": original}
+        self.write_json(path, base)
+        with patch.object(self.portable, "forge_build_environment", return_value=current):
+            self.invoke("--components", "modules", "extensions")
+        self.assertEqual(self.record()["component_build_environment"],
+                         {"desktop": original, "modules": current, "extensions": current})
+        updated = self.record()
+        self.write_json(path, updated)
+        self.invoke("--components", "extensions")
+        self.assertEqual(self.record()["component_build_environment"],
+                         {"desktop": original, "modules": current})
+
     def test_replacing_both_groups_removes_empty_package_provenance_containers(self):
         original = self.seed_package_updates()
         self.invoke("--components", "modules", "extensions")

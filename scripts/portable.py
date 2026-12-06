@@ -27,7 +27,8 @@ from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCOD
                             binary_hashes, bundled_module_program, clear_modules,
                             publish, read_record, update_lock, verify_extension_source)
 from runtime_paths import desktop_compatibility
-from release_metadata import install_component_notices, source_record, version, write_manifest
+from release_metadata import (forge_build_environment, install_component_notices,
+                              source_record, version, write_manifest)
 from release_symbols import binary_paths, split_symbols
 
 NATIVE = Path(__file__).resolve().parent.parent
@@ -146,6 +147,17 @@ def assemble(stage, selected, roots, profile, base_record=None):
                         record[key].pop(component, None)
                 if not record[key]:
                     del record[key]
+        environment_overrides = record.get("component_build_environment", {})
+        forge = forge_build_environment(NATIVE)
+        for component in selected:
+            if forge:
+                environment_overrides[component] = forge
+            else:
+                environment_overrides.pop(component, None)
+        if environment_overrides:
+            record["component_build_environment"] = environment_overrides
+        else:
+            record.pop("component_build_environment", None)
         for component in selected:
             record["sources"][SOURCE_NAMES[component]] = source_record(
                 SOURCE_NAMES[component], roots[component])
@@ -160,16 +172,17 @@ def assemble(stage, selected, roots, profile, base_record=None):
         (stage / "share/release-sources.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
-def archive():
-    packaged = json.loads((PORTABLE / "share/release-sources.json").read_text())["version"]
-    path = BUILD / f"Proteus-{packaged}-linux-{os.uname().machine}.tar.gz"
+def archive(portable=None):
+    portable = portable or PORTABLE
+    packaged = json.loads((portable / "share/release-sources.json").read_text())["version"]
+    path = BUILD / f"{portable.name}-{packaged}-linux-{os.uname().machine}.tar.gz"
     # Build on the same filesystem, then replace only after gzip close succeeds.
     # Ordinary file creation retains the process umask, unlike mkstemp's 0600.
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
     with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=BUILD) as temporary:
         staged = Path(temporary) / path.name
         with tarfile.open(staged, "w:gz", compresslevel=8) as tar:
-            tar.add(PORTABLE, arcname="Proteus")
+            tar.add(portable, arcname="Proteus")
         if mode is not None:
             staged.chmod(mode)
         os.replace(staged, path)
@@ -185,6 +198,8 @@ def parser():
     scope.add_argument("--reuse-binaries", action="store_true",
                        help="copy a complete ready --base intact; no builds or source resolution")
     result.add_argument("--base", type=Path, default=None, help="ready portable (default: build/Proteus)")
+    result.add_argument("--forge", action="store_true",
+                        help="use build/Proteus-Forge (run through Core's scripts/with-forge)")
     result.add_argument("--debug", action="store_true", help="use debug instead of ordinary release builds")
     result.add_argument("--no-archive", action="store_true", help="skip tar.gz")
     result.add_argument("--plan", action="store_true", help="print selected build/reuse scope only")
@@ -201,8 +216,11 @@ def main(argv=None):
     selected = tuple(COMPONENTS if args.full else args.components or ("desktop",))
     if args.reuse_binaries:
         selected = ()
-    with nullcontext() if args.plan else update_lock(PORTABLE):
-        _update(args, selected)
+    if args.forge and selected and not args.plan and not os.environ.get("PROTEUS_FORGE_BINARY"):
+        arguments.error("--forge builds must run through Core's scripts/with-forge")
+    portable = PORTABLE.with_name("Proteus-Forge") if args.forge else PORTABLE
+    with nullcontext() if args.plan else update_lock(portable):
+        _update(args, selected, portable)
 
 
 def _ordinary_directory(directory):
@@ -280,10 +298,12 @@ def _ignore_replaced_module_workers(base):
     return ignore
 
 
-def _update(args, selected):
-    base_input = args.base or PORTABLE
+def _update(args, selected, portable):
+    base_input = args.base or portable
     base = base_input.resolve()
     print(f"Base: {base}")
+    if args.forge:
+        print(f"Forge portable: {portable}")
     for component in COMPONENTS:
         print(f"{component}: {'build' if component in selected else 'reuse ready base'}")
     if args.plan:
@@ -306,13 +326,13 @@ def _update(args, selected):
     if "extensions" in selected and "desktop" not in selected:
         verify_extension_source(roots["extensions"], record)
     BUILD.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix="Proteus.next-", dir=BUILD))
+    stage = Path(tempfile.mkdtemp(prefix=f"{portable.name}.next-", dir=BUILD))
     try:
         if not complete:
             ignore = None
             if base_input.absolute() == base:
                 binaries = {"desktop": "proteus-native", "core": "proteus"}
-                if base == PORTABLE and selected and selected[0] in binaries:
+                if base == portable and selected and selected[0] in binaries:
                     first = _ignore_replaced_binary(base, binaries[selected[0]])
                     ignore = first
                     # These installers replace their own staged binary from
@@ -326,7 +346,7 @@ def _update(args, selected):
                     # The first installer replaces the complete tree before any
                     # later selected component can consume it.
                     ignore = _ignore_replaced_extensions(base)
-                elif selected == ("modules",) and base == PORTABLE:
+                elif selected == ("modules",) and base == portable:
                     # Worker names depend on manifests; only plan from the
                     # installed base covered by this update's lock.
                     ignore = _ignore_replaced_module_workers(base)
@@ -335,13 +355,13 @@ def _update(args, selected):
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
         # Reject incomplete selected packaging before replacing a working installation.
         read_record(stage, verify_compatibility=True)
-        publish(stage, PORTABLE)
+        publish(stage, portable)
     finally:
         if stage.exists():
             shutil.rmtree(stage)
-    print(f"Portable: {PORTABLE}")
+    print(f"Portable: {portable}")
     if not args.no_archive:
-        print(f"Archive:  {archive()}")
+        print(f"Archive:  {archive(portable)}")
 
 
 if __name__ == "__main__":

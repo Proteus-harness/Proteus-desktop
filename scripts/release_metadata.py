@@ -1,5 +1,6 @@
 """Source identity and notices shared by local portable and release packaging."""
 import json
+import os
 import platform
 import re
 import shutil
@@ -56,6 +57,16 @@ def source_record(name, root):
     }
 
 
+def forge_build_environment(root):
+    if forge := os.environ.get("PROTEUS_FORGE_VERSION"):
+        return {
+            "rustc": command(["rustc", "--version"], root),
+            "cargo": command(["cargo", "--version"], root),
+            "forge": forge,
+        }
+    return {}
+
+
 def manifest(desktop, core, modules, extensions):
     from runtime_paths import desktop_compatibility
     roots = {"desktop": desktop, "core": core, "modules": modules, "extensions": extensions}
@@ -69,6 +80,7 @@ def manifest(desktop, core, modules, extensions):
         "build_environment": {
             "rustc": command(["rustc", "--version"], desktop),
             "cargo": command(["cargo", "--version"], desktop),
+            **({"forge": forge} if (forge := os.environ.get("PROTEUS_FORGE_VERSION")) else {}),
             "node": command(["node", "--version"], desktop),
             "python": platform.python_version(),
         },
