@@ -245,7 +245,9 @@ class PortableSelectionTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.resolve.side_effect = self.fake_resolve
         self.build_binary.side_effect = self.fake_build
-        self.prepare_desktop.side_effect = lambda root, flags: {"ZIG": "/prepared/zig"}
+        self.prepare_desktop.side_effect = lambda root, flags: {
+            **os.environ, "ZIG": "/prepared/zig",
+        }
         self.run.side_effect = self.fake_run
         self.install_file.side_effect = self.copy_file
         self.version.return_value = "9.0.0"
@@ -325,9 +327,12 @@ class PortableSelectionTests(unittest.TestCase):
         helper = self.base / "share/codex_executable.py"
         helper.parent.mkdir(parents=True, exist_ok=True)
         helper.write_text("# synthetic shared launcher helper\n")
-        self.invoke()
+        target = str(self.root / "custom target")
+        with patch.dict(os.environ, {"PROTEUS_FORGE_BINARY": "", "CARGO_TARGET_DIR": target}):
+            self.invoke()
         self.assertEqual(self.built, [("proteus-native", ["--release"])])
         self.prepare_desktop.assert_called_once_with(self.native, ["--release"])
+        self.assertEqual(self.build_binary.call_args.kwargs["environ"]["CARGO_TARGET_DIR"], target)
         self.assertEqual(self.resolved, [])
         self.run.assert_not_called()
         self.assemble_modules.assert_not_called()
@@ -342,6 +347,24 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertIn("proteus", record["binary_sha256"])
         self.assertFalse((self.portable.PORTABLE / "share/codex_executable.py").exists())
         self.assertTrue(helper.is_file())
+
+    def test_forge_portable_uses_distinct_cargo_targets_for_core_and_desktop(self):
+        core = self.root / "harness"
+        config = core / "configs/profile"
+        config.parent.mkdir(parents=True)
+        config.write_text("new Core profile")
+        subprocess.run(["git", "init", "-q"], cwd=core, check=True)
+        subprocess.run(["git", "add", "configs/profile"], cwd=core, check=True)
+        target = self.root / "forge cache"
+        with patch.dict(os.environ, {"PROTEUS_FORGE_BINARY": "/fixture/forge",
+                                     "CARGO_TARGET_DIR": str(target)}):
+            self.invoke("--forge", "--components", "core", "desktop")
+            self.assertEqual(os.environ["CARGO_TARGET_DIR"], str(target))
+        self.assertEqual(
+            {build.args[1]: build.kwargs["environ"]["CARGO_TARGET_DIR"]
+             for build in self.build_binary.call_args_list},
+            {"proteus-core": str(target / "core"), "proteus-native": str(target)},
+        )
 
     def test_extension_only_never_builds_desktop_or_resolves_core_and_replaces_assets(self):
         self.invoke("--components", "extensions")

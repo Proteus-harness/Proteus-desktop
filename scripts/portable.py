@@ -67,7 +67,12 @@ def install_desktop(stage, flags):
 
 
 def install_core(stage, core, flags):
-    environment = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "none"} if "--release" in flags else None
+    environment = os.environ.copy()
+    if environment.get("PROTEUS_FORGE_BINARY") and (target := environment.get("CARGO_TARGET_DIR")):
+        # Keep Core's Cargo artifacts separate from the existing Desktop target.
+        environment["CARGO_TARGET_DIR"] = str(Path(target) / "core")
+    if "--release" in flags:
+        environment["CARGO_PROFILE_RELEASE_STRIP"] = "none"
     agent = build_binary(core, "proteus-core", "proteus", flags,
                          core / "crates/proteus-core/Cargo.toml", environ=environment)
     install_file(agent, stage / "bin/proteus", True)

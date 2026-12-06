@@ -84,6 +84,9 @@ FORGE_HOME=/absolute/path/to/forge-0.1.4 \
 При следующих обновлениях `--forge` использует `build/Proteus-Forge` как базу
 по умолчанию. Если нужен Desktop из готовой совместимой поставки, передайте
 `--forge --components core modules extensions --base build/Proteus --no-archive`.
+Для Desktop упаковщик использует `CARGO_TARGET_DIR`, заданный `with-forge`,
+а артефакты Core хранит в его подкаталоге `core`. Хранилище скомпилированных
+крейтов Forge остаётся общим.
 Forge 0.1.3 останавливается при сборке SIMD-кода зависимости Desktop `pulp`.
 В `share/release-sources.json` полная сборка записывает версии в
 `build_environment`, частичная — для выбранных компонентов в
