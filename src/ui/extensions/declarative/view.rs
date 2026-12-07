@@ -662,6 +662,9 @@ impl Render for DeclarativeView {
                 match event.keystroke.key.as_str() {
                     "left" | "right" if this.steps.len() == 1 => {
                         let stepper = this.steps.values().next().unwrap().clone();
+                        if stepper.read(cx).disabled() {
+                            return;
+                        }
                         let offset = if event.keystroke.key == "left" { -1 } else { 1 };
                         cx.defer(move |cx| {
                             stepper.update(cx, |stepper, cx| stepper.step(offset, cx))
@@ -723,22 +726,28 @@ impl DeclarativeView {
                 id,
                 options,
                 selected,
+                disabled,
                 action,
             } => {
                 if let Some(stepper) = self.steps.get(id) {
                     stepper.update(cx, |stepper, cx| {
-                        if stepper.sync_options(options, *selected) {
+                        if stepper.sync_options(options, *selected, *disabled) {
                             cx.notify();
                         }
                     });
                 } else {
                     let (this, action) = (cx.weak_entity(), action.clone());
                     let stepper = cx.new(|_| {
-                        super::steps::Stepper::new(options.clone(), *selected, move |index, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.act(action.clone(), Some(serde_json::json!(index)), cx)
-                            });
-                        })
+                        super::steps::Stepper::new(
+                            options.clone(),
+                            *selected,
+                            *disabled,
+                            move |index, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.act(action.clone(), Some(serde_json::json!(index)), cx)
+                                });
+                            },
+                        )
                     });
                     self.steps.insert(id.clone(), stepper);
                 }

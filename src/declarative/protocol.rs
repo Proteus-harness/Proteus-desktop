@@ -30,6 +30,7 @@ pub const FEATURES: &[&str] = &[
     "widgets.picker.v2",
     "widgets.picker.v3",
     "widgets.picker.v4",
+    "widgets.steps.state.v1",
     "widgets.transitions.v1",
     "widgets.sortable.v1",
     "widgets.status.v1",

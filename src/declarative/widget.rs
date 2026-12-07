@@ -305,7 +305,9 @@ pub enum Node {
     Steps {
         id: String,
         options: Vec<String>,
-        selected: usize,
+        selected: Option<usize>,
+        #[serde(default)]
+        disabled: bool,
         action: String,
     },
     Stack {
@@ -798,8 +800,8 @@ impl Node {
             Node::Steps {
                 options, selected, ..
             } => {
-                if options.is_empty() || *selected >= options.len() {
-                    bail!("steps require a selected option");
+                if options.is_empty() || selected.is_some_and(|index| index >= options.len()) {
+                    bail!("steps require options and a valid selection if present");
                 }
                 &[]
             }

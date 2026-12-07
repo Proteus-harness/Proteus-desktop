@@ -8,6 +8,31 @@ fn parse(value: Value) -> Result<Node> {
 }
 
 #[test]
+fn steps_allow_a_disabled_preview_and_an_unset_selection() {
+    let mut wire = json!({"type":"steps", "id":"reasoning", "options":["low","high"], "selected":1, "action":"effort"});
+    assert!(matches!(
+        parse(wire.clone()).unwrap(),
+        Node::Steps {
+            selected: Some(1),
+            disabled: false,
+            ..
+        }
+    ));
+    wire["disabled"] = json!(true);
+    wire["selected"] = Value::Null;
+    assert!(matches!(
+        parse(wire.clone()).unwrap(),
+        Node::Steps {
+            selected: None,
+            disabled: true,
+            ..
+        }
+    ));
+    wire["selected"] = json!(2);
+    assert!(parse(wire).is_err());
+}
+
+#[test]
 fn select_shares_its_decoded_options_without_sharing_a_new_revision() {
     let mut wire = json!({
         "type": "select",

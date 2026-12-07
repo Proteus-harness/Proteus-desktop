@@ -8,13 +8,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::{black, white, *};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::ui::{motion, prefs};
 
 pub(super) struct Stepper {
     options: Vec<String>,
-    selected: usize,
+    selected: Option<usize>,
+    disabled: bool,
     scrub: Option<usize>,
     track: Rc<Cell<Bounds<Pixels>>>,
     thumb: Rc<Cell<Option<f32>>>,
@@ -22,22 +24,33 @@ pub(super) struct Stepper {
 }
 
 impl Stepper {
+    pub(super) fn disabled(&self) -> bool {
+        self.disabled
+    }
+
     pub(super) fn step(&mut self, offset: isize, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+        let last = self.options.len().saturating_sub(1);
         self.scrub = Some(
             self.selected
-                .saturating_add_signed(offset)
-                .min(self.options.len().saturating_sub(1)),
+                .map_or(if offset < 0 { last } else { 0 }, |index| {
+                    index.saturating_add_signed(offset).min(last)
+                }),
         );
         self.finish_scrub(cx);
     }
     pub fn new(
         options: Vec<String>,
-        selected: usize,
+        selected: Option<usize>,
+        disabled: bool,
         changed: impl Fn(usize, &mut App) + 'static,
     ) -> Self {
         Self {
             options,
             selected,
+            disabled,
             scrub: None,
             track: Rc::default(),
             thumb: Rc::default(),
@@ -45,23 +58,37 @@ impl Stepper {
         }
     }
     /// A pending pointer position refers to the option list on which it was chosen.
-    pub(super) fn sync_options(&mut self, options: &[String], selected: usize) -> bool {
+    pub(super) fn sync_options(
+        &mut self,
+        options: &[String],
+        selected: Option<usize>,
+        disabled: bool,
+    ) -> bool {
         if self.options != options {
             self.scrub = None;
+            self.thumb.set(None);
             self.options = options.to_vec();
+        } else if self.disabled != disabled {
+            self.scrub = None;
         } else if self.selected == selected {
             return false;
         }
         self.selected = selected;
+        self.disabled = disabled;
         true
     }
     fn scrub_to(&mut self, position: usize, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         self.scrub = Some(position);
         cx.notify();
     }
     fn finish_scrub(&mut self, cx: &mut Context<Self>) {
-        if let Some(position) = self.scrub.take() {
-            self.selected = position;
+        if let Some(position) = self.scrub.take()
+            && !self.disabled
+        {
+            self.selected = Some(position);
             (self.changed)(position, cx);
             cx.notify();
         }
@@ -70,19 +97,17 @@ impl Stepper {
 impl Render for Stepper {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.options.len();
-        let shown = self
-            .scrub
-            .unwrap_or(self.selected)
-            .min(count.saturating_sub(1));
+        let shown = self.scrub.or(self.selected);
         v_flex()
             .w_full()
             .gap_1()
             .child(
-                h_flex()
-                    .w_full()
-                    .justify_center()
-                    .text_xs()
-                    .child(self.options.get(shown).cloned().unwrap_or_default()),
+                h_flex().w_full().justify_center().text_xs().child(
+                    shown
+                        .and_then(|index| self.options.get(index))
+                        .cloned()
+                        .unwrap_or_else(|| "Effort не выбран".into()),
+                ),
             )
             .child(self.pill(count, shown, cx))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -91,13 +116,10 @@ impl Render for Stepper {
                     "right" => 1,
                     _ => return,
                 };
-                let next = this
-                    .selected
-                    .saturating_add_signed(offset)
-                    .min(this.options.len().saturating_sub(1));
-                this.scrub = Some(next);
-                this.finish_scrub(cx);
-                cx.stop_propagation();
+                if !this.disabled {
+                    this.step(offset, cx);
+                    cx.stop_propagation();
+                }
             }))
     }
 }
@@ -112,7 +134,7 @@ const TICK: (f32, f32) = (2., 10.);
 const EASE: f32 = 0.35;
 
 impl Stepper {
-    pub(super) fn pill(&self, count: usize, shown: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pill(&self, count: usize, shown: Option<usize>, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let corner = theme.radius;
         let colors = Colors::from_theme(theme);
@@ -124,7 +146,10 @@ impl Stepper {
         let paint = canvas(
             move |bounds, _, _| track.set(bounds),
             move |bounds, _, window, cx| {
-                let at = glide(&thumb, shown as f32, window, cx);
+                let at = shown.map(|index| glide(&thumb, index as f32, window, cx));
+                if at.is_none() {
+                    thumb.set(None);
+                }
                 paint_pill(bounds, count, at, colors, corner, window);
                 // The drag follows the pointer even when it leaves the pill.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -152,7 +177,7 @@ impl Stepper {
             .relative()
             .w_full()
             .h(prefs::scaled(PILL))
-            .cursor_pointer()
+            .when(!self.disabled, |pill| pill.cursor_pointer())
             .child(paint)
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 let _ = press.update(cx, |this, cx| {
@@ -271,32 +296,43 @@ fn pill_quads(
 fn paint_pill(
     bounds: Bounds<Pixels>,
     count: usize,
-    at: f32,
+    at: Option<f32>,
     colors: Colors,
     corner: Pixels,
     window: &mut Window,
 ) {
-    let [track, filled, thumb] = pill_quads(bounds, count, at, colors, corner);
+    let thumb = if let Some(at) = at {
+        let [track, filled, thumb] = pill_quads(bounds, count, at, colors, corner);
+        window.paint_quad(track);
+        window.paint_quad(filled);
+        Some(thumb)
+    } else {
+        window.paint_quad(
+            fill(bounds, colors.rest)
+                .corner_radii(Corners::all(corner).clamp_radii_for_quad_size(bounds.size)),
+        );
+        None
+    };
     let edge = bounds.size.height / 2.;
     let middle = bounds.center().y;
-    let thumb_x = thumb.bounds.center().x;
-    window.paint_quad(track);
-    window.paint_quad(filled);
+    let thumb_x = thumb.as_ref().map(|thumb| thumb.bounds.center().x);
     let unit = bounds.size.height / PILL;
     let tick = size(unit * TICK.0, unit * TICK.1);
     for step in 0..count {
         let x = center(bounds, count, step as f32);
-        if (x - thumb_x).abs() < edge {
+        if thumb_x.is_some_and(|thumb_x| (x - thumb_x).abs() < edge) {
             continue;
         }
-        let color = if x < thumb_x {
+        let color = if thumb_x.is_some_and(|thumb_x| x < thumb_x) {
             colors.tick_on
         } else {
             colors.tick_off
         };
         window.paint_quad(centered(point(x, middle), tick, color).corner_radii(tick.width / 2.));
     }
-    window.paint_quad(thumb);
+    if let Some(thumb) = thumb {
+        window.paint_quad(thumb);
+    }
 }
 
 #[cfg(test)]
@@ -307,18 +343,19 @@ mod tests {
     #[::core::prelude::v1::test]
     fn refreshed_options_invalidate_a_pending_position_but_selection_alone_does_not() {
         let options = ["Low", "Medium", "High"].map(str::to_owned);
-        let mut stepper = Stepper::new(options.to_vec(), 0, |_, _| {});
+        let mut stepper = Stepper::new(options.to_vec(), Some(0), false, |_, _| {});
         stepper.scrub = Some(2);
-        assert!(!stepper.sync_options(&options, 0));
-        assert!(stepper.sync_options(&options, 1));
+        assert!(!stepper.sync_options(&options, Some(0), false));
+        assert!(stepper.sync_options(&options, Some(1), false));
         assert_eq!(stepper.scrub, Some(2));
         let reordered = [options[2].clone(), options[0].clone(), options[1].clone()];
-        assert!(stepper.sync_options(&reordered, 1));
+        assert!(stepper.sync_options(&reordered, Some(1), false));
         assert_eq!(stepper.scrub, None);
         stepper.scrub = Some(2);
-        assert!(stepper.sync_options(&reordered[..2], 0));
+        assert!(stepper.sync_options(&reordered, None, true));
         assert_eq!(stepper.scrub, None);
-        assert_eq!(stepper.selected, 0);
+        assert!(stepper.disabled());
+        assert_eq!(stepper.selected, None);
     }
 
     #[::core::prelude::v1::test]
