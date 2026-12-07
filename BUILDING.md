@@ -8,10 +8,12 @@
 
 ## Выбор компонентов
 
-Команды выполняются из Proteus-desktop. База по умолчанию — `build/Proteus`;
-`--base /absolute/ready/Proteus` выбирает другую **полную готовую поставку**.
-Обычная сборка публикуется в `build/Proteus`. Отдельный режим `--forge`
-публикуется в `build/Proteus-Forge`.
+Команды выполняются из Proteus-desktop. Для локальной сборки используйте
+[Forge](#сборка-с-forge): при запуске через `with-forge` таблица команд ниже
+работает с `build/Proteus-Forge`. Без `with-forge` команды собирают обычную
+поставку `build/Proteus`, как в релизном CI. По умолчанию база совпадает с
+папкой результата; `--base /absolute/ready/Proteus` выбирает другую **полную
+готовую поставку**.
 
 | Изменение | Команда |
 |---|---|
@@ -31,7 +33,7 @@
 измерения плавности и памяти выполняются на release. При отладке `portable.py --debug --no-archive`
 может использовать dev-артефакты `run.py` из того же checkout, если совпадают профиль,
 toolchain, настройки Cargo и каталог сборки. Команда всё равно обновляет Desktop
-в `build/Proteus`, не меняя Core, модули и расширения: `--no-archive` пропускает
+в выбранной поставке, не меняя Core, модули и расширения: `--no-archive` пропускает
 только создание tar.gz. Расширения упаковщик
 собирает в release и при выборе `--debug` для остальных компонентов.
 
@@ -48,11 +50,11 @@ python3 scripts/portable.py --components desktop extensions --base /absolute/rea
 Если протокол выбранного Desktop не совпадает с готовыми расширениями,
 выберите `--components desktop extensions` явно. Скрипт сам их не пересобирает.
 
-Обновления через `portable.py` одного `build/Proteus` выполняются последовательно:
+Обновления через `portable.py` одной поставки выполняются последовательно:
 в Linux общий advisory lock берётся перед чтением базы и удерживается до
 завершения публикации и архивации. Второе частичное обновление с default base читает уже
 обновлённую поставку, а не возвращает невыбранные компоненты к старой версии.
-Файл `build/.Proteus.update.lock` сохраняется после завершения; не удаляйте его
+Файл `build/.Proteus-Forge.update.lock` (для обычной сборки — `build/.Proteus.update.lock`) сохраняется после завершения; не удаляйте его
 во время обновлений. `--plan` по-прежнему не берёт lock и ничего не создаёт.
 
 Это координация участвующих `portable.py`, а не контроль других writers или
@@ -65,7 +67,7 @@ python3 scripts/portable.py --components desktop extensions --base /absolute/rea
 
 ## Сборка с Forge
 
-Для экспериментальной сборки всех Rust-компонентов с Forge на Linux x86-64
+Для основной локальной сборки Rust-компонентов на Linux x86-64
 используйте Forge 0.1.4 и Rust 1.100.1. Установка тулчейна описана в
 [README Core](https://github.com/Proteus-harness/Proteus-core#локальная-сборка-с-forge).
 
@@ -78,12 +80,14 @@ PROTEUS_MODULES_SOURCE="$repo/Harness/Modules" \
 PROTEUS_EXTENSIONS_SOURCE="$repo/GPUI/Extensions" \
 FORGE_HOME=/absolute/path/to/forge-0.1.4 \
   "$repo/Harness/Core/scripts/with-forge" python3 scripts/portable.py \
-  --forge --full --no-archive
+  --full --no-archive
 ```
 
-При следующих обновлениях `--forge` использует `build/Proteus-Forge` как базу
-по умолчанию. Если нужен Desktop из готовой совместимой поставки, передайте
-`--forge --components core modules extensions --base build/Proteus --no-archive`.
+При следующих обновлениях запускайте `portable.py` через `with-forge`, заменив
+`--full` флагами нужных компонентов. `--forge` можно указать явно, в том числе
+для просмотра `--plan` без обёртки. Для первой частичной сборки из обычной
+готовой поставки передайте `--base build/Proteus`.
+Ярлык из меню переключается командой `./build/Proteus-Forge/install-shortcut`.
 Для Desktop упаковщик использует `CARGO_TARGET_DIR`, заданный `with-forge`,
 а артефакты Core хранит в его подкаталоге `core`. Хранилище скомпилированных
 крейтов Forge остаётся общим.
@@ -163,7 +167,9 @@ python3 scripts/run.py --build-extensions /path/to/workspace
 ```
 
 `run.py` собирает dev-клиент через Cargo и использует готовый backend, модули и
-расширения из базы. `PROTEUS_BIN` и `PROTEUS_EXTENSIONS_DIR` могут задать готовые
+расширения из `build/Proteus-Forge`. Для компиляции через Forge запускайте его
+через `with-forge`; `--base build/Proteus` выбирает обычную готовую поставку.
+`PROTEUS_BIN` и `PROTEUS_EXTENSIONS_DIR` могут задать готовые
 компоненты явно. Для backend из базы проверяются её модули. Для внешнего
 `PROTEUS_BIN` проверяется собственный `share/modules`, если он есть; без него
 runner проверяет только исполняемый файл backend, а не готовность его модулей.

@@ -202,17 +202,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.runner.main(["/workspace", "--config", "profile"]), 0)
         self.run.assert_not_called()
         self.sources.resolve.assert_not_called()
-        base = Path("/synthetic/desktop/build/Proteus")
+        base = Path("/synthetic/desktop/build/Proteus-Forge")
         self.runtime.require_modules.assert_called_once_with(
             base, path=os.pathsep.join(("/ready", str(base / "bin"), "/synthetic/bin")),
         )
         call = self.call.call_args
         self.assertEqual(call.args[0], ["cargo", "run", "--locked", "-p", "proteus-native", "--", "/workspace", "--config", "profile"])
         self.assertEqual(call.kwargs["env"]["PROTEUS_BIN"], "/ready/proteus")
-        self.assertEqual(call.kwargs["env"]["PROTEUS_EXTENSIONS_DIR"], "/synthetic/desktop/build/Proteus/share/extensions")
+        self.assertEqual(call.kwargs["env"]["PROTEUS_EXTENSIONS_DIR"], str(base / "share/extensions"))
         self.assertEqual(call.kwargs["env"]["ZIG"], "/prepared/zig")
         self.prepare.assert_called_once()
-        self.assertTrue(call.kwargs["env"]["PATH"].startswith("/synthetic/desktop/build/Proteus/bin:"))
+        self.assertTrue(call.kwargs["env"]["PATH"].startswith(f"{base / 'bin'}:"))
 
     def test_origin_does_not_require_local_backend_or_modules(self):
         self.runner.main(["--base", "/ready", "--", "--origin", "http://localhost:1", "--token", "fixture"])
@@ -236,7 +236,7 @@ class RunTests(unittest.TestCase):
         environment = self.call.call_args.kwargs["env"]
         self.assertEqual(environment["HOME"], temporary)
         self.assertNotIn("PROTEUS_CODEX_EXECUTABLE", environment)
-        self.assertEqual(environment["PATH"], "/synthetic/desktop/build/Proteus/bin:/synthetic/bin")
+        self.assertEqual(environment["PATH"], "/synthetic/desktop/build/Proteus-Forge/bin:/synthetic/bin")
 
     def test_codex_runner_preserves_explicit_executable(self):
         os.environ["PROTEUS_CODEX_EXECUTABLE"] = "/missing/custom codex"
@@ -283,7 +283,7 @@ class RunTests(unittest.TestCase):
         self.run.assert_not_called()
         self.runtime.require_extensions.assert_called_once()
         self.assertEqual(self.runtime.require_extensions.call_args.args[0],
-                         Path("/synthetic/desktop/build/Proteus/share/extensions"))
+                         Path("/synthetic/desktop/build/Proteus-Forge/share/extensions"))
         self.assertEqual(self.call.call_args.args[0],
                          ["cargo", "run", "--locked", "-p", "proteus-native", "--", *args])
 

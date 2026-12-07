@@ -19,8 +19,8 @@ def options(args):
         index = before.index("--")
         before, after, separator = before[:index], before[index + 1:], True
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--base", type=Path, default=ROOT / "build/Proteus",
-                        help="existing portable runtime (default: build/Proteus)")
+    parser.add_argument("--base", type=Path, default=ROOT / "build/Proteus-Forge",
+                        help="existing portable runtime (default: build/Proteus-Forge)")
     parser.add_argument("--build-extensions", action="store_true",
                         help="explicitly rebuild source extension packages")
     config, application = parser.parse_known_args(before)

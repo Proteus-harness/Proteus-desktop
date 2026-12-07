@@ -358,8 +358,10 @@ class PortableSelectionTests(unittest.TestCase):
         target = self.root / "forge cache"
         with patch.dict(os.environ, {"PROTEUS_FORGE_BINARY": "/fixture/forge",
                                      "CARGO_TARGET_DIR": str(target)}):
-            self.invoke("--forge", "--components", "core", "desktop")
+            self.invoke("--components", "core", "desktop")
             self.assertEqual(os.environ["CARGO_TARGET_DIR"], str(target))
+        self.assertTrue((self.portable.BUILD / "Proteus-Forge" / "bin/proteus-native").is_file())
+        self.assertFalse(self.portable.PORTABLE.exists())
         self.assertEqual(
             {build.args[1]: build.kwargs["environ"]["CARGO_TARGET_DIR"]
              for build in self.build_binary.call_args_list},

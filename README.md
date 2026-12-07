@@ -5,7 +5,7 @@ Proteus Desktop — нативный клиент на GPUI. Он открыва
 
 ## Быстрый запуск
 
-Из готовой поставки запустите `./build/Proteus/proteus-native /path/to/project`.
+Из локальной сборки Forge запустите `./build/Proteus-Forge/proteus-native /path/to/project`.
 Для первой сборки из исходников выполните `python3 scripts/portable.py --full --no-archive`.
 Системные пакеты для Linux перечислены [ниже](#сборка-на-linux).
 
@@ -342,8 +342,9 @@ Model/режим и остальные виджеты расширений, ак
 
 ## Portable
 
-`python3 scripts/portable.py --no-archive` обновляет Desktop в готовой поставке
-`build/Proteus`. Для первой сборки используйте `--full`. Команды для отдельных
+`python3 scripts/portable.py --no-archive` под `with-forge` обновляет Desktop
+в готовой поставке `build/Proteus-Forge`. Без обёртки используется обычная
+поставка `build/Proteus`. Для первой сборки используйте `--full`. Команды для отдельных
 компонентов, внешней базы и просмотра плана приведены в [BUILDING.md](BUILDING.md#выбор-компонентов).
 
 По умолчанию локальные скрипты сборки и тестов используют около 40% CPU и памяти.
@@ -351,8 +352,8 @@ Model/режим и остальные виджеты расширений, ак
 ограничение. В CI ограничение отключено. Производительность измеряйте в release.
 
 Скрипт собирает выбранные компоненты, остальные переносит из готовой базы,
-затем складывает `build/Proteus/` и, без `--no-archive`, архив
-`build/Proteus-<version>-linux-<arch>.tar.gz`:
+затем складывает `build/Proteus-Forge/` и, без `--no-archive`, архив
+`build/Proteus-Forge-<version>-linux-<arch>.tar.gz`:
 
 - `proteus-native` — запуск: ставит профили из `share/configs` в
   `${PROTEUS_CONFIG_HOME:-~/.config/Proteus-harness}/configs` (именованные
@@ -362,7 +363,7 @@ Model/режим и остальные виджеты расширений, ак
 - `install-shortcut` — ярлык в меню приложений текущего пользователя
   (`~/.local/share/applications/dev.proteus.native.desktop` и значок); ярлык
   использует SVG-иконку проекта и восстанавливает последнюю рабочую область. Путь указывает на
-  постоянную папку `build/Proteus`: после пересборки ярлык запускает новую
+  папку, из которой запущен установщик: после пересборки ярлык запускает новую
   версию автоматически. После переноса папки запустите его снова,
   `--remove` убирает ярлык;
 - `${PROTEUS_CONFIG_HOME:-~/.config/Proteus-harness}/environment` — необязательный
@@ -413,7 +414,7 @@ Model/режим и остальные виджеты расширений, ак
   точно совпадать с версией в `Cargo.toml`; package-версии Core и reference
   module также должны совпадать. Неправильный тег останавливает сборку.
 
-Workflow использует `ubuntu-24.04`, Rust 1.100.0, Node.js 22.23.4 и Python
+Workflow использует `ubuntu-24.04`, Rust 1.100.1, Node.js 22.23.4 и Python
 3.12.15. Сторонние Actions закреплены полными commit SHA. Кэшируются зависимости
 Cargo. `scripts/release.py prepare` загружает именно commits из
 `repositories.json`, игнорируя соседние checkout и внешние source overrides;

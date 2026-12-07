@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Update selected portable components; default builds Desktop only.
 
-Unselected components are copied intact from --base (default build/Proteus).
+Unselected components are copied intact from --base (defaults to the output bundle).
 An explicit --full bootstraps all components. --plan never builds or clones.
 """
 import argparse
@@ -202,7 +202,8 @@ def parser():
     scope.add_argument("--full", action="store_true", help="explicitly build all four components")
     scope.add_argument("--reuse-binaries", action="store_true",
                        help="copy a complete ready --base intact; no builds or source resolution")
-    result.add_argument("--base", type=Path, default=None, help="ready portable (default: build/Proteus)")
+    result.add_argument("--base", type=Path, default=None,
+                        help="ready portable (default: build/Proteus-Forge under Forge, otherwise build/Proteus)")
     result.add_argument("--forge", action="store_true",
                         help="use build/Proteus-Forge (run through Core's scripts/with-forge)")
     result.add_argument("--debug", action="store_true", help="use debug instead of ordinary release builds")
@@ -221,8 +222,10 @@ def main(argv=None):
     selected = tuple(COMPONENTS if args.full else args.components or ("desktop",))
     if args.reuse_binaries:
         selected = ()
-    if args.forge and selected and not args.plan and not os.environ.get("PROTEUS_FORGE_BINARY"):
+    forge_active = bool(os.environ.get("PROTEUS_FORGE_BINARY"))
+    if args.forge and selected and not args.plan and not forge_active:
         arguments.error("--forge builds must run through Core's scripts/with-forge")
+    args.forge = args.forge or forge_active
     portable = PORTABLE.with_name("Proteus-Forge") if args.forge else PORTABLE
     with nullcontext() if args.plan else update_lock(portable):
         _update(args, selected, portable)
