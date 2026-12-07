@@ -78,7 +78,9 @@ impl Render for Stepper {
             .w_full()
             .gap_1()
             .child(
-                div()
+                h_flex()
+                    .w_full()
+                    .justify_center()
                     .text_xs()
                     .child(self.options.get(shown).cloned().unwrap_or_default()),
             )
