@@ -752,7 +752,20 @@ mod tests {
         );
         let (packages, errors) = crate::declarative::manifest::discover(&root.join("packages"));
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(packages.len(), 14);
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("proteus-catalog.json")).unwrap())
+                .unwrap();
+        let expected: std::collections::BTreeSet<_> = catalog["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        let installed: std::collections::BTreeSet<_> = packages
+            .iter()
+            .map(|package| package.manifest.id.as_str())
+            .collect();
+        assert_eq!(installed, expected);
         let output = std::process::Command::new("python3")
             .arg(root.join("tests/wire.py"))
             .arg("--wire")
