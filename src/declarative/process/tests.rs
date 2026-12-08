@@ -285,12 +285,16 @@ fn writer_byte_budget_applies_across_children_before_encoding() {
     let script = "import time; time.sleep(30)";
     let (first, first_signals) =
         Process::spawn_with_budgets(&fixture(script), limits.clone()).unwrap();
-    let (second, second_signals) = Process::spawn_with_budgets(&fixture(script), limits).unwrap();
+    let echo = "import sys,json\nfor line in sys.stdin:\n m=json.loads(line)\n print(json.dumps({'type':'clipboard','text':str(m['sequence'])}), flush=True)";
+    let (second, second_signals) = Process::spawn_with_budgets(&fixture(echo), limits).unwrap();
     let message = action(1, 1024 * 1024);
     first.send(&message).unwrap();
-    assert!(second.send(&message).is_err());
-    assert!(matches!(next(&second_signals), Signal::Exited(_)));
+    assert!(second.send(&message).unwrap_err().is::<Busy>());
     assert_eq!(outgoing.usage().0, 1);
+    second.send(&action(2, 4)).unwrap();
+    assert!(
+        matches!(next(&second_signals), Signal::Message(Incoming::Clipboard { text }) if text == "2")
+    );
     drop((first, first_signals, second, second_signals));
     wait_for(|| outgoing.usage() == (0, 0));
 }
