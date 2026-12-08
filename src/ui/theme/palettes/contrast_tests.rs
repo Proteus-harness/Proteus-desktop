@@ -500,6 +500,40 @@ fn tool_and_navigation_glyphs_are_readable_in_each_bundled_palette() {
 }
 
 #[::core::prelude::v1::test]
+fn claude_tool_status_inks_keep_their_hue_on_application_surfaces() {
+    use gpui_kit::component::IconTone::{Danger, Success};
+
+    let set: ThemeSet = serde_json::from_str(super::CLAUDE).unwrap();
+    let palette = palette();
+    for config in set.themes {
+        let name = config.name.clone();
+        let mut theme = Theme::default();
+        theme.apply_config(&Rc::new(config));
+        palette.apply(&mut theme);
+        for (tone, status, label) in [
+            (Success, theme.success, theme.success_foreground),
+            (Danger, theme.danger, theme.danger_foreground),
+        ] {
+            let ink = super::super::icons::color(tone, &theme);
+            // Small glyphs and direct theme consumers need a readable
+            // authored color, not a repaired neutral foreground.
+            assert_eq!(ink, status, "{name}: {tone:?}");
+            let ink_rgb: Rgba = ink.into();
+            let hue_gap = match tone {
+                Success => ink_rgb.g - ink_rgb.r.max(ink_rgb.b),
+                Danger => ink_rgb.r - ink_rgb.g.max(ink_rgb.b),
+                _ => unreachable!(),
+            };
+            assert!(hue_gap > 0.2, "{name}: {tone:?}");
+            for (surface, fill) in surfaces(&theme) {
+                assert_readable(&name, surface, ink, fill);
+            }
+            assert_readable(&name, "filled status", label, status.into());
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
 fn final_colors_are_readable_on_their_actual_builtin_surfaces() {
     for theme in effective_themes() {
         let name = theme.theme_name();

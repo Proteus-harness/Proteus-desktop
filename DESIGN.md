@@ -557,7 +557,8 @@
   итоговой заливке. ANSI-палитра терминала выводится из цветов выбранной
   темы и обновляется при её переключении.
 - Встроенные Claude Light и Claude Dark используют тёплые нейтральные заливки
-  и терракотовый фон основной кнопки Claude Desktop.
+  и терракотовый фон основной кнопки Claude Desktop. Красный и зелёный
+  статусов контрастируют с поверхностями чата, карточек и всплывающих окон.
   Набор из GPUI Kit включает Catppuccin Latte/Frappe/
   Macchiato/Mocha, Tokyo Night/Storm/Moon, Gruvbox Light/Dark, Everforest
   Light/Dark, Solarized Light/Dark и Ayu Light. Источник, закреплённая
