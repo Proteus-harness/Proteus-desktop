@@ -12,6 +12,7 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+import storage_compatibility
 from _fixture_source import fixture_code
 
 
@@ -230,6 +231,17 @@ class PortableCompatibilityTests(unittest.TestCase):
     def test_full_protocol_mismatch_preserves_destination(self):
         self.shipped_protocol = 5
         self.assert_rejected_unchanged(["--full"], "protocol")
+
+    def test_incompatible_retained_storage_preserves_destination(self):
+        put(self.portable.PORTABLE / "share/modules/sample/module.json", json.dumps({
+            "command": ["bin/module"], "exports": {"session_storage": ["jsonl"]},
+        }))
+        with patch.object(storage_compatibility, "_verify_backend",
+                          side_effect=RuntimeError("cannot save metadata after resume")) as probe:
+            self.assert_rejected_unchanged(["--components", "core"], "storage 'jsonl'.*save metadata")
+        stage, command, backend = probe.call_args.args
+        self.assertTrue(stage.name.startswith("Proteus.next-"))
+        self.assertEqual((command, backend), (["bin/module"], "jsonl"))
 
     def test_joint_missing_feature_preserves_destination(self):
         self.shipped_required = [FEATURE]

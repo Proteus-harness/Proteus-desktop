@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 from runtime_paths import desktop_compatibility, verify_feature_requirements
+from storage_compatibility import verify_storage
 
 from component_names import SOURCE_NAMES
 
@@ -44,6 +45,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
         if not manifests or not modules or not any((base / "share/configs").rglob("*")):
             raise ValueError("empty runtime assets")
         extension_specs = []
+        module_specs = []
         for path in manifests + modules:
             spec = json.loads(path.read_text())
             program = Path(spec["command"][0])
@@ -53,6 +55,8 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
                 raise ValueError(f"missing executable for {path}")
             if is_extension:
                 extension_specs.append((path, spec))
+            else:
+                module_specs.append((path, spec))
         # Like the compatibility gate, require each protocol to be present
         # and usable in a set. This completeness check does not compare it
         # with the Desktop protocol or reject an older repairable base.
@@ -73,6 +77,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
         verify_feature_requirements(requirements, desktop["desktop_features"])
     if verify_compatibility:
         _verify_packaged_extensions(record, extension_specs)
+        verify_storage(base, module_specs)
     return record
 
 
