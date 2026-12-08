@@ -5,7 +5,7 @@ default-members = [".", "crates/diff", "crates/tabs"]
 exclude = ["vendor/gpui-fast", "vendor/gpui-fast-linux", "vendor/gpui-fast-wgpu", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-kit"]
 
 [workspace.dependencies]
-proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "52222101f566875c8ca102a522130fa172d3bede" }
+proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "058bf7ffea5f9e2a661028f47318dd9da84c7d3b" }
 
 [patch.crates-io]
 gpui-fast = { path = "vendor/gpui-fast" }
