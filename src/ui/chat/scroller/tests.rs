@@ -72,24 +72,17 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
             view.clone().into_any_element()
         });
     };
-    draw(cx, 600.);
-    cx.update(|_, cx| {
-        scroller.update(cx, |state, cx| {
-            state.measure_startup_tail(cx);
-            assert!(state.accepting_tail_fill());
-            state.list.splice(0..0, 50);
-            state.finish_tail_fill(true, true, cx);
+    for _ in 0..super::STARTUP_FILL_PAGES {
+        draw(cx, 600.);
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, cx| {
+                state.measure_startup_tail(cx);
+                assert!(state.accepting_tail_fill());
+                state.list.splice(0..0, 50);
+                state.finish_tail_fill(true, true, cx);
+            });
         });
-    });
-    draw(cx, 600.);
-    cx.update(|_, cx| {
-        scroller.update(cx, |state, cx| {
-            state.measure_startup_tail(cx);
-            assert!(state.accepting_tail_fill());
-            state.list.splice(0..0, 50);
-            state.finish_tail_fill(true, true, cx);
-        });
-    });
+    }
     draw(cx, 600.);
     cx.update(|_, cx| {
         scroller.update(cx, |state, cx| {
@@ -97,7 +90,7 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
             state.measure_startup_tail(cx);
             assert!(
                 !state.accepting_tail_fill(),
-                "two pages exhausted the budget"
+                "the request budget is exhausted"
             );
 
             state.startup_fill = StartupFill::Waiting;
@@ -398,16 +391,7 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
 }
 
 #[test]
-fn reserve_survives_until_the_final_layout_measures_a_collapsed_row() {
-    collapse_near_the_end(false);
-}
-
-#[test]
-fn closing_a_tool_chain_releases_visible_room_after_the_final_collapse_layout() {
-    collapse_near_the_end(true);
-}
-
-fn collapse_near_the_end(tool_chain: bool) {
+fn closing_a_disclosure_keeps_the_anchor_until_the_reader_scrolls_down() {
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
@@ -454,13 +438,7 @@ fn collapse_near_the_end(tool_chain: bool) {
         assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
     });
     cx.update(|_, cx| {
-        scroller.update(cx, |state, cx| {
-            if tool_chain {
-                state.tool_chain_toggled(3..4, false, true, cx);
-            } else {
-                state.toggled(3..4, true, cx);
-            }
-        })
+        scroller.update(cx, |state, cx| state.toggled(3..4, true, cx))
     });
     draw(cx);
     height.set(px(100.));
@@ -480,42 +458,17 @@ fn collapse_near_the_end(tool_chain: bool) {
         assert_eq!(state.list.logical_scroll_top(), anchor);
         assert!(state.tail.height() > px(0.));
     });
-    if tool_chain {
-        cx.update(|_, cx| {
-            scroller.update(cx, |state, _| {
-                let visible = state.list.viewport_bounds().bottom()
-                    - state.list.bounds_for_item(state.row_count()).unwrap().top()
-                    - super::EDGE * 2.;
-                let now = Instant::now();
-                state.last_frame = Some(now - Duration::from_millis(16));
-                state.step(now, true);
-                assert!(state.tail.height() > px(0.));
-                assert!(state.tail.height() < visible);
-            })
+    draw(cx);
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            assert_eq!(state.list.logical_scroll_top(), anchor);
+            assert!(state.hold.is_none());
+            assert!(state.tail.height() > px(0.));
+            assert!(!state.scrolled_up(), "blank reserve is not new content");
+            state.user_scroll(point(px(0.), px(-30.)));
+            assert_eq!(state.tail.height(), px(0.));
         });
-        draw(cx);
-        cx.update(|_, cx| {
-            scroller.update(cx, |state, _| {
-                let now = Instant::now();
-                state.last_frame = Some(now - Duration::from_millis(100));
-                state.step(now, true);
-                assert_eq!(state.tail.height(), px(0.));
-                assert!(state.hold.is_none());
-            })
-        });
-        draw(cx);
-        cx.update(|_, cx| {
-            let state = scroller.read(cx);
-            assert!(state.list.logical_scroll_top().item_ix < anchor.item_ix);
-            assert!(state.gap(None) <= super::SETTLED);
-            assert!(!state.following);
-        });
-    } else {
-        draw(cx);
-        cx.update(|_, cx| {
-            assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
-        });
-    }
+    });
 }
 
 #[test]
@@ -728,6 +681,19 @@ fn native_movement_to_an_earlier_item_still_pauses_following() {
     state.step(Instant::now(), false);
     assert!(!state.following);
     assert_eq!(state.list.logical_scroll_top(), anchor);
+}
+
+#[test]
+fn internal_layout_reflow_at_the_live_tail_does_not_offer_to_jump() {
+    let mut state = following_from_measured_anchor();
+    state.dirty = true;
+    // A former activity row shrank and the native anchor moved during layout.
+    state.list.scroll_by(px(-25.));
+    assert_eq!(state.list.logical_scroll_top().item_ix, 9);
+    state.step(Instant::now(), false);
+    assert!(state.following);
+    assert!(!state.scrolled_up());
+    assert_eq!(state.list.logical_scroll_top().item_ix, 20);
 }
 
 #[test]
@@ -1047,7 +1013,6 @@ fn wheel_down_releases_disclosure_room_at_the_natural_content_end() {
     state.hold = Some(Hold::Rows {
         rows: 0..1,
         until: Some(Instant::now() + Duration::from_secs(1)),
-        release_tail: true,
     });
     state.user_scroll(point(px(0.), px(30.)));
     assert!(state.hold.is_none());

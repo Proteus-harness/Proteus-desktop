@@ -337,6 +337,10 @@ impl History {
         Some(cursor)
     }
 
+    fn can_fill_startup_tail(&self, live: &Transcript) -> bool {
+        self.live_start() > 0 && live.entries().len() < CACHE_ROWS
+    }
+
     fn prepend_startup_page(
         &mut self,
         live: &mut Transcript,
@@ -651,7 +655,7 @@ impl Chat {
             // A cached preview can render before there is a backend to page.
             // Wait for the authoritative SSE baseline to spend the budget.
             if self.session.durable_id().is_some() {
-                state.start_tail_fill(self.history.live_start() > 0, cx);
+                state.start_tail_fill(self.history.can_fill_startup_tail(&self.session.transcript), cx);
             }
         });
     }
@@ -854,6 +858,7 @@ impl Chat {
     pub(super) fn fill_startup_tail(&mut self, cx: &mut Context<Self>) {
         let direction = Direction::Older;
         if !self.history.request_pending()
+            && self.history.can_fill_startup_tail(&self.session.transcript)
             && self.scroller.read(cx).accepting_tail_fill()
             && let Some(cursor) = self.history.request(direction, &self.session.transcript)
             && self
@@ -946,9 +951,9 @@ impl Chat {
     }
 
     fn finish_startup_tail(&mut self, applied: bool, cx: &mut Context<Self>) {
-        self.scroller.update(cx, |state, cx| {
-            state.finish_tail_fill(applied, self.history.live_start() > 0, cx)
-        });
+        let can_fill = self.history.can_fill_startup_tail(&self.session.transcript);
+        self.scroller
+            .update(cx, |state, cx| state.finish_tail_fill(applied, can_fill, cx));
     }
 
     fn history_changed(&mut self, cx: &mut Context<Self>) {

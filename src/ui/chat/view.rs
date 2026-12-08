@@ -28,17 +28,33 @@ impl Render for Chat {
         }
         self.prepare_tool_diffs(cx);
         let compact_tools = prefs::visual(cx).view.compact_tools;
-        let last_visible = super::stamp::last_visible(self.display_transcript().entries());
+        let last_visible = self.last_visible_row();
         let tail_chain = last_visible.and_then(|row| self.chain_at(row, compact_tools));
         let tail_row = tail_chain.as_ref().map(|rows| rows.start).or(last_visible);
         self.prepare_turn_stamp(tail_row, cx);
+        let activity_chain = tail_chain.or_else(|| {
+            // Streamed reasoning can briefly sit after a folded run while
+            // the model decides its next call. It should not shuttle the
+            // status into the footer and back for each reasoning segment.
+            let entries = self.display_transcript().entries();
+            let row = last_visible?;
+            if !compact_tools || entries[row].role != crate::transcript::Role::Reasoning {
+                return None;
+            }
+            let Some(crate::transcript::ToolGroup::Unfolded(rows)) =
+                crate::transcript::tool_group(entries, row)
+            else {
+                return None;
+            };
+            self.chain_at(rows.start.checked_sub(1)?, true)
+        });
         let live = !self.archived();
         let activity = live.then(|| self.session.activity()).flatten();
         let receipt = live
             .then(|| self.session.feedback.latest_receipt())
             .flatten()
             .map(|(send, previous)| (send.id.clone(), send.status(), previous));
-        let activity_head = tail_chain
+        let activity_head = activity_chain.as_ref()
             .filter(|_| {
                 activity.is_some()
                     && receipt.is_none()
@@ -46,18 +62,31 @@ impl Render for Chat {
             })
             .and_then(|rows| {
                 let entries = self.display_transcript().entries();
-                let head = crate::transcript::tool_chain_key(entries, &rows);
+                let head = crate::transcript::tool_chain_key(entries, rows);
                 (!self.chain_open(head)).then_some(entries[rows.start].key)
             });
-        if let Some(activity) = &activity {
+        let caption_changed = activity.as_ref().is_some_and(|activity| {
             self.thinking_caption.update(cx, |caption, cx| {
-                caption.set_caption(activity.text, activity.animated, cx);
+                caption.set_caption(activity.text, activity.animated, cx)
+            })
+        });
+        let tool_already_shown = activity
+            .as_ref()
+            .and_then(|activity| activity.tool_call_id)
+            .zip(last_visible)
+            .is_some_and(|(call_id, row)| {
+                self.display_transcript().entries()[row]
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| tool.call_id == call_id)
             });
-        }
         let footer_state = FooterState {
-            thinking: activity.is_some() && activity_head.is_none(),
+            thinking: activity.is_some() && activity_head.is_none() && !tool_already_shown,
             receipt,
         };
+        let indent_activity = footer_state.thinking && activity_chain.as_ref().is_some_and(|rows| {
+            self.chain_open(crate::transcript::tool_chain_key(self.display_transcript().entries(), rows))
+        });
         let running = self.session.connected && self.session.running();
         // The track spans the composer, while its handle measures the list.
         let scrollbar = Scrollbar::vertical(&self.scrollbar)
@@ -75,17 +104,24 @@ impl Render for Chat {
         let previous_head = thread.activity_head;
         if thread.row_context != row_context
             || thread.footer != footer_state
+            || thread.indent_activity != indent_activity
             || previous_head != activity_head
+            || caption_changed
             || thread.running != running
         {
             if previous_head != activity_head {
                 for key in previous_head.into_iter().chain(activity_head) {
                     self.remeasure_row(key, cx);
                 }
+            } else if caption_changed && let Some(key) = activity_head {
+                // It is the same virtual row, but its retained layout may
+                // still contain the previous caption width and paint.
+                self.remeasure_row(key, cx);
             }
             self.thread_view.update(cx, |thread, cx| {
                 thread.row_context = row_context;
                 thread.footer = footer_state;
+                thread.indent_activity = indent_activity;
                 thread.activity_head = activity_head;
                 thread.running = running;
                 cx.notify();
@@ -186,6 +222,7 @@ pub(super) struct ChatListView {
     row_context: RowContext,
     pub(super) timeline: Entity<super::timeline::Timeline>,
     footer: FooterState,
+    indent_activity: bool,
     activity_head: Option<u64>,
     running: bool,
     copy_source: gpui_kit::base::VirtualListCopySource,
@@ -233,6 +270,7 @@ impl ChatListView {
             row_context: RowContext::default(),
             timeline,
             footer: FooterState::default(),
+            indent_activity: false,
             activity_head: None,
             running: false,
             copy_source,
@@ -250,6 +288,7 @@ impl Render for ChatListView {
         let renderer =
             super::thread::thread_renderer(chat.clone(), Instant::now(), self.activity_head);
         let thinking = self.footer.thinking;
+        let indent_activity = self.indent_activity;
         ChatList::new("thread", self.scroller.clone(), renderer)
             .scrollbar(false)
             .step_on_frame()
@@ -258,7 +297,7 @@ impl Render for ChatListView {
             .copy_source(self.copy_source.clone())
             .footer(self.footer.clone(), move |_, cx| {
                 chat.read(cx)
-                    .render_feedback(thinking, cx)
+                    .render_feedback(thinking, indent_activity, cx)
                     .unwrap_or_else(|| Empty.into_any_element())
             })
             .running(self.running)
@@ -269,7 +308,7 @@ impl Render for ChatListView {
 impl Chat {
     /// A local send receipt is visible in the first frame after Enter. The
     /// canonical thread stays server-owned and replaces it on its own echo.
-    fn render_feedback(&self, thinking: bool, cx: &App) -> Option<AnyElement> {
+    fn render_feedback(&self, thinking: bool, indent_activity: bool, cx: &App) -> Option<AnyElement> {
         if self.archived() {
             return None;
         }
@@ -354,6 +393,7 @@ impl Chat {
                                 h_flex()
                                     .debug_selector(|| "chat-activity-tail".into())
                                     .min_w_0()
+                                    .when(indent_activity, |row| row.pl_4())
                                     .font_family(theme.font_family.clone())
                                     .text_sm()
                                     .child(self.thinking_caption.clone()),
@@ -439,7 +479,7 @@ mod tests {
             });
             session.feedback.execution(&session.execution);
             let change = session.transcript.reset(
-                ["search".into(), "long_tool_name_".repeat(20)]
+                ["code_mode".into(), "long_tool_name_".repeat(20)]
                     .into_iter()
                     .enumerate()
                     .map(|(row, name)| AppTranscriptMessage {
@@ -452,7 +492,7 @@ mod tests {
                         subagent: None,
                         streaming: false,
                         tool: Some(AppTranscriptTool {
-                            parent_call_id: None,
+                            parent_call_id: (row == 1).then(|| "call-0".into()),
                             call_id: format!("call-{row}"),
                             name,
                             args: serde_json::Value::Null,
@@ -494,8 +534,24 @@ mod tests {
             caption.right() < header.right(),
             "leave the chevron visible"
         );
+        assert!(header.contains(&visual.debug_bounds("chat-tool-chain-count").unwrap().center()));
         assert!(visual.debug_bounds("chat-activity-tail").is_none());
 
+        chat.update(visual, |chat, cx| {
+            let change = chat.session.transcript.apply_runtime_owned(
+                uuid::Uuid::nil(),
+                proteus_contracts::domain::Event::AssistantReasoningTextDelta {
+                    offset: 0,
+                    message_id: uuid::Uuid::from_u128(10),
+                    text: "Reasoning between tool calls".into(),
+                },
+            );
+            chat.apply_change(change, cx);
+            cx.notify();
+        });
+        draw(visual);
+        assert!(visual.debug_bounds("chat-activity-tail").is_none());
+        let header = visual.debug_bounds("chat-tool-chain-header").unwrap();
         visual.simulate_click(header.center(), Default::default());
         draw(visual);
         let open_header = visual.debug_bounds("chat-tool-chain-header").unwrap();
@@ -503,8 +559,20 @@ mod tests {
         assert_eq!(open_header.size.height, header.size.height);
         assert!(tail.top() >= open_header.bottom());
         assert!(tail.contains(&visual.debug_bounds("chat-status-caption").unwrap().center()));
+        assert!(visual.debug_bounds("chat-nested-tool").is_none());
+        let code_mode = visual.debug_bounds("chat-code-mode-header").unwrap();
+        assert_eq!(visual.debug_bounds("chat-status-caption").unwrap().left(), code_mode.left());
+        visual.simulate_click(code_mode.center(), Default::default());
+        draw(visual);
+        let nested = visual.debug_bounds("chat-nested-tool").unwrap();
+        assert!(nested.top() >= code_mode.bottom());
+        assert!(nested.left() > code_mode.left());
+        visual.simulate_click(code_mode.center(), Default::default());
+        draw(visual);
+        assert!(visual.debug_bounds("chat-nested-tool").is_none());
 
-        visual.simulate_click(open_header.center(), Default::default());
+        let header = visual.debug_bounds("chat-tool-chain-header").unwrap();
+        visual.simulate_click(header.center(), Default::default());
         draw(visual);
         assert!(visual.debug_bounds("chat-activity-tail").is_none());
         visual.update(|_, cx| prefs::update_settings(cx, |prefs| prefs.view.compact_tools = false));
@@ -518,6 +586,24 @@ mod tests {
                 .height,
             tail.size.height
         );
+
+        chat.update(visual, |chat, cx| {
+            let change = chat.session.transcript.apply_runtime_owned(
+                uuid::Uuid::nil(),
+                proteus_contracts::domain::Event::ToolCallRequested {
+                    call: proteus_contracts::domain::ToolCall::new(
+                        "standalone",
+                        "exec_command",
+                        serde_json::Value::Null,
+                    ),
+                    parent_call_id: None,
+                },
+            );
+            chat.apply_change(change, cx);
+            cx.notify();
+        });
+        draw(visual);
+        assert!(visual.debug_bounds("chat-activity-tail").is_none());
 
         chat.update(visual, |chat, cx| {
             chat.session.execution.active = None;

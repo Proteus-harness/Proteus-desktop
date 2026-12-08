@@ -27,12 +27,14 @@ impl Shimmer {
         text: &str,
         animated: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.text.as_ref() != text || self.animated != animated {
             self.text = text.to_owned().into();
             self.animated = animated;
             cx.notify();
+            return true;
         }
+        false
     }
 }
 

@@ -52,7 +52,7 @@ const GLIDE_SECONDS: f32 = 0.08;
 const JUMP_VIEWPORTS: f32 = 2.;
 const SETTLED: Pixels = px(0.5);
 const EDGE: Pixels = px(8.);
-const STARTUP_FILL_PAGES: u8 = 2;
+const STARTUP_FILL_PAGES: u8 = 4;
 /// Frames past a disclosure's motion during which the list still holds.
 const HOLD_TAIL: Duration = Duration::from_millis(50);
 
@@ -143,10 +143,6 @@ enum Hold {
         rows: Range<usize>,
         // Instant changes reserve the anchor only until the next layout.
         until: Option<Instant>,
-        release_tail: bool,
-    },
-    ReleaseTail {
-        animated: bool,
     },
 }
 
@@ -569,12 +565,12 @@ impl ChatScroller {
         cx.notify();
     }
 
-    pub(super) fn start_tail_fill(&mut self, has_older: bool, cx: &mut Context<Self>) {
+    pub(super) fn start_tail_fill(&mut self, can_fill: bool, cx: &mut Context<Self>) {
         // The initial saved preview does not consume this budget. An
         // authoritative baseline invalidates any page already in flight.
         self.startup_fill = match self.startup_fill {
-            StartupFill::Waiting if has_older => StartupFill::Measure(STARTUP_FILL_PAGES),
-            StartupFill::Measure(left) if has_older => StartupFill::Measure(left),
+            StartupFill::Waiting if can_fill => StartupFill::Measure(STARTUP_FILL_PAGES),
+            StartupFill::Measure(left) if can_fill => StartupFill::Measure(left),
             _ => StartupFill::Done,
         };
         if matches!(self.startup_fill, StartupFill::Measure(_)) {
@@ -617,11 +613,11 @@ impl ChatScroller {
     pub(super) fn finish_tail_fill(
         &mut self,
         applied: bool,
-        has_older: bool,
+        can_fill: bool,
         cx: &mut Context<Self>,
     ) {
         self.startup_fill = match self.startup_fill {
-            StartupFill::Loading(left) if applied && has_older && left > 0 => {
+            StartupFill::Loading(left) if applied && can_fill && left > 0 => {
                 StartupFill::Measure(left)
             }
             _ => StartupFill::Done,
@@ -698,26 +694,6 @@ impl ChatScroller {
     /// list stops following meanwhile: the row stays under the pointer and
     /// grows downwards instead of being pulled up after the end.
     pub(super) fn toggled(&mut self, rows: Range<usize>, animated: bool, cx: &mut Context<Self>) {
-        self.hold_disclosure(rows, animated, false, cx);
-    }
-
-    pub(super) fn tool_chain_toggled(
-        &mut self,
-        rows: Range<usize>,
-        open: bool,
-        animated: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.hold_disclosure(rows, animated, !open, cx);
-    }
-
-    fn hold_disclosure(
-        &mut self,
-        rows: Range<usize>,
-        animated: bool,
-        release_tail: bool,
-        cx: &mut Context<Self>,
-    ) {
         self.startup_fill = StartupFill::Done;
         self.scrollbar.exclude_disk(rows.clone());
         self.wheel.clear();
@@ -728,7 +704,6 @@ impl ChatScroller {
         self.hold = Some(Hold::Rows {
             rows: rows.clone(),
             until: animated.then(|| Instant::now() + motion::SLOW + HOLD_TAIL),
-            release_tail,
         });
         self.remeasure_items(rows, cx);
     }
@@ -971,11 +946,13 @@ impl ChatScroller {
             .map_or(1. / 60., |at| now.duration_since(at).as_secs_f32().min(0.1));
         self.last_frame = Some(now);
 
-        // Remeasuring rows above the anchor can lower the absolute offset
-        // while room remains below. Require the anchor itself to move upward
-        // before treating that decrease as native focus/selection scrolling.
+        // A dirty layout can change both offsets without user input, e.g.
+        // when status moves from the footer into a folded tool header.
+        // Require upward anchor movement in an unchanged layout before
+        // treating it as native focus/selection scrolling.
         // Wheel and scrollbar input already pause following explicitly.
         if self.following
+            && (!self.dirty || self.list.is_scrollbar_dragging())
             && let Some(last) = self.last_offset
             && offset < last - px(1.)
             && gap.is_some_and(|gap| gap > SETTLED)
@@ -993,7 +970,7 @@ impl ChatScroller {
         if self.hold(now, offset) {
             return FrameStep::Layout;
         }
-        let tail_changed = self.settle_tail(animate, dt);
+        let tail_changed = self.settle_tail();
         let mut moved = wheeling;
         let mut geometry_changed = had_hold || tail_changed;
         if let Some(gap) = gap {
@@ -1074,44 +1051,23 @@ impl ChatScroller {
         }
     }
 
-    fn settle_tail(&mut self, animate: bool, dt: f32) -> bool {
-        let release = match self.hold {
-            Some(Hold::ReleaseTail { animated }) => Some(animated && animate),
-            _ => None,
-        };
+    fn settle_tail(&mut self) -> bool {
         if self.tail.height() <= px(0.) {
-            if release.is_some() {
-                self.hold = None;
-            }
             return false;
         }
         let Some(tail) = self.list.bounds_for_item(self.row_count()) else {
             // The list stopped measuring before reaching its last row:
             // natural content still fills the viewport without this tail.
             self.clear_tail();
-            if release.is_some() {
-                self.hold = None;
-            }
             return true;
         };
         // bounds_for_item excludes list padding. Both edges count toward
         // filling its viewport, just as the page padding counts in Floor.
         let viewport = self.list.viewport_bounds();
         let visible = viewport.bottom() - tail.top() - EDGE * 2.;
-        let remaining = match release {
-            Some(true) => {
-                // Only the visible surplus needs to close. Native layout
-                // clamps only the part of the anchor past the shrinking end.
-                let step = viewport.size.height * (dt / motion::FAST.as_secs_f32());
-                visible.min(self.tail.height()) - step.max(px(1.))
-            }
-            Some(false) => px(0.),
-            None => visible,
-        };
-        let changed = self.tail.settle(remaining);
-        if release.is_some() && self.tail.height() <= px(0.) {
-            self.hold = None;
-        }
+        // Keep just enough space to avoid clamping the reading anchor.
+        // Downward input or a return to live explicitly clears the reserve.
+        let changed = self.tail.settle(visible);
         if changed {
             self.remeasure_tail();
         }
@@ -1121,12 +1077,7 @@ impl ChatScroller {
     /// One frame of a held list; false once nothing is held. The list does
     /// not scroll while held.
     fn hold(&mut self, now: Instant, offset: Pixels) -> bool {
-        let Some(Hold::Rows {
-            rows,
-            until,
-            release_tail,
-        }) = &self.hold
-        else {
+        let Some(Hold::Rows { rows, until }) = &self.hold else {
             return false;
         };
         if until.is_none_or(|deadline| now >= deadline) {
@@ -1135,9 +1086,7 @@ impl ChatScroller {
                 self.scrollbar.invalidate(rows.clone());
                 self.list.remeasure_items(rows);
             }
-            self.hold = release_tail.then_some(Hold::ReleaseTail {
-                animated: until.is_some(),
-            });
+            self.hold = None;
             // The disclosure can keep its full height until its last frame.
             // Lay out the settled rows before trimming the scroll reserve.
             return true;

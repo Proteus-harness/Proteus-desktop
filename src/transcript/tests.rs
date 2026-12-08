@@ -777,3 +777,26 @@ fn every_tool_update_is_scoped_to_the_emitting_thread() {
         assert_eq!(transcript.apply_runtime_owned(missing, event), Change::None);
     }
 }
+#[test]
+fn successful_root_compaction_is_a_standalone_row_replaced_by_snapshot() {
+    use proteus_contracts::domain::HistoryCompactionReport;
+
+    let mut transcript = Transcript::default();
+    let root = uuid::Uuid::from_u128(1);
+    let child = uuid::Uuid::from_u128(2);
+    transcript.set_root_thread(Some(root));
+    let mut report = HistoryCompactionReport::unchanged(4, Some("auto".into()));
+    let event = |report| Event::HistoryCompactionCompleted { report };
+    assert_eq!(transcript.apply_runtime_owned(root, event(report.clone())), Change::None);
+    report.changed = true;
+    assert_eq!(transcript.apply_runtime_owned(child, event(report.clone())), Change::None);
+    let change = transcript.apply_runtime_owned(root, event(report.clone()));
+    assert_eq!(change, Change::Pushed);
+    transcript.stamp(change, 42);
+    assert_eq!(transcript.entries()[0].role, Role::System);
+    assert_eq!(transcript.entries()[0].text.as_ref(), "Контекст автоматически сжат");
+    let durable = AppTranscriptMessage::compaction_notice(&report, Some(43)).unwrap();
+    transcript.reset(vec![durable]);
+    assert_eq!(transcript.entries().len(), 1);
+    assert_eq!(transcript.entries()[0].time, Some(43));
+}

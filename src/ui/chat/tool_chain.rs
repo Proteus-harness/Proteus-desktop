@@ -44,9 +44,8 @@ impl Chat {
             let reveal = chain_reveal_key(cx.entity_id(), head);
             let animated = motion::moves(cx) && !cx.reduce_motion();
             motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.tool_chain_toggled(rows, open, animated, cx)
-            });
+            self.scroller
+                .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         }
         cx.notify();
     }
@@ -140,7 +139,17 @@ pub(super) fn render_chain_header(
         .debug_selector(|| "chat-tool-chain-header".into())
         .child(div().flex_none().child(status_icon(status, connected)))
         .child(match activity {
-            Some(caption) => caption.into_any_element(),
+            Some(caption) => h_flex()
+                .gap_1()
+                .min_w_0()
+                .child(caption)
+                .child(
+                    div()
+                        .debug_selector(|| "chat-tool-chain-count".into())
+                        .flex_none()
+                        .child(format!("· {count}")),
+                )
+                .into_any_element(),
             None => div()
                 .min_w_0()
                 .truncate()

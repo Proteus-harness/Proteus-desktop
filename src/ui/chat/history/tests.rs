@@ -47,7 +47,8 @@ fn fixture() -> (History, Transcript) {
 fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
     let (mut history, mut live) = fixture();
     let first_live = live.entries()[0].key;
-    for end in [950, 900] {
+    for end in [950, 900, 850] {
+        assert!(history.can_fill_startup_tail(&live));
         let requested = history.request(Direction::Older, &live).unwrap();
         assert_eq!(requested.before, end);
         let adjacent = page(end - 50, end);
@@ -60,8 +61,9 @@ fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
             })
         );
     }
+    assert!(!history.can_fill_startup_tail(&live));
     live.push_user(None, "a new live reply", Vec::new());
-    assert_eq!(live.entries()[100].key, first_live);
+    assert_eq!(live.entries()[150].key, first_live);
     assert_eq!(
         live.entries().last().unwrap().text.as_ref(),
         "a new live reply"
@@ -71,8 +73,8 @@ fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
     assert_eq!(
         history.range(&live).unwrap(),
         HistoryRange {
-            start: 850,
-            rows: 151,
+            start: 800,
+            rows: 201,
             total: 1001
         }
     );

@@ -164,7 +164,7 @@ impl Render for DeclarativeBadge {
                 face,
                 details,
                 &self.host,
-                composer_selector && open,
+                open,
                 press,
                 Some(drag_start),
                 cx,

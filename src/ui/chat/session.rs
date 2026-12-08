@@ -48,6 +48,7 @@ pub(in crate::ui) enum ChatState {
 pub(super) struct Activity<'a> {
     pub text: &'a str,
     pub animated: bool,
+    pub tool_call_id: Option<&'a str>,
 }
 
 impl Session {
@@ -222,6 +223,7 @@ impl Session {
             return Some(Activity {
                 text: "Остановка…",
                 animated: false,
+                tool_call_id: None,
             });
         }
         let waiting = self.pending.as_ref().is_some_and(|pending| {
@@ -231,6 +233,7 @@ impl Session {
             return self.running().then_some(Activity {
                 text: "Жду ответа",
                 animated: false,
+                tool_call_id: None,
             });
         }
         let active = self.external.as_ref().map_or_else(
@@ -269,6 +272,7 @@ impl Session {
                 |tool| tool.name.as_str(),
             ),
             animated: true,
+            tool_call_id: tool.map(|tool| tool.call_id.as_str()),
         })
     }
 

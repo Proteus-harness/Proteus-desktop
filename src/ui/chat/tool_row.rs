@@ -175,6 +175,12 @@ pub(super) fn render_tool(
         )
         .id(row_id("tool", key))
         .chat_disclosure(cx)
+        .when(tool.name == tool_display::CODE_MODE, |header| {
+            header.debug_selector(|| "chat-code-mode-header".into())
+        })
+        .when(tool.parent_call_id.is_some(), |header| {
+            header.debug_selector(|| "chat-nested-tool".into())
+        })
         .children(
             (tool.name == tool_display::CODE_MODE)
                 .then(|| tool.metadata["tool_calls"].as_u64())

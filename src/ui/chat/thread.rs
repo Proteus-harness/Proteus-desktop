@@ -138,8 +138,9 @@ impl Chat {
             cx,
         );
         if let Some(row) = self.row_of(key) {
+            let rows = nesting::disclosure_rows(self.display_transcript().entries(), row);
             self.scroller
-                .update(cx, |scroller, cx| scroller.toggled(row..row + 1, true, cx));
+                .update(cx, |scroller, cx| scroller.toggled(rows, true, cx));
         }
         cx.notify();
     }
@@ -210,10 +211,10 @@ impl Chat {
             progress,
         } = pass;
         let mut is_hidden = |entry: &Entry| {
-            entry
-                .tool
-                .as_ref()
-                .is_some_and(|tool| progress.row(entries, tool).is_some())
+            entry.tool.as_ref().is_some_and(|tool| {
+                progress.row(entries, tool).is_some()
+                    || self.row_of(entry.key).is_some_and(|row| self.nested_tool_hidden(entries, row))
+            })
         };
         let Some(entry) = entries.get(ix).filter(|entry| !is_hidden(entry)) else {
             return div().w_full().min_w_0().into_any_element();
@@ -339,7 +340,6 @@ impl Chat {
                 entries,
                 ix,
                 render_tool(self, entry, tool, expanded, false, cx),
-                cx,
             ),
             (_, Role::System, None, Some(agent)) => render_subagent(
                 entry.key,
@@ -421,13 +421,15 @@ impl Chat {
         let mut block = v_flex().pl_4();
         let start = run.start;
         for (n, entry) in entries[run].iter().enumerate() {
+            if self.nested_tool_hidden(entries, start + n) {
+                continue;
+            }
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
                 nesting::row(
                     entries,
                     start + n,
                     render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
-                    cx,
                 )
             } else {
                 super::reasoning::render(
@@ -451,6 +453,13 @@ impl Chat {
             })
         });
         block.into_any_element()
+    }
+
+    pub(super) fn last_visible_row(&self) -> Option<usize> {
+        let entries = self.display_transcript().entries();
+        (0..entries.len()).rev().find(|&row| {
+            !stamp::hidden(entries, &entries[row]) && !self.nested_tool_hidden(entries, row)
+        })
     }
 
     pub(super) fn prepare_tool_diffs(&mut self, cx: &mut Context<Self>) {

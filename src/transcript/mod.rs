@@ -298,6 +298,14 @@ impl Transcript {
                 self.turn_thread = Some(thread_id);
                 Change::None
             }
+            Event::HistoryCompactionCompleted { report } if self.turn_thread == Some(thread_id) => {
+                let Some(message) = AppTranscriptMessage::compaction_notice(report, None) else {
+                    return Change::None;
+                };
+                let entry = self.entry_from_with_text(message, Role::System, None);
+                self.entries.push(entry);
+                Change::Pushed
+            }
             Event::AssistantTextDelta {
                 offset,
                 message_id,

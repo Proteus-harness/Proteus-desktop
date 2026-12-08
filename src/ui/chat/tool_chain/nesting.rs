@@ -1,18 +1,17 @@
-use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::super::Chat;
+use crate::tool_display::CODE_MODE;
 use crate::transcript::{Entry, Role};
-use crate::ui::{fade::faded, prefs};
+use crate::ui::prefs;
 
 const MAX_DEPTH: usize = 4;
 const MAX_LOOKBACK: usize = 512;
 
-fn lineage(entries: &[Entry], index: usize) -> (usize, Option<&str>) {
+fn walk_parents(entries: &[Entry], index: usize, mut visit: impl FnMut(&Entry)) -> usize {
     let floor = index.saturating_sub(MAX_LOOKBACK);
     let mut current = index;
     let mut depth = 0;
-    let mut name = None;
     while depth < MAX_DEPTH {
         let Some(parent) = entries[current]
             .tool
@@ -22,7 +21,7 @@ fn lineage(entries: &[Entry], index: usize) -> (usize, Option<&str>) {
             break;
         };
         depth += 1;
-        let Some((row, tool)) = (floor..current)
+        let Some((row, _)) = (floor..current)
             .rev()
             .take_while(|&row| entries[row].role != Role::User)
             .filter_map(|row| entries[row].tool.as_deref().map(|tool| (row, tool)))
@@ -30,52 +29,51 @@ fn lineage(entries: &[Entry], index: usize) -> (usize, Option<&str>) {
         else {
             break;
         };
-        if depth == 1 {
-            name = Some(tool.name.as_str());
-        }
+        visit(&entries[row]);
         current = row;
     }
-    (depth, name)
+    depth
 }
 
-/// Preserve chronological order even when child calls from parallel parents
-/// interleave. The rail shows depth; the label disambiguates the direct owner.
+impl Chat {
+    pub(in crate::ui::chat) fn nested_tool_hidden(&self, entries: &[Entry], row: usize) -> bool {
+        let mut hidden = false;
+        walk_parents(entries, row, |parent| {
+            hidden |= parent.tool.as_ref().is_some_and(|tool| tool.name == CODE_MODE)
+                && !self.expanded.contains(&parent.key);
+        });
+        hidden
+    }
+}
+
+/// A page without the parent still shows the child. Only the bounded region
+/// in which a child can find this parent needs remeasurement on a toggle.
+pub(in crate::ui::chat) fn disclosure_rows(entries: &[Entry], row: usize) -> std::ops::Range<usize> {
+    if !entries[row].tool.as_ref().is_some_and(|tool| tool.name == CODE_MODE) {
+        return row..row + 1;
+    }
+    let end = entries.len().min(row + MAX_LOOKBACK + 1);
+    let end = (row + 1..end)
+        .find(|&ix| entries[ix].role == Role::User)
+        .unwrap_or(end);
+    row..end
+}
+
+/// Keep chronological order and use indentation alone for nesting.
 pub(in crate::ui::chat) fn row(
     entries: &[Entry],
     index: usize,
     body: AnyElement,
-    cx: &App,
 ) -> AnyElement {
-    let (depth, parent) = lineage(entries, index);
+    let depth = walk_parents(entries, index, |_| {});
     if depth == 0 {
         return body;
     }
-    let theme = cx.theme();
     div()
         .w_full()
         .min_w_0()
         .pl(prefs::scaled(12. * depth as f32))
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .border_l_1()
-                .border_color(theme.chat_secondary_foreground.opacity(0.45))
-                .pl_2()
-                .gap_2()
-                .child(div().min_w_0().flex_1().child(body))
-                .when_some(parent, |row, name| {
-                    row.child(
-                        div()
-                            .max_w(prefs::scaled(112.))
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(theme.chat_secondary_foreground)
-                            .child(faded(format!("↳ {name}"))),
-                    )
-                }),
-        )
+        .child(body)
         .into_any_element()
 }
 
@@ -105,10 +103,16 @@ mod tests {
             );
         }
         let rows = transcript.entries();
-        assert_eq!(lineage(rows, 1), (0, None));
-        assert_eq!(lineage(rows, 2), (1, Some("code_mode")));
-        assert_eq!(lineage(rows, 3), (1, Some("parallel")));
-        assert_eq!(lineage(rows, 4), (2, Some("child")));
-        assert_eq!(lineage(&rows[1..], 1), (1, None));
+        let parents = |rows: &[Entry], index| {
+            let mut keys = Vec::new();
+            let depth = walk_parents(rows, index, |parent| keys.push(parent.key));
+            (depth, keys)
+        };
+        assert_eq!(parents(rows, 1), (0, vec![]));
+        assert_eq!(parents(rows, 2), (1, vec![rows[0].key]));
+        assert_eq!(parents(rows, 3), (1, vec![rows[1].key]));
+        assert_eq!(parents(rows, 4), (2, vec![rows[2].key, rows[0].key]));
+        assert_eq!(parents(&rows[1..], 1), (1, vec![]));
+        assert_eq!(disclosure_rows(rows, 0), 0..5);
     }
 }
