@@ -12,6 +12,7 @@ struct Inflight {
 pub(super) struct ContentQueue {
     inflight: Option<Inflight>,
     pending: bool,
+    source_line_start: Option<u64>,
 }
 
 impl ContentQueue {
@@ -72,6 +73,38 @@ impl ContentQueue {
                 expected == id && captured_session == session
             })
     }
+    pub(super) fn matches_output(
+        &self,
+        id: &str,
+        session: &Option<PathBuf>,
+        revision: Option<u64>,
+    ) -> bool {
+        self.matches_request(id, session)
+            && self
+                .inflight
+                .as_ref()
+                .is_some_and(|active| active.revision == revision)
+    }
+
+    pub(super) fn replace_source_line(&mut self, revision: Option<u64>) {
+        self.source_line_start = revision;
+    }
+
+    pub(super) fn allows_intermediate(
+        &self,
+        id: &str,
+        session: &Option<PathBuf>,
+        revision: Option<u64>,
+        latest: Option<u64>,
+    ) -> bool {
+        let (Some(revision), Some(latest)) = (revision, latest) else {
+            return false;
+        };
+        self.matches_output(id, session, Some(revision))
+            && revision < latest
+            && self.source_line_start.is_none_or(|first| revision >= first)
+    }
+
     pub(super) fn finish_request(
         &mut self,
         id: &str,
@@ -95,6 +128,31 @@ mod tests {
     use super::ContentQueue;
     use crate::declarative::protocol::Content;
     use std::{cell::Cell, sync::Arc};
+
+    #[test]
+    fn tracked_results_can_advance_only_the_same_append_line() {
+        let mut queue = ContentQueue::default();
+        let session = Some("/current".into());
+        assert!(
+            queue
+                .begin_tracked_with(Some(1), session.clone(), || ("one".into(), ()))
+                .is_some()
+        );
+        assert!(queue.allows_intermediate("one", &session, Some(1), Some(2)));
+        assert!(!queue.allows_intermediate("one", &session, Some(0), Some(2)));
+        assert!(!queue.allows_intermediate("one", &Some("/old".into()), Some(1), Some(2)));
+        queue.replace_source_line(Some(2));
+        assert!(!queue.allows_intermediate("one", &session, Some(1), Some(2)));
+        assert!(queue.finish_request("one", &session, Some(2)));
+        assert!(
+            queue
+                .begin_tracked_with(Some(2), session.clone(), || ("two".into(), ()))
+                .is_some()
+        );
+        assert!(queue.allows_intermediate("two", &session, Some(2), Some(3)));
+        queue.reset();
+        assert!(!queue.allows_intermediate("two", &session, Some(2), Some(3)));
+    }
 
     #[test]
     fn unsolicited_roots_and_duplicate_done_cannot_release_a_tracked_request() {

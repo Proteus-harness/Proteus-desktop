@@ -21,6 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+pub use budget::Busy;
 use budget::{Budget, Permit};
 
 use super::manifest::Installed;
@@ -30,6 +31,10 @@ const LOG_LINES: usize = 20;
 const QUEUE_COUNT: usize = 128;
 const INCOMING_BYTES: usize = 64 * 1024 * 1024;
 const OUTGOING_BYTES: usize = 32 * 1024 * 1024;
+const PER_PROCESS_COUNT: usize = 40;
+const PER_PROCESS_BYTES: usize = io::MAX_FRAME + 1 + 1024 * 1024;
+const CONTROL_HEADROOM_COUNT: usize = 8;
+const CONTROL_HEADROOM_BYTES: usize = 256 * 1024;
 /// How long a stopped extension may take to exit before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -124,9 +129,15 @@ fn terminal(message: String) -> Delivery {
     }
 }
 
+enum Payload {
+    Encoded(Vec<u8>),
+    Render(Box<Outgoing<'static>>),
+}
+
 struct Frame {
-    bytes: Vec<u8>,
-    _reservation: Permit,
+    payload: Payload,
+    shared: Permit,
+    local: Permit,
 }
 
 struct State {
@@ -134,6 +145,7 @@ struct State {
     closed: AtomicBool,
     incoming: Arc<Budget>,
     outgoing: Arc<Budget>,
+    local_outgoing: Arc<Budget>,
     messages: async_channel::Sender<Delivery>,
     // Receivers are used only to release queued allocations at terminal stop.
     queued_messages: async_channel::Receiver<Delivery>,
@@ -237,6 +249,7 @@ impl Process {
             closed: AtomicBool::new(false),
             incoming: budgets.0,
             outgoing: budgets.1,
+            local_outgoing: Budget::new(PER_PROCESS_COUNT, PER_PROCESS_BYTES),
             messages,
             queued_messages: incoming.clone(),
             writer,
@@ -315,11 +328,26 @@ impl Process {
         {
             let state = state.clone();
             thread::spawn(move || {
-                while let Ok(frame) = lines.recv_blocking() {
+                while let Ok(mut frame) = lines.recv_blocking() {
                     if state.closed.load(Ordering::Acquire) {
                         return;
                     }
-                    if let Err(error) = stdin.write_all(&frame.bytes).and_then(|()| stdin.flush()) {
+                    let written = (|| -> Result<()> {
+                        let bytes = match frame.payload {
+                            Payload::Encoded(bytes) => bytes,
+                            Payload::Render(message) => {
+                                let size = io::encoded_size(&message)?;
+                                let bytes = io::encode(&message, size)?;
+                                frame.shared.shrink(size);
+                                frame.local.shrink(size);
+                                bytes
+                            }
+                        };
+                        stdin.write_all(&bytes)?;
+                        stdin.flush()?;
+                        Ok(())
+                    })();
+                    if let Err(error) = written {
                         state.stop(Some(format!("ошибка записи расширению: {error}")));
                         return;
                     }
@@ -339,37 +367,103 @@ impl Process {
         ))
     }
 
-    /// UI-safe admission. An error is terminal: accepted actions are never
-    /// silently dropped or replayed, and the runtime receives Exited even when
-    /// stdout was full. A successful admission does not promise a remote ACK.
+    /// Synchronous control frames own their bytes before crossing the queue.
+    /// Backpressure is an explicit rejection and does not stop a process.
     pub fn send(&self, message: &Outgoing<'_>) -> Result<()> {
-        let result = self.enqueue(message);
-        if let Err(error) = &result {
+        let result = (|| {
+            let size = io::encoded_size(message)?;
+            let action = matches!(message, Outgoing::Action { .. });
+            let (shared, local) = self.reserve(
+                size,
+                if action {
+                    CONTROL_HEADROOM_COUNT / 2
+                } else {
+                    0
+                },
+            )?;
+            let bytes = io::encode(message, size)?;
+            self.enqueue(Frame {
+                payload: Payload::Encoded(bytes),
+                shared,
+                local,
+            })
+        })();
+        self.check_send(result)
+    }
+
+    /// Only metadata is measured in the caller. Escaping and allocation of
+    /// the potentially large source both happen in the writer.
+    pub fn send_render(&self, mut message: Outgoing<'static>) -> Result<()> {
+        let result = (|| {
+            let Outgoing::Render { content, .. } = &mut message else {
+                anyhow::bail!("expected a render request");
+            };
+            let source = content
+                .as_mut()
+                .map(|content| std::mem::replace(&mut content.source, "".into()));
+            let estimate = io::encoded_size(&message)?;
+            let raw = source.as_ref().map_or(0, |source| source.as_str().len());
+            if let Outgoing::Render {
+                content: Some(content),
+                ..
+            } = &mut message
+            {
+                content.source = source.expect("render contains source");
+            }
+            anyhow::ensure!(
+                raw <= io::MAX_FRAME,
+                "исходник расширения превышает лимит 16 МиБ"
+            );
+            // Each source byte can expand to at most one six-byte JSON escape.
+            let reserved = estimate
+                .saturating_add(raw.saturating_mul(6))
+                .min(io::MAX_FRAME + 1);
+            let (shared, local) = self.reserve(reserved, CONTROL_HEADROOM_COUNT)?;
+            self.enqueue(Frame {
+                payload: Payload::Render(Box::new(message)),
+                shared,
+                local,
+            })
+        })();
+        self.check_send(result)
+    }
+
+    fn reserve(&self, bytes: usize, count: usize) -> Result<(Permit, Permit)> {
+        let space = CONTROL_HEADROOM_BYTES * count / CONTROL_HEADROOM_COUNT;
+        let local = self.state.local_outgoing.try_reserve_with_headroom(
+            bytes,
+            &self.state.closed,
+            count,
+            space,
+        )?;
+        let shared = self.state.outgoing.try_reserve_with_headroom(
+            bytes,
+            &self.state.closed,
+            count,
+            space,
+        )?;
+        Ok((shared, local))
+    }
+
+    fn enqueue(&self, frame: Frame) -> Result<()> {
+        self.state.writer.try_send(frame).map_err(|error| {
+            if error.is_full() {
+                Busy.into()
+            } else {
+                anyhow::anyhow!("транспорт расширения закрыт")
+            }
+        })
+    }
+
+    fn check_send(&self, result: Result<()>) -> Result<()> {
+        if let Err(error) = &result
+            && !error.is::<Busy>()
+        {
             self.state.stop(Some(format!(
                 "не удалось отправить сообщение расширению: {error:#}"
             )));
         }
         result
-    }
-
-    fn enqueue(&self, message: &Outgoing<'_>) -> Result<()> {
-        // Admit the producer count before even scanning the source. The first
-        // serialization only counts UTF-8/escaping, allocating no JSON buffer.
-        let mut reservation = self.state.outgoing.try_reserve(0, &self.state.closed)?;
-        let size = io::encoded_size(message)?;
-        reservation.try_grow(size, &self.state.closed)?;
-        let mut bytes = Vec::with_capacity(size);
-        serde_json::to_writer(&mut bytes, message)
-            .context("не удалось записать JSON расширения")?;
-        bytes.push(b'\n');
-        debug_assert_eq!(bytes.len(), size);
-        self.state
-            .writer
-            .try_send(Frame {
-                bytes,
-                _reservation: reservation,
-            })
-            .map_err(|_| anyhow::anyhow!("транспорт расширения закрыт или очередь заполнена"))
     }
 }
 

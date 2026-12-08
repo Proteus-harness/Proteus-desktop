@@ -252,7 +252,7 @@ fn incoming_budget_is_shared_across_processes_and_shutdown_unblocks_reader() {
 }
 
 #[test]
-fn blocked_writer_is_in_budget_and_overflow_is_a_visible_terminal_failure() {
+fn blocked_writer_rejects_overflow_without_stopping_the_process() {
     let limits = budgets(2);
     let (process, signals) =
         Process::spawn_with_budgets(&fixture("import time; time.sleep(30)"), limits.clone())
@@ -270,8 +270,9 @@ fn blocked_writer_is_in_budget_and_overflow_is_a_visible_terminal_failure() {
         started.elapsed() < Duration::from_secs(1),
         "UI must not wait for the pipe"
     );
-    assert!(matches!(next(&signals), Signal::Exited(text) if text.contains("очередь")));
-    assert!(process.send(&message).is_err());
+    assert!(signals.failure.is_empty());
+    assert!(!process.state.closed.load(Ordering::Acquire));
+    drop((process, signals));
     wait_for(|| child_gone(child));
     wait_for(|| limits.1.usage() == (0, 0));
 }

@@ -202,8 +202,9 @@ fn updated_content(
 
 fn source_label(source: &ContentSource) -> SharedString {
     match source {
-        ContentSource::Owned(source) => SharedString::from(source.as_str()),
-        ContentSource::Shared(source) => SharedString::from(Arc::clone(source)),
+        ContentSource::Owned(source) | ContentSource::Shared(source) => {
+            SharedString::from(Arc::clone(source))
+        }
     }
 }
 

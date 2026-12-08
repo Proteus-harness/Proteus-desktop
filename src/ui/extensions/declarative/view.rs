@@ -58,6 +58,7 @@ pub(super) struct DeclarativeView {
     popup_home: Option<Snapshot>,
     preparation: Preparation,
     failure: Option<String>,
+    action_failure: Option<String>,
     pub(super) images: super::images::Images,
     pub(super) root_revision: u64,
     keys: HashMap<String, String>,
@@ -177,6 +178,7 @@ impl DeclarativeView {
             popup_home: None,
             preparation: Preparation::default(),
             failure: None,
+            action_failure: None,
             images: super::images::Images::default(),
             root_revision: 0,
             keys: HashMap::new(),
@@ -260,12 +262,19 @@ impl DeclarativeView {
         sequence: u64,
         keys: HashMap<String, String>,
         source_revision: Option<u64>,
+        progressive: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if source_revision != self.source_revision {
+        if source_revision != self.source_revision
+            && (!progressive || self.accepted_source_revision >= source_revision)
+        {
             return false;
         }
-        self.show(root, sequence, keys, cx)
+        let accepted = self.show(root, sequence, keys, cx);
+        if accepted {
+            self.accepted_source_revision = source_revision;
+        }
+        accepted
     }
 
     pub(super) fn fail_with_revision(
@@ -452,16 +461,25 @@ impl DeclarativeView {
     }
 
     pub(super) fn act(&mut self, action: String, value: Option<Value>, cx: &mut Context<Self>) {
-        self.resize_on_reply = true;
-        cx.emit(WillResize);
-        self.action_sequence += 1;
+        let sequence = self.action_sequence + 1;
         let message = Outgoing::Action {
-            sequence: self.action_sequence,
+            sequence,
             view: self.view.clone(),
             action,
             value,
         };
-        self.runtime.read(cx).send(&message);
+        match self.runtime.read(cx).send_action(&message) {
+            Ok(()) => {
+                self.action_sequence = sequence;
+                self.action_failure = None;
+                self.resize_on_reply = true;
+                cx.emit(WillResize);
+            }
+            Err(error) => {
+                self.action_failure = Some(format!("Действие не отправлено: {error}"));
+                cx.notify();
+            }
+        }
     }
 
     /// Face of the compact icon; `None` shows the extension icon.
@@ -487,6 +505,7 @@ impl DeclarativeView {
         self.popup_home = None;
         self.preparation = Preparation::default();
         self.failure = None;
+        self.action_failure = None;
         self.images = super::images::Images::default();
         self.root_revision = self.root_revision.wrapping_add(1);
         self.keys.clear();
@@ -686,6 +705,14 @@ impl Render for DeclarativeView {
             .when(fill, |view| view.p_0().gap_0())
             .when_some(error, |view, error| {
                 view.child(self.render_error(error, cx))
+            })
+            .when_some(self.action_failure.clone(), |view, error| {
+                view.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(error),
+                )
             })
             .when_some(body, |view, body| view.child(body))
             .when(waiting, |view| {

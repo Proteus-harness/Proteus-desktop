@@ -370,6 +370,7 @@ impl Runtime {
         attached.host = host.clone();
         attached.window = window;
         attached.route_generation = attached.route_generation.wrapping_add(1);
+        attached.queue.reset();
         let generation = attached.route_generation;
         let view = view.to_owned();
         let runtime = cx.entity();
@@ -389,7 +390,17 @@ impl Runtime {
             }
             runtime.update(cx, |this, cx| {
                 this.ensure_scope(host, window, cx);
-                this.send(&Outgoing::Rehost { view, context });
+                this.send(&Outgoing::Rehost {
+                    view: view.clone(),
+                    context,
+                });
+                if this
+                    .views
+                    .get(&view)
+                    .is_some_and(|attached| attached.surface == SurfaceKind::Content)
+                {
+                    this.render(&view, cx);
+                }
                 this.prune_scopes();
                 cx.notify();
             });

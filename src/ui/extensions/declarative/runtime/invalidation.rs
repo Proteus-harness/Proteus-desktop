@@ -35,11 +35,11 @@ fn broadcast_kind(extension: &str, all: bool, cx: &mut App) {
 }
 
 impl Runtime {
-    pub(super) fn invalidate_content(&mut self, cx: &App) {
+    pub(super) fn invalidate_content(&mut self, cx: &mut Context<Self>) {
         self.invalidate_matching(|surface| surface == SurfaceKind::Content, cx);
     }
 
-    pub(super) fn invalidate_surfaces(&mut self, cx: &App) {
+    pub(super) fn invalidate_surfaces(&mut self, cx: &mut Context<Self>) {
         self.invalidate_matching(
             |surface| {
                 matches!(
@@ -55,11 +55,15 @@ impl Runtime {
         );
     }
 
-    pub(super) fn invalidate_preview(&mut self, cx: &App) {
+    pub(super) fn invalidate_preview(&mut self, cx: &mut Context<Self>) {
         self.invalidate_matching(|surface| surface == SurfaceKind::Preview, cx);
     }
 
-    fn invalidate_matching(&mut self, include: impl Fn(SurfaceKind) -> bool, cx: &App) {
+    fn invalidate_matching(
+        &mut self,
+        include: impl Fn(SurfaceKind) -> bool,
+        cx: &mut Context<Self>,
+    ) {
         // Startup already renders every attached surface. Do not occupy a
         // source queue before a process exists to acknowledge the request.
         if self.process.is_none() {

@@ -17,13 +17,14 @@ use scopes::Scope;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::*;
 
 use super::view::{DeclarativeView, Reset};
 use crate::declarative::manifest::Installed;
 use crate::declarative::presentation::Presentation;
-use crate::declarative::process::{Process, Signal, Signals};
+use crate::declarative::process::{Busy, Process, Signal, Signals};
 use crate::declarative::protocol::{
     CONTENT_RENDER_ACK, Content, ContentRender, HostEventKind, Incoming, Outgoing,
     PANEL_VISIBILITY, PROTOCOL, RenderContent, Server, SurfaceKind,
@@ -47,6 +48,7 @@ pub(super) struct Runtime {
     pub(super) error: Option<String>,
     pub(super) popup_closed: u64,
     transport: Option<Task<()>>,
+    render_retry: Option<Task<()>>,
     _preferences: Subscription,
 }
 
@@ -63,6 +65,7 @@ struct Attached {
     /// At most one source render is in the process. `content` is the latest
     /// requested source, replacing rather than queueing intermediate edits.
     queue: ContentQueue,
+    retry_render: bool,
 }
 
 impl Runtime {
@@ -89,6 +92,7 @@ impl Runtime {
             error: None,
             popup_closed: 0,
             transport: None,
+            render_retry: None,
             _preferences: cx.observe_global::<crate::ui::prefs::WindowVisualPreferences>(
                 |this, cx| this.visual_preferences_changed(cx),
             ),
@@ -125,6 +129,7 @@ impl Runtime {
                 window,
                 route_generation: 0,
                 queue: ContentQueue::default(),
+                retry_render: false,
             },
         );
         if self.process.is_some() {
@@ -134,7 +139,7 @@ impl Runtime {
         }
     }
 
-    pub(super) fn set_panel_hidden(&mut self, view: &str, hidden: bool, cx: &App) {
+    pub(super) fn set_panel_hidden(&mut self, view: &str, hidden: bool, cx: &mut Context<Self>) {
         let Some(attached) = self.views.get_mut(view) else {
             return;
         };
@@ -173,8 +178,19 @@ impl Runtime {
         if let Some(process) = &self.process {
             // Transport failure is also delivered through the priority pump;
             // it closes the process and reports the error to every surface.
-            let _ = process.send(message);
+            if let Err(error) = process.send(message)
+                && error.is::<Busy>()
+            {
+                eprintln!("{}: {error}", self.extension_id());
+            }
         }
+    }
+
+    pub(super) fn send_action(&self, message: &Outgoing<'_>) -> anyhow::Result<()> {
+        self.process
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("расширение ещё не запущено"))?
+            .send(message)
     }
 
     /// Starts the process again, e.g. after the user fixed it.
@@ -330,7 +346,7 @@ impl Runtime {
         Some(signals)
     }
 
-    fn render(&mut self, view: &str, cx: &App) {
+    fn render(&mut self, view: &str, cx: &mut Context<Self>) {
         let Some(process) = &self.process else {
             return;
         };
@@ -395,13 +411,59 @@ impl Runtime {
             session_dir,
             render_request_id,
         };
-        // The transport encodes borrowed content synchronously. Failure
-        // still closes the process and is reported by the priority pump.
-        let _ = process.send(&message);
+        let result = process.send_render(message);
+        let busy = result.is_err_and(|error| error.is::<Busy>());
+        attached.retry_render = busy;
+        if busy {
+            // The source stays in Attached. Retry just that latest snapshot,
+            // after releasing the provisional in-flight reservation.
+            attached.queue.reset();
+            self.schedule_render_retry(cx);
+        }
     }
 
-    pub(super) fn set_content(&mut self, view: &str, content: Arc<Content>, cx: &App) {
+    fn schedule_render_retry(&mut self, cx: &mut Context<Self>) {
+        if self.render_retry.is_some() {
+            return;
+        }
+        self.render_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.render_retry = None;
+                let pending = this
+                    .views
+                    .iter()
+                    .filter(|(_, attached)| attached.retry_render)
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                for id in pending {
+                    this.render(&id, cx);
+                }
+            });
+        }));
+    }
+
+    pub(super) fn set_content(
+        &mut self,
+        view: &str,
+        content: Arc<Content>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(attached) = self.views.get_mut(view) {
+            let append = attached.content.as_ref().is_some_and(|previous| {
+                previous.language == content.language
+                    && previous.context == content.context
+                    && previous.source.as_str().len() < content.source.as_str().len()
+                    && content
+                        .source
+                        .as_str()
+                        .starts_with(previous.source.as_str())
+            });
+            if !append {
+                attached.queue.replace_source_line(content.source_revision);
+            }
             attached.content = Some(content);
         }
         if self.process.is_some() {
@@ -409,7 +471,7 @@ impl Runtime {
         }
     }
 
-    fn content_finished(&mut self, view: &str, revision: Option<u64>, cx: &App) {
+    fn content_finished(&mut self, view: &str, revision: Option<u64>, cx: &mut Context<Self>) {
         if self.content_ack.enabled() {
             return;
         }
@@ -434,6 +496,7 @@ impl Runtime {
         view: &str,
         session: &Option<PathBuf>,
         render: &Option<ContentRender>,
+        revision: Option<u64>,
     ) -> bool {
         let Some(attached) = self.views.get(view) else {
             return false;
@@ -448,7 +511,7 @@ impl Runtime {
             render
                 .request_id
                 .as_ref()
-                .is_none_or(|id| attached.queue.matches_request(id, session))
+                .is_none_or(|id| attached.queue.matches_output(id, session, revision))
         })
     }
 
@@ -460,6 +523,7 @@ impl Runtime {
         self.popup_closed += 1;
         self.process = None;
         self.transport = None;
+        self.render_retry = None;
         self.content_ack = ContentAck::default();
         self.reset_scopes();
         for attached in self.views.values() {
@@ -469,6 +533,7 @@ impl Runtime {
         }
         for attached in self.views.values_mut() {
             attached.queue.reset();
+            attached.retry_render = false;
         }
     }
 
@@ -481,7 +546,13 @@ impl Runtime {
                         || uuid::Uuid::new_v4().to_string(),
                     )
                 {
-                    self.send(&Outgoing::EnableContentRenderAck { nonce });
+                    if let Some(process) = &self.process
+                        && process
+                            .send(&Outgoing::EnableContentRenderAck { nonce })
+                            .is_err()
+                    {
+                        self.content_ack = ContentAck::default();
+                    }
                 }
                 return;
             }
@@ -545,8 +616,12 @@ impl Runtime {
                 source_revision,
                 content_render,
             }) => {
-                if !self.accepts_content_output(&view, &session_dir, &content_render)
-                    || session_dir != self.session_dir(&view, cx)
+                if !self.accepts_content_output(
+                    &view,
+                    &session_dir,
+                    &content_render,
+                    source_revision,
+                ) || session_dir != self.session_dir(&view, cx)
                 {
                     return;
                 }
@@ -671,8 +746,12 @@ impl Runtime {
                 sequence,
                 session_dir,
             }) => {
-                if !self.accepts_content_output(&view, &session_dir, &content_render)
-                    || session_dir != self.session_dir(&view, cx)
+                if !self.accepts_content_output(
+                    &view,
+                    &session_dir,
+                    &content_render,
+                    source_revision,
+                ) || session_dir != self.session_dir(&view, cx)
                 {
                     return;
                 }
@@ -693,9 +772,32 @@ impl Runtime {
                     cx.notify();
                     return;
                 }
+                let progressive = self.views.get(&view).is_some_and(|attached| {
+                    content_render
+                        .as_ref()
+                        .and_then(|render| render.request_id.as_deref())
+                        .is_some_and(|id| {
+                            attached.queue.allows_intermediate(
+                                id,
+                                &session_dir,
+                                source_revision,
+                                attached
+                                    .content
+                                    .as_ref()
+                                    .and_then(|content| content.source_revision),
+                            )
+                        })
+                });
                 if let Some(entity) = self.views.get(&view).and_then(|a| a.view.upgrade()) {
                     let accepted = entity.update(cx, |view, cx| {
-                        view.show_with_revision(root, sequence, keys, source_revision, cx)
+                        view.show_with_revision(
+                            root,
+                            sequence,
+                            keys,
+                            source_revision,
+                            progressive,
+                            cx,
+                        )
                     });
                     if accepted
                         && let Some(title) = title

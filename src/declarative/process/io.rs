@@ -117,3 +117,11 @@ pub(super) fn encoded_size(message: &super::Outgoing<'_>) -> Result<usize> {
         .context("не удалось измерить сообщение расширения")?;
     Ok(count.0 + 1)
 }
+
+pub(super) fn encode(message: &super::Outgoing<'_>, size: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(size);
+    serde_json::to_writer(&mut bytes, message).context("не удалось записать JSON расширения")?;
+    bytes.push(b'\n');
+    debug_assert_eq!(bytes.len(), size);
+    Ok(bytes)
+}

@@ -64,7 +64,10 @@ Content `view`/`content_error` имеют marker `content_render`; у unsolicite
 poll/action/rehost output `request_id: null`. Только `render_done` с точным
 view/id/захваченной session завершает запрос. Это сохраняет один Render в
 процессе при повторных запросах той же source revision и при нескольких roots
-одного handler. Источник, copy, inline slots и native freshness gates не меняются.
+одного handler. Для дописываемого текста Desktop принимает промежуточное
+дерево подтверждённого запроса. Ревизия на экране продвигается вперёд
+в пределах текущей сессии и последовательности дописывания.
+При замене источника и ответах на действия нужна актуальная ревизия.
 
 Старые расширения продолжают legacy обмен без ожидания нового handshake;
 их source revision не даёт сильной гарантии точного ack. Чтобы получить новую
@@ -72,5 +75,9 @@ view/id/захваченной session завершает запрос. Это �
 `--components desktop extensions` по BUILDING.md и закрепляйте в
 repositories.json только опубликованную проверенную ревизию расширений.
 Полный wire-контракт и commands проверки — в `PROTOCOL.md` репозитория
-Proteus-desktop-extensions. Этот этап не обещает visible progress при
-непрерывном вводе: для него нужен отдельный atomic snapshot pipeline.
+Proteus-desktop-extensions.
+
+JSON большого Render измеряется и кодируется в потоке записи. Очередь
+учитывает локальный и общий бюджеты и оставляет место управляющим сообщениям.
+При перегрузке очередной Render повторяется с последним источником.
+Непринятое пользовательское действие получает явную ошибку.

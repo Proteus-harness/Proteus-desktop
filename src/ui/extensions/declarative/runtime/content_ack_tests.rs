@@ -81,6 +81,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
                     window: window.window_handle(),
                     route_generation: 0,
                     queue: ContentQueue::default(),
+                    retry_render: false,
                 },
             );
             runtime.render("content:one", cx);
@@ -290,6 +291,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
                         window: window.window_handle(),
                         route_generation: 0,
                         queue: ContentQueue::default(),
+                        retry_render: false,
                     },
                 );
             }

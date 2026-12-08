@@ -114,7 +114,7 @@ pub enum Outgoing<'a> {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         hidden: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        content: Option<RenderContent<'a>>,
+        content: Option<RenderContent>,
         #[serde(skip_serializing_if = "Option::is_none")]
         argument: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,15 +177,14 @@ pub struct Server {
 /// producers keep the existing owned-string path.
 #[derive(Clone, Debug)]
 pub enum ContentSource {
-    Owned(String),
+    Owned(Arc<str>),
     Shared(Arc<str>),
 }
 
 impl ContentSource {
     pub fn as_str(&self) -> &str {
         match self {
-            Self::Owned(source) => source,
-            Self::Shared(source) => source,
+            Self::Owned(source) | Self::Shared(source) => source,
         }
     }
 }
@@ -206,13 +205,13 @@ impl Serialize for ContentSource {
 
 impl From<String> for ContentSource {
     fn from(source: String) -> Self {
-        Self::Owned(source)
+        Self::Owned(source.into())
     }
 }
 
 impl From<&String> for ContentSource {
     fn from(source: &String) -> Self {
-        Self::Owned(source.clone())
+        Self::Owned(Arc::from(source.as_str()))
     }
 }
 
@@ -238,35 +237,34 @@ pub struct Content {
     pub source_revision: Option<u64>,
 }
 
-/// Render framing borrows the retained source until the transport has encoded
-/// it. Only appearance is per request; the queue owns the encoded bytes.
+/// Immutable render payload sent to the writer with its byte reservation.
 #[derive(Clone, Debug, Serialize)]
-pub struct RenderContent<'a> {
-    language: &'a str,
-    source: &'a str,
+pub struct RenderContent {
+    language: String,
+    pub(super) source: ContentSource,
     context: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_revision: Option<u64>,
 }
 
 impl Content {
-    pub fn for_render(&self, theme: Value) -> RenderContent<'_> {
+    pub fn for_render(&self, theme: Value) -> RenderContent {
         let mut context = self.context.as_object().cloned().unwrap_or_default();
         context.insert("theme".into(), theme);
         RenderContent {
-            language: &self.language,
-            source: self.source.as_str(),
+            language: self.language.clone(),
+            source: self.source.clone(),
             context: Value::Object(context),
             source_revision: self.source_revision,
         }
     }
 }
 
-impl RenderContent<'_> {
+impl RenderContent {
     pub fn preview(theme: Value) -> Self {
         Self {
-            language: "",
-            source: "",
+            language: String::new(),
+            source: "".into(),
             context: Value::Object(serde_json::Map::from_iter([("theme".into(), theme)])),
             source_revision: None,
         }
@@ -595,8 +593,8 @@ mod tests {
             hidden: false,
             argument: Some("entry-1-block-2".into()),
             content: Some(RenderContent {
-                language: "future-figure",
-                source: "original source\n",
+                language: "future-figure".into(),
+                source: "original source\n".into(),
                 context: serde_json::json!({}),
                 source_revision: None,
             }),
@@ -635,8 +633,11 @@ mod tests {
                     };
                     let theme = json!({"palette": ["α", 0.5]});
                     let payload = content.for_render(theme.clone());
-                    assert!(std::ptr::eq(payload.source, content.source.as_str()));
-                    assert!(std::ptr::eq(payload.language, content.language.as_str()));
+                    assert!(std::ptr::eq(
+                        payload.source.as_str(),
+                        content.source.as_str()
+                    ));
+                    assert_eq!(payload.language, content.language);
 
                     let mut former = content.clone();
                     if !former.context.is_object() {

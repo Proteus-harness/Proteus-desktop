@@ -8,6 +8,17 @@ use std::sync::{
 
 use anyhow::{Result, bail};
 
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("очередь сообщений расширения заполнена")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 #[derive(Default)]
 struct Used {
     count: usize,
@@ -38,17 +49,27 @@ impl Budget {
     }
 
     /// No waiting on the UI thread; admission precedes allocating encoded JSON.
-    pub(super) fn try_reserve(
+    pub(super) fn try_reserve_with_headroom(
         self: &Arc<Self>,
         bytes: usize,
         closed: &AtomicBool,
+        headroom_count: usize,
+        headroom_bytes: usize,
     ) -> Result<Permit> {
         let mut used = self.used.lock().unwrap();
         if closed.load(Ordering::Acquire) {
             bail!("транспорт расширения закрыт");
         }
-        if !self.fits(&used, bytes) {
-            bail!("очередь сообщений расширений заполнена");
+        let headroom_count = headroom_count.min(self.count / 8);
+        let headroom_bytes = headroom_bytes.min(self.bytes / 8);
+        if used.count >= self.count.saturating_sub(headroom_count)
+            || bytes
+                > self
+                    .bytes
+                    .saturating_sub(headroom_bytes)
+                    .saturating_sub(used.bytes)
+        {
+            return Err(Busy.into());
         }
         used.count += 1;
         used.bytes += bytes;
@@ -111,20 +132,6 @@ pub(super) struct Permit {
 }
 
 impl Permit {
-    pub(super) fn try_grow(&mut self, bytes: usize, closed: &AtomicBool) -> Result<()> {
-        let mut used = self.budget.used.lock().unwrap();
-        if closed.load(Ordering::Acquire) {
-            bail!("транспорт расширения закрыт");
-        }
-        let extra = bytes.saturating_sub(self.bytes);
-        if extra > self.budget.bytes.saturating_sub(used.bytes) {
-            bail!("очередь сообщений расширений заполнена");
-        }
-        used.bytes += extra;
-        self.bytes += extra;
-        Ok(())
-    }
-
     pub(super) fn shrink(&mut self, bytes: usize) {
         assert!(bytes <= self.bytes);
         let mut used = self.budget.used.lock().unwrap();
