@@ -174,7 +174,10 @@ fn representative_nondelta_events_flush_before_exact_barrier() {
             call_id: "call".into(),
             args_delta: "{}".into(),
         }),
-        runtime(Event::ToolCallRequested { call: call.clone() }),
+        runtime(Event::ToolCallRequested {
+            call: call.clone(),
+            parent_call_id: None,
+        }),
         runtime(Event::ToolCallResolved { call }),
         runtime(Event::ApprovalRequested {
             call_id: "call".into(),
@@ -391,6 +394,7 @@ fn original_observer_changes_and_public_metadata_projection_are_preserved() {
                     text: "original".into(),
                     images: Vec::new(),
                     tool: Some(AppTranscriptTool {
+                        parent_call_id: None,
                         terminal: None,
                         call_id: "collision".into(),
                         name: "tool".into(),
@@ -499,6 +503,7 @@ fn real_reducer_matches_at_completion_tool_and_turn_barriers() {
         delta(4, "", 14, 10),
         PumpItem::Event(event(
             Event::ToolCallRequested {
+                parent_call_id: None,
                 call: ToolCall::new("barrier", "tool", json!({})),
             },
             15,

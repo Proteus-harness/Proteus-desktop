@@ -97,6 +97,7 @@ mod tests {
                 text: "synthetic context".into(),
                 images: Vec::new(),
                 tool: tools.contains(&row).then(|| AppTranscriptTool {
+                    parent_call_id: None,
                     call_id: format!("context-{row}"),
                     name: "read_file".into(),
                     args: serde_json::Value::Null,

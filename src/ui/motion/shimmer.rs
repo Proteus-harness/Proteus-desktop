@@ -80,7 +80,9 @@ impl Render for Shimmer {
             .debug_selector(|| "chat-status-caption".into())
             .flex_initial()
             .self_start()
+            .min_w_0()
             .max_w_full()
+            .truncate()
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;

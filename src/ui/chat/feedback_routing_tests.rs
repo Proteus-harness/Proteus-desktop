@@ -108,6 +108,7 @@ fn reconnect_and_parallel_completion_yield_to_an_approved_running_tool() {
                 subagent: None,
                 streaming: false,
                 tool: Some(AppTranscriptTool {
+                    parent_call_id: None,
                     terminal: None,
                     call_id: "still-executing".into(),
                     name: "shell".into(),
@@ -171,6 +172,7 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
         subagent: None,
         streaming: false,
         tool: Some(AppTranscriptTool {
+            parent_call_id: None,
             call_id: name.into(),
             name: name.into(),
             args: serde_json::Value::Null,

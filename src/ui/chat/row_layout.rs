@@ -152,6 +152,7 @@ mod tests {
                     text: role.into(),
                     images: Vec::new(),
                     tool: (role == "system").then(|| AppTranscriptTool {
+                        parent_call_id: None,
                         terminal: None,
                         call_id: format!("call-{row}"),
                         name: "read_file".into(),

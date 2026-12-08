@@ -46,6 +46,7 @@ fn session_projection_shares_tool_payloads_and_preserves_wire_bytes() {
     session.transcript.apply_runtime(
         root,
         &Event::ToolCallRequested {
+            parent_call_id: None,
             call: ToolCall::new(
                 "call",
                 "read_many_files",
@@ -115,6 +116,7 @@ fn selected_tool_projection_preserves_indices_without_unrelated_payloads() {
         session.transcript.apply_runtime(
             root,
             &Event::ToolCallRequested {
+                parent_call_id: None,
                 call: ToolCall::new(id, name, json!({"plan": []})),
             },
         );
@@ -164,6 +166,7 @@ fn session_projection_keeps_a_captured_tool_unchanged_after_live_completion() {
     session.transcript.apply_runtime(
         root,
         &Event::ToolCallRequested {
+            parent_call_id: None,
             call: ToolCall::new("call", "read_file", json!({"path": "a"})),
         },
     );
@@ -223,6 +226,7 @@ fn session_projection_keeps_nested_child_tools_and_text_updates_separate() {
         session.transcript.apply_runtime(
             child,
             &Event::ToolCallRequested {
+                parent_call_id: None,
                 call: ToolCall::new(format!("child-{n}"), "read_file", json!({"path": n})),
             },
         );

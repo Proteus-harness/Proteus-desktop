@@ -152,6 +152,7 @@ mod tests {
                         images: vec![],
                         tool: (*role == "system").then(|| {
                             proteus_contracts::app_protocol::AppTranscriptTool {
+                                parent_call_id: None,
                                 call_id: format!("tool-{ix}"),
                                 name: "read_file".into(),
                                 args: serde_json::json!({"path": "fixture"}),

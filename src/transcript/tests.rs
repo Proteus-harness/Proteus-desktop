@@ -24,6 +24,7 @@ fn terminal_binding_is_visible_before_completion_and_survives_snapshot() {
     transcript.apply_runtime(
         thread,
         &Event::ToolCallRequested {
+            parent_call_id: None,
             call: ToolCall::new(
                 "exec",
                 "exec_command",
@@ -75,6 +76,7 @@ fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
     initial.apply_runtime(
         thread,
         &Event::ToolCallRequested {
+            parent_call_id: None,
             call: ToolCall::new(
                 "call",
                 "exec_command",
@@ -170,6 +172,7 @@ fn owned_tool_result_moves_direct_text_and_metadata_without_changing_frozen_rows
         transcript.apply_runtime(
             thread,
             &Event::ToolCallRequested {
+                parent_call_id: None,
                 call: ToolCall::new("call", "read_file", serde_json::json!({"path":"a"})),
             },
         );
@@ -216,6 +219,7 @@ fn owned_tool_results_keep_child_routing_and_orphan_behavior() {
     initial.apply_runtime(
         root,
         &Event::ToolCallRequested {
+            parent_call_id: None,
             call: ToolCall::new("same", "root_tool", serde_json::Value::Null),
         },
     );
@@ -230,6 +234,7 @@ fn owned_tool_results_keep_child_routing_and_orphan_behavior() {
     initial.apply_runtime(
         child,
         &Event::ToolCallRequested {
+            parent_call_id: None,
             call: ToolCall::new("same", "child_tool", serde_json::Value::Null),
         },
     );
@@ -332,7 +337,13 @@ fn subagent_tools_group_under_the_card() {
     );
     let call = ToolCall::new("c1", "read", serde_json::json!({"path": "a"}));
     assert_eq!(
-        transcript.apply_runtime(child, &Event::ToolCallRequested { call }),
+        transcript.apply_runtime(
+            child,
+            &Event::ToolCallRequested {
+                call,
+                parent_call_id: None
+            }
+        ),
         Change::Updated(0)
     );
     let result = ToolResult::ok("c1".to_owned(), "body");
@@ -414,6 +425,7 @@ fn late_binding_changes_snapshot_rows_even_when_tool_status_and_result_are_uncha
     let mut transcript = Transcript::default();
     let mut row = message("system", None, "");
     row.tool = Some(AppTranscriptTool {
+        parent_call_id: None,
         terminal: None,
         call_id: "spawn".into(),
         name: "spawn_agent".into(),
@@ -633,6 +645,7 @@ fn full_child_request_does_not_become_a_standalone_tool_or_touch_shared_progress
         },
     );
     let tool = |id| Event::ToolCallRequested {
+        parent_call_id: None,
         call: ToolCall::new(id, "fixture", serde_json::json!({})),
     };
     for index in 0..MAX_SUBAGENT_TOOLS {
@@ -692,6 +705,7 @@ fn every_tool_update_is_scoped_to_the_emitting_thread() {
     let mut initial = Transcript::default();
     initial.set_root_thread(Some(root));
     let ask = |name| Event::ToolCallRequested {
+        parent_call_id: None,
         call: ToolCall::new(id, name, serde_json::json!({})),
     };
     initial.apply_runtime(root, &ask("root"));

@@ -1,5 +1,5 @@
-//! A tool chain shows its count and most urgent status in the header.
-//! Expand it to see the individual calls.
+//! A tool chain shows its count and most urgent status in the header. A
+//! collapsed live tail uses the same line for the current activity caption.
 
 use std::ops::Range;
 
@@ -12,6 +12,7 @@ use crate::transcript::{Entry, tool_chain};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
 
+pub(super) mod nesting;
 mod summary;
 
 impl Chat {
@@ -123,6 +124,7 @@ pub(super) fn render_chain_header(
     entries: &[Entry],
     open: bool,
     connected: bool,
+    activity: Option<Entity<motion::Shimmer>>,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -135,14 +137,22 @@ pub(super) fn render_chain_header(
         .text_sm()
         .min_w_0()
         .chat_disclosure(cx)
-        .child(status_icon(status, connected))
-        .child(div().flex_none().child(format!("Инструменты · {count}")))
-        .child(chevron(
+        .debug_selector(|| "chat-tool-chain-header".into())
+        .child(div().flex_none().child(status_icon(status, connected)))
+        .child(match activity {
+            Some(caption) => caption.into_any_element(),
+            None => div()
+                .min_w_0()
+                .truncate()
+                .child(format!("Инструменты · {count}"))
+                .into_any_element(),
+        })
+        .child(div().flex_none().child(chevron(
             ElementId::NamedInteger("tool-chain-chevron".into(), head),
             open,
             muted,
             cx,
-        ))
+        )))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_chain(head, cx)))
         .into_any_element()
 }

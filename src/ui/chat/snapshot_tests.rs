@@ -397,6 +397,7 @@ fn patch_row(
         text: String::new(),
         images: Vec::new(),
         tool: Some(AppTranscriptTool {
+            parent_call_id: None,
             terminal: None,
             call_id: "patch-call".into(),
             name: crate::tool_display::APPLY_PATCH.into(),

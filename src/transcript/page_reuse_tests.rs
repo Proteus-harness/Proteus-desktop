@@ -25,6 +25,7 @@ fn page_reuses_first_live_text_without_changing_identity_fields_or_next_key() {
     let reasoning = row("reasoning", Some(7), "overlap 🦀");
     let mut tool = row("system", None, "");
     tool.tool = Some(AppTranscriptTool {
+        parent_call_id: None,
         terminal: None,
         call_id: "same-id".into(),
         name: "fixture".into(),

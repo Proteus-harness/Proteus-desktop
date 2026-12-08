@@ -327,18 +327,20 @@ impl Transcript {
                 images,
                 ..
             } => self.push_user(Some(*message_id), text, images.clone()),
-            Event::ToolCallRequested { call } => {
-                self.request_tool(thread_id, || AppTranscriptTool {
-                    terminal: None,
-                    call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    args: call.args.clone(),
-                    effective_args: None,
-                    status: "running".to_owned(),
-                    result: None,
-                    metadata: Value::Null,
-                })
-            }
+            Event::ToolCallRequested {
+                call,
+                parent_call_id,
+            } => self.request_tool(thread_id, || AppTranscriptTool {
+                parent_call_id: parent_call_id.clone(),
+                terminal: None,
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                args: call.args.clone(),
+                effective_args: None,
+                status: "running".to_owned(),
+                result: None,
+                metadata: Value::Null,
+            }),
             Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
                 tool.effective_args = Some(call.args.clone());
             }),
@@ -443,18 +445,20 @@ impl Transcript {
     /// event. Other events retain the same borrowed fold and routing rules.
     pub fn apply_runtime_owned(&mut self, thread_id: ThreadId, event: Event) -> Change {
         match event {
-            Event::ToolCallRequested { call } => {
-                self.request_tool(thread_id, || AppTranscriptTool {
-                    terminal: None,
-                    call_id: call.id,
-                    name: call.name,
-                    args: call.args,
-                    effective_args: None,
-                    status: "running".to_owned(),
-                    result: None,
-                    metadata: Value::Null,
-                })
-            }
+            Event::ToolCallRequested {
+                call,
+                parent_call_id,
+            } => self.request_tool(thread_id, || AppTranscriptTool {
+                parent_call_id,
+                terminal: None,
+                call_id: call.id,
+                name: call.name,
+                args: call.args,
+                effective_args: None,
+                status: "running".to_owned(),
+                result: None,
+                metadata: Value::Null,
+            }),
             Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
                 tool.effective_args = Some(call.args);
             }),
@@ -797,6 +801,7 @@ fn same_row(before: &Entry, after: &Entry) -> bool {
 
 fn same_tool(a: &AppTranscriptTool, b: &AppTranscriptTool) -> bool {
     a.call_id == b.call_id
+        && a.parent_call_id == b.parent_call_id
         && a.status == b.status
         && a.result == b.result
         && a.terminal == b.terminal

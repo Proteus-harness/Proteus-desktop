@@ -71,6 +71,7 @@ mod tests {
             text: "".into(),
             images: Vec::new(),
             tool: Some(Arc::new(AppTranscriptTool {
+                parent_call_id: None,
                 call_id: name.into(),
                 name: name.into(),
                 args: serde_json::Value::Null,

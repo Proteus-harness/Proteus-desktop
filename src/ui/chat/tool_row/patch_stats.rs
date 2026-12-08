@@ -59,6 +59,7 @@ mod tests {
 
     fn tool(patch: String) -> Arc<AppTranscriptTool> {
         Arc::new(AppTranscriptTool {
+            parent_call_id: None,
             terminal: None,
             call_id: "one".to_owned(),
             name: APPLY_PATCH.to_owned(),

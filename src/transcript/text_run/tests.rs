@@ -311,6 +311,7 @@ fn reverse_identity_lookup_preserves_nonassistant_metadata() {
             },
         ));
         entry.tool = Some(std::sync::Arc::new(AppTranscriptTool {
+            parent_call_id: None,
             terminal: None,
             call_id: "collision".into(),
             name: "fixture".into(),

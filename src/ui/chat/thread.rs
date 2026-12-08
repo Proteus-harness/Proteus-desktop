@@ -14,7 +14,7 @@ use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
 use super::images::{SentImages, render_sent_images};
 use super::replies::ReplyRoutes;
 use super::stamp;
-use super::tool_chain::{chain_reveal_key, render_chain_header, reveal_rows};
+use super::tool_chain::{chain_reveal_key, nesting, render_chain_header, reveal_rows};
 use super::tool_row::{render_tool, status_icon};
 use super::{Chat, ChatEvent};
 use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group};
@@ -83,6 +83,7 @@ struct RenderPass {
 pub(super) fn thread_renderer(
     chat: Entity<Chat>,
     frame_at: Instant,
+    activity_head: Option<u64>,
 ) -> impl FnMut(usize, &mut Window, &mut App) -> AnyElement {
     // The list element owns this closure for one layout's stable transcript.
     let mut pass = RenderPass::default();
@@ -91,7 +92,7 @@ pub(super) fn thread_renderer(
             return Empty.into_any_element();
         }
         chat.update(cx, |chat, cx| {
-            chat.render_row(index, &mut pass, frame_at, window, cx)
+            chat.render_row(index, &mut pass, frame_at, activity_head, window, cx)
         })
     }
 }
@@ -106,18 +107,11 @@ impl Chat {
 
     /// Tail settlement can change without a transcript splice (execution or
     /// Codex state). Invalidate just the former/new tail and its folded run.
-    pub(super) fn prepare_turn_stamp(
-        &mut self,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<usize> {
+    pub(super) fn prepare_turn_stamp(&mut self, tail_row: Option<usize>, cx: &mut Context<Self>) {
         let entries = self.display_transcript().entries();
-        let visible = stamp::last_visible(entries);
-        let tail_row =
-            visible.map(|row| self.chain_at(row, compact).map_or(row, |chain| chain.start));
         let tail = tail_row.map(|row| (entries[row].key, self.complete_stamp_tail()));
         if self.stamp_tail == tail {
-            return visible;
+            return;
         }
         let previous = self
             .stamp_tail
@@ -129,7 +123,6 @@ impl Chat {
                 .update(cx, |scroller, cx| scroller.remeasure_items(rows, cx));
         }
         self.stamp_tail = tail;
-        visible
     }
 
     pub(super) fn toggle_expanded(&mut self, key: u64, cx: &mut Context<Self>) {
@@ -201,6 +194,7 @@ impl Chat {
         ix: usize,
         pass: &mut RenderPass,
         frame_at: Instant,
+        activity_head: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -292,6 +286,7 @@ impl Chat {
                     &entries[chain.rows.clone()],
                     chain.open,
                     self.session.connected,
+                    (activity_head == Some(entry.key)).then(|| self.thinking_caption.clone()),
                     cx,
                 );
                 let members = if let Some(reveal) = &chain.moving {
@@ -340,7 +335,12 @@ impl Chat {
                     cx,
                 )
             }
-            (_, Role::System, Some(tool), _) => render_tool(self, entry, tool, expanded, false, cx),
+            (_, Role::System, Some(tool), _) => nesting::row(
+                entries,
+                ix,
+                render_tool(self, entry, tool, expanded, false, cx),
+                cx,
+            ),
             (_, Role::System, None, Some(agent)) => render_subagent(
                 entry.key,
                 SubagentSource::Progress(agent),
@@ -419,10 +419,16 @@ impl Chat {
         let entries = self.display_transcript().entries();
         let count = run.len();
         let mut block = v_flex().pl_4();
+        let start = run.start;
         for (n, entry) in entries[run].iter().enumerate() {
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
-                render_tool(self, entry, tool, expanded, moving_at.is_some(), cx)
+                nesting::row(
+                    entries,
+                    start + n,
+                    render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
+                    cx,
+                )
             } else {
                 super::reasoning::render(
                     entry,

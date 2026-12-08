@@ -140,6 +140,7 @@ mod tests {
 
     fn entry(key: u64, tool: bool) -> Entry {
         let tool = tool.then(|| AppTranscriptTool {
+            parent_call_id: None,
             terminal: None,
             call_id: format!("c{key}"),
             name: "read_file".into(),

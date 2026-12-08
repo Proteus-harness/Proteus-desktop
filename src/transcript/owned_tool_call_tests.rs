@@ -91,6 +91,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
             (
                 ROOT,
                 Event::ToolCallRequested {
+                    parent_call_id: None,
                     call: call("same", "root"),
                 },
                 Change::Pushed,
@@ -99,6 +100,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
             (
                 CHILD,
                 Event::ToolCallRequested {
+                    parent_call_id: None,
                     call: call("same", "child"),
                 },
                 Change::Updated(2),
@@ -106,6 +108,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
             (
                 CHILD,
                 Event::ToolCallRequested {
+                    parent_call_id: None,
                     call: call("same", "newest_child"),
                 },
                 Change::Updated(2),
@@ -128,6 +131,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
             (
                 FOREIGN,
                 Event::ToolCallRequested {
+                    parent_call_id: None,
                     call: call("foreign", "unbound"),
                 },
                 Change::None,
@@ -153,6 +157,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
             (
                 CHILD,
                 Event::ToolCallRequested {
+                    parent_call_id: None,
                     call: call("late", "finished_child"),
                 },
                 Change::None,
@@ -199,7 +204,13 @@ fn owned_calls_move_nested_payloads_and_detach_only_changed_frozen_rows() {
         let part_pointer = call.args["parts"][0]["text"].as_str().unwrap().as_ptr();
         let thread = if nested { CHILD } else { ROOT };
         assert_eq!(
-            transcript.apply_runtime_owned(thread, Event::ToolCallRequested { call }),
+            transcript.apply_runtime_owned(
+                thread,
+                Event::ToolCallRequested {
+                    call,
+                    parent_call_id: None
+                }
+            ),
             if nested {
                 Change::Updated(0)
             } else {
@@ -282,6 +293,7 @@ fn capped_child_and_unmatched_resolution_do_not_detach_shared_payloads() {
         transcript.apply_runtime_owned(
             CHILD,
             Event::ToolCallRequested {
+                parent_call_id: None,
                 call: ToolCall::new(format!("call-{index}"), "fixture", json!({"index": index})),
             },
         );
@@ -291,6 +303,7 @@ fn capped_child_and_unmatched_resolution_do_not_detach_shared_payloads() {
         transcript.apply_runtime_owned(
             CHILD,
             Event::ToolCallRequested {
+                parent_call_id: None,
                 call: ToolCall::new("over-cap", "fixture", json!({"body": "x".repeat(262_144)})),
             }
         ),

@@ -23,7 +23,7 @@ impl Render for GroupedRows {
             stamp::last_visible,
         );
         let mut render =
-            crate::ui::chat::thread::thread_renderer(self.chat.clone(), Instant::now());
+            crate::ui::chat::thread::thread_renderer(self.chat.clone(), Instant::now(), None);
         list(bar.list.clone(), move |ix, window, cx| {
             let row = if ix == range.rows {
                 div().h(px(0.)).into_any_element()
@@ -51,6 +51,7 @@ fn messages(hidden_suffix: bool) -> Vec<AppTranscriptMessage> {
             text: "synthetic row".into(),
             images: Vec::new(),
             tool: (1..6).contains(&row).then(|| AppTranscriptTool {
+                parent_call_id: None,
                 call_id: format!("call-{row}"),
                 name: "read_file".into(),
                 args: serde_json::json!({"path":"synthetic.rs"}),
