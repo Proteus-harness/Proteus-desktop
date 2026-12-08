@@ -366,6 +366,7 @@ mod tests {
             direction: Default::default(),
             gap: Default::default(),
             transition: None,
+            popup_layout: None,
             children: children.clone(),
         };
         let mut images = Images::default();

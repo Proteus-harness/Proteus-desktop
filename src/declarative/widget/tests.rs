@@ -220,12 +220,14 @@ fn reads_a_nested_tree_with_defaults() {
         direction,
         gap,
         transition,
+        popup_layout,
         children,
     } = node
     else {
         panic!("stack expected");
     };
     assert_eq!(transition, None);
+    assert_eq!(popup_layout, None);
     assert_eq!(
         (direction, gap, children.len()),
         (Direction::Column, Gap::Small, 3)

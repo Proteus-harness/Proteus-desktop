@@ -70,6 +70,29 @@ pub struct SettingReset {
     pub value: Option<Value>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupWidth {
+    #[default]
+    FitContent,
+    Fixed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupPage {
+    #[default]
+    Home,
+    Child,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PopupLayout {
+    pub width: PopupWidth,
+    pub page: PopupPage,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
@@ -307,6 +330,8 @@ pub enum Node {
         options: Vec<String>,
         selected: Option<usize>,
         #[serde(default)]
+        empty_label: Option<String>,
+        #[serde(default)]
         disabled: bool,
         action: String,
     },
@@ -318,6 +343,9 @@ pub enum Node {
         /// Stable page key; changing it uses the shared page transition.
         #[serde(default)]
         transition: Option<String>,
+        /// On a popup root, controls sizing and the cached home page.
+        #[serde(default)]
+        popup_layout: Option<PopupLayout>,
         #[serde(default)]
         children: Vec<Node>,
     },

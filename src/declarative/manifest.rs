@@ -35,6 +35,9 @@ pub struct Manifest {
     /// State-only widgets can opt out before tool payloads are copied/encoded.
     #[serde(default = "session_entries_default")]
     pub session_entries: bool,
+    /// An index-preserving projection of user boundaries and exact tool inputs.
+    #[serde(default)]
+    pub session_entry_tools: Option<Vec<String>>,
     #[serde(default)]
     pub dependencies: Dependencies,
     /// Packaged skill directories linked from settings. They do not install
@@ -429,6 +432,26 @@ pub fn parse(text: &str) -> Result<Manifest> {
             bail!("unsupported or duplicate required extension feature {feature:?}");
         }
     }
+    if let Some(names) = &manifest.session_entry_tools {
+        if !manifest.session_events
+            || !manifest.session_entries
+            || !manifest.dependencies.core
+            || !required.iter().any(|feature| feature.as_str() == super::protocol::SESSION_ENTRY_TOOLS)
+        {
+            bail!("session_entry_tools requires Core, session entries and session.entries.tools.v1");
+        }
+        let mut seen = std::collections::HashSet::new();
+        if names.is_empty()
+            || names.iter().any(|name| {
+                name.is_empty()
+                    || name.trim() != name
+                    || name.chars().any(char::is_control)
+                    || !seen.insert(name)
+            })
+        {
+            bail!("session_entry_tools must list unique non-empty tool names");
+        }
+    }
     if !manifest.dependencies.core
         && !manifest
             .required_features
@@ -636,6 +659,28 @@ mod tests {
                 .unwrap()
                 .accepts_session_update(&state)
         );
+    }
+
+    #[test]
+    fn exact_tool_subscription_requires_session_entries_and_a_capability() {
+        let mut value = serde_json::json!({"protocol":4,"id":"demo","title":"Demo","command":["run"],
+            "session_events":true, "session_entry_tools":["tools/a", "update_plan"],
+            "surfaces":{"badge":{}}});
+        assert!(parse(&value.to_string()).is_err());
+        value["required_features"] = serde_json::json!([super::super::protocol::SESSION_ENTRY_TOOLS]);
+        let manifest = parse(&value.to_string()).unwrap();
+        assert_eq!(manifest.session_entry_tools.unwrap(), ["tools/a", "update_plan"]);
+
+        let mut no_entries = value.clone();
+        no_entries["session_entries"] = serde_json::json!(false);
+        assert!(parse(&no_entries.to_string()).is_err());
+        let mut no_events = value.clone();
+        no_events["session_events"] = serde_json::json!(false);
+        assert!(parse(&no_events.to_string()).is_err());
+        for invalid in [serde_json::json!([]), serde_json::json!(["a", "a"]), serde_json::json!([" a"])] {
+            value["session_entry_tools"] = invalid;
+            assert!(parse(&value.to_string()).is_err());
+        }
     }
 
     fn write(root: &Path, folder: &str, text: &str) {

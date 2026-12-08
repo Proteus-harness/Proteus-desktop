@@ -59,7 +59,7 @@ impl DeclarativeBadge {
         } else {
             Placement::Bottom
         };
-        // Changing the model or effort changes the composer label's width.
+        // A changed badge label may resize its anchor while the popup is open.
         // Keep the opening center relative to the same left edge.
         let mut anchor = self.bounds.get();
         if place.is_composer() && self.popup_anchor_width > px(0.) {
@@ -113,8 +113,12 @@ impl DeclarativeBadge {
                             let action = super::installed(this.host.extension())
                                 .and_then(|extension| extension.manifest.surfaces.popup.as_ref())
                                 .and_then(|popup| popup.escape_action.clone());
-                            if let Some(action) = action {
-                                this.view.update(cx, |view, cx| view.act(action, None, cx));
+                            if let Some(action) = action
+                                && let Some(view) = this.popup.current().and_then(|popup| {
+                                    popup.view.clone().downcast::<DeclarativeView>().ok()
+                                })
+                            {
+                                view.update(cx, |view, cx| view.act(action, None, cx));
                             } else {
                                 this.close_popup(window, cx);
                             }

@@ -185,10 +185,16 @@ impl Runtime {
                         .accepts_session_update(&event.update)
                         && this.session_events.admit(event.event_id)
                     {
+                        let selected = this
+                            .extension
+                            .manifest
+                            .session_entry_tools
+                            .as_deref()
+                            .and_then(|names| event.update.only_tools(names));
                         this.send(&Outgoing::SessionUpdate {
                             context: &session_context,
                             session_dir: &event.session_dir,
-                            update: &event.update,
+                            update: selected.as_ref().unwrap_or(&event.update),
                         });
                     }
                 })
@@ -248,7 +254,11 @@ impl Runtime {
             window_visual,
         });
         if self.lifetime.session() && self.extension.manifest.session_events && !snapshot_known {
-            self.send(&host.session_snapshot(self.extension.manifest.session_entries, cx));
+            self.send(&host.session_snapshot(
+                self.extension.manifest.session_entries,
+                self.extension.manifest.session_entry_tools.as_deref(),
+                cx,
+            ));
         }
         if self.lifetime.session() && initialize_navigation {
             // Context/snapshot do not carry per-context document selection.

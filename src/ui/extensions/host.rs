@@ -84,8 +84,11 @@ impl Host {
     pub(in crate::ui) fn session_snapshot(
         &self,
         include_entries: bool,
+        entry_tools: Option<&[String]>,
         cx: &App,
     ) -> crate::declarative::protocol::Outgoing<'static> {
+        use crate::declarative::session::SnapshotEntries;
+
         let projection = self
             .supports_core(cx)
             .then(|| {
@@ -93,13 +96,15 @@ impl Host {
                     host.session().map(|session| {
                         (
                             Box::new(session_projection::state(session, host.activity().cloned())),
-                            if include_entries {
-                                session_projection::entries(
+                            if !include_entries {
+                                SnapshotEntries::All(Vec::new())
+                            } else if let Some(names) = entry_tools {
+                                session_projection::tool_entries(session, names)
+                            } else {
+                                SnapshotEntries::All(session_projection::entries(
                                     session,
                                     0..session.transcript.entries().len(),
-                                )
-                            } else {
-                                Vec::new()
+                                ))
                             },
                         )
                     })
@@ -107,9 +112,10 @@ impl Host {
                 .flatten()
             })
             .flatten();
-        let (state, entries) = projection.map_or((None, Vec::new()), |(state, entries)| {
-            (Some(state), entries)
-        });
+        let (state, entries) = projection.map_or(
+            (None, SnapshotEntries::All(Vec::new())),
+            |(state, entries)| (Some(state), entries),
+        );
         crate::declarative::protocol::Outgoing::SessionSnapshot {
             context: self.scope(),
             session_dir: self.session_dir(cx),

@@ -107,6 +107,57 @@ fn session_projection_shares_tool_payloads_and_preserves_wire_bytes() {
 }
 
 #[test]
+fn selected_tool_projection_preserves_indices_without_unrelated_payloads() {
+    let root = Uuid::from_u128(1);
+    let mut session = Session::new("synthetic".into());
+    session.transcript.push_user(None, "First turn", vec![]);
+    for (id, name) in [("other", "tools/update_plan"), ("plan", "update_plan")] {
+        session.transcript.apply_runtime(
+            root,
+            &Event::ToolCallRequested {
+                call: ToolCall::new(id, name, json!({"plan": []})),
+            },
+        );
+        session.transcript.apply_runtime(
+            root,
+            &Event::ToolFinished {
+                result: ToolResult::ok(id.into(), "large output".repeat(1024))
+                    .with_metadata(json!({"large": "metadata".repeat(1024)})),
+            },
+        );
+    }
+    session.transcript.push_user(None, "Next turn", vec![]);
+    let names = vec!["update_plan".into()];
+    let expected_input = proteus_contracts::app_protocol::AppToolState::from(
+        session.transcript.entries()[2].tool.as_deref().unwrap(),
+    );
+    let entries = serde_json::to_value(session_projection::tool_entries(&session, &names)).unwrap();
+    let expected = json!([
+        {"role": "user"},
+        null,
+        {"role": "system", "tool": expected_input},
+        {"role": "user"}
+    ]);
+    assert_eq!(entries, expected);
+
+    let update = session_projection::changed(
+        &session,
+        Change::Spliced {
+            start: 1,
+            removed: 4,
+            inserted: 2,
+        },
+    )
+    .unwrap();
+    let wire = serde_json::to_value(update.only_tools(&names).unwrap()).unwrap();
+    assert_eq!(
+        wire,
+        json!({"type": "entries", "start": 1, "removed": 4,
+        "entries": [null, expected[2]]})
+    );
+}
+
+#[test]
 fn session_projection_keeps_a_captured_tool_unchanged_after_live_completion() {
     let root = Uuid::from_u128(1);
     let mut session = Session::new("synthetic".into());

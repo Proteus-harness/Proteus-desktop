@@ -544,6 +544,7 @@ impl DeclarativeView {
                 gap,
                 transition,
                 children,
+                ..
             } => {
                 let base = match direction {
                     Direction::Column => v_flex(),

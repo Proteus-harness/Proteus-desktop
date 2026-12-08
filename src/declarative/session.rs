@@ -42,6 +42,64 @@ pub struct Entry {
     pub subagent: Option<Arc<AppTranscriptSubagent>>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum SnapshotEntries {
+    All(Vec<Entry>),
+    Tools(Vec<Option<ToolEntry>>),
+}
+
+/// The input and status of a selected tool, or a user boundary. Other rows
+/// are null so run boundaries and subsequent patch indices stay aligned.
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolEntry {
+    role: &'static str,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_tool_input"
+    )]
+    tool: Option<Arc<AppTranscriptTool>>,
+}
+
+impl ToolEntry {
+    pub fn project(
+        role: &'static str,
+        tool: Option<&Arc<AppTranscriptTool>>,
+        names: &[String],
+    ) -> Option<Self> {
+        let tool = tool.filter(|tool| names.contains(&tool.name));
+        (role == "user" || tool.is_some()).then(|| Self {
+            role,
+            tool: tool.cloned(),
+        })
+    }
+}
+
+fn serialize_tool_input<S: Serializer>(
+    tool: &Option<Arc<AppTranscriptTool>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    // The same wire fields as AppToolState, borrowing the payload for the
+    // synchronous encoder instead of copying its potentially large inputs.
+    #[derive(Serialize)]
+    struct ToolInput<'a> {
+        call_id: &'a str,
+        name: &'a str,
+        status: &'a str,
+        args: &'a serde_json::Value,
+        effective_args: Option<&'a serde_json::Value>,
+    }
+    tool.as_ref()
+        .map(|tool| ToolInput {
+            call_id: &tool.call_id,
+            name: &tool.name,
+            status: &tool.status,
+            args: &tool.args,
+            effective_args: tool.effective_args.as_ref(),
+        })
+        .serialize(serializer)
+}
+
 pub(super) fn serialize_shared<T: Serialize, S: Serializer>(
     value: &Option<Arc<T>>,
     serializer: S,
@@ -60,4 +118,31 @@ pub enum Update {
         removed: usize,
         entries: Vec<Entry>,
     },
+    #[serde(rename = "entries")]
+    ToolEntries {
+        start: usize,
+        removed: usize,
+        entries: Vec<Option<ToolEntry>>,
+    },
+}
+
+impl Update {
+    pub fn only_tools(&self, names: &[String]) -> Option<Self> {
+        let Self::Entries {
+            start,
+            removed,
+            entries,
+        } = self
+        else {
+            return None;
+        };
+        Some(Self::ToolEntries {
+            start: *start,
+            removed: *removed,
+            entries: entries
+                .iter()
+                .map(|entry| ToolEntry::project(entry.role, entry.tool.as_ref(), names))
+                .collect(),
+        })
+    }
 }

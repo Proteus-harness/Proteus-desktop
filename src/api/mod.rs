@@ -16,7 +16,7 @@ use proteus_contracts::app_protocol::http::{
 };
 use proteus_contracts::app_protocol::settings::SessionSettingUpdate;
 use proteus_contracts::app_protocol::{
-    AppBootstrap, AppContextMapSnapshot, AppServerEvent, AppSessionSummary, AppTranscriptTurns,
+    AppBootstrap, AppContextUsageSnapshot, AppServerEvent, AppSessionSummary, AppTranscriptTurns,
     StdioOutput,
 };
 use proteus_contracts::contracts::{ApprovalCacheScope, UserInputResponse};
@@ -316,8 +316,16 @@ impl Api {
         self.get("/config/local", Some(session_dir))
     }
 
-    pub fn context(&self, session_dir: &Path) -> Result<AppContextMapSnapshot> {
-        self.get("/context", Some(session_dir))
+    pub fn context_usage(&self, session_dir: &Path) -> Result<Option<AppContextUsageSnapshot>> {
+        #[derive(Deserialize)]
+        struct Usage {
+            latest_usage: Option<AppContextUsageSnapshot>,
+        }
+
+        // Older servers ignore the view query. Both response shapes have the
+        // same latest_usage field, so a retry or capability probe is unnecessary.
+        let usage: Usage = self.get_with("/context", Some(session_dir), &[("view", "usage")])?;
+        Ok(usage.latest_usage)
     }
 
     pub fn set_session_setting(

@@ -17,7 +17,7 @@ use super::render;
 use super::runtime::Runtime;
 use crate::declarative::presentation::{Face, Presentation};
 use crate::declarative::protocol::{Content, Outgoing, SurfaceKind};
-use crate::declarative::widget::Node;
+use crate::declarative::widget::{Node, PopupPage};
 use crate::ui::kit;
 
 /// A user gesture can change content height. Runtime notifications and the
@@ -35,6 +35,14 @@ pub(super) enum Reset {
 pub(super) type Snapshot = (Rc<Node>, HashMap<String, String>);
 
 fn popup_subpage(root: &Node) -> bool {
+    if let Node::Stack {
+        popup_layout: Some(layout),
+        ..
+    } = root
+    {
+        return layout.page == PopupPage::Child;
+    }
+    // Older packages implied navigation by adding a back button to a picker.
     let mut has_back = false;
     root.visit(&mut |node| {
         has_back |= matches!(
@@ -46,6 +54,25 @@ fn popup_subpage(root: &Node) -> bool {
         );
     });
     has_back
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn an_explicit_popup_page_does_not_follow_the_picker_back_button() {
+    let mut wire = serde_json::json!({"type": "stack", "children": [{
+        "type": "picker", "id": "items", "options": [], "action": "select", "back_action": "back"
+    }]});
+    let root = serde_json::from_value(wire.clone()).unwrap();
+    assert!(popup_subpage(&root));
+
+    wire["popup_layout"] = serde_json::json!({"page": "home"});
+    let root = serde_json::from_value(wire.clone()).unwrap();
+    assert!(!popup_subpage(&root));
+
+    wire["children"] = serde_json::json!([]);
+    wire["popup_layout"] = serde_json::json!({"page": "child"});
+    let root = serde_json::from_value(wire).unwrap();
+    assert!(popup_subpage(&root));
 }
 
 pub(super) struct DeclarativeView {
@@ -753,12 +780,18 @@ impl DeclarativeView {
                 id,
                 options,
                 selected,
+                empty_label,
                 disabled,
                 action,
             } => {
                 if let Some(stepper) = self.steps.get(id) {
                     stepper.update(cx, |stepper, cx| {
-                        if stepper.sync_options(options, *selected, *disabled) {
+                        if stepper.sync_options(
+                            options,
+                            *selected,
+                            empty_label.as_deref(),
+                            *disabled,
+                        ) {
                             cx.notify();
                         }
                     });
@@ -768,6 +801,7 @@ impl DeclarativeView {
                         super::steps::Stepper::new(
                             options.clone(),
                             *selected,
+                            empty_label.clone(),
                             *disabled,
                             move |index, cx| {
                                 let _ = this.update(cx, |this, cx| {

@@ -1,8 +1,6 @@
-//! Reasoning effort as a stepped track: a tick per effort, the filled part up
-//! to the chosen one and a square thumb on it, cornered like the other
-//! controls. A click or a drag along the track picks a step; the session
-//! hears about it when the button is released. The track takes the chooser's
-//! width, never its labels'.
+//! A stepped track with a tick for each option and a thumb on the chosen one.
+//! A click or drag picks a step, then release commits it. The track fills the
+//! chooser width.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,6 +14,7 @@ use crate::ui::{motion, prefs};
 pub(super) struct Stepper {
     options: Vec<String>,
     selected: Option<usize>,
+    empty_label: Option<String>,
     disabled: bool,
     scrub: Option<usize>,
     track: Rc<Cell<Bounds<Pixels>>>,
@@ -44,12 +43,14 @@ impl Stepper {
     pub fn new(
         options: Vec<String>,
         selected: Option<usize>,
+        empty_label: Option<String>,
         disabled: bool,
         changed: impl Fn(usize, &mut App) + 'static,
     ) -> Self {
         Self {
             options,
             selected,
+            empty_label,
             disabled,
             scrub: None,
             track: Rc::default(),
@@ -62,8 +63,13 @@ impl Stepper {
         &mut self,
         options: &[String],
         selected: Option<usize>,
+        empty_label: Option<&str>,
         disabled: bool,
     ) -> bool {
+        let label_changed = self.empty_label.as_deref() != empty_label;
+        if label_changed {
+            self.empty_label = empty_label.map(str::to_owned);
+        }
         if self.options != options {
             self.scrub = None;
             self.thumb.set(None);
@@ -71,7 +77,7 @@ impl Stepper {
         } else if self.disabled != disabled {
             self.scrub = None;
         } else if self.selected == selected {
-            return false;
+            return label_changed;
         }
         self.selected = selected;
         self.disabled = disabled;
@@ -106,7 +112,8 @@ impl Render for Stepper {
                     shown
                         .and_then(|index| self.options.get(index))
                         .cloned()
-                        .unwrap_or_else(|| "Effort не выбран".into()),
+                        .or_else(|| self.empty_label.clone())
+                        .unwrap_or_else(|| "Не выбрано".into()),
                 ),
             )
             .child(self.pill(count, shown, cx))
@@ -343,19 +350,29 @@ mod tests {
     #[::core::prelude::v1::test]
     fn refreshed_options_invalidate_a_pending_position_but_selection_alone_does_not() {
         let options = ["Low", "Medium", "High"].map(str::to_owned);
-        let mut stepper = Stepper::new(options.to_vec(), Some(0), false, |_, _| {});
+        let mut stepper = Stepper::new(options.to_vec(), Some(0), None, false, |_, _| {});
         stepper.scrub = Some(2);
-        assert!(!stepper.sync_options(&options, Some(0), false));
-        assert!(stepper.sync_options(&options, Some(1), false));
+        assert!(!stepper.sync_options(&options, Some(0), None, false));
+        assert!(stepper.sync_options(&options, Some(1), None, false));
         assert_eq!(stepper.scrub, Some(2));
         let reordered = [options[2].clone(), options[0].clone(), options[1].clone()];
-        assert!(stepper.sync_options(&reordered, Some(1), false));
+        assert!(stepper.sync_options(&reordered, Some(1), None, false));
         assert_eq!(stepper.scrub, None);
         stepper.scrub = Some(2);
-        assert!(stepper.sync_options(&reordered, None, true));
+        assert!(stepper.sync_options(&reordered, None, None, true));
         assert_eq!(stepper.scrub, None);
         assert!(stepper.disabled());
         assert_eq!(stepper.selected, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn refreshing_the_empty_label_updates_an_unselected_stepper() {
+        let options = ["Low", "High"].map(str::to_owned);
+        let mut stepper = Stepper::new(options.to_vec(), None, None, false, |_, _| {});
+        assert!(stepper.sync_options(&options, None, Some("Use preset"), false));
+        assert_eq!(stepper.empty_label.as_deref(), Some("Use preset"));
+        assert!(!stepper.sync_options(&options, None, Some("Use preset"), false));
+        assert!(stepper.sync_options(&options, None, None, false));
     }
 
     #[::core::prelude::v1::test]

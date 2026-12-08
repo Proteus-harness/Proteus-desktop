@@ -4,7 +4,7 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use crate::declarative::widget::{Direction, Gap, Node, TextSize};
+use crate::declarative::widget::{Direction, Gap, Node, PopupWidth, TextSize};
 use crate::ui::prefs;
 
 use super::DeclarativeView;
@@ -22,6 +22,18 @@ struct Key {
     limit: Pixels,
 }
 
+fn uses_declared_width(root: &Node) -> bool {
+    match root {
+        Node::Stack {
+            popup_layout: Some(layout),
+            ..
+        } => layout.width == PopupWidth::Fixed,
+        // Compatibility with packages that used a transition to keep one width.
+        Node::Stack { transition, .. } => transition.is_some(),
+        _ => false,
+    }
+}
+
 impl Width {
     pub(in super::super) fn fit(
         &mut self,
@@ -34,14 +46,7 @@ impl Width {
         let Some(root) = state.popup_tree() else {
             return limit;
         };
-        // A paged popup shares one frame across its main screen and pickers.
-        if matches!(
-            root,
-            Node::Stack {
-                transition: Some(_),
-                ..
-            }
-        ) {
+        if uses_declared_width(root) {
             return limit;
         }
         let theme = cx.theme();
@@ -189,14 +194,47 @@ impl Measure<'_> {
             Node::Select { label, .. } | Node::Disclosure { label, .. } => {
                 self.normal(label) + self.units(34.)
             }
-            Node::Steps { options, .. } => {
+            Node::Steps {
+                options,
+                selected,
+                empty_label,
+                ..
+            } => {
                 // Allow every thumb position to remain reachable.
-                self.units(28. + 10. * options.len().saturating_sub(1) as f32)
-                    .max(self.units(104.))
+                let track = self
+                    .units(28. + 10. * options.len().saturating_sub(1) as f32)
+                    .max(self.units(104.));
+                if let (None, Some(label)) = (selected, empty_label) {
+                    track.max(self.label(label, TextSize::Small, false, false))
+                } else {
+                    track
+                }
             }
             Node::Divider {} => px(0.),
             _ => return None,
         };
         Some(width.min(self.key.limit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn an_explicit_popup_width_does_not_follow_the_transition() {
+        let mut wire = json!({"type": "stack", "transition": "page"});
+        let root = serde_json::from_value(wire.clone()).unwrap();
+        assert!(uses_declared_width(&root));
+
+        wire["popup_layout"] = json!({"width": "fit_content"});
+        let root = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!uses_declared_width(&root));
+
+        wire["transition"] = serde_json::Value::Null;
+        wire["popup_layout"] = json!({"width": "fixed"});
+        let root = serde_json::from_value(wire).unwrap();
+        assert!(uses_declared_width(&root));
     }
 }

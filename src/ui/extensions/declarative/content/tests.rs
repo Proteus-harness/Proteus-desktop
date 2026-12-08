@@ -869,6 +869,7 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
                 direction: Direction::Column,
                 gap: Gap::None,
                 transition: None,
+                popup_layout: None,
                 children: vec![
                     visible,
                     Node::Disclosure {
@@ -888,6 +889,7 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
                 direction: Direction::Column,
                 gap: Gap::None,
                 transition: None,
+                popup_layout: None,
                 children: vec![
                     preview.clone(),
                     Node::Disclosure {

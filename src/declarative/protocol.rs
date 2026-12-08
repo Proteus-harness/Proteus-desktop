@@ -16,9 +16,11 @@ use super::widget::Node;
 pub const PROTOCOL: u32 = 4;
 pub const CONTENT_RENDER_ACK: &str = "surfaces.content.render_ack.v1";
 pub const PANEL_VISIBILITY: &str = "surfaces.panel.visibility.v1";
+pub const SESSION_ENTRY_TOOLS: &str = "session.entries.tools.v1";
 
 pub const FEATURES: &[&str] = &[
     "session.state_only.v1",
+    SESSION_ENTRY_TOOLS,
     "session.settings.v1",
     "session.tool_state.v1",
     "widgets.controls.v1",
@@ -31,7 +33,9 @@ pub const FEATURES: &[&str] = &[
     "widgets.picker.v3",
     "widgets.picker.v4",
     "widgets.steps.state.v1",
+    "widgets.steps.empty_label.v1",
     "widgets.transitions.v1",
+    "widgets.popup_layout.v1",
     "widgets.sortable.v1",
     "widgets.status.v1",
     "widgets.diff.v1",
@@ -87,7 +91,7 @@ pub enum Outgoing<'a> {
         context: String,
         session_dir: Option<PathBuf>,
         state: Option<Box<super::session::State>>,
-        entries: Vec<super::session::Entry>,
+        entries: super::session::SnapshotEntries,
     },
     // The writer encodes this before returning; only the frame bytes are queued.
     SessionUpdate {
