@@ -30,16 +30,16 @@ def _detach(path, revision):
                    stdout=subprocess.DEVNULL)
 
 
-def resolve(name):
+def resolve(name, *, pinned=False):
     spec = json.loads((ROOT / "repositories.json").read_text())[name]
     override = os.environ.get(spec["env"])
-    if override:
+    if override and not pinned:
         path = Path(override).expanduser().resolve()
         if not (path / spec["marker"]).is_file():
             raise SystemExit(f"Invalid {spec['env']}: {path}")
         return path
     local = (ROOT / spec["local"]).resolve()
-    if (local / spec["marker"]).is_file():
+    if not pinned and (local / spec["marker"]).is_file():
         return local
     path = ROOT / "build/sources" / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,6 +53,10 @@ def resolve(name):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     if not present:
         _run_git(["git", "fetch", "origin", revision], path)
+    if pinned and subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=no"], cwd=path, text=True,
+    ).strip():
+        raise SystemExit(f"Tracked changes in pinned source checkout: {path}")
     _detach(path, revision)
     return path
 

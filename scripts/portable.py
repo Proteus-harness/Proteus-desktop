@@ -204,6 +204,8 @@ def parser():
                        help="copy a complete ready --base intact; no builds or source resolution")
     result.add_argument("--base", type=Path, default=None,
                         help="ready portable (default: build/Proteus-Forge under Forge, otherwise build/Proteus)")
+    result.add_argument("--pinned", action="store_true",
+                        help="resolve only the recorded Core, Modules and Extensions revisions")
     result.add_argument("--forge", action="store_true",
                         help="use build/Proteus-Forge (run through Core's scripts/with-forge)")
     result.add_argument("--debug", action="store_true", help="use debug instead of ordinary release builds")
@@ -222,6 +224,8 @@ def main(argv=None):
     selected = tuple(COMPONENTS if args.full else args.components or ("desktop",))
     if args.reuse_binaries:
         selected = ()
+    if args.pinned and not args.full:
+        arguments.error("--pinned requires --full so every packaged source follows its pin")
     forge_active = bool(os.environ.get("PROTEUS_FORGE_BINARY"))
     if args.forge and selected and not args.plan and not forge_active:
         arguments.error("--forge builds must run through Core's scripts/with-forge")
@@ -310,6 +314,9 @@ def _update(args, selected, portable):
     base_input = args.base or portable
     base = base_input.resolve()
     print(f"Base: {base}")
+    pinned = getattr(args, "pinned", False)
+    if pinned:
+        print("Sources: pinned revisions")
     if args.forge:
         print(f"Forge portable: {portable}")
     for component in COMPONENTS:
@@ -324,13 +331,14 @@ def _update(args, selected, portable):
     if selected:
         limit()
     roots = {"desktop": NATIVE}
+    resolve_source = lambda source: resolve(source, pinned=True) if pinned else resolve(source)
     # Resolve only chosen sources; modules also need read-only hook SDK sources.
     if "core" in selected or "modules" in selected:
-        roots["core"] = resolve("harness")
+        roots["core"] = resolve_source("harness")
     if "modules" in selected:
-        roots["modules"] = resolve("modules")
+        roots["modules"] = resolve_source("modules")
     if "extensions" in selected:
-        roots["extensions"] = resolve("extensions")
+        roots["extensions"] = resolve_source("extensions")
     if "extensions" in selected and "desktop" not in selected:
         verify_extension_source(roots["extensions"], record)
     BUILD.mkdir(parents=True, exist_ok=True)
@@ -362,7 +370,13 @@ def _update(args, selected, portable):
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
         # Reject incomplete selected packaging before replacing a working installation.
-        read_record(stage, verify_compatibility=True)
+        packaged = read_record(stage, verify_compatibility=True)
+        if pinned:
+            pins = json.loads((NATIVE / "repositories.json").read_text())
+            for component, key in (("core", "harness"), ("modules", "modules"), ("extensions", "extensions")):
+                recorded = packaged["sources"][SOURCE_NAMES[component]]
+                if recorded["commit"] != pins[key]["rev"] or recorded["dirty"]:
+                    raise SystemExit(f"Staged {component} does not match pinned revision {pins[key]['rev']}")
         publish(stage, portable)
     finally:
         if stage.exists():

@@ -182,6 +182,22 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertEqual(release.git(target, "rev-parse", "HEAD"), newer)
             self.assertEqual(list(target.parent.iterdir()), [target])
 
+    def test_pinned_resolution_ignores_development_overrides(self):
+        source = self.source["extensions"]
+        pin = release.git(source, "rev-parse", "HEAD")
+        (source / "tracked.txt").write_text("development version")
+        self.commit(source)
+        checkout = self.desktop / "build/sources/extensions"
+        env = "PROTEUS_TEST_LOCAL_EXTENSIONS_SOURCE"
+        (self.desktop / "repositories.json").write_text(json.dumps({"extensions": {
+            "url": source.as_uri(), "rev": pin, "env": env,
+            "marker": "Cargo.toml", "local": "no-sibling",
+        }}))
+        with patch.object(sources, "ROOT", self.desktop), patch.dict(os.environ, {env: str(source)}):
+            self.assertEqual(sources.resolve("extensions"), source)
+            self.assertEqual(sources.resolve("extensions", pinned=True), checkout)
+            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), pin)
+
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
         self.assertEqual(release.check_sources("v0.1.0-alpha.2"), self.source)
 
