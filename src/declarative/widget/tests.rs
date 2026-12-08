@@ -258,11 +258,36 @@ fn reads_a_cells_grid() {
         {"label": "свободно", "cells": 17, "tone": "muted"}
     ]}))
     .unwrap();
-    let Node::Cells { columns, segments } = node else {
+    let Node::Cells {
+        columns,
+        legend,
+        segments,
+    } = node
+    else {
         panic!("cells expected");
     };
     assert_eq!((columns, segments.len()), (20, 2));
+    assert!(legend);
     assert_eq!(hex_color("#5cc784"), Some(0x5cc784));
+}
+
+#[test]
+fn cells_can_omit_legend_without_losing_hover_details() {
+    let node = parse(json!({"type":"cells", "legend":false, "segments":[
+        {"label":"история", "cells":3, "value":"3k", "detail":"10%"}
+    ]}))
+    .unwrap();
+    let Node::Cells {
+        legend: false,
+        segments,
+        ..
+    } = node
+    else {
+        panic!("cells without legend expected");
+    };
+    assert_eq!(segments[0].label, "история");
+    assert_eq!(segments[0].value.as_deref(), Some("3k"));
+    assert_eq!(segments[0].detail.as_deref(), Some("10%"));
 }
 
 #[test]

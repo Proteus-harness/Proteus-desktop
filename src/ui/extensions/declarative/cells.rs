@@ -1,5 +1,4 @@
-//! The `cells` widget: a square grid split into colored segments and a
-//! legend that names them.
+//! The `cells` widget: a square grid with per-segment hints and an optional legend.
 
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -43,7 +42,13 @@ fn cell_styles<T: Clone>(
         .flat_map(move |segment| std::iter::repeat_n(prepare(segment), segment.cells))
 }
 
-pub(super) fn cells(path: &str, columns: usize, segments: &[Segment], cx: &App) -> AnyElement {
+pub(super) fn cells(
+    path: &str,
+    columns: usize,
+    show_legend: bool,
+    segments: &[Segment],
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let radius = theme.radius / 2.;
     // The color and captured tooltip are shared by all cells of one segment.
@@ -67,6 +72,9 @@ pub(super) fn cells(path: &str, columns: usize, segments: &[Segment], cx: &App) 
                             .tip_text(hint)
                     }))
             }));
+    if !show_legend {
+        return grid.into_any_element();
+    }
     let legend = v_flex()
         .gap_1p5()
         .text_xs()

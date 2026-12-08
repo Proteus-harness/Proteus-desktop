@@ -96,10 +96,12 @@ pub struct PopupLayout {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
-    /// A square grid split into colored segments, with a legend.
+    /// A square grid split into colored segments, with an optional legend.
     Cells {
         #[serde(default = "twenty")]
         columns: usize,
+        #[serde(default = "yes")]
+        legend: bool,
         segments: Vec<Segment>,
     },
     Select {
@@ -878,7 +880,9 @@ impl Node {
                 }
                 &[]
             }
-            Node::Cells { columns, segments } => {
+            Node::Cells {
+                columns, segments, ..
+            } => {
                 if !(1..=100).contains(columns) {
                     bail!("cells need 1..=100 columns");
                 }

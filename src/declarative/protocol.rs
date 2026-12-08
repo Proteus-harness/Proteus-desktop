@@ -41,6 +41,7 @@ pub const FEATURES: &[&str] = &[
     "widgets.diff.v1",
     "widgets.lanes.v2",
     "widgets.disclosure.v1",
+    "widgets.cells.legend.v1",
     "widgets.setting_row.v1",
     "widgets.setting_row.reset.v1",
     "surfaces.badge.visibility.v1",

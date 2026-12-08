@@ -99,7 +99,7 @@ fn applying_visual_defaults_does_not_change_device_or_agent_metadata() {
     expected["view"]["interface_text"] = json!(20);
     expected["view"]["chat_width"] = json!(900);
     expected["view"]["settings_width"] = json!(1000);
-    expected["extensions"]["disabled"] = json!(["analysis", "quota"]);
+    expected["extensions"]["disabled"] = json!(["quota"]);
     assert_eq!(serde_json::to_value(preferences).unwrap(), expected);
 }
 

@@ -158,7 +158,11 @@ impl DeclarativeView {
                     cx,
                 )
             }
-            Node::Cells { columns, segments } => super::cells::cells(path, *columns, segments, cx),
+            Node::Cells {
+                columns,
+                legend,
+                segments,
+            } => super::cells::cells(path, *columns, *legend, segments, cx),
             Node::Graph { id, .. } => div()
                 .flex_1()
                 .min_h_0()

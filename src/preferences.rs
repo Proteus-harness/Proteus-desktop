@@ -525,7 +525,7 @@ impl Default for ExtensionPreferences {
     fn default() -> Self {
         Self {
             order: Vec::new(),
-            disabled: vec!["analysis".into()],
+            disabled: Vec::new(),
             badges: BTreeMap::new(),
             badge_order: Vec::new(),
             pinned: Vec::new(),
@@ -881,17 +881,16 @@ mod tests {
     }
 
     #[test]
-    fn analysis_starts_disabled_but_explicit_enable_survives_reopen() {
+    fn extensions_start_enabled_but_explicit_disable_survives_reopen() {
         let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
-        assert!(!prefs.extensions.is_enabled("analysis"));
         assert!(prefs.extensions.is_enabled("plan"));
-        prefs.extensions.set_enabled("analysis", true);
+        prefs.extensions.set_enabled("plan", false);
         let reopened: Preferences =
             serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-        assert!(reopened.extensions.is_enabled("analysis"));
+        assert!(!reopened.extensions.is_enabled("plan"));
         let explicit: Preferences =
             serde_json::from_str(r#"{"extensions":{"disabled":[]}}"#).unwrap();
-        assert!(explicit.extensions.is_enabled("analysis"));
+        assert!(explicit.extensions.is_enabled("plan"));
     }
 
     #[test]
@@ -990,7 +989,7 @@ mod tests {
                 "theme": "light",
                 "fonts": {"chat": "Example font"},
                 "sidebar": {"width": 333.0},
-                "extensions": {"disabled": ["analysis", "plan"]},
+                "extensions": {"disabled": ["quota", "plan"]},
             });
             let prefs = super::parse(&source.to_string(), path).unwrap();
             let mut expected = Preferences::default();
@@ -1000,7 +999,7 @@ mod tests {
             expected.theme = super::ThemePreference::Light;
             expected.fonts.chat = Some("Example font".into());
             expected.sidebar.width = 333.;
-            expected.extensions.disabled = vec!["analysis".into(), "plan".into()];
+            expected.extensions.disabled = vec!["quota".into(), "plan".into()];
             assert_eq!(prefs, expected, "{mode}");
             let canonical = serde_json::to_value(&prefs).unwrap();
             assert!(canonical["hints"].is_object());
@@ -1069,7 +1068,7 @@ mod tests {
             *modified.pointer_mut(path).unwrap() = changed.clone();
         }
         *modified.pointer_mut("/sidebar/width").unwrap() = json!(333.0);
-        *modified.pointer_mut("/extensions/disabled").unwrap() = json!(["plan", "analysis"]);
+        *modified.pointer_mut("/extensions/disabled").unwrap() = json!(["plan", "quota"]);
         let modified_prefs: Preferences = serde_json::from_value(modified.clone()).unwrap();
         for (field, path, _) in &fields {
             let mut prefs = modified_prefs.clone();
@@ -1164,7 +1163,7 @@ mod tests {
         assert!(!extensions.is_enabled("files"));
         extensions.set_enabled("files", true);
         assert!(extensions.is_enabled("files"));
-        assert_eq!(extensions.disabled, ["analysis"]);
+        assert!(extensions.disabled.is_empty());
         extensions.set_pinned("plan", true);
         extensions.set_pinned("plan", true);
         assert!(extensions.is_pinned("plan") && extensions.pinned.len() == 1);
