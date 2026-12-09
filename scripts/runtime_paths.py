@@ -45,6 +45,9 @@ def verify_feature_requirements(requirements, supported):
 
 def _find_executable(command, *, cwd=None, path=None):
     """Check the command in the eventual working directory or PATH."""
+    # Path normalizes these suffixes away, but the command requires a directory.
+    if os.fspath(command).endswith(("/", "/.")):
+        return None
     candidate = Path(command).expanduser()
     if candidate.is_absolute() or "/" in command or "\\" in command:
         if not candidate.is_absolute():

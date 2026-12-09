@@ -45,6 +45,7 @@ pub(super) struct Tree {
 /// the process no longer sends until they have folded away.
 struct Fold {
     id: String,
+    animation_key: SharedString,
     open: bool,
     gone: Vec<Row>,
     anchor: Option<FoldAnchor>,
@@ -148,9 +149,11 @@ impl Tree {
             } else {
                 self.rows[child_rows].to_vec()
             };
-            motion::toggled_in(self.entity, Self::fold_key(self.entity, id), open, cx);
+            let animation_key = Self::fold_key(self.entity, id);
+            motion::toggled_in(self.entity, animation_key.clone(), open, cx);
             self.folds.push(Fold {
                 id: id.clone(),
+                animation_key,
                 open,
                 gone,
                 anchor: None,
@@ -184,7 +187,6 @@ impl Tree {
         }
         let max_fold_rows = self.fold_row_limit(cx);
         let list = &self.list;
-        let entity = self.entity;
         let mut spans = Vec::new();
         self.folds.retain(|fold| {
             let Some(FoldAnchor { branch, children }) = &fold.anchor else {
@@ -195,8 +197,7 @@ impl Tree {
             } else {
                 fold.gone.len()
             };
-            let key = Self::fold_key(entity, &fold.id);
-            if shown > max_fold_rows || !motion::moving(&key, fold.open, cx) {
+            if shown > max_fold_rows || !motion::moving(&fold.animation_key, fold.open, cx) {
                 list.remeasure_items(*branch..children.end);
                 return false;
             }
@@ -243,7 +244,7 @@ impl Tree {
                 .map(|(n, gone)| self.ghost(gone, n, cx))
                 .collect()
         };
-        let block = motion::reveal(Self::fold_key(self.entity, &fold.id), fold.open, cx, || {
+        let block = motion::reveal(fold.animation_key.clone(), fold.open, cx, || {
             v_flex().w_full().children(block).into_any_element()
         });
         v_flex()

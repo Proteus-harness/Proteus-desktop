@@ -1,8 +1,7 @@
 //! Placement and focus of any process extension's badge popup.
 
 use super::SurfaceKind;
-use super::badge::DeclarativeBadge;
-use super::view::DeclarativeView;
+use super::badge::{DeclarativeBadge, local_view};
 use crate::preferences::BadgePlace;
 use crate::ui::{motion, prefs};
 use gpui_kit::base::Placement;
@@ -20,13 +19,11 @@ impl DeclarativeBadge {
         } else {
             self.restore = window.focused(cx);
             self.popup_anchor_width = self.bounds.get().size.width;
-            let popup = super::surface(self.host.clone(), SurfaceKind::Popup, None, window, cx);
-            if let Some((root, keys)) = self.last_popup.clone()
-                && let Ok(view) = popup.view.clone().downcast::<DeclarativeView>()
-            {
-                view.update(cx, |view, cx| view.show(root, 0, keys, cx));
+            let popup = local_view(self.host.clone(), SurfaceKind::Popup, window, cx);
+            if let Some((root, keys)) = self.last_popup.clone() {
+                popup.update(cx, |view, cx| view.show(root, 0, keys, cx));
             }
-            popup.focus.focus(window, cx);
+            popup.read(cx).focus().focus(window, cx);
             self.popup.show(popup);
         }
         cx.notify();
@@ -37,10 +34,9 @@ impl DeclarativeBadge {
             return;
         };
         self.popup.close();
-        if let Ok(view) = popup.view.clone().downcast::<DeclarativeView>() {
-            self.last_popup = view.read(cx).snapshot().or(self.last_popup.take());
-        }
-        motion::restore_focus(&popup.focus, self.restore.take(), window, cx);
+        let view = popup.read(cx);
+        self.last_popup = view.snapshot().or(self.last_popup.take());
+        motion::restore_focus(&view.focus(), self.restore.take(), window, cx);
         cx.notify();
     }
 
@@ -77,32 +73,26 @@ impl DeclarativeBadge {
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_height(window));
         let popup = self.popup.value()?.clone();
-        let width = popup
-            .view
-            .clone()
-            .downcast::<DeclarativeView>()
-            .ok()
-            .map_or(max_width, |view| {
-                self.popup_width.fit(&view, max_width, window, cx)
-            });
+        let width = self.popup_width.fit(&popup, max_width, window, cx);
+        let focus = popup.read(cx).focus();
         let generation = self.popup.generation();
         let this = cx.entity().downgrade();
         let trigger = self.bounds.clone();
         let surface = v_flex()
             .relative()
             .id("extension-popup")
-            .track_focus(&popup.focus)
+            .track_focus(&focus)
             .w(width)
             .max_h(height)
             .text_sm()
-            .child(popup.view.clone())
+            .child(AnyView::from(popup))
             .when(frame.open, |surface| {
                 surface
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "tab" {
                             if let Some(popup) = this.popup.current() {
                                 crate::ui::kit::cycle_focus(
-                                    &popup.focus,
+                                    &popup.read(cx).focus(),
                                     !event.keystroke.modifiers.shift,
                                     window,
                                     cx,
@@ -114,9 +104,7 @@ impl DeclarativeBadge {
                                 .and_then(|extension| extension.manifest.surfaces.popup.as_ref())
                                 .and_then(|popup| popup.escape_action.clone());
                             if let Some(action) = action
-                                && let Some(view) = this.popup.current().and_then(|popup| {
-                                    popup.view.clone().downcast::<DeclarativeView>().ok()
-                                })
+                                && let Some(view) = this.popup.current()
                             {
                                 view.update(cx, |view, cx| view.act(action, None, cx));
                             } else {
@@ -140,7 +128,7 @@ impl DeclarativeBadge {
             });
         let surface = if frame.open {
             surface
-                .focus_trap("extension-popup-trap", &popup.focus)
+                .focus_trap("extension-popup-trap", &focus)
                 .into_any_element()
         } else {
             surface.into_any_element()

@@ -3,7 +3,7 @@
 //! replaces it without visible jumps.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -187,22 +187,10 @@ impl Transcript {
     /// Insert a page, sharing identities with the live tail where they overlap.
     pub fn append_page(&mut self, messages: Vec<AppTranscriptMessage>, known: &Self) -> Change {
         let start = self.entries.len();
-        // As in a forward scan, the first live row wins for a duplicate identity.
-        let live: HashMap<_, _> = known
-            .entries
-            .iter()
-            .rev()
-            .filter_map(|entry| Some((identity_of(entry)?, entry)))
-            .collect();
+        let live = page_overlap(&messages, &known.entries);
         for message in messages {
             let role = role_of(&message.role);
-            let old = identity(
-                message.message_id,
-                role,
-                message.tool.as_ref(),
-                message.subagent.as_ref(),
-            )
-            .and_then(|id| live.get(&id).copied());
+            let old = wire_identity(&message, role).and_then(|id| live.get(&id).copied());
             let shared = old
                 .filter(|old| old.text.as_ref() == message.text)
                 .map(|old| Arc::clone(&old.text));
@@ -684,6 +672,48 @@ fn role_of(role: &str) -> Role {
     }
 }
 
+/// Index only a small page's identities rather than every row of a large
+/// live tail. With comparable inputs a single direct index costs less.
+fn page_overlap<'a>(
+    messages: &[AppTranscriptMessage],
+    known: &'a [Entry],
+) -> HashMap<Identity<'a>, &'a Entry> {
+    if messages.len().saturating_mul(2) >= known.len() {
+        // The first live row still wins when an identity occurs more than once.
+        return known
+            .iter()
+            .rev()
+            .filter_map(|entry| Some((identity_of(entry)?, entry)))
+            .collect();
+    }
+
+    let mut wanted: HashSet<_> = messages
+        .iter()
+        .filter_map(|message| wire_identity(message, role_of(&message.role)))
+        .collect();
+    let mut overlap = HashMap::new();
+    for entry in known {
+        if wanted.is_empty() {
+            break;
+        }
+        if let Some(id) = identity_of(entry)
+            && wanted.remove(&id)
+        {
+            overlap.insert(id, entry);
+        }
+    }
+    overlap
+}
+
+fn wire_identity(message: &AppTranscriptMessage, role: Role) -> Option<Identity<'_>> {
+    identity(
+        message.message_id,
+        role,
+        message.tool.as_ref(),
+        message.subagent.as_ref(),
+    )
+}
+
 fn identity_of(entry: &Entry) -> Option<Identity<'_>> {
     identity(
         entry.message_id,
@@ -809,6 +839,9 @@ fn same_row(before: &Entry, after: &Entry) -> bool {
 
 fn same_tool(a: &AppTranscriptTool, b: &AppTranscriptTool) -> bool {
     a.call_id == b.call_id
+        // The name selects the header and the details renderer independently
+        // of the call identity preserved across snapshots.
+        && a.name == b.name
         && a.parent_call_id == b.parent_call_id
         && a.status == b.status
         && a.result == b.result

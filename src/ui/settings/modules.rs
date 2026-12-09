@@ -73,16 +73,6 @@ impl SettingsView {
     fn component_card(&self, plugin: &ConfigBuilderPlugin, cx: &Context<Self>) -> AnyElement {
         let snapshot = self.snapshot().expect("modules page needs a snapshot");
         let key = module_key(&plugin.id);
-        let hooks: Vec<_> = plugin
-            .exports
-            .iter()
-            .filter(|export| export.slot == HOOK_SLOT)
-            .collect();
-        let modules: Vec<_> = plugin
-            .exports
-            .iter()
-            .filter(|export| export.slot != HOOK_SLOT && export.slot != TOOL_SLOT)
-            .collect();
         let header = item_row(
             package_heading_with_icon(
                 logo::render(plugin, snapshot, cx),
@@ -112,20 +102,20 @@ impl SettingsView {
                         .map(|pack| self.pack_overview(plugin, pack, cx)),
                 );
             }
-            if !hooks.is_empty() {
-                rows.extend(
-                    hooks
-                        .into_iter()
-                        .map(|export| self.hook_export_row(export, cx)),
-                );
-            }
-            if !modules.is_empty() {
-                rows.extend(
-                    modules
-                        .into_iter()
-                        .map(|export| self.module_export_row(export, cx)),
-                );
-            }
+            rows.extend(
+                plugin
+                    .exports
+                    .iter()
+                    .filter(|export| export.slot == HOOK_SLOT)
+                    .map(|export| self.hook_export_row(export, cx)),
+            );
+            rows.extend(
+                plugin
+                    .exports
+                    .iter()
+                    .filter(|export| export.slot != HOOK_SLOT && export.slot != TOOL_SLOT)
+                    .map(|export| self.module_export_row(export, cx)),
+            );
             v_flex()
                 .children(rows.into_iter().map(|row| card_cell(row, true, cx)))
                 .into_any_element()

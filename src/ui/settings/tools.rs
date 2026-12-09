@@ -204,12 +204,6 @@ impl SettingsView {
         bodies
     }
 
-    pub(super) fn tool_destination(&self, name: &str, _cx: &App) -> Option<Destination> {
-        let snapshot = self.snapshot()?;
-        (find_tool(snapshot, name).is_some() || self.draft.tools.contains(name))
-            .then(|| tool_target(name))
-    }
-
     /// Source links use the same exact row navigation as settings search.
     fn tool_source_action(&self, origin: ToolOrigin<'_>, cx: &Context<Self>) -> Option<AnyElement> {
         let target = match origin {

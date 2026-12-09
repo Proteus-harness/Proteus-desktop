@@ -5,20 +5,26 @@ use super::*;
 use crate::declarative::protocol::WindowVisual;
 use crate::ui::prefs::{self, WindowVisualPreferences};
 
+fn window_revision(visual: Option<&WindowVisualPreferences>) -> u64 {
+    visual.map_or(0, |visual| visual.revision)
+}
+
+fn snapshot(visual: Option<&WindowVisualPreferences>, package: &str) -> WindowVisual {
+    WindowVisual {
+        revision: window_revision(visual),
+        preferences: visual
+            .and_then(|visual| visual.value.package_visual_settings.get(package))
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+
 impl Runtime {
     pub(super) fn visual_snapshot(&self, window: AnyWindowHandle, cx: &App) -> WindowVisual {
-        let Some(visual) = cx.window_global::<WindowVisualPreferences>(window.window_id()) else {
-            return WindowVisual::default();
-        };
-        WindowVisual {
-            revision: visual.revision,
-            preferences: visual
-                .value
-                .package_visual_settings
-                .get(self.extension_id())
-                .cloned()
-                .unwrap_or_default(),
-        }
+        snapshot(
+            cx.window_global::<WindowVisualPreferences>(window.window_id()),
+            self.extension_id(),
+        )
     }
 
     fn enabled_in(&self, window: AnyWindowHandle, cx: &App) -> bool {
@@ -49,9 +55,14 @@ impl Runtime {
             .scopes
             .iter()
             .filter_map(|(context, scope)| {
-                let snapshot = self.visual_snapshot(scope.window, cx);
-                (scope.visual_revision != Some(snapshot.revision))
-                    .then(|| (context.clone(), snapshot, self.enabled_in(scope.window, cx)))
+                let visual = cx.window_global::<WindowVisualPreferences>(scope.window.window_id());
+                (scope.visual_revision != Some(window_revision(visual))).then(|| {
+                    (
+                        context.clone(),
+                        snapshot(visual, self.extension_id()),
+                        self.enabled_in(scope.window, cx),
+                    )
+                })
             })
             .collect();
         for (context, window_visual, enabled) in changed {

@@ -755,3 +755,27 @@ fn inline_content_slots_and_svg_typography_are_bounded() {
         svg[field] = original;
     }
 }
+
+#[test]
+fn tone_accepts_unescaped_and_escaped_strings_without_changing_validation() {
+    assert_eq!(
+        serde_json::from_str::<Tone>(r#""default""#).unwrap(),
+        Tone::Default
+    );
+    assert_eq!(
+        serde_json::from_str::<Tone>(r#""m\u0075ted""#).unwrap(),
+        Tone::Muted
+    );
+    assert_eq!(
+        serde_json::from_str::<Tone>(r##""#3355aA""##).unwrap(),
+        Tone::Color(0x3355aa)
+    );
+
+    let bad = serde_json::from_str::<Tone>(r##""#12xyz0""##).unwrap_err();
+    assert!(
+        bad.to_string()
+            .starts_with("tone \"#12xyz0\" is neither a tone name nor #rrggbb")
+    );
+    let wrong_type = serde_json::from_str::<Tone>("17").unwrap_err();
+    assert!(wrong_type.to_string().starts_with("invalid type: integer "));
+}

@@ -521,20 +521,40 @@ pub enum Tone {
 
 impl<'de> Deserialize<'de> for Tone {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        Ok(match name.as_str() {
-            "default" => Tone::Default,
-            "muted" => Tone::Muted,
-            "accent" => Tone::Accent,
-            "success" => Tone::Success,
-            "warning" => Tone::Warning,
-            "danger" => Tone::Danger,
-            color => Tone::Color(hex_color(color).ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "tone {color:?} is neither a tone name nor #rrggbb"
-                ))
-            })?),
-        })
+        struct ToneVisitor;
+
+        impl serde::de::Visitor<'_> for ToneVisitor {
+            type Value = Result<Tone, String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(match name {
+                    "default" => Ok(Tone::Default),
+                    "muted" => Ok(Tone::Muted),
+                    "accent" => Ok(Tone::Accent),
+                    "success" => Ok(Tone::Success),
+                    "warning" => Ok(Tone::Warning),
+                    "danger" => Ok(Tone::Danger),
+                    color => hex_color(color).map(Tone::Color).ok_or_else(|| {
+                        format!("tone {color:?} is neither a tone name nor #rrggbb")
+                    }),
+                })
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                let name = std::str::from_utf8(bytes)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self))?;
+                self.visit_str(name)
+            }
+        }
+
+        // As before, a malformed tone is reported after reading the string.
+        deserializer
+            .deserialize_str(ToneVisitor)?
+            .map_err(serde::de::Error::custom)
     }
 }
 

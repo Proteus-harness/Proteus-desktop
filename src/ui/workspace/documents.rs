@@ -118,13 +118,15 @@ fn retarget_history(history: &mut crate::navigation::History<Destination>, from:
 }
 
 fn retarget_strips(
-    strips: &mut HashMap<PaneId, (ScrollHandle, Option<String>)>,
+    strips: &mut HashMap<PaneId, (ScrollHandle, Option<ShownTab>)>,
     from: &str,
     to: &str,
 ) {
     for (_, selected) in strips.values_mut() {
-        if selected.as_deref() == Some(from) {
-            *selected = Some(to.to_owned());
+        if let Some((_, id)) = selected
+            && id == from
+        {
+            *id = to.to_owned();
         }
     }
 }

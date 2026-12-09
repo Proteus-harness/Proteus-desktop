@@ -224,12 +224,14 @@ impl Workspace {
                 }
                 (ix, id)
             });
-            let key = target.map(|(ix, id)| format!("{ix}:{id}"));
-            if *shown != key || resizing {
-                if let Some((ix, _)) = target {
-                    strip.scroll_to_item(ix);
-                }
-                *shown = key;
+            let changed = shown.as_ref().map(|(ix, id)| (*ix, id)) != target;
+            if (changed || resizing)
+                && let Some((ix, _)) = target
+            {
+                strip.scroll_to_item(ix);
+            }
+            if changed {
+                *shown = target.map(|(ix, id)| (ix, id.clone()));
             }
         }
     }

@@ -40,6 +40,12 @@ impl Target {
         }
     }
 
+    /// User-message samples inherit the same agent font as the chat itself.
+    fn preview_family(self, requested: Option<&str>, cx: &App) -> Option<SharedString> {
+        theme::resolve(requested, cx)
+            .or_else(|| matches!(self, Self::UserChat).then(|| prefs::chat_font(cx)))
+    }
+
     fn inherited(self) -> &'static str {
         match self {
             Self::Interface => "Из темы",
@@ -207,6 +213,7 @@ impl FontControl {
             self.target.inherited(),
         );
         let owner = cx.weak_entity();
+        let target = self.target;
         let picker = cx.new(|cx| {
             Picker::new(
                 options,
@@ -232,11 +239,11 @@ impl FontControl {
                 .max(px(0.))
             })
             .search_label("Поиск шрифтов")
-            .render_label(|option, _, cx| {
+            .render_label(move |option, _, cx| {
                 div()
                     .min_w_0()
                     .when_some(
-                        theme::resolve(option.value.as_deref(), cx),
+                        target.preview_family(option.value.as_deref(), cx),
                         |label, family| label.font_family(family),
                     )
                     .child(fade::caption("caption", option.label.clone()))
@@ -255,7 +262,7 @@ impl Render for FontControl {
         motion::drive(window, cx);
         let selected = self.target.value(&prefs::visual(cx).fonts);
         let value = SharedString::from(selected.unwrap_or(self.target.inherited()));
-        let family = theme::resolve(selected, cx);
+        let family = self.target.preview_family(selected, cx);
         let mut style = window.text_style();
         if let Some(family) = &family {
             style.font_family = family.clone();

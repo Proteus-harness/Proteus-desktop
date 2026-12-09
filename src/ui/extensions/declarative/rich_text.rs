@@ -42,8 +42,7 @@ impl RichText {
     }
 
     fn set_html(&mut self, html: &Arc<String>, cx: &mut Context<DeclarativeView>) {
-        if self.html.as_str() != html.as_str() {
-            self.html = Arc::clone(html);
+        if adopt_html(&mut self.html, html) {
             self.state
                 .update(cx, |state, cx| state.set_text(html.as_str(), cx));
         }
@@ -70,6 +69,17 @@ impl RichText {
             .inline_code_style(StyleRefinement::default().bg(transparent_black()).px_0())
             .into_any_element()
     }
+}
+
+/// Share the newest node's buffer even when its rendered bytes did not
+/// change. Reusing the same node needs neither a text scan nor a reparse.
+fn adopt_html(current: &mut Arc<String>, html: &Arc<String>) -> bool {
+    if Arc::ptr_eq(current, html) {
+        return false;
+    }
+    let changed = current.as_str() != html.as_str();
+    *current = Arc::clone(html);
+    changed
 }
 
 pub(super) struct Content {
@@ -263,4 +273,28 @@ pub(super) fn embedded_code(
     )
     .fit(width)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, adopt_html};
+
+    #[::core::prelude::v1::test]
+    fn an_identical_new_html_node_releases_the_previous_buffer_without_reparse() {
+        let mut html = Arc::new("<p>Текст 🦀</p>".repeat(1024));
+        let old = Arc::downgrade(&html);
+        let same_node = Arc::clone(&html);
+        assert!(!adopt_html(&mut html, &same_node));
+        drop(same_node);
+
+        let new_node = Arc::new((*html).clone());
+        assert!(!adopt_html(&mut html, &new_node));
+        assert!(Arc::ptr_eq(&html, &new_node));
+        assert!(old.upgrade().is_none());
+
+        let edited = Arc::new("<p>Текст с изменением</p>".into());
+        assert!(adopt_html(&mut html, &edited));
+        assert!(Arc::ptr_eq(&html, &edited));
+        assert!(!adopt_html(&mut html, &edited));
+    }
 }

@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::declarative::widget::{Direction, Gap, Node, PopupWidth, TextSize};
 use crate::ui::prefs;
 
-use super::DeclarativeView;
+use super::super::view::DeclarativeView;
 
 #[derive(Default)]
 pub(in super::super) struct Width(Option<(Key, Pixels)>);
@@ -170,10 +170,16 @@ impl Measure<'_> {
                 } else {
                     px(0.)
                 };
+                // Options repeat their group heading. Its width is already
+                // in the maximum for this pass, even across ungrouped options.
+                let mut last_group = None;
                 for option in options {
                     rows = rows.max(self.normal(&option.label));
-                    if let Some(group) = &option.group {
+                    if let Some(group) = option.group.as_deref()
+                        && last_group != Some(group)
+                    {
                         rows = rows.max(self.label(group, TextSize::Small, false, false));
+                        last_group = Some(group);
                     }
                     if rows >= self.key.limit {
                         break;

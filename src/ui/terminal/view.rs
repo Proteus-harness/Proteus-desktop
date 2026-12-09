@@ -8,7 +8,7 @@ use gpui_kit::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
 impl Remote {
     pub(super) fn new(
@@ -102,6 +102,25 @@ impl Remote {
             shift: key.modifiers.shift,
         })
     }
+    fn status_caption(&self) -> Cow<'static, str> {
+        if self.finished {
+            return self
+                .exit_code
+                .map_or(Cow::Borrowed("Процесс завершён"), |code| {
+                    Cow::Owned(format!("Процесс завершён · код {code}"))
+                });
+        }
+        Cow::Borrowed(if self.process_finished {
+            "Процесс завершён · чтение вывода…"
+        } else if self.stopping {
+            "Остановка…"
+        } else if self.tty {
+            "Терминал команды агента"
+        } else {
+            "Только просмотр"
+        })
+    }
+
     fn fit(&mut self, cell: Size<Pixels>, cx: &mut Context<Self>) {
         let Some(area) = self.area.get() else {
             return;
@@ -154,20 +173,7 @@ impl Render for Remote {
             .display
             .as_ref()
             .map(|display| display.snapshot(palette));
-        let state = if self.finished {
-            self.exit_code.map_or_else(
-                || "Процесс завершён".to_owned(),
-                |code| format!("Процесс завершён · код {code}"),
-            )
-        } else if self.process_finished {
-            "Процесс завершён · чтение вывода…".into()
-        } else if self.stopping {
-            "Остановка…".into()
-        } else if self.tty {
-            "Терминал команды агента".into()
-        } else {
-            "Только просмотр".into()
-        };
+        let state = self.status_caption();
         let header = h_flex()
             .px_2()
             .py_1p5()

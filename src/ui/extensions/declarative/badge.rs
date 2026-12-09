@@ -8,7 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::badge::{Details, Press, pressable_badge, resting_badge};
+use super::super::badge::{BadgeAppearance, Details, Press, pressable_badge, resting_badge};
 use super::view::{DeclarativeView, Snapshot};
 use super::{Host, SurfaceKind, installed, runtime};
 use crate::declarative::presentation::{Face, RingDisplay};
@@ -23,7 +23,7 @@ mod metric;
 pub(super) struct DeclarativeBadge {
     pub(super) host: Host,
     pub(super) view: Entity<DeclarativeView>,
-    pub(super) popup: crate::ui::motion::Popup<super::super::SurfaceView>,
+    pub(super) popup: crate::ui::motion::Popup<Entity<DeclarativeView>>,
     pub(super) popup_width: super::popup::Width,
     pub(super) popup_anchor_width: Pixels,
     pub(super) last_popup: Option<Snapshot>,
@@ -33,11 +33,20 @@ pub(super) struct DeclarativeBadge {
     _view: Subscription,
 }
 
-pub(in crate::ui) fn build(host: Host, window: &mut Window, cx: &mut App) -> AnyView {
+/// Both badge surfaces stay in their owner's window; unlike detachable panels
+/// and documents, neither needs a type-erased view with a rehost callback.
+pub(super) fn local_view(
+    host: Host,
+    kind: SurfaceKind,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<DeclarativeView> {
     let runtime = runtime(&host, window, cx).expect("catalog lists installed extensions only");
-    let view = cx.new(|cx| {
-        DeclarativeView::new(runtime, host.clone(), SurfaceKind::Badge, None, window, cx)
-    });
+    cx.new(|cx| DeclarativeView::new(runtime, host, kind, None, window, cx))
+}
+
+pub(in crate::ui) fn build(host: Host, window: &mut Window, cx: &mut App) -> AnyView {
+    let view = local_view(host.clone(), SurfaceKind::Badge, window, cx);
     cx.new(|cx| DeclarativeBadge {
         _view: cx.observe(&view, |_, _, cx| cx.notify()),
         host,
@@ -164,7 +173,11 @@ impl Render for DeclarativeBadge {
                 face,
                 details,
                 &self.host,
-                open,
+                BadgeAppearance {
+                    place,
+                    highlighted: open,
+                    has_panel: manifest.surfaces.panel.is_some(),
+                },
                 press,
                 Some(drag_start),
                 cx,

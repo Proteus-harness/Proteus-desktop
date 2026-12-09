@@ -150,11 +150,17 @@ def clear_modules(stage):
     optional = root / "opencode-runtime"
     runtime_present = (stage / OPENCODE_WORKER).is_file() and (stage / OPENCODE_LAUNCHER).is_file()
     preserved = None
+    retired_programs = set()
     for path in root.glob("*/module.json"):
         program = bundled_module_program(path)
         if runtime_present and path.parent == optional and program == OPENCODE_LAUNCHER:
             preserved = optional
             continue
+        retired_programs.add(program)
+    # A retired manifest can share its executable with the retained runtime.
+    if preserved is not None:
+        retired_programs.discard(OPENCODE_LAUNCHER)
+    for program in retired_programs:
         (stage / program).unlink(missing_ok=True)
     for name in ("proteus-hook-worker", "proteus-claude-hooks-inspect"):
         (stage / "bin" / name).unlink(missing_ok=True)

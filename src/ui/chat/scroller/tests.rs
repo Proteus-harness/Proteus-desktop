@@ -483,7 +483,12 @@ fn a_large_tool_chain_animates_a_bounded_prefix_and_holds_the_anchor() {
         cx.new(|cx| {
             let mut state = ChatScroller::new(true);
             state.list.splice(0..0, 300);
+            let turns = state.turn_revision;
             state.toggled(0..300, true, cx);
+            assert_eq!(
+                state.turn_revision, turns,
+                "a disclosure only changes layout"
+            );
             assert!(!state.following);
             let now = Instant::now();
             assert!(state.hold(now, px(0.)));
@@ -605,6 +610,7 @@ fn newer_page_edge_matches_normal_visibility_for_folded_and_unmeasured_rows() {
     state.list.remeasure_items(15..16);
     assert!(state.list.bounds_for_item(15).is_none());
     assert!(state.list.bounds_for_item(41).is_some());
+    assert_eq!(state.visible_rows(), 0..15);
     check(&state, false);
     state.list.remeasure_items(41..42);
     check(&state, false);

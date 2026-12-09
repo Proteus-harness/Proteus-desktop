@@ -93,6 +93,43 @@ lto = "thin"
         manifest("gpui-component", root)
         self.assertFalse(links["GHOSTTY.lock"].is_symlink())
 
+    def test_reordering_host_tables_keeps_the_private_manifest_untouched(self):
+        root = self.temporary()
+        source = root / "vendor/gpui-fast-wgpu"
+        source.mkdir(parents=True)
+        (source / "Cargo.toml").write_text('''[package]
+name = "gpui-fast-wgpu"
+version = "0.1.12"
+[lib]
+path = "src/lib.rs"
+''')
+        (root / "Cargo.lock").write_text("synthetic host lock")
+        host = root / "Cargo.toml"
+        config = {
+            'profile.dev': ['debug = 1', 'opt-level = 2'],
+            'profile.dev.package."*"': ['debug = false', 'codegen-units = 4'],
+            'patch.crates-io': ['gpui-component = { path = "vendor/gpui-component" }',
+                                'gpui-base = { path = "vendor/gpui-base" }'],
+        }
+
+        def write_host(reverse=False):
+            host.write_text("".join(f"[{key}]\n" + "\n".join(
+                values[::-1] if reverse else values) + "\n" for key, values in config.items()))
+
+        write_host()
+        target = manifest("gpui-fast-wgpu", root)
+        original = target.read_bytes()
+        stamp = 1_700_000_000_000_000_000
+        os.utime(target, ns=(stamp, stamp))
+        write_host(reverse=True)
+        manifest("gpui-fast-wgpu", root)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(target.stat().st_mtime_ns, stamp)
+
+        host.write_text(host.read_text().replace("opt-level = 2", "opt-level = 3"))
+        manifest("gpui-fast-wgpu", root)
+        self.assertEqual(tomllib.loads(target.read_text())["profile"]["dev"]["opt-level"], 3)
+
     def test_offline_cargo_reuses_warm_build_and_observes_original_inputs(self):
         root = self.temporary()
         source = root / "vendor/gpui-component"

@@ -601,9 +601,9 @@ impl RenderOnce for List {
                     .flex_none()
                     .relative()
                     .track_focus(&focus)
-                    .when(remove.is_some(), |row| {
-                        row.aria_label(label).aria_keyshortcuts("Delete")
-                    })
+                    .role(Role::Group)
+                    .aria_label(label)
+                    .when(remove.is_some(), |row| row.aria_keyshortcuts("Delete"))
                     .when(focused && super::kit::keyboard(), |row| {
                         row.child(super::selection::focus(cx))
                     })

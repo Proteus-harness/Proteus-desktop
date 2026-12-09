@@ -258,9 +258,7 @@ pub(super) fn described(
     key: Option<SharedString>,
     cx: &App,
 ) -> AnyElement {
-    let about = about
-        .map(|text| text.trim().to_owned().into())
-        .filter(|text: &SharedString| !text.is_empty());
+    let about = about.and_then(trim_description);
     let details = about.is_some() || key.is_some();
     crate::ui::fade::caption(id, title)
         .description(about)
@@ -274,6 +272,17 @@ pub(super) fn described(
             )
         })
         .into_any_element()
+}
+
+fn trim_description(text: SharedString) -> Option<SharedString> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == text.len() {
+        Some(text)
+    } else {
+        Some(trimmed.into())
+    }
 }
 
 /// `described` for identifiers: tool, module and skill names.
@@ -544,4 +553,18 @@ impl super::SettingsView {
             .on_click(cx.listener(move |this, _, window, cx| this.go_to(&target, window, cx)))
             .into_any_element()
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn description_trimming_keeps_existing_text_when_already_normalized() {
+    let text = SharedString::new_static("Описание инструмента, которое уже не требует обрезки");
+    let bytes = text.as_ptr();
+    assert_eq!(trim_description(text).unwrap().as_ptr(), bytes);
+    assert_eq!(
+        trim_description("\u{a0}  Заголовок с пробелом \u{2003}\n".into()).as_deref(),
+        Some("Заголовок с пробелом")
+    );
+    assert!(trim_description("\u{2003}\n".into()).is_none());
+    assert!(trim_description("".into()).is_none());
 }

@@ -13,6 +13,7 @@ use crate::preferences::{
     LabelTruncation, MotionPreference, Notifications, Preference, Preferences, SendMode,
     ThemePreference, TitleHint,
 };
+use crate::shortcuts::{Command, Shortcuts, label};
 use crate::ui::kit;
 use crate::ui::prefs::{self, ClientPreferences};
 use crate::ui::theme::{self, ThemeProblems};
@@ -93,7 +94,7 @@ const LIGHT_PALETTE: RowText = text(
 const SCALE: RowText = text(
     Preference::Scale,
     "Масштаб",
-    Some("Ctrl + = и Ctrl + − меняют масштаб, Ctrl + 0 возвращает 100%."),
+    Some("Сочетания клавиш для увеличения, уменьшения и сброса масштаба до 100%."),
 );
 const SURFACE_RADIUS: RowText = text(
     Preference::SurfaceRadius,
@@ -265,7 +266,10 @@ impl SettingsView {
             &super::spot::row(text.title),
             row_with_reset(
                 text.title,
-                text.about.map(Into::into),
+                match field {
+                    Preference::Scale => Some(scale_help(&prefs::current(cx).shortcuts).into()),
+                    _ => text.about.map(Into::into),
+                },
                 control,
                 false,
                 reset,
@@ -521,6 +525,28 @@ impl SettingsView {
                 .into_any_element()
         })
         .collect()
+    }
+}
+
+fn scale_help(shortcuts: &Shortcuts) -> String {
+    let bindings = [
+        (Command::ZoomIn, "Увеличить"),
+        (Command::ZoomOut, "Уменьшить"),
+        (Command::ZoomReset, "Вернуть 100%"),
+    ]
+    .into_iter()
+    .filter_map(|(command, title)| {
+        let chords = shortcuts.chords(command);
+        (!chords.is_empty()).then(|| {
+            let keys = chords.iter().map(|chord| label(chord)).collect::<Vec<_>>();
+            format!("{title}: {}", keys.join(" / "))
+        })
+    })
+    .collect::<Vec<_>>();
+    if bindings.is_empty() {
+        "Для масштаба сочетания клавиш не назначены.".into()
+    } else {
+        bindings.join("; ")
     }
 }
 

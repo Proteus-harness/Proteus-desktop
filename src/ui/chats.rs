@@ -42,17 +42,21 @@ impl Workspace {
         tabs::chat_key(self.active_chat.as_deref()?)
     }
 
-    /// Title of a session: the name the user gave it, else what the session
-    /// list knows.
+    /// Title for a widget or dialog that owns its text.
     pub(super) fn session_title(&self, dir: &ChatKey, cx: &App) -> String {
+        self.session_title_text(dir, cx).to_owned()
+    }
+
+    /// The name the user gave it, else what the session list knows.
+    pub(super) fn session_title_text<'a>(&'a self, dir: &ChatKey, cx: &'a App) -> &'a str {
         if let Some(title) = super::prefs::current(cx).sessions.title(dir) {
-            return title.to_owned();
+            return title;
         }
         self.sessions
             .iter()
             .find(|summary| &summary.key == dir)
-            .map(format::session_title)
-            .unwrap_or_else(|| "Новая сессия".to_owned())
+            .map(format::session_title_text)
+            .unwrap_or(crate::sessions::UNTITLED_SESSION)
     }
 
     /// Builds the chats of the saved layout and closes chat tabs whose

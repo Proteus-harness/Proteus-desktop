@@ -565,6 +565,7 @@ impl DeclarativeView {
                         (state.clone(), refresh)
                     }
                     _ => {
+                        let owner = embedded.then(|| cx.weak_entity());
                         let editor = cx.new(|cx| {
                             let mut editor = EditorState::new(window, cx)
                                 .language(language.clone())
@@ -578,6 +579,17 @@ impl DeclarativeView {
                             editor.set_readonly(true, cx);
                             if select_in_chat {
                                 editor.enable_document_selection(cx);
+                            }
+                            // The renderer belongs to this editor identity. It
+                            // reads the current window when it paints.
+                            if let Some(owner) = owner {
+                                editor.set_scrollbar_renderer(Some(
+                                    super::code_geometry::embedded_editor_scrollbar(
+                                        owner,
+                                        id.clone(),
+                                        cx.entity_id(),
+                                    ),
+                                ));
                             }
                             editor
                         });
@@ -593,15 +605,7 @@ impl DeclarativeView {
                         (editor, false)
                     }
                 };
-                let scrollbar_renderer = embedded.then(|| {
-                    super::code_geometry::embedded_editor_scrollbar(
-                        cx.weak_entity(),
-                        id.clone(),
-                        editor.entity_id(),
-                    )
-                });
                 editor.update(cx, |editor, cx| {
-                    editor.set_scrollbar_renderer(scrollbar_renderer);
                     // Accepted roots also repeat unchanged code blocks. The
                     // setter resets the parser, so retain it for the same
                     // declared language/registry snapshot and let text edits

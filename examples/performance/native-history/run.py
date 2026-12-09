@@ -63,6 +63,16 @@ def save(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
 
 
+def save_case_report(output, target, result, results, *, messages, repeat, model_history_rows=None):
+    # Finalize the case once before publishing either view of it.
+    result.update(messages=messages, repeat=repeat)
+    if model_history_rows is not None:
+        result['model_history_rows'] = model_history_rows
+    save(target / 'report.json', result)
+    results.append(result)
+    save(output / 'report.json', dict(status='running', results=results))
+
+
 def storage_binary(core, storage=None):
     return (storage or core.with_name('proteus-session-storage-module')).resolve()
 
@@ -359,8 +369,7 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                   derived_cache_bytes=sum(p.stat().st_size for p in (case/'config').rglob('*')
                                           if p.is_file() and p.name != 'journal.jsonl'
                                           and 'blobs' not in p.relative_to(case/'config').parts))
-    save(target / 'report.json', result)
-    return result
+    return target, result
 
 
 def main():
@@ -451,13 +460,11 @@ def main():
             if model_rows is not None and expected.get('model_history_rows') != model_rows:
                 raise ValueError('seed verifier returned a different model history count')
             expected.pop('ids')
+            history_rows = expected['model_history_rows'] if model_rows is not None else None
             for restart in (False, True):
-                result = run_case(args, case, workspace, config, restart, expected, journal)
-                result.update(messages=count, repeat=repeat)
-                if model_rows is not None:
-                    result['model_history_rows'] = expected['model_history_rows']
-                results.append(result)
-                save(args.output / 'report.json', dict(status='running', results=results))
+                target, result = run_case(args, case, workspace, config, restart, expected, journal)
+                save_case_report(args.output, target, result, results, messages=count,
+                                 repeat=repeat, model_history_rows=history_rows)
                 print(json.dumps(dict(messages=count, repeat=repeat, cache=result['cache'],
                                       median=result['median'], stages=result['stages'])), flush=True)
     save(args.output / 'report.json', dict(status='passed', results=results))

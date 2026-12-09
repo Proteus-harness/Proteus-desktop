@@ -116,15 +116,26 @@ impl MatchingRows {
     }
 
     fn prepare(&mut self, source: &Arc<Vec<Vec<String>>>, query: String) {
-        if self.source.as_ptr() == Arc::as_ptr(source) && self.query.as_ref() == query {
+        let same_source = self.source.as_ptr() == Arc::as_ptr(source);
+        if same_source && self.query.as_ref() == query {
             return;
         }
-        self.indices = source
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| row_matches(row, &query).then_some(index as u16))
-            .collect();
-        self.source = Arc::downgrade(source);
+        // A cell containing the new normalized query must also contain any
+        // previous query contained in it. Never reuse hits for a new snapshot.
+        if same_source && !self.query.is_empty() && query.contains(self.query.as_ref()) {
+            let mut indices = std::mem::take(&mut self.indices).into_vec();
+            indices.retain(|&index| row_matches(&source[usize::from(index)], &query));
+            self.indices = indices.into_boxed_slice();
+        } else {
+            self.indices = source
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| row_matches(row, &query).then_some(index as u16))
+                .collect();
+        }
+        if !same_source {
+            self.source = Arc::downgrade(source);
+        }
         self.query = query.into_boxed_str();
     }
 }
@@ -205,6 +216,41 @@ mod tests {
         matches.prepare(&second, "восток".into());
         assert!(matches.indices.is_empty());
         assert_eq!(Arc::strong_count(&second), 1);
+    }
+
+    #[test]
+    fn narrowing_and_broadening_keep_the_same_order_as_a_full_search() {
+        let rows = Arc::new(vec![
+            vec!["ФАЙЛЫ на сервере".into()],
+            vec!["Серверные настройки".into()],
+            vec!["Файлы локально".into()],
+            vec!["ΟΣ".into()],
+            vec!["ΟΣΑ".into()],
+        ]);
+        let mut matches = MatchingRows::default();
+        for query in [
+            "файлы",
+            "файлы на",
+            "файлы на сервере",
+            "файлы",
+            "фай",
+            "ος",
+            "οσα",
+        ] {
+            matches.prepare(&rows, query.into());
+            let all: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| row_matches(row, query).then_some(index as u16))
+                .collect();
+            assert_eq!(matches.indices.as_ref(), all);
+        }
+
+        matches.prepare(&rows, "not found".into());
+        assert!(matches.indices.is_empty());
+        let replacement = Arc::new(vec![vec!["not found? now yes".into()]]);
+        matches.prepare(&replacement, "not found?".into());
+        assert_eq!(matches.indices.as_ref(), &[0]);
     }
 
     #[test]

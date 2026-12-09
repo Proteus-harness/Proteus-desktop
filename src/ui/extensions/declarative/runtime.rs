@@ -384,7 +384,7 @@ impl Runtime {
                 let Some((id, content)) =
                     attached
                         .queue
-                        .begin_tracked_with(revision, session_dir.clone(), || {
+                        .begin_tracked_with(revision, &session_dir, || {
                             (uuid::Uuid::new_v4().to_string(), materialize())
                         })
                 else {

@@ -68,10 +68,11 @@ def development_profiles(original, profiles):
     def table(path, values):
         heading = ".".join(json.dumps(part) for part in path)
         result = [f"\n[{heading}]\n"]
-        for key, value in values.items():
+        entries = sorted(values.items())
+        for key, value in entries:
             if not isinstance(value, dict):
                 result.append(f"{json.dumps(key)} = {json.dumps(value)}\n")
-        for key, value in values.items():
+        for key, value in entries:
             if isinstance(value, dict):
                 result.extend(table((*path, key), value))
         return result
@@ -101,7 +102,7 @@ def manifest(package, root=ROOT):
     original = development_profiles(original, host.get("profile", {}))
     patches = host["patch"]["crates-io"]
     original += "\n[workspace]\n\n[patch.crates-io]\n"
-    for name, value in patches.items():
+    for name, value in sorted(patches.items()):
         if name != package:
             original += f'{name} = {{ path = {json.dumps(str(root / value["path"]))} }}\n'
     path = destination / "Cargo.toml"

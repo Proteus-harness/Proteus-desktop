@@ -107,14 +107,14 @@ pub(super) struct TabState {
 impl Workspace {
     #[cfg(test)]
     pub(in crate::ui) fn test_tab_title(&self, id: &str, cx: &App) -> SharedString {
-        self.tab_label(id, cx).title
+        self.tab_label(id, None, cx).title
     }
 
     fn chat_state(&self, id: &str, cx: &App) -> Option<ChatState> {
         Some(self.chats.get(id)?.view.read(cx).session.state())
     }
 
-    fn tab_label(&self, id: &str, cx: &App) -> TabLabel {
+    fn tab_label(&self, id: &str, chat_state: Option<ChatState>, cx: &App) -> TabLabel {
         if let Some(target) = super::super::terminal::Target::parse(id) {
             return TabLabel {
                 icon: Icon::new(Lucide::Terminal),
@@ -130,7 +130,7 @@ impl Workspace {
             };
         }
         if let Some(key) = tabs::chat_key(id) {
-            let tooltip = match self.chat_state(id, cx) {
+            let tooltip = match chat_state {
                 Some(ChatState::Busy(text) | ChatState::Trouble(text)) => Some(text.into()),
                 _ => None,
             };
@@ -171,12 +171,13 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let label = self.tab_label(id, cx);
+        let chat_state = self.chat_state(id, cx);
+        let label = self.tab_label(id, chat_state, cx);
         let tab_group = SharedString::from(format!("tab-{id}"));
         let hover = theme.list_hover;
         let foreground = theme.tab_foreground;
         let lifted = drag::is_source(&format!("tab:{id}"), cx);
-        let icon = match self.chat_state(id, cx) {
+        let icon = match chat_state {
             Some(ChatState::Busy(_)) => Spinner::new().xsmall().into_any_element(),
             Some(ChatState::Trouble(_)) => Icon::new(IconName::TriangleAlert)
                 .small()

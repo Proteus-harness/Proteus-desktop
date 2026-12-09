@@ -139,7 +139,7 @@ impl ConfigPicker {
                 this.problem = catalog.problem;
                 this.picker.update(cx, |picker, cx| {
                     picker.set_options(
-                        choices(&catalog.files),
+                        choices(catalog.files),
                         "".into(),
                         "Конфиги не найдены".into(),
                         window,
@@ -183,20 +183,26 @@ impl Render for ConfigPicker {
     }
 }
 
-fn choices(files: &[catalog::ConfigFile]) -> Vec<Choice<catalog::ConfigFile>> {
-    files
-        .iter()
-        .filter(|file| file.entrypoint)
-        .chain(files.iter().filter(|file| !file.entrypoint))
-        .map(|file| Choice {
+fn choices(files: Vec<catalog::ConfigFile>) -> Vec<Choice<catalog::ConfigFile>> {
+    let mut entrypoints = Vec::with_capacity(files.len());
+    let mut helpers = Vec::new();
+    for file in files {
+        let rows = if file.entrypoint {
+            &mut entrypoints
+        } else {
+            &mut helpers
+        };
+        rows.push(Choice {
             // Search still finds the source filename/path when the row has a
             // friendly title. No path is painted into its primary caption.
             label: format!("{} {} {}", file.display_name(), file.name, file.relative).into(),
-            value: file.clone(),
             selected: file.current,
+            value: file,
             group: None,
-        })
-        .collect()
+        });
+    }
+    entrypoints.extend(helpers);
+    entrypoints
 }
 
 #[cfg(test)]
@@ -220,12 +226,12 @@ mod tests {
             title: Some("Demo profile".into()),
             ..file("main.toml", true, false)
         };
-        let files = [
+        let files = vec![
             file("child.toml", false, false),
             file("current-helper.toml", false, true),
             nested,
         ];
-        let primary = choices(&files);
+        let primary = choices(files);
         assert_eq!(
             primary
                 .iter()

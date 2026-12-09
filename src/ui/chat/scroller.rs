@@ -437,19 +437,23 @@ impl ChatScroller {
     }
 
     pub(super) fn visible_rows(&self) -> Range<usize> {
-        let start = self.list.logical_scroll_top().item_ix.min(self.row_count());
-        let bottom = self.list.viewport_bounds().bottom();
-        let mut end = start;
-        while end < self.row_count() {
-            let Some(bounds) = self.list.bounds_for_item(end) else {
-                break;
-            };
-            if bounds.top() >= bottom {
-                break;
-            }
-            end += 1;
-        }
-        start..end.max(start.saturating_add(1)).min(self.row_count())
+        let count = self.row_count();
+        self.list
+            .with_item_bounds(|start, viewport, bounds_for_row| {
+                let start = start.min(count);
+                let bottom = viewport.bottom();
+                let mut end = start;
+                while end < count {
+                    let Some(bounds) = bounds_for_row(end) else {
+                        break;
+                    };
+                    if bounds.top() >= bottom {
+                        break;
+                    }
+                    end += 1;
+                }
+                start..end.max(start.saturating_add(1)).min(count)
+            })
     }
 
     pub(super) fn timeline_position(&self) -> (Option<Pixels>, u64) {
@@ -478,20 +482,21 @@ impl ChatScroller {
         }
 
         let count = self.row_count();
-        let start = self.list.logical_scroll_top().item_ix.min(count);
-        let older = !self.following
-            && (!document || self.scroll_direction == Some(Direction::Older))
-            && start < PREFETCH_ROWS;
-        let threshold = count.saturating_sub(PREFETCH_ROWS);
-        let newer = check_newer && {
-            let bottom = self.list.viewport_bounds().bottom();
-            newer_edge(start, threshold, |row| {
-                self.list
-                    .bounds_for_item(row)
-                    .is_some_and(|bounds| bounds.top() < bottom)
+        self.list
+            .with_item_bounds(|start, viewport, bounds_for_row| {
+                let start = start.min(count);
+                let older = !self.following
+                    && (!document || self.scroll_direction == Some(Direction::Older))
+                    && start < PREFETCH_ROWS;
+                let threshold = count.saturating_sub(PREFETCH_ROWS);
+                let newer = check_newer && {
+                    let bottom = viewport.bottom();
+                    newer_edge(start, threshold, |row| {
+                        bounds_for_row(row).is_some_and(|bounds| bounds.top() < bottom)
+                    })
+                };
+                (older, newer)
             })
-        };
-        (older, newer)
     }
 
     pub(super) fn set_history_range(
@@ -705,7 +710,8 @@ impl ChatScroller {
             rows: rows.clone(),
             until: animated.then(|| Instant::now() + motion::SLOW + HOLD_TAIL),
         });
-        self.remeasure_items(rows, cx);
+        // Expanding a row changes its height, never its author or turn boundary.
+        self.remeasure_rows(rows, false, cx);
     }
 
     /// Bring the latest row into view; follows again when autoscroll is on.

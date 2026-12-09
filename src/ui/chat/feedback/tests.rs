@@ -75,15 +75,19 @@ fn reconnect_uses_run_or_queued_message_identity() {
     let mut feedback = Feedback::default();
     feedback.begin("one".into(), "same".into(), &[], &[]);
     feedback.complete("one", true, None);
-    feedback.snapshot(&running("other"), false, |_| false);
+    feedback.snapshot(&running("other"), || false, |_| false);
     assert_eq!(feedback.visible_sends().count(), 1);
-    feedback.snapshot(&running("one"), false, |_| false);
+    feedback.snapshot(&running("one"), || false, |_| false);
     assert_eq!(feedback.visible_sends().count(), 0);
 
     let message_id = new_message_id();
     feedback.begin("queued".into(), "same".into(), &[], &[]);
     feedback.complete("queued", true, Some(message_id));
-    feedback.snapshot(&AppExecutionState::default(), false, |id| id == message_id);
+    feedback.snapshot(
+        &AppExecutionState::default(),
+        || false,
+        |id| id == message_id,
+    );
     assert_eq!(feedback.visible_sends().count(), 0);
 }
 
@@ -105,16 +109,45 @@ fn reconnect_looks_up_only_known_send_ids_not_already_matched_by_run() {
         }
     }
     let mut looked_up = Vec::new();
-    feedback.snapshot(&running("run"), false, |id| {
-        looked_up.push(id);
-        id == in_transcript
-    });
+    feedback.snapshot(
+        &running("run"),
+        || false,
+        |id| {
+            looked_up.push(id);
+            id == in_transcript
+        },
+    );
     assert_eq!(looked_up, [in_transcript, missing]);
     let visible: Vec<_> = feedback
         .visible_sends()
         .map(|send| send.id.as_str())
         .collect();
     assert_eq!(visible, ["absent", "not-yet-accepted"]);
+}
+
+#[test]
+fn snapshot_only_queries_running_tools_for_an_active_turn() {
+    let mut feedback = Feedback::default();
+    let idle = AppExecutionState::default();
+    let mut execution = running("one");
+    let queries = std::cell::Cell::new(0);
+    let has_tool = || {
+        queries.set(queries.get() + 1);
+        true
+    };
+
+    feedback.snapshot(&idle, has_tool, |_| false);
+    assert_eq!(queries.get(), 0);
+    assert!(!feedback.preparing_tools());
+
+    feedback.snapshot(&execution, has_tool, |_| false);
+    assert_eq!(queries.get(), 1);
+    assert!(feedback.preparing_tools());
+
+    execution.active.as_mut().unwrap().status = AppRunStatus::CancelRequested;
+    feedback.snapshot(&execution, has_tool, |_| false);
+    assert_eq!(queries.get(), 1);
+    assert!(!feedback.preparing_tools());
 }
 
 #[test]

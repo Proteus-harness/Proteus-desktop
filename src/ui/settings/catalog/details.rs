@@ -39,9 +39,9 @@ impl SettingsView {
         if let Some(category) = item.category() {
             facts.push(chip(category.to_string(), Tone::Muted, cx));
         }
-        match (item.status, item.installed) {
+        match (item.status, item.installed_version()) {
             (Status::Update, Some(old)) => facts.push(chip(
-                format!("установлена {}", version_label(&old.version)),
+                format!("установлена {}", version_label(old)),
                 Tone::Warning,
                 cx,
             )),

@@ -1,11 +1,12 @@
 """Native Rust renderers and their Node worker belong to the extension total."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 import tomllib
 
 from run import (process_group, canonical_files, validate_canonical, profile, storage_binary,
-                 idle_cpu, idle_medians, observe_readiness, traces)
+                 idle_cpu, idle_medians, observe_readiness, save_case_report, traces)
 
 
 class ProcessGroups(unittest.TestCase):
@@ -81,6 +82,30 @@ class ProcessGroups(unittest.TestCase):
             self.assertEqual(group({'exe': unknown, 'argv': [str(core)], 'name': 'proteus'}), 'other')
         self.assertEqual(group({'name': 'node'}), 'extensions')
         self.assertEqual(group({'exe': str(extensions / 'deep/old/proteus')}), 'extensions')
+
+
+class CaseReports(unittest.TestCase):
+    def test_standalone_case_and_aggregate_publish_the_same_result(self):
+        for history_rows in (None, 7):
+            with self.subTest(history_rows=history_rows), TemporaryDirectory() as directory:
+                output = Path(directory)
+                results = []
+                for repeat, cache in enumerate(('first-app-cache', 'restart')):
+                    target = output / cache
+                    target.mkdir()
+                    measured = dict(status='passed', cache=cache, stages={})
+                    save_case_report(output, target, measured, results, messages=50, repeat=repeat,
+                                     model_history_rows=history_rows)
+                    standalone = json.loads((target / 'report.json').read_text())
+                    aggregate = json.loads((output / 'report.json').read_text())
+                    self.assertEqual(aggregate['status'], 'running')
+                    self.assertEqual(aggregate['results'], results)
+                    self.assertEqual(standalone, aggregate['results'][repeat])
+                    self.assertEqual((standalone['messages'], standalone['repeat']), (50, repeat))
+                    if history_rows is None:
+                        self.assertNotIn('model_history_rows', standalone)
+                    else:
+                        self.assertEqual(standalone['model_history_rows'], history_rows)
 
 
 class ReadinessPolling(unittest.TestCase):

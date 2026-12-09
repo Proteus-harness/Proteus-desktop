@@ -106,6 +106,17 @@ class CheckLicensesTests(unittest.TestCase):
         )
         self.assertIn("license must be one of", check_licenses.check(self.root)[0])
 
+    def test_non_string_license_keeps_reporting_later_manifests(self):
+        first = self.crate("crates/a-first") / "Cargo.toml"
+        later = self.crate("crates/z-later", "unknown") / "Cargo.toml"
+        template = first.read_text()
+        for value in ('["Apache-2.0"]', '{ workspace = false }'):
+            with self.subTest(value=value):
+                first.write_text(template.replace('license = "MIT"', f'license = {value}'))
+                errors = check_licenses.check(self.root)
+                self.assertEqual([error.split(": license must be one of", 1)[0] for error in errors],
+                                 [str(first), str(later)])
+
     def test_gpl_and_apache_links_still_required_including_vendor(self):
         for path, license in (("crates/app", "GPL-3.0-or-later"),
                               ("vendor/apache-library", "Apache-2.0")):

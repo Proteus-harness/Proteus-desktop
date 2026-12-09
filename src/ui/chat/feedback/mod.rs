@@ -141,7 +141,7 @@ impl Feedback {
     pub fn snapshot(
         &mut self,
         execution: &AppExecutionState,
-        tools_running: bool,
+        has_running_tool: impl FnOnce() -> bool,
         mut has_message: impl FnMut(MessageId) -> bool,
     ) {
         for send in &mut self.sends {
@@ -157,7 +157,9 @@ impl Feedback {
         }
         self.prune();
         self.execution(execution);
-        if tools_running && self.run.is_some() {
+        // Only a running turn can show a tool caption. Idle and canceling
+        // snapshots should not walk the transcript just for this hint.
+        if self.run.is_some() && has_running_tool() {
             self.phase = Phase::Tools;
         }
     }

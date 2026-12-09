@@ -115,10 +115,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut layout = self.tab_layout(cx);
-        let Some(children) = layout.sizes(&path).map(|sizes| sizes.len()) else {
+        let Some(split) = layout.root.split_at(&path) else {
             return;
         };
-        let content = extent - (children - 1) as f32 * DIVIDER;
+        let content = extent - (split.children.len() - 1) as f32 * DIVIDER;
         if content <= 0. {
             return;
         }

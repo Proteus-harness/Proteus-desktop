@@ -124,3 +124,43 @@ fn page_reuses_first_live_text_without_changing_identity_fields_or_next_key() {
     window.prepend(vec![row("user", None, "next")]);
     assert_eq!(window.entries()[0].key, 15);
 }
+
+#[test]
+fn a_small_page_matches_only_its_identities_in_a_large_live_tail() {
+    let mut live = Transcript::default();
+    let mut first = row("assistant", Some(7), "first original 🦀");
+    first.timestamp_ms = Some(11);
+    let mut duplicate = row("assistant", Some(7), "later duplicate");
+    duplicate.timestamp_ms = Some(22);
+    let same_id_other_role = row("reasoning", Some(7), "other role");
+    live.prepend(
+        [first.clone(), duplicate, same_id_other_role.clone()]
+            .into_iter()
+            .chain((10..100).map(|id| row("assistant", Some(id), "unrelated")))
+            .collect(),
+    );
+    let mut window = live.empty_window();
+    let page = vec![
+        first.clone(),
+        same_id_other_role,
+        row("assistant", Some(999), "not live"),
+        first,
+    ];
+
+    assert_eq!(page_overlap(&page, live.entries()).len(), 2);
+    assert_eq!(
+        window.append_page(page, &live),
+        Change::Spliced {
+            start: 0,
+            removed: 0,
+            inserted: 4,
+        }
+    );
+    let rows = window.entries();
+    assert_eq!(rows[0].key, live.entries()[0].key);
+    assert_eq!(rows[1].key, live.entries()[2].key);
+    assert_eq!(rows[3].key, rows[0].key);
+    assert_eq!(rows[3].time, Some(11));
+    assert!(Arc::ptr_eq(&rows[0].text, &live.entries()[0].text));
+    assert_eq!(&*rows[2].text, "not live");
+}

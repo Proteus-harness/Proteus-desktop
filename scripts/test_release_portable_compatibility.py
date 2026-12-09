@@ -150,8 +150,9 @@ class PortableCompatibilityTests(unittest.TestCase):
         stage = self.root / "installed"
         worker = stage / "share/opencode-runtime/workflow/opencode-runtime/worker.mjs"
         put(worker)
-        for name in ("opencode-runtime", "retired"):
-            command = "bin/proteus-opencode-module" if name == "opencode-runtime" else "bin/unused"
+        for name, command in (("opencode-runtime", "bin/proteus-opencode-module"),
+                              ("retired-alias", "bin/proteus-opencode-module"),
+                              ("retired", "bin/unused")):
             put(stage / command)
             put(stage / "share/modules" / name / "module.json", json.dumps({"command": [command]}))
         self.state.clear_modules(stage)
@@ -160,6 +161,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertTrue((stage / "share/modules/opencode-runtime/module.json").is_file())
         self.assertFalse((stage / "bin/unused").exists())
         self.assertFalse((stage / "share/modules/retired").exists())
+        self.assertFalse((stage / "share/modules/retired-alias").exists())
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="portable-compatibility-")

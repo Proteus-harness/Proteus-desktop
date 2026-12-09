@@ -139,19 +139,23 @@ impl Session {
         snapshot: AppSessionSnapshot,
         history: &mut History,
     ) -> (Change, Vec<Change>) {
-        let tools_running = snapshot.transcript.iter().any(|entry| {
-            entry
-                .tool
-                .as_ref()
-                .is_some_and(|tool| super::tool_row::is_running(&tool.status))
-        });
-        self.feedback
-            .snapshot(&snapshot.execution, tools_running, |id| {
+        self.feedback.snapshot(
+            &snapshot.execution,
+            || {
+                snapshot.transcript.iter().any(|entry| {
+                    entry
+                        .tool
+                        .as_ref()
+                        .is_some_and(|tool| super::tool_row::is_running(&tool.status))
+                })
+            },
+            |id| {
                 snapshot
                     .transcript
                     .iter()
                     .any(|entry| entry.message_id == Some(id))
-            });
+            },
+        );
         self.snapshot_identity = Some((snapshot.session_id, snapshot.stream_id));
         self.execution = snapshot.execution;
         self.root_thread = snapshot.root_thread_id;

@@ -104,6 +104,27 @@ struct Activity {
     summary: Option<String>,
 }
 
+// A selection owns its contextual caption; only a collapsed strip can
+// advertise the first available caption.
+fn take_activity_caption(
+    activities: &mut [Activity],
+    selected: Option<&ActivityId>,
+) -> Option<String> {
+    let take_caption = |activity: &mut Activity| {
+        activity
+            .summary
+            .take()
+            .filter(|text| !text.trim().is_empty())
+    };
+    match selected {
+        Some(selected) => activities
+            .iter_mut()
+            .find(|activity| &activity.id == selected)
+            .and_then(take_caption),
+        None => activities.iter_mut().find_map(take_caption),
+    }
+}
+
 impl Chat {
     pub(super) fn render_activity_dock(
         &mut self,
@@ -194,15 +215,7 @@ impl Chat {
         // Auto-open is decided after Chat's normal animation driver.
         motion::drive(window, cx);
         let selected = self.activity_dock.selected.clone();
-        let summary = activities
-            .iter()
-            .find(|activity| selected.as_ref() == Some(&activity.id) && activity.summary.is_some())
-            .or_else(|| {
-                activities
-                    .iter()
-                    .find(|activity| activity.summary.is_some())
-            })
-            .and_then(|activity| activity.summary.clone());
+        let summary = take_activity_caption(&mut activities, selected.as_ref());
         let approval_target = self.activity_dock.pending_target();
         let (mut approval_preview, approval_actions) = approval_target
             .as_ref()

@@ -37,19 +37,20 @@ impl ContentQueue {
         });
         true
     }
-    /// Generate an id and own the payload only after admission. The captured
-    /// session identifies completion even if a later rehost changes the route.
+    /// Own the session and generate the id and payload only after admission.
+    /// The captured session identifies completion even after a rehost.
     pub(super) fn begin_tracked_with<T>(
         &mut self,
         revision: Option<u64>,
-        session: Option<PathBuf>,
+        session: &Option<PathBuf>,
         materialize: impl FnOnce() -> (String, T),
     ) -> Option<(String, T)> {
         if !self.begin(revision) {
             return None;
         }
         let (id, payload) = materialize();
-        self.inflight.as_mut().expect("admitted render").request = Some((id.clone(), session));
+        self.inflight.as_mut().expect("admitted render").request =
+            Some((id.clone(), session.clone()));
         Some((id, payload))
     }
     /// Compatibility fallback for peers without the optional contract. A
@@ -135,7 +136,7 @@ mod tests {
         let session = Some("/current".into());
         assert!(
             queue
-                .begin_tracked_with(Some(1), session.clone(), || ("one".into(), ()))
+                .begin_tracked_with(Some(1), &session, || ("one".into(), ()))
                 .is_some()
         );
         assert!(queue.allows_intermediate("one", &session, Some(1), Some(2)));
@@ -146,7 +147,7 @@ mod tests {
         assert!(queue.finish_request("one", &session, Some(2)));
         assert!(
             queue
-                .begin_tracked_with(Some(2), session.clone(), || ("two".into(), ()))
+                .begin_tracked_with(Some(2), &session, || ("two".into(), ()))
                 .is_some()
         );
         assert!(queue.allows_intermediate("two", &session, Some(2), Some(3)));
@@ -159,12 +160,12 @@ mod tests {
         let mut queue = ContentQueue::default();
         let session = Some("/original".into());
         assert_eq!(
-            queue.begin_tracked_with(Some(7), session.clone(), || ("A".into(), ())),
+            queue.begin_tracked_with(Some(7), &session, || ("A".into(), ())),
             Some(("A".into(), ()))
         );
         assert!(
             queue
-                .begin_tracked_with::<()>(Some(7), session.clone(), || panic!(
+                .begin_tracked_with::<()>(Some(7), &session, || panic!(
                     "coalesced request was materialized"
                 ))
                 .is_none()
@@ -179,7 +180,7 @@ mod tests {
         assert!(queue.finish_request("A", &session, Some(7)));
         assert!(
             queue
-                .begin_tracked_with(Some(7), session.clone(), || ("B".into(), ()))
+                .begin_tracked_with(Some(7), &session, || ("B".into(), ()))
                 .is_some()
         );
         assert!(
@@ -195,32 +196,34 @@ mod tests {
     fn completion_drains_captured_session_after_rehost_but_not_after_reset() {
         let mut queue = ContentQueue::default();
         let old_session = Some("/old".into());
-        let new_session = Some("/new".into());
+        let mut current_session = old_session.clone();
         assert!(
             queue
-                .begin_tracked_with(Some(1), old_session.clone(), || ("old-process".into(), ()))
+                .begin_tracked_with(Some(1), &current_session, || ("old-process".into(), ()))
                 .is_some()
         );
+        current_session = Some("/new".into());
         assert!(
             queue
-                .begin_tracked_with::<()>(Some(2), new_session.clone(), || panic!("busy"))
+                .begin_tracked_with::<()>(Some(2), &current_session, || panic!("busy"))
                 .is_none()
         );
+        assert!(!queue.finish_request("old-process", &current_session, Some(2)));
         assert!(queue.finish_request("old-process", &old_session, Some(2)));
         assert!(
             queue
-                .begin_tracked_with(Some(2), new_session.clone(), || ("before-close".into(), ()))
+                .begin_tracked_with(Some(2), &current_session, || ("before-close".into(), ()))
                 .is_some()
         );
         queue.reset();
-        assert!(!queue.finish_request("before-close", &new_session, Some(2)));
+        assert!(!queue.finish_request("before-close", &current_session, Some(2)));
         assert!(
             queue
-                .begin_tracked_with(Some(2), new_session.clone(), || ("new-process".into(), ()))
+                .begin_tracked_with(Some(2), &current_session, || ("new-process".into(), ()))
                 .is_some()
         );
-        assert!(!queue.finish_request("before-close", &new_session, Some(2)));
-        assert!(queue.matches_request("new-process", &new_session));
+        assert!(!queue.finish_request("before-close", &current_session, Some(2)));
+        assert!(queue.matches_request("new-process", &current_session));
     }
 
     #[test]
@@ -228,7 +231,7 @@ mod tests {
         let mut queue = ContentQueue::default();
         let count = Cell::new(0);
         for revision in 1..=1000 {
-            let result = queue.begin_tracked_with(Some(revision), None, || {
+            let result = queue.begin_tracked_with(Some(revision), &None, || {
                 count.set(count.get() + 1);
                 (format!("request-{revision}"), revision)
             });
@@ -237,7 +240,7 @@ mod tests {
         assert_eq!(count.get(), 1);
         assert!(queue.finish_request("request-1", &None, Some(1000)));
         assert_eq!(
-            queue.begin_tracked_with(Some(1000), None, || ("request-1000".into(), 1000)),
+            queue.begin_tracked_with(Some(1000), &None, || ("request-1000".into(), 1000)),
             Some(("request-1000".into(), 1000))
         );
         assert!(!queue.finish_request("request-1000", &None, Some(1000)));

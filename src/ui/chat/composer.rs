@@ -310,11 +310,15 @@ impl Render for SendButton {
     }
 }
 
-fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl IntoElement {
+/// Local drafts and retained queue entries use the same row. Their
+/// actions stay separate because their text and lifetime have different owners.
+fn unsent_row(
+    caption: impl Into<SharedString>,
+    image_count: usize,
+    retained: bool,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
-    let restore_id = draft.id.clone();
-    let copy = Rc::clone(draft.text());
-    let images = draft.attachments.len();
     h_flex()
         .gap_2()
         .px_2()
@@ -322,21 +326,33 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
         .rounded(theme.radius)
         .bg(theme.muted)
         .text_xs()
-        .child(Icon::new(IconName::Inbox).xsmall().tone(IconTone::Warning))
-        .child(
-            div()
-                .flex_none()
-                .text_color(theme.muted_foreground)
-                .child("Черновик"),
-        )
-        .child(div().flex_1().min_w_0().child(faded(draft.caption())))
-        .when(images > 0, |row| {
+        .child(Icon::new(IconName::Inbox).xsmall().tone(if retained {
+            IconTone::Warning
+        } else {
+            IconTone::Muted
+        }))
+        .when(retained, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child("Черновик"),
+            )
+        })
+        .child(div().flex_1().min_w_0().child(faded(caption)))
+        .when(image_count > 0, |row| {
             row.child(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child(format!("+{images} img")),
+                    .child(format!("+{image_count} img")),
             )
         })
+}
+
+fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl IntoElement {
+    let restore_id = draft.id.clone();
+    let copy = Rc::clone(draft.text());
+    unsent_row(draft.caption(), draft.attachments.len(), true, cx)
         .child(
             kit::copy_button(
                 SharedString::from(format!("copy-draft-{}", draft.id)),
@@ -363,68 +379,37 @@ fn render_queued(
     can_resend: bool,
     cx: &Context<Chat>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
     let message_id = message.message_id;
-    let images = (message.image_count > 0).then(|| format!("+{} img", message.image_count));
-    h_flex()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .rounded(theme.radius)
-        .bg(theme.muted)
-        .text_xs()
-        .child(
-            Icon::new(IconName::Inbox)
-                .xsmall()
-                .tone(if message.retained {
-                    IconTone::Warning
-                } else {
-                    IconTone::Muted
-                }),
-        )
-        .when(message.retained, |row| {
-            row.child(
-                div()
-                    .flex_none()
-                    .text_color(theme.muted_foreground)
-                    .child("Черновик"),
-            )
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(faded(format::clip_slice(&message.text, 200))),
-        )
-        .when_some(images, |row, images| {
-            row.child(div().text_color(theme.muted_foreground).child(images))
-        })
-        .when(message.retained, |row| {
-            row.child(
-                kit::button(SharedString::from(format!("resend-queued-{message_id}")))
-                    .icon(IconName::ArrowUp)
-                    .hint("Отправить черновик", cx)
-                    .quiet(cx)
-                    .xsmall()
-                    .disabled(!can_resend)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.resend_queued(message_id, cx)),
-                    ),
-            )
-        })
-        .child(
-            kit::button(SharedString::from(format!("unqueue-{message_id}")))
-                .icon(IconName::Close)
-                .hint(
-                    if message.retained {
-                        "Удалить черновик"
-                    } else {
-                        "Убрать из очереди"
-                    },
-                    cx,
-                )
+    unsent_row(
+        format::clip_slice(&message.text, 200),
+        message.image_count,
+        message.retained,
+        cx,
+    )
+    .when(message.retained, |row| {
+        row.child(
+            kit::button(SharedString::from(format!("resend-queued-{message_id}")))
+                .icon(IconName::ArrowUp)
+                .hint("Отправить черновик", cx)
                 .quiet(cx)
                 .xsmall()
-                .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(message_id, cx))),
+                .disabled(!can_resend)
+                .on_click(cx.listener(move |this, _, _, cx| this.resend_queued(message_id, cx))),
         )
+    })
+    .child(
+        kit::button(SharedString::from(format!("unqueue-{message_id}")))
+            .icon(IconName::Close)
+            .hint(
+                if message.retained {
+                    "Удалить черновик"
+                } else {
+                    "Убрать из очереди"
+                },
+                cx,
+            )
+            .quiet(cx)
+            .xsmall()
+            .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(message_id, cx))),
+    )
 }

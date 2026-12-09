@@ -4,7 +4,25 @@ use crate::conversations::ConversationSummary;
 use crate::settings::catalog::plural;
 
 pub fn session_title(session: &ConversationSummary) -> String {
-    clip(crate::sessions::preview_title(session), 80)
+    session_title_text(session).to_owned()
+}
+
+pub(super) fn session_title_text(session: &ConversationSummary) -> &str {
+    clip_slice(crate::sessions::preview_title(session), 80)
+}
+
+/// Joining the same title on every frame just to compare it is unnecessary.
+pub(super) fn window_title_change(
+    current: &str,
+    session: Option<&str>,
+    project: &str,
+) -> Option<String> {
+    let (session, divider) = session.map_or(("", ""), |title| (title, " — "));
+    let parts = [session, divider, project, " — Proteus"];
+    let remainder = parts
+        .iter()
+        .try_fold(current, |rest, part| rest.strip_prefix(*part));
+    (remainder != Some("")).then(|| parts.concat())
 }
 
 /// First line of `text`, cut to `max_chars`.
@@ -44,8 +62,7 @@ pub fn peek_block(text: &str, max_lines: usize, max_chars: usize) -> String {
     let mut out = String::new();
     for line in text.lines().take(max_lines) {
         if out.len() + line.len() > max_chars {
-            let room = max_chars.saturating_sub(out.len());
-            out.push_str(&line[..line.floor_char_boundary(room)]);
+            push_line_prefix(&mut out, line, max_chars);
             break;
         }
         out.push_str(line);
@@ -72,17 +89,17 @@ pub(super) fn clip_block_counting<'a>(
     let mut input = text.lines();
     while let Some(line) = input.next() {
         if lines == max_lines || out.len() + line.len() > max_chars {
-            // A single overlong first line is cut rather than hidden.
-            if lines == 0 {
-                let cut = line.floor_char_boundary(max_chars);
-                out.push_str(&line[..cut]);
-                out.push('\n');
-            }
-            let rest = remaining(input) + usize::from(lines != 0);
+            // As in the collapsed preview, keep the visible part of the
+            // line, even when the byte limit is reached after earlier lines.
+            let partial = lines < max_lines && push_line_prefix(&mut out, line, max_chars);
+            let rest = remaining(input) + usize::from(!partial);
             if rest == 0 {
                 out.truncate(out.trim_end().len());
                 out.push_str("\n… Текст обрезан");
                 return out;
+            }
+            if partial {
+                out.push('\n');
             }
             out.push_str(&format!("Ещё строк: {rest}"));
             return out;
@@ -93,6 +110,13 @@ pub(super) fn clip_block_counting<'a>(
     }
     out.truncate(out.trim_end().len());
     out
+}
+
+/// Append as much of the current line as the shared byte limit allows.
+fn push_line_prefix(out: &mut String, line: &str, max_bytes: usize) -> bool {
+    let cut = line.floor_char_boundary(max_bytes.saturating_sub(out.len()));
+    out.push_str(&line[..cut]);
+    cut != 0
 }
 
 const PREVIEW_LINES: usize = 8;
@@ -178,6 +202,27 @@ mod tests {
         assert_eq!(clip_block("a\nb\n", 5, 100), "a\nb");
         assert_eq!(clip_block("abcdef", 5, 3), "abc\n… Текст обрезан");
         assert_eq!(clip_block("abcdef\nz", 5, 3), "abc\nЕщё строк: 1");
+    }
+
+    #[test]
+    fn opening_long_tool_output_retains_the_previews_visible_prefix() {
+        let source = format!("Output:\r\n{}", "я🦀".repeat(10_000));
+        let preview = peek_block(&source, 12, 2_000);
+        let expanded = clip_block(&source, 400, 40_000);
+        assert!(preview.starts_with("Output:\nя🦀"));
+        assert!(expanded.starts_with(&preview));
+        let payload = expanded.strip_suffix("\n… Текст обрезан").unwrap();
+        assert!(payload.len() <= 40_000);
+        let byte_boundary = payload.len() + 1; // CRLF normalized in the payload.
+        assert!(source.is_char_boundary(byte_boundary));
+        assert_eq!(payload, source[..byte_boundary].replace("\r\n", "\n"));
+    }
+
+    #[test]
+    fn partial_lines_are_not_counted_as_fully_hidden() {
+        assert_eq!(clip_block("ab\n🦀z\ny\n", 5, 7), "ab\n🦀\nЕщё строк: 1");
+        assert_eq!(clip_block("ab\n🦀z\ny\n", 5, 6), "ab\nЕщё строк: 2");
+        assert_eq!(clip_block("ab\n🦀z\ny\n", 1, 7), "ab\nЕщё строк: 2");
     }
 
     #[test]

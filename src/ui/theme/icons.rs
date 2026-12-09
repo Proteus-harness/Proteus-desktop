@@ -1,5 +1,5 @@
 use gpui_kit::component::{IconTone, Theme, readable_on};
-use gpui_kit::{Hsla, black, transparent_black, white};
+use gpui_kit::{Hsla, black, white};
 
 pub(in crate::ui) fn color(tone: IconTone, theme: &Theme) -> Hsla {
     match tone {
@@ -27,7 +27,7 @@ pub(in crate::ui) fn color_on(tone: IconTone, background: Hsla, theme: &Theme) -
         IconTone::Custom(color) => color,
         _ => readable_on(
             seed(tone, theme),
-            &[surface(background, theme)],
+            &[window_background(theme).blend(background)],
             theme.foreground,
             4.5,
         ),
@@ -73,20 +73,20 @@ fn seed(tone: IconTone, theme: &Theme) -> Hsla {
     }
 }
 
-fn surface(fill: Hsla, theme: &Theme) -> Hsla {
+fn window_background(theme: &Theme) -> Hsla {
     let window = if theme.is_dark() { black() } else { white() };
-    window.blend(theme.background).blend(fill)
+    window.blend(theme.background)
 }
 
 fn surfaces(theme: &Theme) -> [Hsla; 5] {
+    let background = window_background(theme);
     [
-        transparent_black(),
-        theme.group_box,
-        theme.accordion,
-        theme.sidebar,
-        theme.popover,
+        background,
+        background.blend(theme.group_box),
+        background.blend(theme.accordion),
+        background.blend(theme.sidebar),
+        background.blend(theme.popover),
     ]
-    .map(|fill| surface(fill, theme))
 }
 
 #[cfg(test)]

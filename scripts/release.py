@@ -81,8 +81,13 @@ def check_sources(tag=None):
             raise SystemExit(f"Release source checkout is dirty: {name}")
         if name != "desktop":
             spec = SPECS[name]
-            if (revision or git(path, "rev-parse", "HEAD")) != spec["rev"]:
-                raise SystemExit(f"Release source does not match repositories.json: {name}")
+            expected = spec["rev"]
+            checked_out = revision or git(path, "rev-parse", "HEAD")
+            if checked_out != expected:
+                raise SystemExit(
+                    f"Release source does not match repositories.json: {name}; "
+                    f"expected {expected}, found {checked_out}"
+                )
             if not (path / spec["marker"]).is_file():
                 raise SystemExit(f"Missing source marker: {name}")
     release_version = version(ROOT)
@@ -184,7 +189,8 @@ def assets():
     source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
     portable = BUILD / "Proteus"
     expected = manifest(ROOT, source["harness"], source["modules"], source["extensions"])
-    embedded = json.loads((portable / "share/release-sources.json").read_text())
+    provenance_bytes = (portable / "share/release-sources.json").read_bytes()
+    embedded = json.loads(provenance_bytes.decode("utf-8"))
     if embedded != expected or any(record["dirty"] for record in embedded["sources"].values()):
         raise SystemExit("Portable provenance does not match the clean pinned release sources")
     machine = os.uname().machine
@@ -216,7 +222,7 @@ def assets():
         with tarfile.open(stage / f"{stem}-linux-{machine}-debug.tar.gz", "w:gz", compresslevel=8) as archive:
             for path in symbols:
                 archive.add(path, arcname=path.relative_to(debug_root).as_posix())
-        (stage / "release-sources.json").write_text(json.dumps(embedded, indent=2) + "\n")
+        (stage / "release-sources.json").write_bytes(provenance_bytes)
         shutil.copy2(portable / "share/licenses/README.txt", stage / "LICENSES.txt")
         (stage / "release-smoke.json").write_bytes(smoke_bytes)
         checksums = []

@@ -34,13 +34,51 @@ pub(super) enum Reset {
 
 pub(super) type Snapshot = (Rc<Node>, HashMap<String, String>);
 
-fn popup_subpage(root: &Node) -> bool {
+/// A child keeps the last accepted home, if there was one. Its own tree and
+/// field keys remain live only for as long as that page is rendered.
+#[derive(Default)]
+enum PopupNavigation {
+    #[default]
+    Home,
+    Child(Option<Snapshot>),
+}
+
+impl PopupNavigation {
+    fn before_replace(
+        &mut self,
+        next: &Node,
+        root: &mut Option<Rc<Node>>,
+        keys: &mut HashMap<String, String>,
+    ) {
+        match popup_page_of(next) {
+            PopupPage::Home => *self = Self::Home,
+            PopupPage::Child if matches!(self, Self::Home) => {
+                let home = root.take().map(|root| (root, std::mem::take(keys)));
+                *self = Self::Child(home);
+            }
+            PopupPage::Child => {}
+        }
+    }
+
+    fn snapshot(
+        &self,
+        root: Option<&Rc<Node>>,
+        keys: &HashMap<String, String>,
+    ) -> Option<Snapshot> {
+        match self {
+            Self::Home => root.map(|root| (Rc::clone(root), keys.clone())),
+            Self::Child(home) => home.clone(),
+        }
+    }
+}
+
+fn popup_page_of(root: &Node) -> PopupPage {
     if let Node::Stack {
         popup_layout: Some(layout),
         ..
     } = root
     {
-        return layout.page == PopupPage::Child;
+        return layout.page;
     }
     // Older packages implied navigation by adding a back button to a picker.
     let mut has_back = false;
@@ -53,7 +91,11 @@ fn popup_subpage(root: &Node) -> bool {
             }
         );
     });
-    has_back
+    if has_back {
+        PopupPage::Child
+    } else {
+        PopupPage::Home
+    }
 }
 
 #[cfg(test)]
@@ -63,16 +105,75 @@ fn an_explicit_popup_page_does_not_follow_the_picker_back_button() {
         "type": "picker", "id": "items", "options": [], "action": "select", "back_action": "back"
     }]});
     let root = serde_json::from_value(wire.clone()).unwrap();
-    assert!(popup_subpage(&root));
+    assert_eq!(popup_page_of(&root), PopupPage::Child);
 
     wire["popup_layout"] = serde_json::json!({"page": "home"});
     let root = serde_json::from_value(wire.clone()).unwrap();
-    assert!(!popup_subpage(&root));
+    assert_eq!(popup_page_of(&root), PopupPage::Home);
 
     wire["children"] = serde_json::json!([]);
     wire["popup_layout"] = serde_json::json!({"page": "child"});
     let root = serde_json::from_value(wire).unwrap();
-    assert!(popup_subpage(&root));
+    assert_eq!(popup_page_of(&root), PopupPage::Child);
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn navigating_children_retains_the_home_tree_and_its_original_keys() {
+    let page = |page: &str| {
+        Rc::new(
+            serde_json::from_value(serde_json::json!({
+                "type": "stack", "popup_layout": { "page": page }, "children": [],
+            }))
+            .unwrap(),
+        )
+    };
+    let (home, child, new_home) = (page("home"), page("child"), page("home"));
+    let mut navigation = PopupNavigation::default();
+    let mut root = Some(Rc::clone(&home));
+    let mut keys: HashMap<String, String> = HashMap::from([("select".into(), "home-key".into())]);
+    let original_key = keys["select"].as_ptr();
+
+    navigation.before_replace(&child, &mut root, &mut keys);
+    assert!(root.is_none());
+    assert!(keys.is_empty());
+    let PopupNavigation::Child(Some((stored_root, stored_keys))) = &navigation else {
+        panic!("the first child must retain the home");
+    };
+    assert!(Rc::ptr_eq(&home, stored_root));
+    assert_eq!(stored_keys["select"].as_ptr(), original_key);
+
+    root = Some(Rc::clone(&child));
+    keys.insert("select".into(), "child-key".into());
+    navigation.before_replace(&child, &mut root, &mut keys);
+    let (tree, captured_keys) = navigation.snapshot(root.as_ref(), &keys).unwrap();
+    assert!(Rc::ptr_eq(&home, &tree));
+    assert_eq!(captured_keys["select"], "home-key");
+
+    navigation.before_replace(&new_home, &mut root, &mut keys);
+    root = Some(Rc::clone(&new_home));
+    keys.insert("select".into(), "new-home-key".into());
+    let (tree, captured_keys) = navigation.snapshot(root.as_ref(), &keys).unwrap();
+    assert!(Rc::ptr_eq(&new_home, &tree));
+    assert_eq!(captured_keys["select"], "new-home-key");
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn first_child_reply_cannot_become_the_cached_home() {
+    let mut navigation = PopupNavigation::default();
+    let child = Rc::new(
+        serde_json::from_value(serde_json::json!({
+            "type": "stack", "popup_layout": { "page": "child" }, "children": [],
+        }))
+        .unwrap(),
+    );
+    let mut root = None;
+    let mut keys = HashMap::new();
+    navigation.before_replace(&child, &mut root, &mut keys);
+    root = Some(Rc::clone(&child));
+    navigation.before_replace(&child, &mut root, &mut keys);
+    assert!(navigation.snapshot(root.as_ref(), &keys).is_none());
 }
 
 pub(super) struct DeclarativeView {
@@ -82,7 +183,7 @@ pub(super) struct DeclarativeView {
     /// Natural height inside the single host settings scroller.
     pub(super) embedded: bool,
     root: Option<Rc<Node>>,
-    popup_home: Option<Snapshot>,
+    popup_navigation: PopupNavigation,
     preparation: Preparation,
     failure: Option<String>,
     action_failure: Option<String>,
@@ -202,7 +303,7 @@ impl DeclarativeView {
             surface,
             embedded: false,
             root: None,
-            popup_home: None,
+            popup_navigation: PopupNavigation::default(),
             preparation: Preparation::default(),
             failure: None,
             action_failure: None,
@@ -357,17 +458,7 @@ impl DeclarativeView {
         }
         self.failure = None;
         let root = root.into();
-        if self.popup_page() {
-            if popup_subpage(&root) {
-                if self.popup_home.is_none() {
-                    self.popup_home = self.snapshot();
-                }
-            } else {
-                self.popup_home = None;
-            }
-        }
         self.images.prepare(root.as_ref(), cx);
-        self.keys = keys;
         self.root_revision = self.root_revision.wrapping_add(1);
         if let (
             Some(Node::Stack {
@@ -382,6 +473,11 @@ impl DeclarativeView {
         {
             self.focus_page |= old != new;
         }
+        if self.popup_page() {
+            self.popup_navigation
+                .before_replace(&root, &mut self.root, &mut self.keys);
+        }
+        self.keys = keys;
         self.accepted_source_revision = self.source_revision;
         self.root = Some(root);
         cx.notify();
@@ -467,12 +563,8 @@ impl DeclarativeView {
 
     /// Seed a reopened popup with its home screen while the process replies.
     pub(super) fn snapshot(&self) -> Option<Snapshot> {
-        let root = self.root.as_ref()?;
-        if popup_subpage(root) {
-            self.popup_home.clone()
-        } else {
-            Some((Rc::clone(root), self.keys.clone()))
-        }
+        self.popup_navigation
+            .snapshot(self.root.as_ref(), &self.keys)
     }
 
     pub(super) fn present(&mut self, presentation: Option<Presentation>, cx: &mut Context<Self>) {
@@ -529,7 +621,7 @@ impl DeclarativeView {
 
     pub(super) fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {
         self.root = None;
-        self.popup_home = None;
+        self.popup_navigation = PopupNavigation::default();
         self.preparation = Preparation::default();
         self.failure = None;
         self.action_failure = None;
@@ -635,7 +727,6 @@ impl Render for DeclarativeView {
             }
             None => None,
         };
-        let title = self.runtime.read(cx).title();
         let waiting = self.root.is_none() && error.is_none() && self.surface != SurfaceKind::Badge;
         let fill = matches!(self.root.as_deref(), Some(Node::Fill { .. }));
         let view = v_flex()
@@ -743,6 +834,7 @@ impl Render for DeclarativeView {
             })
             .when_some(body, |view, body| view.child(body))
             .when(waiting, |view| {
+                let title = self.runtime.read(cx).title();
                 view.child(crate::ui::state::loading(
                     SharedString::from(format!("extension-loading-{}", cx.entity_id())),
                     format!("{title}: загрузка…"),

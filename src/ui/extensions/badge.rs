@@ -88,22 +88,31 @@ pub(super) fn resting_badge(place: BadgePlace, cx: &App) -> Div {
 /// What a click on a widget does instead of bringing its panel forward.
 pub(super) type Press = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Wrapper appearance resolved from the same catalog entry as the badge face.
+pub(super) struct BadgeAppearance {
+    pub place: BadgePlace,
+    pub highlighted: bool,
+    pub has_panel: bool,
+}
+
 /// A widget whose click runs `press`; a drag still moves it, since a press
 /// only counts once the pointer is released without dragging.
 pub(super) fn pressable_badge(
     face: Face,
     details: Details,
     host: &Host,
-    highlighted: bool,
+    appearance: BadgeAppearance,
     press: Option<Press>,
     drag_start: Option<Press>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let id = host.extension();
     let hover = cx.theme().tokens.list_hover;
-    let entry = super::find(id);
-    let opens = entry.is_some_and(|entry| entry.manifest.surfaces.panel.is_some());
-    let place = entry.map_or(BadgePlace::Hidden, |entry| super::badge_place(entry, cx));
+    let BadgeAppearance {
+        place,
+        highlighted,
+        has_panel,
+    } = appearance;
     let pinned = prefs::visual(cx).extensions.is_pinned(id);
     let lifted = drag::is_source(&drag_key(id), cx);
     let (click_host, menu_host) = (host.clone(), host.clone());
@@ -114,7 +123,7 @@ pub(super) fn pressable_badge(
         place,
     };
     let press = press.or_else(|| {
-        opens.then(|| {
+        has_panel.then(|| {
             Rc::new(move |window: &mut Window, cx: &mut App| click_host.activate(id, window, cx))
                 as Press
         })

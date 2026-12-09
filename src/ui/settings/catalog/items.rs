@@ -49,6 +49,14 @@ impl Item<'_> {
             .map(|category| category.title.as_str())
     }
 
+    /// Use the same local version source as the update status: a matching
+    /// receipt first, or the already-matched inventory for bundled packages.
+    pub(super) fn installed_version(&self) -> Option<&str> {
+        self.installed
+            .map(|receipt| receipt.version.as_str())
+            .or_else(|| self.present.and_then(|package| package.version.as_deref()))
+    }
+
     fn matches(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;

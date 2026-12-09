@@ -32,6 +32,18 @@ fn folded_chain_skips_the_chat_update_for_its_measured_tail() {
     assert!(!folded.hides(rows.end));
 }
 
+#[::core::prelude::v1::test]
+fn hidden_tool_members_do_not_own_the_combined_run_edges() {
+    let visible = (10..16).filter(|row| matches!(row, 10 | 13));
+    assert_eq!(
+        run_member_edges(visible).collect::<Vec<_>>(),
+        [(10, true, false), (13, false, true)],
+    );
+
+    let visible = (10..16).filter(|row| *row == 10);
+    assert_eq!(run_member_edges(visible).next(), Some((10, true, true)));
+}
+
 struct FoldedRows {
     state: ListState,
     wrapped: bool,

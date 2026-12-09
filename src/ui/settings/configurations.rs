@@ -50,16 +50,14 @@ pub(in crate::ui) fn controls(
     cx: &App,
 ) -> Vec<AnyElement> {
     let state = cx.global::<WindowVisualPreferences>();
-    let agent = state.agent_path.as_ref().or(agent.as_ref());
+    // The backend fallback is a filename for the Agent row, not the
+    // window-owned identity used to bind appearance.
+    let binding_owner = state.agent_path.as_ref();
+    let agent = binding_owner.or(agent.as_ref());
     let selected = state.selection.path.as_ref();
     let registry = &prefs::current(cx).visual_configs;
-    let default = registry.default_config.as_ref().or_else(|| {
-        (state.selection.origin == SelectionOrigin::Default)
-            .then_some(selected)
-            .flatten()
-    });
-    let binding = agent.and_then(|agent| registry.bindings.get(agent));
-    let has_agent = state.agent_path.is_some();
+    let binding = binding_owner.and_then(|agent| registry.bindings.get(agent));
+    let has_agent = binding_owner.is_some();
     let origin = state.selection.origin;
 
     let agent_file = crate::ui::kit::settings_row(
@@ -112,14 +110,15 @@ pub(in crate::ui) fn controls(
     .min_w_0()
     .max_w_full();
     let current = row("Это окно", None, visual_choice, false, cx);
+    // The current window can keep an old file even when no default is saved.
     let common = row(
         "Для новых окон",
         None,
         remembered_choice(
             "config-default-choice",
-            default,
+            registry.default_config.as_ref(),
             selected,
-            "Встроенное",
+            "Автоматически",
             Action::SetDefault,
             Action::ClearDefault,
             false,
@@ -129,7 +128,7 @@ pub(in crate::ui) fn controls(
     );
     let specific = row(
         "Для этого агента",
-        agent.map(|path| path.display().to_string().into()),
+        binding_owner.map(|path| path.display().to_string().into()),
         remembered_choice(
             "config-agent-choice",
             binding,

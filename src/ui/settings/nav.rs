@@ -14,6 +14,7 @@ use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 
 use super::SettingsView;
 use super::widgets::changed_dot;
+use crate::declarative::manifest::Installed;
 use crate::settings::catalog::{
     CLIENT_PAGES, CONNECTION_PAGES, PROFILE_PAGES, PageId, SESSION_STORAGE_SLOT, area_page,
     page_description, page_title, slot_pages,
@@ -71,23 +72,33 @@ pub(super) fn nav_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId)
 impl SettingsView {
     /// Enabled extensions in the user's order, plus the open page of a
     /// switched off one so it does not vanish under the pointer.
+    pub(super) fn extension_page_entries<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'static Installed> + 'a {
+        extensions::ordered(cx).into_iter().filter(move |entry| {
+            extensions::is_enabled(entry.id(), cx)
+                || matches!(&self.page, PageId::Extension(id) if id.as_str() == entry.id())
+        })
+    }
+
     fn extension_page_list(&self, cx: &App) -> Vec<PageId> {
-        extensions::ordered(cx)
-            .into_iter()
-            .filter(|entry| {
-                extensions::is_enabled(entry.id(), cx)
-                    || self.page == PageId::Extension(entry.id().to_string())
-            })
-            .map(|entry| PageId::Extension(entry.id().to_string()))
+        self.extension_page_entries(cx)
+            .map(|entry| PageId::Extension(entry.id().to_owned()))
             .collect()
     }
 
-    /// Every page of the navigation in its order.
-    pub(super) fn page_list(&self, cx: &App) -> Vec<PageId> {
+    pub(super) fn builtin_page_list(&self) -> Vec<PageId> {
         let mut pages = slot_pages(self.snapshot());
         pages.extend(CONNECTION_PAGES.iter().cloned());
         pages.extend(PROFILE_PAGES.iter().cloned());
         pages.extend(CLIENT_PAGES.iter().cloned());
+        pages
+    }
+
+    /// Every page of the navigation in its order.
+    pub(super) fn page_list(&self, cx: &App) -> Vec<PageId> {
+        let mut pages = self.builtin_page_list();
         pages.extend(self.extension_page_list(cx));
         pages
     }
@@ -130,15 +141,7 @@ impl SettingsView {
             }));
         let theme = cx.theme();
         let snapshot = self.snapshot();
-        let slots = slot_pages(snapshot);
-        let installed = self.extension_page_list(cx);
-        let changed: HashSet<PageId> = self
-            .draft
-            .areas(&self.baseline)
-            .iter()
-            .map(area_page)
-            .collect();
-        let item = |page: PageId, cx: &Context<Self>| {
+        let item = |page: PageId, changed: &HashSet<PageId>| {
             let selected = self.page == page;
             let title = nav_title(snapshot, &page);
             let description = match &page {
@@ -242,6 +245,15 @@ impl SettingsView {
                     ),
             )
             .child(if self.query.is_empty() {
+                let slots = slot_pages(snapshot);
+                let installed = self.extension_page_list(cx);
+                let changed: HashSet<PageId> = self
+                    .draft
+                    .areas(&self.baseline)
+                    .iter()
+                    .map(area_page)
+                    .collect();
+                let item = |page| item(page, &changed);
                 self.nav_keys(v_flex().id("settings-pages"))
                     .flex_1()
                     .min_h_0()
@@ -249,16 +261,16 @@ impl SettingsView {
                     .pb_3()
                     .gap(kit::compact_row_gap())
                     .child(heading("Proteus"))
-                    .children(slots.into_iter().map(|page| item(page, cx)))
+                    .children(slots.into_iter().map(&item))
                     .child(heading("Подключения"))
-                    .children(CONNECTION_PAGES.iter().cloned().map(|page| item(page, cx)))
+                    .children(CONNECTION_PAGES.iter().cloned().map(&item))
                     .child(heading("Профиль"))
-                    .children(PROFILE_PAGES.iter().cloned().map(|page| item(page, cx)))
+                    .children(PROFILE_PAGES.iter().cloned().map(&item))
                     .child(heading("Клиент"))
-                    .children(CLIENT_PAGES.iter().cloned().map(|page| item(page, cx)))
+                    .children(CLIENT_PAGES.iter().cloned().map(&item))
                     .when(!installed.is_empty(), |list| {
                         list.child(heading("Extensions"))
-                            .children(installed.into_iter().map(|page| item(page, cx)))
+                            .children(installed.into_iter().map(&item))
                     })
                     .overflow_y_scrollbar()
                     .vertical_gutter(rems(0.5), rems(1.))
@@ -300,11 +312,11 @@ impl SettingsView {
             .pb_3()
             .gap(kit::compact_row_gap())
             .children(hits.into_iter().enumerate().map(|(ix, hit)| {
-                let (icon, title, place) = (
-                    page_icon(&hit.target.page),
-                    hit.title.clone(),
-                    hit.place.clone(),
+                let icon = hit.extension.map_or_else(
+                    || page_icon(&hit.target.page),
+                    |entry| Icon::new(extensions::icon(entry)),
                 );
+                let (title, place) = (hit.title.clone(), hit.place.clone());
                 h_flex()
                     .id(("settings-hit", ix))
                     .flex_none()

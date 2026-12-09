@@ -89,6 +89,9 @@ def run(binary, engine, lines, *, timeout=100):
         raise RuntimeError(f"{engine}/{lines}: {errors.strip()}")
     cpu_after = resource.getrusage(resource.RUSAGE_CHILDREN)
     result = json.loads(output)
+    if (not isinstance(result, dict) or result.get("engine") != engine
+            or type(result.get("lines")) is not int or result["lines"] != lines):
+        raise RuntimeError(f"{engine}/{lines}: fixture result does not match requested case")
     result.update({"wall_seconds": time.perf_counter() - start,
         "user_seconds": cpu_after.ru_utime - cpu_before.ru_utime,
         "system_seconds": cpu_after.ru_stime - cpu_before.ru_stime,

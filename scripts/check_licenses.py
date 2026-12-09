@@ -117,7 +117,7 @@ def check(root):
             if error:
                 errors.append(error)
             continue
-        if value not in LICENSES:
+        if not isinstance(value, str) or value not in LICENSES:
             errors.append(f"{manifest}: license must be one of {', '.join(LICENSES)}, not {value!r}")
             continue
         if crate != root:

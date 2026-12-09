@@ -43,6 +43,24 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(message, result.stderr)
             self.assertEqual(report.read_text(), 'original evidence')
 
+    def test_report_rejects_fixture_that_swaps_engine_labels(self):
+        binary = self.root / 'fake-swapped-engine'
+        binary.write_text('#!' + sys.executable + '\n' + '''
+import json, os, sys
+requested = os.environ["PROTEUS_TERMINAL_ENGINE"]
+reported = "ghostty" if requested == "alacritty" else "alacritty"
+print(json.dumps({"engine": reported, "lines": int(sys.argv[1])}))
+''')
+        binary.chmod(0o700)
+        report = self.root / 'report.json'
+        bootstrap = 'import run; run.tree_memory = lambda _: (0, 0, 0, []); run.main()'
+        result = subprocess.run([sys.executable, '-c', bootstrap, '--output', str(report),
+                                 '--binary', str(binary), '--runs', '1'],
+                                cwd=HERE, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('alacritty/10000: fixture result does not match requested case', result.stderr)
+        self.assertFalse(report.exists())
+
     def test_timeout_and_sampler_exception_reap_owned_separate_group_children(self):
         for failure in ('timeout', 'sampler'):
             with self.subTest(failure=failure):

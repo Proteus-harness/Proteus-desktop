@@ -110,25 +110,35 @@ impl SettingsView {
             parts.push(card(details, cx));
         }
         if !entry.manifest.dependencies.tools.is_empty() {
+            let snapshot = self.snapshot();
             let rows = entry.manifest.dependencies.tools.iter().map(|name| {
-                let tool = self
-                    .snapshot()
+                let tool = snapshot
                     .and_then(|snapshot| crate::settings::catalog::find_tool(snapshot, name));
-                let status = match tool {
-                    Some(tool) if tool.runtime_managed || self.draft.tools.contains(name) => {
-                        ("Доступен", Tone::Muted)
+                let (status, has_settings_row) = match tool {
+                    Some(tool) => {
+                        let status = if tool.runtime_managed || self.draft.tools.contains(name) {
+                            ("Доступен", Tone::Muted)
+                        } else {
+                            ("Выключен", Tone::Warning)
+                        };
+                        (status, true)
                     }
-                    Some(_) => ("Выключен", Tone::Warning),
-                    None => ("Не подключён", Tone::Warning),
+                    // Draft entries unknown to the profile appear in the
+                    // Tools page's list of unavailable tools.
+                    None => (
+                        ("Не подключён", Tone::Warning),
+                        snapshot.is_some() && self.draft.tools.contains(name),
+                    ),
                 };
-                let title = match self.tool_destination(name, cx) {
-                    Some(target) => self.settings_link(
+                let title = if has_settings_row {
+                    self.settings_link(
                         hashed_id("extension-tool-dependency", name),
                         name.to_owned(),
-                        target,
+                        super::tools::tool_target(name),
                         cx,
-                    ),
-                    None => mono(name.to_owned(), cx).into_any_element(),
+                    )
+                } else {
+                    mono(name.to_owned(), cx).into_any_element()
                 };
                 item_row(title, [chip(status.0, status.1, cx).into_any_element()])
                     .into_any_element()

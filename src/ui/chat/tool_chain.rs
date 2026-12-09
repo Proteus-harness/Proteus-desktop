@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::Chat;
 use super::tool_row::status_icon;
-use crate::transcript::{Entry, tool_chain};
+use crate::transcript::{Entry, tool_chain, tool_chain_key};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
 
@@ -21,32 +21,34 @@ impl Chat {
     }
 
     fn toggle_chain(&mut self, head: u64, cx: &mut Context<Self>) {
+        let entries = self.display_transcript().entries();
+        let Some(rows) = self
+            .row_of(head)
+            .and_then(|row| chain_from_header(entries, row, head))
+        else {
+            return;
+        };
         let open = !self.open_chains.remove(&head);
         if open {
             self.open_chains.insert(head);
         }
-        let rows = self
-            .row_of(head)
-            .and_then(|row| tool_chain(self.display_transcript().entries(), row));
-        if let Some(rows) = rows {
-            // Keep descendants intact while the group animates closed.
-            if open && (!self.expanded.is_empty() || !self.full_blocks.is_empty()) {
-                let keys: Vec<_> = self.display_transcript().entries()[rows.clone()]
-                    .iter()
-                    .map(|entry| entry.key)
-                    .filter(|key| self.expanded.contains(key) || self.full_blocks.contains_key(key))
-                    .collect();
-                for key in keys {
-                    self.expanded.remove(&key);
-                    self.full_blocks.remove(&key);
-                }
+        // Keep descendants intact while the group animates closed.
+        if open && (!self.expanded.is_empty() || !self.full_blocks.is_empty()) {
+            let keys: Vec<_> = self.display_transcript().entries()[rows.clone()]
+                .iter()
+                .map(|entry| entry.key)
+                .filter(|key| self.expanded.contains(key) || self.full_blocks.contains_key(key))
+                .collect();
+            for key in keys {
+                self.expanded.remove(&key);
+                self.full_blocks.remove(&key);
             }
-            let reveal = chain_reveal_key(cx.entity_id(), head);
-            let animated = motion::moves(cx) && !cx.reduce_motion();
-            motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
-            self.scroller
-                .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         }
+        let reveal = chain_reveal_key(cx.entity_id(), head);
+        let animated = motion::moves(cx) && !cx.reduce_motion();
+        motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
+        self.scroller
+            .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         cx.notify();
     }
 
@@ -56,6 +58,13 @@ impl Chat {
             .then(|| tool_chain(self.display_transcript().entries(), ix))
             .flatten()
     }
+}
+
+/// A page merge can leave the old header's call in the transcript after
+/// it stops owning the chain. Such a click must not affect the new chain.
+fn chain_from_header(entries: &[Entry], row: usize, head: u64) -> Option<Range<usize>> {
+    let rows = tool_chain(entries, row)?;
+    (tool_chain_key(entries, &rows) == head).then_some(rows)
 }
 
 pub(super) fn chain_reveal_key(chat: EntityId, head: u64) -> SharedString {
@@ -164,4 +173,32 @@ pub(super) fn render_chain_header(
         )))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_chain(head, cx)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chain_from_header;
+    use crate::transcript::Transcript;
+    use proteus_contracts::domain::{Event, ToolCall};
+
+    #[test]
+    fn a_header_that_loses_ownership_cannot_toggle_a_merged_chain() {
+        let mut transcript = Transcript::default();
+        let thread = uuid::Uuid::nil();
+        for id in ["before-page", "former-head", "last"] {
+            transcript.apply_runtime_owned(
+                thread,
+                Event::ToolCallRequested {
+                    call: ToolCall::new(id, "read_file", serde_json::json!({})),
+                    parent_call_id: None,
+                },
+            );
+        }
+        let entries = transcript.entries();
+        let former_head = entries[1].key;
+
+        assert_eq!(chain_from_header(&entries[1..], 0, former_head), Some(0..2));
+        assert_eq!(chain_from_header(entries, 1, former_head), None);
+        assert_eq!(chain_from_header(entries, 0, entries[0].key), Some(0..3));
+    }
 }

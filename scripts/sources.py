@@ -38,9 +38,11 @@ def resolve(name, *, pinned=False):
         if not (path / spec["marker"]).is_file():
             raise SystemExit(f"Invalid {spec['env']}: {path}")
         return path
-    local = (ROOT / spec["local"]).resolve()
-    if not pinned and (local / spec["marker"]).is_file():
-        return local
+    local = ROOT / spec["local"]
+    if not pinned:
+        local = local.resolve()
+        if (local / spec["marker"]).is_file():
+            return local
     path = ROOT / "build/sources" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     revision = spec["rev"]

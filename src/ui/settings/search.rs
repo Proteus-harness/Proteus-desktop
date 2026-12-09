@@ -13,6 +13,7 @@ use super::mcp::mcp_key;
 use super::nav::nav_title;
 use super::spot;
 use super::tools::pack_key;
+use crate::declarative::manifest::Installed;
 use crate::settings::FieldPath;
 use crate::settings::addons;
 use crate::settings::catalog::{
@@ -22,7 +23,6 @@ use crate::settings::catalog::{
 };
 use crate::settings::models::{ModelTarget, ModelText};
 use crate::shortcuts::Command;
-use crate::ui::extensions;
 
 /// More hits than fit the navigation column only scroll it.
 const LIMIT: usize = 60;
@@ -31,6 +31,7 @@ pub(super) struct Hit {
     pub(super) title: String,
     pub(super) place: String,
     pub(super) target: spot::Destination,
+    pub(super) extension: Option<&'static Installed>,
 }
 
 impl Hit {
@@ -39,7 +40,15 @@ impl Hit {
             title: title.into(),
             place: place.into(),
             target: spot::Destination::new(page),
+            extension: None,
         }
+    }
+
+    fn from_extension(entry: &'static Installed) -> Self {
+        let page = PageId::Extension(entry.id().to_owned());
+        let mut hit = Self::new(entry.manifest.title.as_str(), "Раздел", page);
+        hit.extension = Some(entry);
+        hit
     }
 
     fn spot(mut self, key: String) -> Self {
@@ -151,17 +160,17 @@ impl SettingsView {
             return Vec::new();
         }
         let snapshot = self.snapshot();
-        for page in self.page_list(cx) {
-            let about = match &page {
-                PageId::Extension(id) => extensions::find(id)
-                    .map(|entry| entry.manifest.description.as_str().to_string())
-                    .unwrap_or_default(),
-                page => page_description(snapshot, page),
-            };
+        for page in self.builtin_page_list() {
+            let about = page_description(snapshot, &page);
             finder.add(
                 Hit::new(nav_title(snapshot, &page), "Раздел", page.clone()),
                 &[&about, page_words(&page)],
             );
+        }
+        for entry in self.extension_page_entries(cx) {
+            let hit = Hit::from_extension(entry);
+            let words = page_words(&hit.target.page);
+            finder.add(hit, &[entry.manifest.description.as_str(), words]);
         }
         if let Some(snapshot) = snapshot {
             self.search_profile(snapshot, &mut finder);
@@ -206,16 +215,17 @@ impl SettingsView {
                 &[name, mode.instructions.as_deref().unwrap_or("")],
             );
         }
-        let model_targets = std::iter::once((ModelTarget::Root, "Основной агент", "")).chain(
-            snapshot.model_roles.iter().map(|role| {
-                (
-                    ModelTarget::Role(role.name.clone()),
-                    role.name.as_str(),
-                    role.description.as_str(),
-                )
-            }),
-        );
-        for (target, title, description) in model_targets {
+        let model_targets = std::iter::once((
+            ModelTarget::Root,
+            "Основной агент",
+            "",
+            ModelTarget::Root.configured(&self.draft),
+        ))
+        .chain(snapshot.model_roles.iter().map(|role| {
+            let (target, model) = super::models::model_role_display(role, &self.draft);
+            (target, role.name.as_str(), role.description.as_str(), model)
+        }));
+        for (target, title, description, model) in model_targets {
             let key = super::models::model_target_spot(&target);
             let place = format!("Модели · {title}");
             let hit = |title: &str| {
@@ -226,7 +236,6 @@ impl SettingsView {
                     hit.open(vec![key.clone()])
                 }
             };
-            let model = target.configured(&self.draft);
             finder.add(
                 hit(title),
                 &[description, model.map_or("", |model| &model.model)],

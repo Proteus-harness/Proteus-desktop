@@ -55,6 +55,7 @@ impl Workspace {
         } = look;
         let theme = cx.theme();
         let dir = summary.key.clone();
+        let tab_id = dir.tab_id();
         let renaming = self
             .renaming
             .as_ref()
@@ -64,7 +65,7 @@ impl Workspace {
         let status = summary.activity.as_ref().map(|activity| activity.status);
         let live = self
             .chats
-            .get(&dir.tab_id())
+            .get(&tab_id)
             .map(|chat| chat.view.read(cx).session.state());
         let indicator = match status {
             Some(AppSessionActivityStatus::Running) => {
@@ -90,11 +91,14 @@ impl Workspace {
             .clone()
             .unwrap_or_else(|| format::session_title(summary));
         let title: SharedString = title.into();
-        let details = details(summary, live);
-        let card_title = title.clone();
-        let card_id = ElementId::Name(format!("session-hover-{}", dir.tab_id()).into());
-        let show_card = renaming.is_none();
-        let last_change = summary.updated_at_ms;
+        let card = renaming.is_none().then(|| {
+            (
+                ElementId::Name(format!("session-hover-{tab_id}").into()),
+                title.clone(),
+                summary.updated_at_ms,
+                details(summary, live),
+            )
+        });
         let caption_height = kit::compact_row_line_height();
         let hover_background = theme.sidebar.blend(if selected {
             *theme.tokens.sidebar_accent
@@ -248,14 +252,13 @@ impl Workspace {
             }));
         let row = if let Some(group) = order_group {
             let owner = cx.entity_id();
-            let id = dir.tab_id();
-            let source_key = format!("session-order:{owner:?}:{id}").into();
+            let source_key = format!("session-order:{owner:?}:{tab_id}").into();
             let target = dir.clone();
             let workspace = workspace.clone();
             reorder::virtual_row(
                 row,
                 (owner, group),
-                id.into(),
+                tab_id.into(),
                 ix,
                 source_key,
                 title,
@@ -283,9 +286,9 @@ impl Workspace {
                 session_menu::build(menu, &dir, mark.clone(), &workspace)
             })
             .trigger_style(StyleRefinement::default().w_full());
-        if !show_card {
+        let Some((card_id, card_title, last_change, details)) = card else {
             return row.into_any_element();
-        }
+        };
         hover_card::row(card_id, row, cx)
             .content(move |_, window, cx| {
                 let last_change = last_change.map(|timestamp| {
@@ -319,7 +322,11 @@ fn details(
         .map(|activity| activity.running_runs)
         .filter(|&count| count > 1);
     let message_count = summary.message_count;
-    let workspace_path = summary.workspace_path.clone();
+    let project = summary
+        .workspace_path
+        .file_name()
+        .unwrap_or_else(|| summary.workspace_path.as_os_str())
+        .to_os_string();
     let codex = matches!(summary.key, crate::tabs::ChatKey::Codex(_));
     move || {
         let mut lines = Vec::new();
@@ -336,9 +343,6 @@ fn details(
         if let Some(runs) = runs {
             lines.push(format!("Запусков: {runs}"));
         }
-        let project = workspace_path
-            .file_name()
-            .unwrap_or(workspace_path.as_os_str());
         lines.push(format!("Папка: {}", project.to_string_lossy()));
         lines
     }

@@ -417,6 +417,8 @@ impl Row<'_> {
     }
 }
 
+pub(crate) const UNTITLED_SESSION: &str = "Новая сессия";
+
 /// Full preview before the row clips it, or the title shown for an empty session.
 pub(crate) fn preview_title(summary: &ConversationSummary) -> &str {
     summary
@@ -424,7 +426,7 @@ pub(crate) fn preview_title(summary: &ConversationSummary) -> &str {
         .as_deref()
         .map(str::trim)
         .filter(|preview| !preview.is_empty())
-        .unwrap_or("Новая сессия")
+        .unwrap_or(UNTITLED_SESSION)
 }
 
 fn title_holds(summary: &ConversationSummary, mark: &SessionMark, search: &str) -> bool {

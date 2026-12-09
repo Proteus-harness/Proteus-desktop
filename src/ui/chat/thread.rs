@@ -417,18 +417,15 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entries = self.display_transcript().entries();
-        let count = run.len();
         let mut block = v_flex().pl_4();
-        let start = run.start;
-        for (n, entry) in entries[run].iter().enumerate() {
-            if self.nested_tool_hidden(entries, start + n) {
-                continue;
-            }
+        let visible = run.filter(|&row| !self.nested_tool_hidden(entries, row));
+        for (row, first, last) in run_member_edges(visible) {
+            let entry = &entries[row];
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
                 nesting::row(
                     entries,
-                    start + n,
+                    row,
                     render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
                 )
             } else {
@@ -442,8 +439,8 @@ impl Chat {
             block = block.child(run_member(
                 div().child(body),
                 row_spacing(entry),
-                n == 0,
-                n + 1 == count,
+                first,
+                last,
             ));
         }
         #[cfg(debug_assertions)]
@@ -586,6 +583,18 @@ fn row_spacing(entry: &Entry) -> Spacing {
             bottom: 2.,
         },
     }
+}
+
+/// Hidden descendants do not reserve spacing. Only the outer row owns
+/// the final padding, so mark the edges of the visible projection.
+fn run_member_edges(
+    visible: impl Iterator<Item = usize>,
+) -> impl Iterator<Item = (usize, bool, bool)> {
+    let mut visible = visible.enumerate().peekable();
+    std::iter::from_fn(move || {
+        let (position, row) = visible.next()?;
+        Some((row, position == 0, visible.peek().is_none()))
+    })
 }
 
 fn run_member(call: Div, spacing: Spacing, first: bool, last: bool) -> Div {

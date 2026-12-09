@@ -13,13 +13,17 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+from _fixture_source import fixture_code
+
 HERE = Path(__file__).parent
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
+    path = HERE / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Run the shared code in a fresh module with this test's imports.
+    exec(fixture_code(path), vars(module))
     return module
 
 
@@ -60,6 +64,20 @@ class ReadyTests(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(SystemExit, "sample.*missing executable"):
                     runtime.require_extensions(folder.parent, hint="build explicitly")
+
+    def test_extension_command_path_must_not_require_a_directory(self):
+        folder = package(self.root)
+        binary(folder / "bin/sample")
+        manifest = folder / "extension.json"
+        # An internal dot is harmless; a final separator or dot requires a directory.
+        manifest.write_text(json.dumps({"command": ["bin/./sample"]}))
+        runtime.require_extensions(folder.parent, hint="fixture")
+        for command in ("bin/sample/", "bin/sample/."):
+            with self.subTest(command=command):
+                manifest.write_text(json.dumps({"command": [command]}))
+                self.assertFalse(os.path.isfile(os.path.join(folder, command)))
+                with self.assertRaisesRegex(SystemExit, "Extension sample: missing executable"):
+                    runtime.require_extensions(folder.parent, hint="fixture")
 
     def test_modules_use_runtime_root_relative_paths(self):
         package(self.root, "share/modules", "module.json", "bin/module")

@@ -19,6 +19,7 @@ use gpui_kit::*;
 use super::extensions::{self, Host, SurfaceView};
 use super::prefs;
 use super::workspace::Workspace;
+use crate::declarative::manifest::Installed;
 use crate::preferences::SESSIONS_PANEL;
 
 /// What the rail shows for a panel.
@@ -28,32 +29,41 @@ pub(super) struct PanelInfo {
     pub icon: Icon,
 }
 
-/// The shortcut target and rail buttons share one visible catalog traversal.
+/// The shortcut target and rail buttons use the same catalog snapshot.
 pub(super) fn rail_panels(
     cx: &App,
 ) -> (Option<&'static str>, impl Iterator<Item = PanelInfo> + '_) {
     let mut extensions = extensions::visible_panels(cx).peekable();
     let first = extensions.peek().copied().map(|entry| entry.id());
-    let panels = info(SESSIONS_PANEL, cx)
-        .into_iter()
-        .chain(extensions.filter_map(|entry| info(entry.id(), cx)));
+    let panels = std::iter::once(sessions_info()).chain(extensions.filter_map(extension_info));
     (first, panels)
 }
 
 /// The panel called `name`, when it can be shown.
 pub(super) fn info(name: &str, cx: &App) -> Option<PanelInfo> {
     if name == SESSIONS_PANEL {
-        return Some(PanelInfo {
-            name: SESSIONS_PANEL,
-            title: "Сессии",
-            icon: Icon::new(Lucide::MessagesSquare),
-        });
+        return Some(sessions_info());
     }
-    let entry = extensions::panel(name, cx)?;
+    extensions::panel(name, cx).and_then(extension_info)
+}
+
+fn sessions_info() -> PanelInfo {
+    PanelInfo {
+        name: SESSIONS_PANEL,
+        title: "Сессии",
+        icon: Icon::new(Lucide::MessagesSquare),
+    }
+}
+
+fn extension_info(entry: &'static Installed) -> Option<PanelInfo> {
+    let name = entry.id();
+    if name == SESSIONS_PANEL {
+        return Some(sessions_info());
+    }
     Some(PanelInfo {
-        name: entry.id(),
+        name,
         title: &entry.manifest.surfaces.panel.as_ref()?.title,
-        icon: Icon::new(crate::ui::extensions::icon(entry)),
+        icon: Icon::new(extensions::icon(entry)),
     })
 }
 

@@ -7,6 +7,7 @@ use super::widgets::{
     section, select_menu,
 };
 use super::{SettingsView, spot};
+use crate::settings::Draft;
 use crate::settings::catalog::PageId;
 use crate::settings::models::{ModelTarget, ModelText, model_problems, model_text};
 use crate::ui::kit;
@@ -22,6 +23,23 @@ pub(super) fn model_target_spot(target: &ModelTarget) -> String {
         ModelTarget::Root => spot::model("root"),
         ModelTarget::Role(name) => spot::model_role(name),
     }
+}
+
+/// The role card and search use the same preset, including read-only roles
+/// whose choice is not copied into the editable draft.
+pub(super) fn model_role_display<'a>(
+    role: &ConfigBuilderModelRole,
+    draft: &'a Draft,
+) -> (ModelTarget, Option<&'a ConfigBuilderModelPreset>) {
+    let target = ModelTarget::Role(role.name.clone());
+    let model = if role.editable {
+        target.configured(draft)
+    } else {
+        role.model
+            .as_ref()
+            .and_then(|alias| draft.models.get(alias))
+    };
+    (target, model)
 }
 
 impl SettingsView {
@@ -74,15 +92,8 @@ impl SettingsView {
         snapshot: &ConfigBuilderSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let target = ModelTarget::Role(role.name.clone());
+        let (target, model) = model_role_display(role, &self.draft);
         let key = model_target_spot(&target);
-        let model = if role.editable {
-            target.configured(&self.draft)
-        } else {
-            role.model
-                .as_ref()
-                .and_then(|alias| self.draft.models.get(alias))
-        };
         let detail = |model: &ConfigBuilderModelPreset| {
             if model.model.is_empty() {
                 model.provider.clone()

@@ -245,7 +245,8 @@ def main():
     report = probe(args.archive.resolve(), args.extensions_source.resolve())
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
-    print(f"PASS: {len(report['checks'])} relocated portable checks; {args.report}")
+    print(f"PASS: {len(report['checks'])} relocated portable checks "
+          f"({report['scope']}); {args.report}")
 
 
 if __name__ == "__main__":

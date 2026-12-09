@@ -72,6 +72,9 @@ impl Render for SidebarDrag {
     }
 }
 
+/// Rendered index and stable id of the active tab in a pane's strip.
+type ShownTab = (usize, String);
+
 pub struct Workspace {
     pub(super) workspace_path: PathBuf,
     pub(super) status: Status,
@@ -152,7 +155,7 @@ pub struct Workspace {
     pub(super) tab_drop: Option<TabDrop>,
     /// Scroll of each pane's tab strip and the active tab it last showed,
     /// so a newly active tab is scrolled into view.
-    pub(super) tab_strips: HashMap<PaneId, (ScrollHandle, Option<String>)>,
+    pub(super) tab_strips: HashMap<PaneId, (ScrollHandle, Option<ShownTab>)>,
     /// Tabs opening and closing, panes moving to new places.
     pub(super) tab_motion: TabMotion,
     /// Size of the tab area at the last paint.

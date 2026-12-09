@@ -7,6 +7,7 @@ does not establish full SVG fidelity or GPU allocation release.
 import argparse
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -16,9 +17,12 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def regions(path, colors):
-    with Image.open(path) as source:
-        frame = source.convert("RGB")
+def regions(path, colors, expected_sha256):
+    with BytesIO(path.read_bytes()) as encoded:
+        if hashlib.sha256(encoded.getbuffer()).hexdigest() != expected_sha256:
+            raise ValueError(f"Screenshot hash changed: {path}")
+        with Image.open(encoded) as source:
+            frame = source.convert("RGB")
     channels = frame.split()
     result = []
     for color in colors:
@@ -40,9 +44,7 @@ def load_case(path):
         if name in captures:
             raise ValueError(f"Duplicate capture: {name}")
         png = path / capture["screenshot"]
-        if hashlib.sha256(png.read_bytes()).hexdigest() != capture["sha256"]:
-            raise ValueError(f"Screenshot hash changed: {png}")
-        captures[name] = regions(png, capture["expected_colors"])
+        captures[name] = regions(png, capture["expected_colors"], capture["sha256"])
     expected = {f"stage-{index:02}" for index in range(16)} | {"cleared"}
     if set(captures) != expected or set(report["marked_samples"]) != expected:
         raise ValueError(f"Incomplete captures or acknowledged samples: {path}")

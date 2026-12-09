@@ -216,6 +216,14 @@ pub(super) fn thumbnail_edge(window: &Window, cx: &App) -> u32 {
     decode::edge(window.scale_factor() * prefs::scale(cx))
 }
 
+fn sent_image_tooltip(name: &str, state: Option<&Stored>) -> Option<SharedString> {
+    match state {
+        Some(Stored::Failed(reason)) => Some(format!("{name}: {reason}").into()),
+        _ if name.is_empty() => None,
+        _ => Some(name.into()),
+    }
+}
+
 pub(super) fn render_sent_images(
     images: &[ImageRef],
     store: &SentImages,
@@ -226,19 +234,19 @@ pub(super) fn render_sent_images(
     }
     let theme = cx.theme();
     let thumbs = images.iter().map(|image| {
+        let slot = store.by_id.get(&image.id);
         let frame = div()
             .id(ElementId::Name(image.id.clone().into()))
             .size(prefs::scaled(THUMB))
             .flex_none()
             .rounded(theme.radius)
             .bg(theme.muted);
-        match store
-            .by_id
-            .get(&image.id)
-            .map(|slot| (&slot.key, &slot.state))
-        {
+        let frame = match sent_image_tooltip(&image.name, slot.map(|slot| &slot.state)) {
+            Some(tooltip) => frame.tip_text(tooltip),
+            None => frame,
+        };
+        match slot.map(|slot| (&slot.key, &slot.state)) {
             Some((key, Stored::Ready(bitmap))) if bitmap.strong_count() > 0 => frame
-                .tip_text(image.name.as_str())
                 .child({
                     let source = bitmap.clone();
                     let image =
@@ -256,8 +264,7 @@ pub(super) fn render_sent_images(
                     )
                 })
                 .into_any_element(),
-            Some((_, Stored::Failed(reason))) => frame
-                .tip_text(format!("{}: {reason}", image.name))
+            Some((_, Stored::Failed(_))) => frame
                 .flex()
                 .items_center()
                 .justify_center()

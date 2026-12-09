@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::*;
 
-use super::Workspace;
+use super::{ShownTab, Workspace};
 use crate::conversations::ConversationSummary;
 use crate::tabs::{self, ChatKey};
 use crate::ui::extensions::{HostEvent, SurfaceView};
@@ -16,7 +16,7 @@ pub(super) struct SpaceViews {
     pub(super) documents: HashMap<String, SurfaceView>,
     pub(super) titles: HashMap<String, SharedString>,
     pub(super) navigation: crate::navigation::History<crate::ui::navigation::Destination>,
-    pub(super) strips: HashMap<tabs::PaneId, (ScrollHandle, Option<String>)>,
+    pub(super) strips: HashMap<tabs::PaneId, (ScrollHandle, Option<ShownTab>)>,
     notice: Option<SharedString>,
 }
 

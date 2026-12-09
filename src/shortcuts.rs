@@ -305,39 +305,39 @@ pub fn normalize(chord: &str) -> Result<String> {
 /// Human form of a chord: `Ctrl+Shift+E`.
 pub fn label(chord: &str) -> String {
     let (head, key) = split_chord(chord);
-    let mut parts: Vec<String> = head
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .map(|part| match part {
-            "ctrl" => "Ctrl".to_string(),
-            "alt" => "Alt".to_string(),
-            "shift" => "Shift".to_string(),
-            "super" => "Super".to_string(),
-            other => other.to_string(),
-        })
-        .collect();
+    let mut label = String::with_capacity(chord.len().min(32));
+    for part in head.split('-').filter(|part| !part.is_empty()) {
+        label.push_str(match part {
+            "ctrl" => "Ctrl",
+            "alt" => "Alt",
+            "shift" => "Shift",
+            "super" => "Super",
+            other => other,
+        });
+        label.push('+');
+    }
     let key = match key {
-        "left" => "←".to_string(),
-        "right" => "→".to_string(),
-        "up" => "↑".to_string(),
-        "down" => "↓".to_string(),
-        "tab" => "Tab".to_string(),
-        "enter" => "Enter".to_string(),
-        "space" => "Space".to_string(),
-        "escape" => "Esc".to_string(),
-        "backspace" => "Backspace".to_string(),
-        "delete" => "Delete".to_string(),
-        other if other.chars().count() == 1 => other.to_uppercase(),
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "tab" => "Tab",
+        "enter" => "Enter",
+        "space" => "Space",
+        "escape" => "Esc",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
         other => {
             let mut chars = other.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
+            if let Some(first) = chars.next() {
+                label.extend(first.to_uppercase());
+                label.push_str(chars.as_str());
+            }
+            return label;
         }
     };
-    parts.push(key);
-    parts.join("+")
+    label.push_str(key);
+    label
 }
 
 #[cfg(test)]
@@ -356,6 +356,15 @@ mod tests {
         assert_eq!(label("ctrl-shift-e"), "Ctrl+Shift+E");
         assert_eq!(label("ctrl--"), "Ctrl+-");
         assert_eq!(label("ctrl-alt-left"), "Ctrl+Alt+←");
+    }
+
+    #[test]
+    fn labels_keep_literal_modifiers_and_unicode_key_names() {
+        assert_eq!(label("fn-ß"), "fn+SS");
+        assert_eq!(label("custom--ömega"), "custom+Ömega");
+        assert_eq!(label("super-кнопка"), "Super+Кнопка");
+        assert_eq!(label("ctrl-"), "Ctrl+");
+        assert_eq!(label(""), "");
     }
 
     #[test]

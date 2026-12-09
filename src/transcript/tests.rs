@@ -445,6 +445,37 @@ fn late_binding_changes_snapshot_rows_even_when_tool_status_and_result_are_uncha
 }
 
 #[test]
+fn tool_rename_remeasures_the_row_without_changing_its_identity() {
+    let mut transcript = Transcript::default();
+    let prefix = message("user", Some(Uuid::from_u128(1)), "next");
+    let mut row = message("system", None, "");
+    row.tool = Some(AppTranscriptTool {
+        parent_call_id: None,
+        terminal: None,
+        call_id: "same-call".into(),
+        name: "read_file".into(),
+        args: serde_json::Value::Null,
+        effective_args: None,
+        status: "done".into(),
+        result: Some("same result".into()),
+        metadata: serde_json::Value::Null,
+    });
+    transcript.reset(vec![prefix.clone(), row.clone()]);
+    let key = transcript.entries()[1].key;
+    row.tool.as_mut().unwrap().name = "apply_patch".into();
+    assert_eq!(
+        transcript.reset(vec![prefix.clone(), row.clone()]),
+        Change::Spliced {
+            start: 1,
+            removed: 1,
+            inserted: 1,
+        }
+    );
+    assert_eq!(transcript.entries()[1].key, key);
+    assert_eq!(transcript.reset(vec![prefix, row]), Change::None);
+}
+
+#[test]
 fn rootless_snapshot_keeps_turn_started_bootstrap_and_later_turn_switching() {
     let mut transcript = Transcript::default();
     transcript.set_root_thread(Some(Uuid::from_u128(99)));
