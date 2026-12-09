@@ -11,26 +11,21 @@ use anyhow::{Result, ensure};
 
 use crate::packages::Contents;
 
-use super::manifest::{MANIFEST, Manifest, parse};
+use super::manifest::{MANIFEST, Manifest, ensure_user_install_id, parse};
 
-/// Unpacks the archive at `archive` into `<root>/<id>`. `taken` are ids the
-/// new extension must not reuse besides the folders already in `root`.
-pub fn install(root: &Path, archive: &Path, taken: &[&str]) -> Result<Manifest> {
-    install_contents(root, Contents::zip(archive)?, taken)
+/// Unpacks a user extension into `<root>/<id>`, reserving IDs from the bundle.
+pub fn install(root: &Path, bundled: &Path, archive: &Path) -> Result<Manifest> {
+    install_contents(root, bundled, Contents::zip(archive)?)
 }
 
 #[cfg(test)]
-fn install_bytes(root: &Path, bytes: &[u8], taken: &[&str]) -> Result<Manifest> {
-    install_contents(root, Contents::zip_bytes(bytes)?, taken)
+fn install_bytes(root: &Path, bytes: &[u8]) -> Result<Manifest> {
+    install_contents(root, &root.join("bundled"), Contents::zip_bytes(bytes)?)
 }
 
-fn install_contents(root: &Path, files: Contents, taken: &[&str]) -> Result<Manifest> {
+fn install_contents(root: &Path, bundled: &Path, files: Contents) -> Result<Manifest> {
     let manifest = parse(files.text(MANIFEST)?)?;
-    ensure!(
-        !taken.contains(&manifest.id.as_str()),
-        "Расширение `{}` уже установлено или его имя занято",
-        manifest.id
-    );
+    ensure_user_install_id(bundled, &manifest.id)?;
     let existing = root.join(&manifest.id);
     let replace = existing.exists();
     if replace {
@@ -121,7 +116,7 @@ mod tests {
         ] {
             let mut files = vec![("extension.json", text.as_str(), 0o644)];
             files.extend(extra);
-            assert!(install_bytes(&root, &archive(&files), &[]).is_err());
+            assert!(install_bytes(&root, &archive(&files)).is_err());
             assert!(!root.join("todo").exists());
             assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
         }
@@ -137,7 +132,7 @@ mod tests {
             ("skills/guide/SKILL.md", "# Original instructions", 0o644),
             ("old-asset.txt", "Keep this until a valid update", 0o644),
         ]);
-        install_bytes(&root, &good, &[]).unwrap();
+        install_bytes(&root, &good).unwrap();
         let changed = skill_manifest("Incomplete");
         for extra in [
             vec![],
@@ -151,7 +146,7 @@ mod tests {
         ] {
             let mut files = vec![("extension.json", changed.as_str(), 0o644)];
             files.extend(extra);
-            assert!(install_bytes(&root, &archive(&files), &[]).is_err());
+            assert!(install_bytes(&root, &archive(&files)).is_err());
             assert_eq!(
                 std::fs::read_to_string(root.join("todo/extension.json")).unwrap(),
                 original
@@ -186,7 +181,6 @@ mod tests {
                 ("skills/guide/SKILL.md", "# Original", 0o644),
                 ("old-asset.txt", "Obsolete", 0o644),
             ]),
-            &[],
         )
         .unwrap();
         let changed = skill_manifest("Updated");
@@ -196,7 +190,6 @@ mod tests {
                 ("extension.json", changed.as_str(), 0o644),
                 ("skills/guide/SKILL.md", "# Updated", 0o644),
             ]),
-            &[],
         )
         .unwrap();
         let (found, problems) = super::super::manifest::discover(&root);
@@ -223,7 +216,7 @@ mod tests {
             ("lib/data.txt", "x", 0o644),
         ]);
 
-        let manifest = install_bytes(&root, &bytes, &[]).unwrap();
+        let manifest = install_bytes(&root, &bytes).unwrap();
         assert_eq!(manifest.id, "todo");
         let mode = std::fs::metadata(root.join("todo/run"))
             .unwrap()
@@ -240,7 +233,7 @@ mod tests {
             ("run", "#!/bin/sh\necho updated\n", 0o755),
         ]);
         assert_eq!(
-            install_bytes(&root, &changed, &[]).unwrap().title,
+            install_bytes(&root, &changed).unwrap().title,
             "Новые задачи"
         );
         assert!(!root.join("todo/lib/data.txt").exists());
@@ -250,7 +243,7 @@ mod tests {
                 .contains("updated")
         );
         let bad = archive(&[("extension.json", "{}", 0o644)]);
-        assert!(install_bytes(&root, &bad, &[]).is_err());
+        assert!(install_bytes(&root, &bad).is_err());
         assert!(
             std::fs::read_to_string(root.join("todo/run"))
                 .unwrap()
@@ -264,17 +257,37 @@ mod tests {
     }
 
     #[test]
-    fn rejects_escaping_paths_taken_ids_and_missing_manifest() {
+    fn rejects_bundled_zip_before_replacing_a_user_copy() {
+        let root = temp_root();
+        let bytes = archive(&[("extension.json", MANIFEST_TEXT, 0o644)]);
+        install_bytes(&root, &bytes).unwrap();
+        let bundled = root.join("bundled");
+        std::fs::create_dir_all(bundled.join("todo")).unwrap();
+        let update = archive(&[(
+            "extension.json",
+            &MANIFEST_TEXT.replace("Задачи", "Замена"),
+            0o644,
+        )]);
+        let contents = Contents::zip_bytes(&update).unwrap();
+        let error = install_contents(&root, &bundled, contents).unwrap_err();
+        assert!(error.to_string().contains("входит в сборку Proteus"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("todo/extension.json")).unwrap(),
+            MANIFEST_TEXT
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_escaping_paths_and_missing_manifest() {
         let root = temp_root();
         let escaping = archive(&[
             ("extension.json", MANIFEST_TEXT, 0o644),
             ("../evil", "x", 0o644),
         ]);
-        assert!(install_bytes(&root, &escaping, &[]).is_err());
-        let fine = archive(&[("extension.json", MANIFEST_TEXT, 0o644)]);
-        assert!(install_bytes(&root, &fine, &["todo"]).is_err());
+        assert!(install_bytes(&root, &escaping).is_err());
         let nested = archive(&[("todo/extension.json", MANIFEST_TEXT, 0o644)]);
-        assert!(install_bytes(&root, &nested, &[]).is_err());
+        assert!(install_bytes(&root, &nested).is_err());
         assert!(!root.exists() || std::fs::read_dir(&root).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }

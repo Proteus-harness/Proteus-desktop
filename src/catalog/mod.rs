@@ -162,6 +162,7 @@ impl Preferences {
 pub struct Locations {
     pub cache: PathBuf,
     pub extensions: PathBuf,
+    pub bundled_extensions: PathBuf,
     pub plugins: PathBuf,
     pub skills: PathBuf,
     pub modules: PathBuf,
@@ -181,6 +182,7 @@ impl Locations {
         Ok(Self {
             cache: cache.join(crate::APP_ID).join("catalogs"),
             extensions: config.join("extensions"),
+            bundled_extensions: crate::declarative::manifest::bundled_root(),
             plugins: agent_home.join("plugins"),
             skills: agent_home.join("skills"),
             modules: agent_home.join("modules"),

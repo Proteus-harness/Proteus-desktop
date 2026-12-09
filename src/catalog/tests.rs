@@ -23,6 +23,7 @@ impl Fixture {
         Locations {
             cache: self.0.join("cache"),
             extensions: self.0.join("extensions"),
+            bundled_extensions: self.0.join("bundled-extensions"),
             plugins: self.0.join("plugins"),
             skills: self.0.join("skills"),
             modules: self.0.join("modules"),
@@ -565,4 +566,18 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
         "# Updated"
     );
     assert_eq!(fs::read_dir(&locations.extensions).unwrap().count(), 1);
+
+    fs::create_dir_all(locations.bundled_extensions.join(&entry.id)).unwrap();
+    let error = install::prepare(
+        &locations,
+        &source,
+        &catalog,
+        &newer,
+        Some(&updated),
+        &profile,
+        &[entry.id.clone()],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("входит в сборку Proteus"));
+    assert_eq!(manifest::load(&destination).unwrap().title, "Updated");
 }

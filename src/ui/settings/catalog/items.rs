@@ -33,6 +33,7 @@ pub(super) struct Item<'a> {
     pub entry: &'a Entry,
     pub installed: Option<&'a Installed>,
     pub present: Option<&'a crate::catalog::inventory::Package>,
+    pub bundled: bool,
     pub status: Status,
 }
 
@@ -136,12 +137,18 @@ impl SettingsView {
             .iter()
             .flat_map(move |(source, catalog)| {
                 catalog.entries.iter().map(move |entry| {
+                    let bundled = entry.kind == Kind::ClientExtension
+                        && self.catalogs.inventory.is_bundled_extension(&entry.id);
                     let present = self
                         .catalogs
                         .inventory
                         .find(source, entry.kind, &entry.id)
                         .filter(|package| !installed_elsewhere(installed, entry, package));
-                    let installed = install::receipt(installed, source, entry, profile);
+                    let installed = if bundled {
+                        None
+                    } else {
+                        install::receipt(installed, source, entry, profile)
+                    };
                     let status = match installed {
                         None => presence_status(present, &entry.version),
                         Some(_)
@@ -161,6 +168,7 @@ impl SettingsView {
                         entry,
                         installed,
                         present,
+                        bundled,
                         status,
                     }
                 })
@@ -225,8 +233,8 @@ impl SettingsView {
     }
 }
 
-/// A receipted third-party override is not the official bundled package,
-/// even when it deliberately uses the same manifest id.
+/// A third-party receipt identifies its installation even if the official
+/// catalog has the same ID.
 fn installed_elsewhere(
     receipts: &[Installed],
     entry: &Entry,
@@ -287,6 +295,7 @@ mod tests {
             entry: &catalog.entries[0],
             installed: None,
             present: None,
+            bundled: false,
             status: Status::Broken,
         }];
         let (updates, installed) = overview_rows(&items);

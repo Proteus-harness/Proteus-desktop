@@ -371,6 +371,18 @@ impl SettingsView {
         profile: Option<&'static str>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        if item.bundled {
+            let label = if item.present.is_some() {
+                "Из сборки"
+            } else {
+                "ID занят сборкой"
+            };
+            return div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label)
+                .into_any_element();
+        }
         if item
             .entry
             .source

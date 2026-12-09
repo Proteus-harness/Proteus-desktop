@@ -178,7 +178,7 @@ impl SettingsView {
                 this.catalogs.busy = false;
                 if result.is_ok() && applied && this.page == PageId::Extension(id) { this.set_page(PageId::Extensions, cx); }
                 this.extension_notice = Some(match result {
-                    Ok(_) => Feedback { text: if applied { "Пользовательский пакет удалён; поставляемая версия, если есть, выключена" } else { "Удаление завершено; более новое состояние расширения сохранено" }.into(), error: false },
+                    Ok(_) => Feedback { text: if applied { "Пользовательское расширение удалено" } else { "Удаление завершено; более новое состояние расширения сохранено" }.into(), error: false },
                     Err(error) => Feedback { text: format!("Не удалено: {error:#}").into(), error: true },
                 });
                 cx.notify();
@@ -195,9 +195,11 @@ impl SettingsView {
         let confirming = self.removing.as_deref() == Some(id);
         let anchor = TooltipAnchor::default();
         let mut tags = surface_chips(entry, cx);
-        if removable {
-            tags.push(chip("установлено", Tone::Accent, cx));
-        }
+        tags.push(if removable {
+            chip("из профиля", Tone::Accent, cx)
+        } else {
+            chip("из сборки", Tone::Muted, cx)
+        });
         let text = package_heading(
             Icon::new(crate::ui::extensions::icon(entry)).tone(if enabled {
                 IconTone::Normal
@@ -362,7 +364,7 @@ impl SettingsView {
         }));
         section(
             "Новое расширение",
-            Some("ZIP с тем же id обновляет установленное расширение.".into()),
+            Some("ZIP устанавливает и обновляет сторонние расширения.".into()),
             None,
             card(rows, cx),
             cx,

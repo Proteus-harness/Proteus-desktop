@@ -129,7 +129,10 @@ impl SettingsView {
             .catalog_items(installed)
             .into_iter()
             .find(|item| {
-                *item.source == source && item.entry.id == id && item.status != Status::Installed
+                *item.source == source
+                    && item.entry.id == id
+                    && !item.bundled
+                    && item.status != Status::Installed
             })
             .map(|item| item.entry.clone())
         else {

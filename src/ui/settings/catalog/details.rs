@@ -50,7 +50,9 @@ impl SettingsView {
             _ => {}
         }
         let notes = [
-            if entry
+            if item.bundled {
+                Some("Штатные расширения обновляются вместе со сборкой Proteus.")
+            } else if entry
                 .source
                 .as_ref()
                 .is_some_and(|source| source.artifact.is_some())
@@ -152,7 +154,8 @@ impl SettingsView {
                             .gap_2()
                             .child(self.catalog_action(item, "details", self.profile_blocked(), cx))
                             .children(
-                                (item.status == Status::Installed
+                                (!item.bundled
+                                    && item.status == Status::Installed
                                     && entry
                                         .source
                                         .as_ref()

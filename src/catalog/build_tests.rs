@@ -17,6 +17,7 @@ impl Fixture {
         Locations {
             cache: self.0.join("cache"),
             extensions: self.0.join("extensions"),
+            bundled_extensions: self.0.join("bundled-extensions"),
             plugins: self.0.join("plugins"),
             skills: self.0.join("skills"),
             modules: self.0.join("modules"),

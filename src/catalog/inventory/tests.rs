@@ -142,10 +142,10 @@ fn unrelated_source_cannot_adopt_an_installed_id() {
 }
 
 #[test]
-fn broken_user_override_is_never_replaced_by_healthy_bundle() {
+fn healthy_bundle_ignores_broken_user_copy() {
     let fixture = Fixture::new();
-    fixture.extension("bundled", true);
-    let user = fixture.extension("user", false);
+    let bundled = fixture.extension("bundled", true);
+    fixture.extension("user", false);
     let inventory = Inventory::read(
         None,
         &fixture.0.join("bundled"),
@@ -154,15 +154,16 @@ fn broken_user_override_is_never_replaced_by_healthy_bundle() {
     let package = inventory
         .find(&OFFICIAL[1].source(), Kind::ClientExtension, "terminal")
         .unwrap();
-    assert_eq!(package.path, user);
-    assert!(package.problem.is_some());
+    assert_eq!(package.path, bundled);
+    assert!(package.problem.is_none());
+    assert!(inventory.is_bundled_extension("terminal"));
 }
 
 #[test]
-fn healthy_user_override_is_not_replaced_by_broken_bundle() {
+fn broken_bundle_reports_its_own_error() {
     let fixture = Fixture::new();
-    fixture.extension("bundled", false);
-    let user = fixture.extension("user", true);
+    let bundled = fixture.extension("bundled", false);
+    fixture.extension("user", true);
     let inventory = Inventory::read(
         None,
         &fixture.0.join("bundled"),
@@ -171,8 +172,9 @@ fn healthy_user_override_is_not_replaced_by_broken_bundle() {
     let package = inventory
         .find(&OFFICIAL[1].source(), Kind::ClientExtension, "terminal")
         .unwrap();
-    assert_eq!(package.path, user);
-    assert!(package.problem.is_none());
+    assert_eq!(package.path, bundled);
+    assert!(package.problem.is_some());
+    assert!(inventory.is_bundled_extension("terminal"));
 }
 
 #[test]

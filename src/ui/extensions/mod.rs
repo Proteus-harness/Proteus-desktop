@@ -134,7 +134,8 @@ pub(super) fn folder(id: &str) -> Option<&'static Path> {
 pub(super) fn install_files(archive: &Path) -> anyhow::Result<String> {
     let root = crate::declarative::manifest::root()
         .ok_or_else(|| anyhow::anyhow!("Не найдена папка настроек"))?;
-    let package = crate::declarative::package::install(&root, archive, &[])?;
+    let bundled = crate::declarative::manifest::bundled_root();
+    let package = crate::declarative::package::install(&root, &bundled, archive)?;
     declarative::rescan();
     find(&package.id)
         .map(|entry| entry.manifest.title.clone())

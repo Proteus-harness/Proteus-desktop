@@ -26,6 +26,7 @@ pub struct Package {
 pub struct Inventory {
     modules: BTreeMap<String, Package>,
     extensions: BTreeMap<String, Package>,
+    bundled_extensions: PathBuf,
 }
 
 impl Inventory {
@@ -37,7 +38,10 @@ impl Inventory {
     }
 
     pub fn read(backend: Option<&Path>, bundled: &Path, user: Option<&Path>) -> Self {
-        let mut inventory = Self::default();
+        let mut inventory = Self {
+            bundled_extensions: bundled.to_owned(),
+            ..Self::default()
+        };
         if let Some(backend) = backend {
             inventory.read_modules(backend);
         }
@@ -52,12 +56,11 @@ impl Inventory {
                 },
             );
         }
-        // A broken user override is still an installation; never silently
-        // report the bundled package with the same id as healthy.
+        // Report broken packages from the same sources as the runtime.
         for problem in problems {
             if let Some(id) = problem.dir.file_name().and_then(|id| id.to_str())
                 && schema::slug(id)
-                && (problem.dir.parent() == user || !inventory.extensions.contains_key(id))
+                && !inventory.extensions.contains_key(id)
             {
                 inventory.extensions.insert(
                     id.to_owned(),
@@ -70,6 +73,12 @@ impl Inventory {
             }
         }
         inventory
+    }
+
+    pub fn is_bundled_extension(&self, id: &str) -> bool {
+        self.extensions
+            .get(id)
+            .is_some_and(|package| package.path.parent() == Some(self.bundled_extensions.as_path()))
     }
 
     /// Matching ids in an unrelated repository do not establish provenance.

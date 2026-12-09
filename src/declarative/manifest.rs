@@ -263,10 +263,18 @@ pub fn bundled_root() -> PathBuf {
         .join("share/extensions")
 }
 
-/// A user installation overrides a bundled package, including a broken
-/// installation: show its error instead of silently running another version.
+/// Bundle directories reserve their IDs, even if the shipped package is broken.
+pub(crate) fn ensure_user_install_id(bundled: &Path, id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !bundled.join(id).is_dir(),
+        "Расширение `{id}` входит в сборку Proteus и обновляется вместе с ней"
+    );
+    Ok(())
+}
+
+/// User installations contribute their own IDs to the bundled set.
 pub fn discover_sources(bundled: &Path, user: Option<&Path>) -> (Vec<Installed>, Vec<Problem>) {
-    discover_sources_with(bundled, user, discover, |entry| &entry.manifest.id)
+    discover_sources_with(bundled, user, runtime_installation)
 }
 
 /// Inventory only displays presence; it does not need runtime source revisions.
@@ -274,29 +282,27 @@ pub(crate) fn discover_presence(
     bundled: &Path,
     user: Option<&Path>,
 ) -> (Vec<Presence>, Vec<Problem>) {
-    discover_sources_with(
-        bundled,
-        user,
-        |root| {
-            discover_with(root, |dir, manifest| Presence {
-                id: manifest.id,
-                dir,
-            })
-        },
-        |entry| &entry.id,
-    )
+    discover_sources_with(bundled, user, |dir, manifest| Presence {
+        id: manifest.id,
+        dir,
+    })
 }
 
 fn discover_sources_with<T>(
     bundled: &Path,
     user: Option<&Path>,
-    discover: impl Fn(&Path) -> (Vec<T>, Vec<Problem>),
-    id: impl Fn(&T) -> &str,
+    project: impl Fn(PathBuf, Manifest) -> T,
 ) -> (Vec<T>, Vec<Problem>) {
-    let (mut found, mut problems) = discover(bundled);
+    let (mut found, mut problems) = discover_with(bundled, |_| true, &project);
     if let Some(user) = user {
-        found.retain(|extension| !user.join(id(extension)).exists());
-        let (installed, errors) = discover(user);
+        let (installed, errors) = discover_with(
+            user,
+            |dir| {
+                dir.file_name()
+                    .is_none_or(|name| !bundled.join(name).is_dir())
+            },
+            project,
+        );
         found.extend(installed);
         problems.extend(errors);
     }
@@ -305,16 +311,22 @@ fn discover_sources_with<T>(
 
 /// Reads every `<root>/<id>/extension.json`, sorted by folder name. A
 /// missing root means no extensions.
+#[cfg(test)]
 pub fn discover(root: &Path) -> (Vec<Installed>, Vec<Problem>) {
-    discover_with(root, |dir, manifest| Installed {
+    discover_with(root, |_| true, runtime_installation)
+}
+
+fn runtime_installation(dir: PathBuf, manifest: Manifest) -> Installed {
+    Installed {
         revision: revision(&dir),
         dir,
         manifest,
-    })
+    }
 }
 
 fn discover_with<T>(
     root: &Path,
+    include: impl Fn(&Path) -> bool,
     project: impl Fn(PathBuf, Manifest) -> T,
 ) -> (Vec<T>, Vec<Problem>) {
     let mut installed = Vec::new();
@@ -324,7 +336,7 @@ fn discover_with<T>(
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.is_dir() && !is_hidden(path))
+        .filter(|path| !is_hidden(path) && path.is_dir() && include(path))
         .collect();
     dirs.sort();
     for dir in dirs {
@@ -881,26 +893,37 @@ mod tests {
     }
 
     #[test]
-    fn user_package_overrides_bundled_and_broken_update_stays_visible() {
+    fn bundled_id_ignores_valid_and_broken_user_copies() {
         let root = std::env::temp_dir().join(format!("proteus-sources-{}", uuid::Uuid::new_v4()));
         let bundled = root.join("bundled");
         let user = root.join("user");
         let text = r#"{"protocol":4,"id":"quota","title":"Quota","command":["python3","main.py"],"surfaces":{"badge":{"narrow":true,"place":"rail_end"}}}"#;
         write(&bundled, "quota", text);
         write(&user, "quota", &text.replace("Quota", "Updated"));
+        write(&user, "custom", &text.replace("\"quota\"", "\"custom\""));
         let (found, errors) = discover_sources(&bundled, Some(&user));
         assert!(errors.is_empty());
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].manifest.title, "Updated");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].dir, bundled.join("quota"));
+        assert_eq!(found[1].dir, user.join("custom"));
+        assert_eq!(found[0].manifest.title, "Quota");
         write(
             &user,
             "quota",
             &text.replace("\"protocol\":4", "\"protocol\":1"),
         );
         let (found, errors) = discover_sources(&bundled, Some(&user));
-        assert!(found.is_empty());
+        assert!(errors.is_empty());
+        assert_eq!(found[0].dir, bundled.join("quota"));
+        assert!(user.join("quota/extension.json").is_file());
+
+        write(&bundled, "quota", "broken");
+        write(&user, "quota", text);
+        let (found, errors) = discover_sources(&bundled, Some(&user));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].dir, user.join("custom"));
         assert_eq!(errors.len(), 1);
-        assert!(errors[0].error.contains("unsupported extension protocol"));
+        assert_eq!(errors[0].dir, bundled.join("quota"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -66,6 +66,12 @@ pub fn prepare(
     } else {
         entry
     };
+    if entry.kind == Kind::ClientExtension {
+        crate::declarative::manifest::ensure_user_install_id(
+            &locations.bundled_extensions,
+            &entry.id,
+        )?;
+    }
     let dir = schema::directory(&catalog.root, entry)?;
     let files = if entry.source.is_some() {
         super::build::prepare(locations, source, catalog, entry)?
