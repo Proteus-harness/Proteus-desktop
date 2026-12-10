@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use gpui_kit::*;
 
 use super::super::{SettingsEvent, SettingsView};
-use super::in_profile;
+use super::{component::MODEL_TEMPLATE_UPGRADE_HOLD, in_profile};
 use crate::catalog::{
     Installed, Locations, Source, git, install,
     schema::{Entry, Kind},
@@ -111,6 +111,16 @@ impl SettingsView {
                 },
             })
         });
+        if previous.as_ref().is_some_and(|old| {
+            matches!(&old.target, crate::catalog::Target::Component { exports, .. }
+                if crate::catalog::connections::model_templates_only(exports))
+        }) {
+            // Replacing this receipt can hide the old package's templates
+            // while existing connections still use its executable.
+            self.catalog_message(Err(anyhow!(MODEL_TEMPLATE_UPGRADE_HOLD)));
+            cx.notify();
+            return;
+        }
         let Some((_, catalog)) = self.catalogs.loaded.iter().find(|(old, _)| *old == source) else {
             return;
         };

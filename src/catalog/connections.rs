@@ -110,6 +110,16 @@ pub(crate) fn model_templates_only(exports: &BTreeMap<String, Vec<String>>) -> b
             .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == "*"))
 }
 
+/// Mirrors the receipt identity used by Preferences::remember. Check the
+/// current inventory again at publish, not only what a settings view captured.
+pub(crate) fn template_receipt_would_replace(candidate: &Installed, current: &[Installed]) -> bool {
+    current.iter().any(|old| {
+        old.source == candidate.source
+            && old.entry == candidate.entry
+            && old.profile == candidate.profile
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Choice {
     pub package: String,

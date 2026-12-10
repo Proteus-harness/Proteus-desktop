@@ -88,7 +88,24 @@ command = "old-provider"
     let prepared_command = command.clone();
 
     let mut preferences = Preferences::default();
-    preferences.remember(installed);
+    assert!(!template_receipt_would_replace(
+        &installed,
+        &preferences.installed
+    ));
+    preferences.remember(installed.clone());
+    // If a second window was staging a fresh template concurrently, saving
+    // that receipt would now replace this one even without a captured old receipt.
+    let mut racing = installed;
+    racing.version = "2".into();
+    assert!(template_receipt_would_replace(
+        &racing,
+        &preferences.installed
+    ));
+    racing.profile = Some(root.join("another-profile.toml"));
+    assert!(!template_receipt_would_replace(
+        &racing,
+        &preferences.installed
+    ));
     let preferences: Preferences =
         serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
     assert!(install::receipt(&preferences.installed, &source, &entry, &profile).is_some());

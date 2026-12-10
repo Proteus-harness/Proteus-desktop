@@ -9,10 +9,17 @@ use proteus_contracts::app_protocol::http::{
 
 use super::super::SettingsView;
 use crate::{
-    catalog::{Installed, Target, connections::model_templates_only, open::OFFICIAL},
+    catalog::{
+        Installed, Target,
+        connections::{model_templates_only, template_receipt_would_replace},
+        open::OFFICIAL,
+    },
     settings::reconcile::CatalogChange,
     ui::prefs,
 };
+
+pub(super) const MODEL_TEMPLATE_UPGRADE_HOLD: &str =
+    "Обновление шаблонов пока недоступно: существующие подключения могут использовать этот пакет.";
 
 impl SettingsView {
     pub(super) fn connect_catalog_component(
@@ -36,6 +43,16 @@ impl SettingsView {
         // A model/* package supplies templates. Provider creation registers
         // one concrete export later; this install does not change any binding.
         if model_templates_only(exports) {
+            // The incoming manifest is known only after staging. A package
+            // that changed to model/* must not discard a concrete receipt.
+            if previous.is_some()
+                || template_receipt_would_replace(
+                    &installed,
+                    &prefs::current(cx).catalogs.installed,
+                )
+            {
+                return self.catalog_failed(anyhow::anyhow!(MODEL_TEMPLATE_UPGRADE_HOLD), cx);
+            }
             self.catalogs.busy = false;
             prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
             self.refresh_catalog_inventory(cx);
