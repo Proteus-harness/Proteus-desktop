@@ -937,6 +937,26 @@ fn wheel_after_a_seek_cancels_positioning_but_horizontal_child_input_does_not() 
 }
 
 #[test]
+fn submitting_anchors_at_the_end_before_the_next_animation_frame() {
+    let app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        cx.new(|cx| {
+            let mut state = folded_tail(true);
+            state.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            state.scroll_to_end_immediately(cx);
+            assert_eq!(
+                state.list.logical_scroll_top().item_ix,
+                state.list.item_count()
+            );
+            state
+        });
+    });
+}
+
+#[test]
 fn explicit_latest_cancels_pending_seek_and_releases_its_held_extent() {
     let mut app = ::gpui::TestAppContext::single();
     let cx = app.add_empty_window();

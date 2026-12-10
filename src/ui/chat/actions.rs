@@ -177,7 +177,7 @@ impl Chat {
             state.focus(window, cx);
         });
         self.clear_notice(cx);
-        self.show_latest(cx);
+        self.show_sent_message(cx);
         cx.emit(ChatEvent::Sent);
         cx.notify();
         let Some(api) = self.api.clone() else {

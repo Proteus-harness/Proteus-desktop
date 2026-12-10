@@ -609,10 +609,20 @@ impl Chat {
             self.codex_latest(cx);
             return;
         }
-        let changes = self.history.latest(&self.session.transcript);
-        self.apply_history_changes(changes, cx);
+        self.show_live_history(cx);
         self.scroller
             .update(cx, |state, cx| state.scroll_to_end(cx));
+    }
+
+    pub(super) fn show_sent_message(&mut self, cx: &mut Context<Self>) {
+        self.show_live_history(cx);
+        self.scroller
+            .update(cx, |state, cx| state.scroll_to_end_immediately(cx));
+    }
+
+    fn show_live_history(&mut self, cx: &mut Context<Self>) {
+        let changes = self.history.latest(&self.session.transcript);
+        self.apply_history_changes(changes, cx);
     }
 
     pub(super) fn apply_history_changes(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {

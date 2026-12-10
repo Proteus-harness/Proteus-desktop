@@ -9,7 +9,7 @@ use super::Chat;
 use super::row_layout::RowContext;
 use super::scroller::{ChatList, ChatScroller, FooterState};
 use crate::transcript::{ToolGroup, tool_chain, tool_chain_key, tool_group};
-use crate::ui::{motion, prefs};
+use crate::ui::{Lucide, motion, prefs};
 
 impl Render for Chat {
     /// The conversation: thread, pending requests and composer.
@@ -329,60 +329,38 @@ impl Chat {
                         .gap_2()
                         .children(receipt.map(|(send, previous)| {
                             let preview = send.preview();
-                            let clipped = preview.len() < send.text.len();
-                            v_flex()
+                            h_flex()
                                 .id(SharedString::from(format!("sending-{}", send.id)))
                                 .w_full()
-                                .items_end()
-                                .gap_0p5()
-                                .child(
-                                    v_flex()
-                                        .font_family(prefs::user_chat_font(cx))
-                                        .max_w(relative(0.85))
-                                        .px_3()
-                                        .py_2()
-                                        .gap_1()
-                                        .rounded(theme.radius_lg)
-                                        .bg(theme.secondary)
-                                        .text_color(theme.secondary_foreground)
-                                        .when(!preview.is_empty(), |bubble| {
-                                            bubble.child(
-                                                div()
-                                                    .relative()
-                                                    .max_h(prefs::scaled(96.))
-                                                    .overflow_hidden()
-                                                    .text_size(prefs::chat_text(cx))
-                                                    .child(SharedString::from(preview))
-                                                    .when(clipped, |block| {
-                                                        block.child(crate::ui::fade::bottom(
-                                                            theme.secondary,
-                                                            prefs::scaled(20.),
-                                                        ))
-                                                    }),
-                                            )
-                                        })
-                                        .when(!send.images.is_empty(), |bubble| {
-                                            bubble.child(div().text_sm().child(format!(
-                                                "Изображений: {}",
-                                                send.images.len()
-                                            )))
-                                        }),
-                                )
+                                .justify_end()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(theme.chat_secondary_foreground)
+                                .when(!preview.is_empty(), |receipt| {
+                                    receipt.child(
+                                        div().min_w_0().child(crate::ui::fade::faded(preview)),
+                                    )
+                                })
+                                .when(!send.images.is_empty(), |receipt| {
+                                    receipt.child(
+                                        h_flex()
+                                            .flex_none()
+                                            .gap_1()
+                                            .child(Icon::new(Lucide::Image).xsmall())
+                                            .child(send.images.len().to_string()),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
                                             "sending-status-{}",
                                             send.id
                                         )))
-                                        .flex_initial()
-                                        .max_w_full()
-                                        .text_xs()
-                                        .text_color(theme.chat_secondary_foreground)
-                                        .hover(|style| style.text_color(theme.foreground))
+                                        .flex_none()
                                         .child(if previous == 0 {
                                             send.status().to_owned()
                                         } else {
-                                            format!("{} · ещё сообщений: {previous}", send.status())
+                                            format!("{} · +{previous}", send.status())
                                         }),
                                 )
                         }))

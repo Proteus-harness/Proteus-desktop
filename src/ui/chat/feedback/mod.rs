@@ -268,16 +268,10 @@ impl PendingSend {
     }
 }
 
-/// Bound both height and work before the canonical message arrives. A draft
-/// made of hundreds of short lines must not push the composer off screen.
 fn preview(text: &str) -> &str {
-    let mut lines = 1;
     for (index, (byte, ch)) in text.char_indices().enumerate() {
-        if index == 320 || (ch == '\n' && lines == 4) {
+        if index == 96 || matches!(ch, '\n' | '\r') {
             return &text[..byte];
-        }
-        if ch == '\n' {
-            lines += 1;
         }
     }
     text

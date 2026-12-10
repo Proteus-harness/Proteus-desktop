@@ -237,13 +237,10 @@ fn an_image_only_send_requires_the_image_echo_and_preserves_the_receipt() {
 
 #[test]
 fn large_drafts_keep_the_pending_receipt_bounded_in_both_dimensions() {
-    assert_eq!(
-        super::preview("one\ntwo\nthree\nfour\nfive"),
-        "one\ntwo\nthree\nfour"
-    );
+    assert_eq!(super::preview("one\ntwo\nthree\nfour\nfive"), "one");
     let text = "я".repeat(1_000_000);
     let preview = super::preview(&text);
-    assert_eq!(preview.chars().count(), 320);
+    assert_eq!(preview.chars().count(), 96);
     assert!(!preview.ends_with('…'));
 }
 

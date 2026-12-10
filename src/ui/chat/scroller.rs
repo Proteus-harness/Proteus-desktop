@@ -730,6 +730,12 @@ impl ChatScroller {
         cx.notify();
     }
 
+    pub(super) fn scroll_to_end_immediately(&mut self, cx: &mut Context<Self>) {
+        self.scroll_to_end(cx);
+        self.list.scroll_to_end();
+        self.last_offset = None;
+    }
+
     /// Keep a following list at the end and reserve a paused reader's tail
     /// before native layout. Width remeasurement is handled by update_viewport.
     fn keep_end(&mut self, size: gpui_kit::Size<Pixels>) -> bool {
