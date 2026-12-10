@@ -102,6 +102,14 @@ impl ModuleManifest {
     }
 }
 
+/// A source of named connection templates, not a concrete profile component.
+pub(crate) fn model_templates_only(exports: &BTreeMap<String, Vec<String>>) -> bool {
+    exports.len() == 1
+        && exports
+            .get("model")
+            .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == "*"))
+}
+
 #[derive(Clone, Debug)]
 pub struct Choice {
     pub package: String,

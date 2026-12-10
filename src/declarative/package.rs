@@ -5,7 +5,11 @@
 //! `<root>/<id>` only after the normal on-disk manifest checks pass.
 //! An incomplete update never replaces the previous installation.
 
-use std::path::Path;
+use std::{
+    ffi::CString,
+    os::unix::ffi::OsStrExt as _,
+    path::{Component, Path},
+};
 
 use anyhow::{Result, ensure};
 
@@ -40,10 +44,44 @@ fn install_contents(root: &Path, files: Contents, taken: &[&str]) -> Result<Mani
             "Существующая папка не принадлежит этому расширению"
         );
     }
-    files.install_checked(root, &manifest.id, replace, |dir| {
-        super::manifest::load(dir).map(|_| ())
-    })?;
+    files.install_checked(root, &manifest.id, replace, validate_staged)?;
     Ok(manifest)
+}
+
+/// Check a package-owned command without launching it. Other commands keep
+/// their existing PATH or final-directory resolution, which staging cannot check.
+pub(crate) fn validate_staged(dir: &Path) -> Result<()> {
+    let manifest = super::manifest::load(dir)?;
+    let program = &manifest.command[0];
+    let relative = Path::new(program);
+    if !program.contains('/')
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| part == Component::ParentDir)
+    {
+        return Ok(());
+    }
+    let executable = dir.join(relative);
+    ensure!(
+        executable.is_file(),
+        "В пакете отсутствует обычный файл команды `{program}`"
+    );
+    let executable = CString::new(executable.as_os_str().as_bytes())?;
+    // SAFETY: the pathname is NUL-terminated and lives for the access check.
+    let has_execute_access = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            executable.as_ptr(),
+            libc::X_OK,
+            libc::AT_EACCESS,
+        ) == 0
+    };
+    ensure!(
+        has_execute_access,
+        "Файл команды `{program}` в пакете не исполняемый"
+    );
+    Ok(())
 }
 
 /// Deletes the folder of an installed extension.
@@ -261,6 +299,79 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
         std::fs::remove_dir_all(&root).unwrap();
         assert!(left.is_empty());
+    }
+
+    #[test]
+    fn missing_or_nonexecutable_bundled_update_preserves_installed_package() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root();
+        let original = "#!/bin/sh\nexit 0\n";
+        install_bytes(
+            &root,
+            &archive(&[
+                ("extension.json", MANIFEST_TEXT, 0o644),
+                ("run", original, 0o755),
+                ("asset.txt", "keep the original", 0o644),
+            ]),
+            &[],
+        )
+        .unwrap();
+        let changed = MANIFEST_TEXT.replace("Задачи", "Новые задачи");
+        for (replacement, expected) in [
+            (None, "отсутствует обычный файл"),
+            (
+                Some(("run", "#!/bin/sh\nexit 1\n", 0o644)),
+                "не исполняемый",
+            ),
+        ] {
+            let mut files = vec![("extension.json", changed.as_str(), 0o644)];
+            files.extend(replacement);
+            let failure = install_bytes(&root, &archive(&files), &[]).unwrap_err();
+            assert!(format!("{failure:#}").contains(expected), "{failure:#}");
+            let installed = root.join("todo");
+            assert_eq!(
+                std::fs::read_to_string(installed.join("extension.json")).unwrap(),
+                MANIFEST_TEXT
+            );
+            assert_eq!(
+                std::fs::read_to_string(installed.join("run")).unwrap(),
+                original
+            );
+            assert_ne!(
+                std::fs::metadata(installed.join("run"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o111,
+                0
+            );
+            assert_eq!(
+                std::fs::read_to_string(installed.join("asset.txt")).unwrap(),
+                "keep the original"
+            );
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn staging_does_not_resolve_external_commands_or_their_arguments() {
+        let root = temp_root();
+        for command in [
+            serde_json::json!(["external-interpreter", "helper.py"]),
+            serde_json::json!(["/not-a-staged-program", "./helper.py"]),
+            serde_json::json!(["../external-worker"]),
+        ] {
+            let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST_TEXT).unwrap();
+            manifest["command"] = command;
+            let text = manifest.to_string();
+            install_bytes(&root, &archive(&[("extension.json", &text, 0o644)]), &[]).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("todo/extension.json")).unwrap(),
+                text
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -168,9 +168,16 @@ impl SettingsView {
     }
 
     fn catalog_module_connected(&self, installed: &Installed) -> bool {
-        let crate::catalog::Target::Component { command, .. } = &installed.target else {
+        let crate::catalog::Target::Component {
+            command, exports, ..
+        } = &installed.target
+        else {
             return true;
         };
+        if crate::catalog::connections::model_templates_only(exports) {
+            // The file-presence check already ran; templates need no binding.
+            return true;
+        }
         command.first().is_some_and(|command| {
             self.snapshot().is_some_and(|snapshot| {
                 snapshot

@@ -9,7 +9,7 @@ use proteus_contracts::app_protocol::http::{
 
 use super::super::SettingsView;
 use crate::{
-    catalog::{Installed, Target, open::OFFICIAL},
+    catalog::{Installed, Target, connections::model_templates_only, open::OFFICIAL},
     settings::reconcile::CatalogChange,
     ui::prefs,
 };
@@ -33,6 +33,16 @@ impl SettingsView {
         else {
             return self.catalog_failed(anyhow::anyhow!("Неверный пакет модуля"), cx);
         };
+        // A model/* package supplies templates. Provider creation registers
+        // one concrete export later; this install does not change any binding.
+        if model_templates_only(exports) {
+            self.catalogs.busy = false;
+            prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
+            self.refresh_catalog_inventory(cx);
+            self.catalog_message(Ok("Шаблоны установлены. Текущие подключения не изменены."));
+            cx.notify();
+            return;
+        }
         let previous_command = previous.and_then(|old| match &old.target {
             Target::Component { command, .. } => command.first(),
             _ => None,
