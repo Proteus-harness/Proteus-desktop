@@ -260,7 +260,13 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         assert "готов к запуску" in command(cli + ["inspect", "plan"])
         checks.append("restricted_profile_doctor_and_assembly")
         first_task = "apply_patch release portable"
-        assert "smoke.txt" in command(cli + ["--new-session", first_task])
+        # The fixture asserts that both hooks were invoked, even when
+        # the compactor has no work. The normal journal omits empty passes.
+        env["PROTEUS_HOOK_TRACE"] = "full"
+        try:
+            assert "smoke.txt" in command(cli + ["--new-session", first_task])
+        finally:
+            env.pop("PROTEUS_HOOK_TRACE")
         assert (workspace / "smoke.txt").read_text() == "smoke\n"
         journals = list((work / "config").rglob("journal.jsonl"))
         assert len(journals) == 1, journals
