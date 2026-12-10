@@ -409,6 +409,18 @@ def with_worker_option(data, stock_path, option, *, load_stock=tomllib.loads):
 
 
 def matches_stock_hook_component(component, stock):
+    def without_transport_tuning(binding):
+        binding = dict(binding)
+        binding.pop('release_when_idle', None)
+        if 'transport' in binding:
+            transport = dict(binding.pop('transport'))
+            transport.pop('max_frame_bytes', None)
+            if transport:
+                binding['transport'] = transport
+        return binding
+
+    component = without_transport_tuning(component)
+    stock = without_transport_tuning(stock)
     if component == stock:
         return True
     # Older stock profiles may expose only the first hook from the same worker.
@@ -422,16 +434,10 @@ def matches_stock_hook_component(component, stock):
                     for name, spec in hooks.items()))
 
 
-def with_stock_hook_events(data, stock_path, *, load_stock=tomllib.loads):
-    """Scope installed stock hooks to the events declared by the bundled profile."""
-    if b'hooks' not in data or not stock_path.is_file():
-        return data
-    text = data.decode('utf-8')
-    profile = tomllib.loads(text)
+def stock_hook_events(profile, stock):
     modules = profile.get('modules', {})
     if profile.get('include') or not modules.get('hooks') or 'hook_events' in modules:
-        return data
-    stock = load_stock(stock_path.read_text(encoding='utf-8'))
+        return {}
     stock_events = stock.get('modules', {}).get('hook_events', {})
     events = {}
     for name, component in profile.get('components', {}).items():
@@ -441,17 +447,42 @@ def with_stock_hook_events(data, stock_path, *, load_stock=tomllib.loads):
         for hook in component.get('exports', {}).get('hook', {}):
             if hook in modules['hooks'] and hook in stock_events:
                 events[hook] = stock_events[hook]
-    if not events:
-        return data
-    modules['hook_events'] = events
+    if events:
+        modules['hook_events'] = events
+    return events
 
-    def insert(match):
-        newline = match[1]
-        return match[0] + ''.join(
-            f'hook_events.{json.dumps(hook)} = {json.dumps(kinds)}{newline}'
-            for hook, kinds in events.items()
-        )
-    result = re.sub(r'(?m)^\[modules\](\r?\n)', insert, text, count=1)
+
+def with_stock_hook_events(data, stock_path, *, load_stock=tomllib.loads):
+    """Scope installed stock hooks to the events declared by the bundled profile."""
+    if b'hooks' not in data or not stock_path.is_file():
+        return data
+    text = data.decode('utf-8')
+    profile = tomllib.loads(text)
+    if profile.get('include'):
+        return data
+    stock = load_stock(stock_path.read_text(encoding='utf-8'))
+
+    def insert(section, header, events):
+        if not events:
+            return section
+        return re.sub(rf'(?m)^\[{re.escape(header)}\](\r?\n)',
+                      lambda match: match[0] + ''.join(
+                          f'hook_events.{json.dumps(hook)} = {json.dumps(kinds)}{match[1]}'
+                          for hook, kinds in events.items()), section, count=1)
+
+    sections = re.split(r'(?m)(?=^\[\[agent_control\.roles\]\]\r?$)', text)
+    roles = profile.get('agent_control', {}).get('roles', [])
+    if len(sections) != len(roles) + 1:
+        return data
+    stock_roles = {role['name']: role['config'] for role in stock.get('agent_control', {}).get('roles', [])
+                   if isinstance(role.get('config'), dict) and 'name' in role}
+    for index, role in enumerate(roles, start=1):
+        config = role.get('config')
+        if isinstance(config, dict):
+            reference = stock_roles.get(role.get('name'), stock)
+            sections[index] = insert(sections[index], 'agent_control.roles.config.modules',
+                                     stock_hook_events(config, reference))
+    result = insert(''.join(sections), 'modules', stock_hook_events(profile, stock))
     return result.encode('utf-8') if tomllib.loads(result) == profile else data
 
 
@@ -492,7 +523,7 @@ def upgrade_stock_tool_policies(args):
     if installed.resolve() == bundled.resolve():
         return
     # A previous launcher could create v1 before the bundle supplied the policies.
-    marker = installed / '.stock-tool-policies-v2'
+    marker = installed / '.stock-tool-policies-v3'
     if marker.exists():
         return
     # Desktop and the bundled Core profiles can be updated independently.
@@ -506,6 +537,17 @@ def upgrade_stock_tool_policies(args):
     updates = stock_tool_policy_updates(
         installed, bundled, recover_partial=(installed / '.stock-tool-policies-v1').is_file(),
     )
+    for target in installed.glob('*.toml'):
+        stock = bundled / target.name
+        if not stock.is_file() or not is_named_profile(target, locations['agent']):
+            continue
+        try:
+            source = updates[target] if target in updates else read_settings(target.resolve(strict=True))
+            migrated = with_stock_hook_events(source, stock)
+        except (ValueError, OSError):
+            continue
+        if migrated != source:
+            updates[target] = migrated
     apply_settings(settings_state_dir(args, home), updates, args.dry_run, action='update')
     if not args.dry_run:
         marker.touch()
