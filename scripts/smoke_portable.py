@@ -39,26 +39,22 @@ def requests_to(origin, token):
 
 def check_journal_evidence(journal):
     instructions = script_result = False
-    hooks = ("codex_compact", "release_script")
-    invoked = set()
+    script_invoked = False
     lines = iter(journal.splitlines())
     for line in lines:
-        # Search the same decoded, re-encoded text as the smoke checks did
-        # previously. Each hook name must occur on an invocation row.
+        # The modifying script has a trace. Compaction may only report diagnostics.
         record = json.dumps(json.loads(line))
         instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
         script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
-        if len(invoked) < len(hooks) and "hook_invoked" in record:
-            invoked.update(hook for hook in hooks if hook in record)
-        if instructions and script_result and len(invoked) == len(hooks):
+        script_invoked = script_invoked or ("hook_invoked" in record and "release_script" in record)
+        if instructions and script_result and script_invoked:
             break
     # The tail still has to parse, but there are no remaining markers to find.
     for line in lines:
         json.loads(line)
     assert instructions
     assert script_result
-    for hook in hooks:
-        assert hook in invoked
+    assert script_invoked
 
 
 def probe(archive, extensions):

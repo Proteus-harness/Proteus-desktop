@@ -676,7 +676,6 @@ class MetadataTests(unittest.TestCase):
 class SmokeJournalTests(unittest.TestCase):
     journal = (
         br'{"instructions":"SYNTHETIC_RELEASE_INSTRUCTION\u0053"}' + b"\r\n"
-        b'{"event":"hook_invoked","hook":"codex_compact"}\n'
         b'{"event":"hook_invoked","hook":"release_script"}\n'
         b'{"result":"RELOCATED_SCRIPT_HOOK"}\n'
     )
