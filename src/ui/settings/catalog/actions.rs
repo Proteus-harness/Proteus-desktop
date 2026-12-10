@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::*;
 
 use super::super::SettingsView;
@@ -133,27 +135,32 @@ impl SettingsView {
 
     /// Downloads the sources side by side; each list shows up when ready.
     pub(super) fn refresh_catalogs(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
-        let sources = sources
+        let idle = self.catalogs.loading.is_empty();
+        let requests = sources
             .into_iter()
-            .filter(|source| !self.catalogs.loading.contains(source))
+            .filter_map(|source| {
+                let request = self.catalogs.loading.start(&source)?;
+                Some((source, request))
+            })
             .collect::<Vec<_>>();
-        if sources.is_empty() {
+        if requests.is_empty() {
             return;
         }
-        if self.catalogs.loading.is_empty() {
+        if idle {
             self.catalogs.failures.clear();
             self.catalogs.message = None;
         }
-        for source in sources {
-            self.catalogs.loading.push(source.clone());
+        for (source, request) in requests {
             cx.spawn(async move |this, cx| {
                 let task = source.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move { git::refresh(&Locations::local()?.cache, &task) })
                     .await;
-                this.update(cx, |this, cx| this.catalog_loaded(source, result, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.catalog_loaded(source, request, result, cx)
+                })
+                .ok();
             })
             .detach();
         }
@@ -163,16 +170,18 @@ impl SettingsView {
     fn catalog_loaded(
         &mut self,
         source: Source,
+        request: Rc<()>,
         result: anyhow::Result<Catalog>,
         cx: &mut Context<Self>,
     ) {
-        self.catalogs.loading.retain(|old| *old != source);
+        if !self.catalogs.loading.finish(&source, &request) {
+            return;
+        }
         // A source removed meanwhile stays removed.
         if prefs::current(cx).catalogs.sources.contains(&source) {
             match result {
                 Ok(catalog) => {
-                    self.catalogs.loaded.retain(|(old, _)| *old != source);
-                    self.catalogs.loaded.push((source, catalog));
+                    self.catalogs.replace_loaded(source, catalog);
                     self.order_catalogs(cx);
                 }
                 Err(error) => self
@@ -205,7 +214,7 @@ impl SettingsView {
             prefs.catalogs.sources.retain(|old| old != source)
         });
         self.catalogs.loaded.retain(|(old, _)| old != source);
-        self.catalogs.loading.retain(|old| old != source);
+        self.catalogs.loading.forget(source);
         self.forget_catalog_scope(source);
         if self
             .catalogs
@@ -230,6 +239,8 @@ impl SettingsView {
         let root = catalog.root.clone();
         let revision = catalog.revision.clone();
         self.catalogs.selected = Some((source.clone(), entry.id.clone()));
+        self.catalogs.readme_generation = self.catalogs.readme_generation.wrapping_add(1);
+        let readme_generation = self.catalogs.readme_generation;
         self.catalogs.closing = None;
         self.catalogs.readme = None;
         self.catalogs.readme_changes = None;
@@ -254,7 +265,9 @@ impl SettingsView {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.catalogs.selected.as_ref() != Some(&(source, id)) {
+                if this.catalogs.readme_generation != readme_generation
+                    || this.catalogs.selected.as_ref() != Some(&(source, id))
+                {
                     return;
                 }
                 match result {

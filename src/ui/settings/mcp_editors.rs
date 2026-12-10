@@ -1,6 +1,6 @@
 //! Text editors of the profile MCP server forms. They are kept per position
-//! in `tools.mcp_servers`, built for open servers only and rebuilt from the
-//! draft when the list shifts.
+//! in `tools.mcp_servers`, built for open servers only and rebound to their
+//! new positions when the list shifts.
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
@@ -177,23 +177,29 @@ impl SettingsView {
                 Some(next)
             })
             .collect();
+        self.reindex_mcp_forms(|ix| positions.get(ix).copied().flatten());
+    }
+
+    /// Move each surviving form together with the index its callbacks use.
+    fn reindex_mcp_forms(&mut self, position: impl Fn(usize) -> Option<usize>) {
         self.editors.mcp = std::mem::take(&mut self.editors.mcp)
             .into_iter()
             .filter_map(|(ix, form)| {
-                let next = *positions.get(ix)?.as_ref()?;
+                let next = position(ix)?;
                 form.index.set(next);
                 Some((next, form))
             })
             .collect();
     }
 
-    /// Positions shift, so every form is rebuilt from the draft.
     pub(super) fn remove_mcp_server(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(name) = self.mcp_name(ix) {
-            self.open.remove(&mcp_key(&name));
-            self.open.remove(&mcp_advanced_key(&name));
-        }
-        self.editors.mcp.clear();
+        let Some(name) = self.mcp_name(ix) else {
+            return;
+        };
+        self.open.remove(&mcp_key(&name));
+        self.open.remove(&mcp_advanced_key(&name));
+        // The deleted position is known, even if another parsed row is identical.
+        self.reindex_mcp_forms(|old| (old != ix).then(|| old - usize::from(old > ix)));
         self.update_draft(cx, |draft| draft.remove_mcp(ix));
     }
 }

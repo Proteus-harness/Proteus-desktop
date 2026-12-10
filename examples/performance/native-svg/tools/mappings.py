@@ -22,7 +22,9 @@ def collect(run, proc_root=Path("/proc")):
     if "root_start_ticks" not in state or int(identity) != state["root_start_ticks"]:
         raise ValueError("Native identity does not match the recorded launch")
     exe = (proc / "exe").resolve(strict=True)
-    if hashlib.sha256(exe.read_bytes()).hexdigest() != state["executable_sha256"]:
+    with exe.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != state["executable_sha256"]:
         raise ValueError("Native executable changed")
     totals, files = dict.fromkeys(KEYS, 0), {}
     for line in (proc / "smaps").read_text().splitlines():

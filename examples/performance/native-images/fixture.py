@@ -4,6 +4,7 @@ HTTP server/lifecycle is imported, not copied. See
 ../native-stream/LICENSE-MIT.fixture (Copyright 2026 Qweasd123tg).
 """
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -29,8 +30,9 @@ def validate(images, width, height):
         raise ValueError("decoded RGBA corpus exceeds 256 MiB")
 
 
-def chunk(kind, data):
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+def chunk_parts(kind, data):
+    crc = zlib.crc32(data, zlib.crc32(kind))
+    return struct.pack(">I", len(data)) + kind, data, struct.pack(">I", crc)
 
 
 def write_png(path, width, height, index):
@@ -49,13 +51,20 @@ def write_png(path, width, height, index):
         for _ in range(min(band_rows, height - y)):
             compressed.extend(compressor.compress(scanline))
     compressed.extend(compressor.flush())
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-           + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
-    base.require(len(png) <= MAX_ENCODED, "Encoded image exceeds 5 MiB")
-    path.write_bytes(png)
+    parts = (b"\x89PNG\r\n\x1a\n",
+             *chunk_parts(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)),
+             *chunk_parts(b"IDAT", compressed),
+             *chunk_parts(b"IEND", b""))
+    encoded_bytes = sum(map(len, parts))
+    base.require(encoded_bytes <= MAX_ENCODED, "Encoded image exceeds 5 MiB")
+    checksum = hashlib.sha256()
+    with path.open("wb") as output:
+        for part in parts:
+            output.write(part)
+            checksum.update(part)
     return {"id": f"synthetic-image-{index:02d}", "path": str(path),
-            "name": path.name, "mime_type": "image/png", "sha256": base.sha256(png),
-            "encoded_bytes": len(png), "width": width, "height": height,
+            "name": path.name, "mime_type": "image/png", "sha256": checksum.hexdigest(),
+            "encoded_bytes": encoded_bytes, "width": width, "height": height,
             "decoded_rgba_bytes": width * height * 4}
 
 

@@ -290,12 +290,13 @@ impl Tree {
     fn step(&self, index: usize, toward: isize) -> usize {
         let item = |index: &usize| self.rows.get(*index).is_some_and(|row| !row.header());
         let index = index.min(self.rows.len().saturating_sub(1));
-        let forward = (index..self.rows.len()).find(item);
-        let backward = (0..=index).rev().find(item);
         let found = if toward >= 0 {
-            forward.or(backward)
+            (index..self.rows.len()).chain((0..index).rev()).find(item)
         } else {
-            backward.or(forward)
+            (0..=index)
+                .rev()
+                .chain(index + 1..self.rows.len())
+                .find(item)
         };
         // If no items remain, let the keyboard reach each section to reopen it.
         found.unwrap_or(index)

@@ -37,12 +37,21 @@ fn walk_parents(entries: &[Entry], index: usize, mut visit: impl FnMut(&Entry)) 
 
 impl Chat {
     pub(in crate::ui::chat) fn nested_tool_hidden(&self, entries: &[Entry], row: usize) -> bool {
+        self.nested_tool_depth(entries, row).is_none()
+    }
+
+    /// The visible row's indentation comes from the same parent walk as disclosure.
+    pub(in crate::ui::chat) fn nested_tool_depth(
+        &self,
+        entries: &[Entry],
+        row: usize,
+    ) -> Option<usize> {
         let mut hidden = false;
-        walk_parents(entries, row, |parent| {
+        let depth = walk_parents(entries, row, |parent| {
             hidden |= parent.tool.as_ref().is_some_and(|tool| tool.name == CODE_MODE)
                 && !self.expanded.contains(&parent.key);
         });
-        hidden
+        (!hidden).then_some(depth)
     }
 }
 
@@ -65,7 +74,10 @@ pub(in crate::ui::chat) fn row(
     index: usize,
     body: AnyElement,
 ) -> AnyElement {
-    let depth = walk_parents(entries, index, |_| {});
+    indent(walk_parents(entries, index, |_| {}), body)
+}
+
+pub(in crate::ui::chat) fn indent(depth: usize, body: AnyElement) -> AnyElement {
     if depth == 0 {
         return body;
     }

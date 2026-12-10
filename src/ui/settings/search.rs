@@ -2,6 +2,8 @@
 //! chosen modules, tools, modules, skills, connections and client rows. A
 //! hit names its page, the disclosures on the way and the row to point at.
 
+use std::borrow::Cow;
+
 use gpui_kit::*;
 use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
@@ -67,6 +69,7 @@ impl Hit {
 /// then other title-only matches, then the rest, stably in screen order.
 struct Finder {
     terms: Vec<String>,
+    description: String,
     hits: Vec<(u8, Hit)>,
     retained_by_rank: [usize; 4],
 }
@@ -75,6 +78,7 @@ impl Finder {
     fn new(query: &str) -> Self {
         Self {
             terms: query.split_whitespace().map(str::to_lowercase).collect(),
+            description: String::new(),
             hits: Vec::new(),
             retained_by_rank: [0; 4],
         }
@@ -82,21 +86,19 @@ impl Finder {
 
     fn add(&mut self, hit: Hit, texts: &[&str]) {
         let title = hit.title.to_lowercase();
-        // Description and keyword text are needed only when a term misses
-        // the title. When there is just one field, fold it without joining.
-        let mut rest = None;
-        if self.terms.iter().any(|term| {
-            !title.contains(term.as_str())
-                && !rest
-                    .get_or_insert_with(|| match texts {
-                        [only] => only.to_lowercase(),
-                        _ => texts.join("\n").to_lowercase(),
-                    })
-                    .contains(term.as_str())
-        }) {
-            return;
-        }
-        let rank = if rest.is_some() {
+        let mut missing = self
+            .terms
+            .iter()
+            .filter(|term| !title.contains(term.as_str()));
+        let rank = if let Some(first) = missing.next() {
+            let rest = match texts {
+                [] => return,
+                [only] => Cow::Owned(only.to_lowercase()),
+                _ => folded_description(texts, &mut self.description),
+            };
+            if !rest.contains(first.as_str()) || missing.any(|term| !rest.contains(term.as_str())) {
+                return;
+            }
             3
         } else if title
             .split_whitespace()
@@ -124,6 +126,23 @@ impl Finder {
             .take(LIMIT)
             .map(|(_, hit)| hit)
             .collect()
+    }
+}
+
+fn folded_description<'a>(texts: &[&str], scratch: &'a mut String) -> Cow<'a, str> {
+    scratch.clear();
+    for (index, text) in texts.iter().enumerate() {
+        if index != 0 {
+            scratch.push('\n');
+        }
+        scratch.push_str(text);
+    }
+    if scratch.is_ascii() {
+        scratch.make_ascii_lowercase();
+        Cow::Borrowed(scratch)
+    } else {
+        // Keep whole-string Unicode lowercasing, including final sigma.
+        Cow::Owned(scratch.to_lowercase())
     }
 }
 

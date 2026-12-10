@@ -107,8 +107,19 @@ impl SettingsView {
         let LoadState::Ready(snapshot) = &self.state else {
             return;
         };
+        // Provider selection replaces the preset. Keep inputs through edits
+        // to that preset, but don't carry its text or errors to a new one.
+        let previous_provider = target
+            .configured(&self.draft)
+            .zip(model.as_ref())
+            .filter(|(previous, next)| previous.provider != next.provider)
+            .map(|(previous, _)| previous.provider.clone());
         target.set_model(&mut self.draft, &self.baseline, snapshot, model);
-        if target.configured(&self.draft).is_none() {
+        if target.configured(&self.draft).is_none_or(|current| {
+            previous_provider
+                .as_ref()
+                .is_some_and(|previous| *previous != current.provider)
+        }) {
             self.editors
                 .models
                 .fields

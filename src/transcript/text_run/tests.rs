@@ -485,3 +485,25 @@ fn single_event_runs_visit_the_cursor_once_and_allow_empty_retention() {
         assert_eq!(run.into_events().len(), usize::from(keep));
     }
 }
+
+#[test]
+fn unchanged_streaming_batch_keeps_events_but_does_not_invalidate_the_row() {
+    for events in [
+        [event(3, "", 11), event(3, "", 12)],
+        [event(3, "suffix", 11), event(3, "", 12)],
+        [event(1, "other", 11), event(1, "é", 12)],
+    ] {
+        let mut transcript = fixture(Some("aé"));
+        transcript.entries[1].streaming = true;
+        let text = transcript.entries[1].text.clone();
+        let outcome = transcript.apply_text_run(&run(&events));
+        assert_eq!(
+            outcome.event_changes().collect::<Vec<_>>(),
+            [Change::Updated(1), Change::Updated(1)],
+        );
+        assert!(outcome.shown(), "the batch still delivered event effects");
+        assert_eq!(outcome.layout_changes().next(), None);
+        assert!(std::sync::Arc::ptr_eq(&transcript.entries[1].text, &text));
+        assert_eq!(transcript.take_text_work().delta_row_replacements, 0);
+    }
+}

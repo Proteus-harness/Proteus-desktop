@@ -104,8 +104,12 @@ fn reuse_installations(
         .collect()
 }
 
+pub(super) fn with_catalog<T>(read: impl FnOnce(&[&'static Installed]) -> T) -> T {
+    with_loaded(|loaded| read(&loaded.entries))
+}
+
 pub(super) fn catalog() -> Vec<&'static Installed> {
-    with_loaded(|loaded| loaded.entries.clone())
+    with_catalog(<[_]>::to_vec)
 }
 
 pub(super) fn find(id: &str) -> Option<&'static Installed> {

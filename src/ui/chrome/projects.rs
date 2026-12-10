@@ -82,8 +82,8 @@ pub(in crate::ui) fn folder_name(path: &Path) -> String {
 }
 
 /// Use the shortest parent suffix that separates each namesake from its peers.
-/// Only compare the rows in this menu; callbacks still receive their original paths.
-fn recent_labels(paths: &[&Path]) -> Vec<String> {
+/// Only compare the displayed paths; callers retain their original paths.
+pub(in crate::ui) fn recent_labels(paths: &[&Path]) -> Vec<String> {
     let mut labels: Vec<_> = paths.iter().map(|path| folder_name(path)).collect();
     // Peers always use the original captions. Only stage the rows which
     // need a suffix; a menu of distinct folders can return its labels as-is.

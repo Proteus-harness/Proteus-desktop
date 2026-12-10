@@ -1,5 +1,6 @@
 """Проверки лицензий на локальных синтетических крейтах, без Cargo."""
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -158,6 +159,47 @@ class CheckLicensesTests(unittest.TestCase):
             with self.subTest(pruned=pruned), patch.object(check_licenses, "_PRUNED_WALK", pruned):
                 errors = check_licenses.check(self.root)
             self.assertEqual([error.split(": GPL", 1)[0] for error in errors], list(map(str, expected)))
+
+    def test_git_admin_paths_are_not_license_sources(self):
+        crate = self.crate("crates/library", "Apache-2.0")
+        self.link_license(crate, "Apache-2.0")
+        gpl = "// Адаптировано из Zed: crates/editor/src/lib.rs\n"
+        for directory in (self.root / ".git/hooks", crate / ".git/hooks"):
+            directory.mkdir(parents=True)
+            (directory / "Cargo.toml").write_text("not TOML")
+            (directory / "generated.rs").write_text(gpl)
+        dot_source = crate / ".git-not-metadata"
+        dot_source.mkdir()
+        (dot_source / "source.rs").write_text(gpl)
+        alias = crate / "aliased.rs"
+        # A file in the source tree is still checked through an individual
+        # symlink, even though the scanner does not walk through .git itself.
+        alias.symlink_to(".git/hooks/generated.rs")
+        actual_package = self.crate(".hidden/untracked-package", "unknown") / "Cargo.toml"
+
+        for pruned in {False, check_licenses._PRUNED_WALK}:
+            with self.subTest(pruned=pruned), patch.object(check_licenses, "_PRUNED_WALK", pruned):
+                errors = check_licenses.check(self.root)
+                self.assertEqual(len(errors), 3, errors)
+                self.assertIn(f"{actual_package}: license must be one of", errors[0])
+                self.assertIn(f"{dot_source / 'source.rs'}: GPL", errors[1])
+                self.assertIn(f"{alias}: GPL", errors[2])
+
+    @unittest.skipUnless(check_licenses._PRUNED_WALK, "needs POSIX Path.walk")
+    def test_scanner_does_not_open_git_admin_directories(self):
+        for index in range(256):
+            (self.root / f".git/objects/{index:02x}").mkdir(parents=True)
+        scanned = []
+        scandir = os.scandir
+
+        def observe(path):
+            if ".git" in Path(path).relative_to(self.root).parts:
+                scanned.append(path)
+            return scandir(path)
+
+        with patch.object(os, "scandir", observe):
+            self.assertEqual(check_licenses.check(self.root), [])
+        self.assertEqual(scanned, [])
 
     def test_workspace_root_manifest_is_read_once(self):
         manifest = self.root / "Cargo.toml"

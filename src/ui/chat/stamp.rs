@@ -26,18 +26,22 @@ pub(super) struct TurnEnd {
 
 /// `end` includes the whole represented tool chain. Hidden duplicate progress
 /// rows do not become separate turns; an unloaded page edge is not an ending.
+/// The visibility predicate receives the row index in this exact slice.
 pub(super) fn turn_end(
     entries: &[Entry],
     end: usize,
     complete_tail: bool,
-    mut is_hidden: impl FnMut(&Entry) -> bool,
+    mut is_hidden: impl FnMut(usize, &Entry) -> bool,
 ) -> Option<TurnEnd> {
     let entry = entries.get(end.checked_sub(1)?)?;
     if entry.role == Role::User || entry.streaming {
         return None;
     }
-    let next = entries[end..].iter().find(|entry| !is_hidden(entry));
-    if !next.map_or(complete_tail, |entry| entry.role == Role::User) {
+    let next = entries[end..]
+        .iter()
+        .enumerate()
+        .find(|(offset, entry)| !is_hidden(end + offset, entry));
+    if !next.map_or(complete_tail, |(_, entry)| entry.role == Role::User) {
         return None;
     }
     // Once either fact is known, continue from that row for just the other.
@@ -115,7 +119,7 @@ mod tests {
         end: usize,
         complete_tail: bool,
     ) -> Option<super::TurnEnd> {
-        super::turn_end(entries, end, complete_tail, |entry| {
+        super::turn_end(entries, end, complete_tail, |_, entry| {
             super::hidden(entries, entry)
         })
     }
@@ -201,6 +205,22 @@ mod tests {
             Some(103),
             "earlier complete turn"
         );
+    }
+
+    #[test]
+    fn footer_visibility_uses_indices_relative_to_the_displayed_window() {
+        let transcript = transcript(&["user", "assistant", "system", "system", "user"]);
+        let window = &transcript.entries()[1..];
+        let mut visited = Vec::new();
+        let footer = super::turn_end(window, 1, false, |row, entry| {
+            assert!(std::ptr::eq(entry, &window[row]));
+            visited.push(row);
+            entry.role == crate::transcript::Role::System
+        })
+        .unwrap();
+        assert_eq!(visited, [1, 2, 3]);
+        assert_eq!(footer.time, Some(101));
+        assert!(footer.copyable);
     }
 
     #[test]

@@ -94,24 +94,50 @@ impl File {
                 _ => "Содержимое не изменилось",
             });
         }
-        self.added = self
-            .lines
-            .iter()
-            .filter(|line| line.kind == Kind::Added)
-            .count();
-        self.removed = self
-            .lines
-            .iter()
-            .filter(|line| line.kind == Kind::Removed)
-            .count();
-        self.pairs = pairs(&self.lines);
-        self.unified = self
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.kind != Kind::Hunk)
-            .map(|(index, _)| index)
-            .collect();
+        self.project_rows();
+    }
+
+    /// Build both row layouts and the header counts from the same source order.
+    fn project_rows(&mut self) {
+        self.added = 0;
+        self.removed = 0;
+        self.unified.clear();
+        self.pairs.clear();
+        // In one change run the nth removal pairs with the nth addition, even
+        // when the two kinds are interleaved. Fill either side in output order.
+        let (mut old, mut new) = (0, 0);
+        for (at, line) in self.lines.iter().enumerate() {
+            if line.kind != Kind::Hunk {
+                self.unified.push(at);
+            }
+            match line.kind {
+                Kind::Removed => {
+                    self.removed += 1;
+                    if let Some(Pair::Lines(left, _)) = self.pairs.get_mut(old) {
+                        *left = Some(at);
+                    } else {
+                        self.pairs.push(Pair::Lines(Some(at), None));
+                    }
+                    old += 1;
+                    continue;
+                }
+                Kind::Added => {
+                    self.added += 1;
+                    if let Some(Pair::Lines(_, right)) = self.pairs.get_mut(new) {
+                        *right = Some(at);
+                    } else {
+                        self.pairs.push(Pair::Lines(None, Some(at)));
+                    }
+                    new += 1;
+                    continue;
+                }
+                Kind::Context => self.pairs.push(Pair::Lines(Some(at), Some(at))),
+                Kind::Note => self.pairs.push(Pair::Full(at)),
+                Kind::Hunk => {}
+            }
+            old = self.pairs.len();
+            new = old;
+        }
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -184,39 +210,4 @@ pub fn parse(patch: &str, info: &[FileInfo]) -> Vec<File> {
         file.finish();
     }
     files
-}
-
-fn pairs(lines: &[Line]) -> Vec<Pair> {
-    let mut result = Vec::new();
-    // In one change run the nth removal pairs with the nth addition, even
-    // when the two kinds are interleaved. Fill either side in output order.
-    let (mut old, mut new) = (0, 0);
-    for (at, line) in lines.iter().enumerate() {
-        match line.kind {
-            Kind::Removed => {
-                if let Some(Pair::Lines(left, _)) = result.get_mut(old) {
-                    *left = Some(at);
-                } else {
-                    result.push(Pair::Lines(Some(at), None));
-                }
-                old += 1;
-                continue;
-            }
-            Kind::Added => {
-                if let Some(Pair::Lines(_, right)) = result.get_mut(new) {
-                    *right = Some(at);
-                } else {
-                    result.push(Pair::Lines(None, Some(at)));
-                }
-                new += 1;
-                continue;
-            }
-            Kind::Context => result.push(Pair::Lines(Some(at), Some(at))),
-            Kind::Note => result.push(Pair::Full(at)),
-            Kind::Hunk => {}
-        }
-        old = result.len();
-        new = old;
-    }
-    result
 }

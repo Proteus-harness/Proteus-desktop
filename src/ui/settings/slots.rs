@@ -373,13 +373,19 @@ impl SettingsView {
         }
         let changed =
             self.draft.module_config(slot, module) != self.baseline.module_config(slot, module);
+        let label =
+            if !open && (self.editors.form_error(slot, module) || self.json_error(slot, module)) {
+                "Параметры · есть ошибки"
+            } else {
+                "Параметры"
+            };
         let view = cx.weak_entity();
         let toggle_key = key.to_string();
         Some(super::widgets::nested_group(
             super::widgets::disclosure(
                 hashed_id("params-open", &key),
                 open,
-                "Параметры",
+                label,
                 changed,
                 move |cx| {
                     let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));

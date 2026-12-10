@@ -112,14 +112,15 @@ pub fn path_list_preview(name: &str, args: &Value) -> Option<String> {
     let paths = args.get("paths")?.as_array()?;
     // The stock batch reader documents at most 20 paths. Do not expand
     // unbounded arrays just because supplied arguments use the same shape.
-    if !(2..=20).contains(&paths.len()) {
+    if !(1..=20).contains(&paths.len()) {
         return None;
     }
     // Give every path its own line within a 2000-byte preview; reserve two
     // quotes, a three-byte ellipsis and a newline per path.
     let content_bytes = 2000 / paths.len() - 6;
-    let mut rows = Vec::with_capacity(paths.len());
-    for item in paths {
+    use std::fmt::Write as _;
+    let mut preview = String::new();
+    for (index, item) in paths.iter().enumerate() {
         let path = item.as_str()?;
         // Quote each filename separately: embedded line breaks and quotes
         // must not look like additional files. Bound work before escaping.
@@ -130,12 +131,16 @@ pub fn path_list_preview(name: &str, args: &Value) -> Option<String> {
             bytes += ch.escape_debug().map(char::len_utf8).sum::<usize>();
             (i == ARG_LIMIT || bytes > content_bytes).then_some(at)
         });
-        rows.push(match cut {
-            Some(end) => format!("{:?}…", &path[..end]),
-            None => format!("{path:?}"),
-        });
+        if index != 0 {
+            preview.push('\n');
+        }
+        let visible = &path[..cut.unwrap_or(path.len())];
+        write!(&mut preview, "{visible:?}").expect("writing to String cannot fail");
+        if cut.is_some() {
+            preview.push('…');
+        }
     }
-    Some(rows.join("\n"))
+    Some(preview)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -379,6 +384,25 @@ fn multi_subject<'a>(
 /// not fit.
 fn single_line(text: &str, max_chars: usize) -> Option<String> {
     const SEPARATOR: &str = " ↵ ";
+    // Avoid finding the end of a long first line when trimming it cannot
+    // affect the visible prefix. A trailing space still needs the line path.
+    let text = if text.len() > max_chars.saturating_mul(4)
+        && let Some(last) = max_chars.checked_sub(1)
+    {
+        let start = text.trim_start();
+        let mut chars = start.chars();
+        if chars
+            .by_ref()
+            .take_while(|&ch| ch != '\n')
+            .nth(last)
+            .is_some_and(|ch| !ch.is_whitespace())
+        {
+            return Some(start[..start.len() - chars.as_str().len()].to_owned());
+        }
+        start
+    } else {
+        text
+    };
     let mut remaining = max_chars;
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let first = take_chars(lines.next()?, &mut remaining);

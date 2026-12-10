@@ -52,6 +52,20 @@ def artifact(path):
             'binaries': {item.name: item.stat().st_size for item in (path / 'bin').iterdir() if item.is_file()}}
 
 
+def build_log_summary(lines):
+    summary = {'cargo_finished': [], 'compiled_packages': [], 'commands': []}
+    for raw in lines:
+        # Keep splitlines() semantics for progress output without holding the whole log.
+        for line in raw.splitlines():
+            if re.search(r'Finished `.*profile', line):
+                summary['cargo_finished'].append(line.strip())
+            if line.lstrip().startswith('Compiling '):
+                summary['compiled_packages'].append(line.strip())
+            if line.startswith('+ '):
+                summary['commands'].append(line)
+    return summary
+
+
 def measure(args, index, environment):
     from proc_sampler import Tree, Recorder
     target = args.output / f'run-{index:02}'
@@ -82,14 +96,14 @@ def measure(args, index, environment):
                 except ProcessLookupError:
                     pass
             raise
-    text = (target / 'build.log').read_text(errors='replace')
+    wall_seconds = time.monotonic() - started
+    with (target / 'build.log').open(errors='replace') as log:
+        summary = build_log_summary(log)
     result = {
-        'exit_code': process.returncode, 'observed_wall_seconds': time.monotonic() - started,
+        'exit_code': process.returncode, 'observed_wall_seconds': wall_seconds,
         'time': json.loads(timing.read_text()) if timing.exists() else None,
         'sampled_tree': tree.totals(),
-        'cargo_finished': [line.strip() for line in text.splitlines() if re.search(r'Finished `.*profile', line)],
-        'compiled_packages': [line.strip() for line in text.splitlines() if line.lstrip().startswith('Compiling ')],
-        'commands': [line for line in text.splitlines() if line.startswith('+ ')],
+        **summary,
     }
     if process.returncode == 0:
         result['portable'] = artifact(ROOT / 'build/Proteus')

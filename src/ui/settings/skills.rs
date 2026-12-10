@@ -10,7 +10,7 @@ use proteus_contracts::domain::SkillDescriptor;
 
 use super::SettingsView;
 use super::widgets::{Tone, card, changed_dot, chip, hashed_id, item_row, named, note, section};
-use crate::settings::addons::{package_of, skills};
+use crate::settings::addons::{package_of, skill_catalogs_reported, skills};
 use crate::ui::kit;
 
 impl SettingsView {
@@ -54,7 +54,12 @@ impl SettingsView {
             })
             .collect();
         if rows.is_empty() {
-            rows.push(note("Поставщики контекста не нашли skills.", cx).into_any_element());
+            let text = if skill_catalogs_reported(addons) {
+                "Поставщики контекста не нашли skills."
+            } else {
+                "Нет полного списка skills."
+            };
+            rows.push(note(text, cx).into_any_element());
         }
         parts.push(
             section(

@@ -6,7 +6,7 @@
 use super::geometry::Rect;
 use super::layout::TabLayout;
 use super::pane::Pane;
-use super::tree::{Edge, PaneId};
+use super::tree::{Edge, Node, PaneId};
 
 impl TabLayout {
     pub fn focus(&mut self, pane: PaneId) {
@@ -171,17 +171,37 @@ impl TabLayout {
     /// any: a weighted one, so fixed ones keep their pixels, then the
     /// focused one, else the first.
     fn placeholder(&self) -> Option<PaneId> {
-        if self.panes().iter().any(|pane| !pane.tabs.is_empty()) {
+        type Candidate = ((bool, bool), PaneId);
+        fn all_empty(
+            node: &Node,
+            fixed: bool,
+            focused: PaneId,
+            best: &mut Option<Candidate>,
+        ) -> bool {
+            match node {
+                Node::Pane(pane) => {
+                    if !pane.tabs.is_empty() {
+                        return false;
+                    }
+                    let rank = (fixed, pane.id != focused);
+                    // Strict comparison preserves the first pane on ties.
+                    if best.is_none_or(|(current, _)| rank < current) {
+                        *best = Some((rank, pane.id));
+                    }
+                    true
+                }
+                Node::Split(split) => split
+                    .children
+                    .iter()
+                    .all(|child| all_empty(&child.node, child.size.is_fixed(), focused, best)),
+            }
+        }
+
+        let mut best = None;
+        if !all_empty(&self.root, false, self.focused, &mut best) {
             return None;
         }
-        let fixed = |pane: PaneId| {
-            self.siblings(pane)
-                .is_some_and(|(children, ix)| children[ix].size.is_fixed())
-        };
-        let empty = self.panes().into_iter().filter(|pane| pane.tabs.is_empty());
-        empty
-            .min_by_key(|pane| (fixed(pane.id), pane.id != self.focused))
-            .map(|pane| pane.id)
+        best.map(|(_, pane)| pane)
     }
 
     pub(super) fn pane_ids(&self) -> Vec<PaneId> {

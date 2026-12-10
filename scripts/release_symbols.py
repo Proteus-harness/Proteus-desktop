@@ -10,13 +10,14 @@ import subprocess
 import tempfile
 
 
-def binary_paths(stage):
+def binary_paths(stage, *, include_bin=True):
     """Find the shipped binaries without traversing linked directories."""
     stage = stage.resolve()
     for directory in (stage / "bin", stage / "share/extensions"):
         if directory.resolve() != directory:
             raise SystemExit(f"Unexpected linked binary directory: {directory}")
-    yield from (path for path in sorted((stage / "bin").glob("*")) if path.is_file())
+    if include_bin:
+        yield from (path for path in sorted((stage / "bin").glob("*")) if path.is_file())
     for manifest in sorted((stage / "share/extensions").glob("*/extension.json")):
         if manifest.resolve() != manifest:
             raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
@@ -53,11 +54,25 @@ def _binutils(*args):
         raise SystemExit(f"{error}: {error.stderr.strip()}") from error
 
 
-def build_id(path):
-    matches = re.findall(r"\bBuild ID: ([a-fA-F0-9]+)[ \t]*$", _binutils("readelf", "-nW", path), re.M)
+def _reported_build_id(output, path):
+    matches = re.findall(r"\bBuild ID: ([a-fA-F0-9]+)[ \t]*$", output, re.M)
     if len(matches) != 1 or len(matches[0]) < 4 or len(matches[0]) % 2:
         raise SystemExit(f"No unique GNU build ID in {path}; rebuild with a linker build ID")
     return matches[0].lower()
+
+
+def build_id(path):
+    return _reported_build_id(_binutils("readelf", "-nW", path), path)
+
+
+def _original_metadata(path):
+    # GNU readelf -W puts each numbered section header on one line.
+    # A section name starts after the index, not anywhere in a note.
+    output = _binutils("readelf", "-nSW", path)
+    headers, _, notes = output.partition("\nDisplaying notes found ")
+    identifier = _reported_build_id(notes, path)
+    sections = set(re.findall(r"^[ \t]*\[[ \t]*[0-9]+\][ \t]+(\.\S+)[ \t]", headers, re.M))
+    return identifier, sections
 
 
 def debug_file(debug_root, identifier):
@@ -70,14 +85,13 @@ def split_symbols(programs, debug_root):
     for program in programs:
         if not is_elf(program):
             continue
-        identifier = build_id(program)
+        identifier, sections = _original_metadata(program)
         debug = debug_file(debug_root, identifier)
-        sections = _binutils("readelf", "-SW", program)
-        if re.search(r"\]\s+\.gnu_debuglink\s", sections):
+        if ".gnu_debuglink" in sections:
             if not is_elf(debug) or build_id(debug) != identifier:
                 raise SystemExit(f"Missing or mismatched separate symbols for {program}: {debug}")
             continue
-        if not re.search(r"\]\s+(?:\.symtab|\.debug_info|\.zdebug_info)\s", sections):
+        if sections.isdisjoint((".symtab", ".debug_info", ".zdebug_info")):
             raise SystemExit(f"{program} has no symbols to extract; rebuild with Cargo strip = \"none\"")
 
         mode = stat.S_IMODE(program.stat().st_mode)

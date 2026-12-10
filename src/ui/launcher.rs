@@ -117,7 +117,11 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Self {
         prefs::initialize_visual_window(window, cx);
-        prefs::update(cx, |prefs| prefs.preferred_agent = agent);
+        // The normal restore already reads this preference before launch.
+        // Avoid cloning the whole device snapshot on an unchanged selection.
+        if prefs::current(cx).preferred_agent != agent {
+            prefs::update(cx, |prefs| prefs.preferred_agent = agent);
+        }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut launcher = Self {
@@ -198,7 +202,9 @@ impl Launcher {
     }
 
     fn replace(&mut self, workspace: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        prefs::update(cx, |prefs| prefs.recent.touch(&workspace));
+        if prefs::current(cx).recent.touch_changes(&workspace) {
+            prefs::update(cx, |prefs| prefs.recent.touch(&workspace));
+        }
         let startup = std::mem::take(&mut self.startup);
         let options = LaunchOptions {
             workspace,
@@ -263,11 +269,11 @@ impl Launcher {
 
     fn render_picker(&self, error: Option<SharedString>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let mut recent = prefs::current(cx).recent.iter().peekable();
-        let has_recent = recent.peek().is_some();
-        let rows = recent.enumerate().map(|(index, path)| {
+        let recent: Vec<_> = prefs::current(cx).recent.iter().collect();
+        let has_recent = !recent.is_empty();
+        let labels = chrome::recent_labels(&recent);
+        let rows = recent.into_iter().zip(labels).enumerate().map(|(index, (path, name))| {
             let exists = path.is_dir();
-            let name = chrome::folder_name(path);
             let shown = if exists {
                 path.display().to_string()
             } else {

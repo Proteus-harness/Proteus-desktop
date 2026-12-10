@@ -87,10 +87,17 @@ def run(args):
              "terminal_files_sha256": {str(path.relative_to(args.terminal)): digest(path)
                  for path in args.terminal.rglob("*") if path.is_file()}}
 
-    def record():
+    trace_size = None
+
+    def record(*, force_trace=False):
+        nonlocal trace_size
         with fixture.lock:
             state.update(fixture.metrics(), fixture_errors=list(fixture.errors))
-            save(args.output / "trace.json", fixture.trace)
+            # The fixture appends trace records under this lock and never edits them.
+            size = len(fixture.trace)
+            if force_trace or size != trace_size:
+                save(args.output / "trace.json", fixture.trace)
+                trace_size = size
         save(args.output / "state.json", state)
 
     def on_signal(_sig, _frame):
@@ -134,7 +141,7 @@ def run(args):
             *[(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
               for sig, handler in previous.items()],
             ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
-            ("state_receipt", record),
+            ("state_receipt", lambda: record(force_trace=True)),
             ("report_receipt", lambda: save(args.output / "report.json", state)),
         ])
 

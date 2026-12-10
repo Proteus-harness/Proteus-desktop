@@ -11,12 +11,13 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 import zlib
 
-from fixture import ImageFixture, MAX_ENCODED, base, corpus, validate
+from fixture import ImageFixture, MAX_ENCODED, base, corpus, validate, write_png
 from run import prepare, sampler
 
 VERIFY = Path(__file__).resolve().parents[3] / "build/verification"
@@ -78,6 +79,21 @@ class FixtureTests(unittest.TestCase):
             self.assertTrue(all(scanlines[y * 257] == 0 for y in range(32)))
             self.assertEqual(row["sha256"], base.sha256(data))
             self.assertLessEqual(len(data), MAX_ENCODED)
+
+    def test_png_parts_report_exact_bytes_and_refuse_over_budget_before_opening(self):
+        path = self.root / "fixture.png"
+        with patch.object(Path, "write_bytes", side_effect=AssertionError("whole PNG assembly")):
+            record = write_png(path, 64, 32, 0)
+        data = path.read_bytes()
+        self.assertEqual(record["encoded_bytes"], len(data))
+        self.assertEqual(record["sha256"], base.sha256(data))
+        self.assertEqual(png_scanlines(data)[0], (64, 32, 8, 6, 0, 0, 0))
+
+        with (patch("fixture.MAX_ENCODED", 1),
+              patch.object(Path, "open", side_effect=AssertionError("unexpected open"))):
+            with self.assertRaisesRegex(RuntimeError, "Encoded image exceeds"):
+                write_png(path, 64, 32, 1)
+        self.assertEqual(path.read_bytes(), data)
 
     def test_limits_reject_before_generation(self):
         for values in ((1, 32, 32), (3, 32, 32), (34, 32, 32),

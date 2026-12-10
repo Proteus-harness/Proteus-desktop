@@ -7,7 +7,7 @@ does not establish full SVG fidelity or GPU allocation release.
 import argparse
 import hashlib
 import json
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -53,9 +53,13 @@ def load_case(path):
 
 def normalized_manifest(path, report):
     manifest = path / "extensions/memory-svg/extension.json"
-    if hashlib.sha256(manifest.read_bytes()).hexdigest() != report["extension_manifest_sha256"]:
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != report["extension_manifest_sha256"]:
         raise ValueError(f"Installed manifest hash changed: {manifest}")
-    value = read(manifest)
+    # Decode exactly the bytes that were verified, with Path.read_text's
+    # default text encoding and newline handling.
+    with TextIOWrapper(BytesIO(data)) as source:
+        value = json.load(source)
     command = value["command"]
     if len(command) != 3 or command[2] != str((path / "rendered.jsonl").resolve()):
         raise ValueError("Unexpected renderer receipt destination")

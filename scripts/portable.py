@@ -22,10 +22,11 @@ from sources import copy_tracked, resolve
 from limits import limit
 from cargo_binary import build_binary
 from desktop_toolchain import prepare_desktop
-from portable_modules import assemble as assemble_modules
+from portable_modules import assemble as assemble_modules, require_node
 from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCODE_WORKER,
-                            binary_hashes, bundled_module_program, clear_modules,
-                            publish, read_record, update_lock, verify_extension_source)
+                            binary_hashes, clear_modules,
+                            publish, read_bundled_module, read_record, update_lock,
+                            verify_extension_source)
 from runtime_paths import desktop_compatibility
 from release_metadata import (forge_build_environment, install_component_notices,
                               source_record, version, write_manifest)
@@ -90,22 +91,27 @@ def split_packaged_symbols(stage, selected, debug_root):
     module_programs = {}
     if "modules" in selected:
         for manifest in (stage / "share/modules").glob("*/module.json"):
-            relative = bundled_module_program(manifest)
+            spec, relative = read_bundled_module(manifest)
             if relative != OPENCODE_LAUNCHER and manifest.resolve().is_relative_to(root):
-                module_programs[manifest] = stage / relative
-        programs.update(module_programs.values())
+                binary = stage / relative
+                module_programs[manifest] = (spec, binary)
+                programs.add(binary)
     if "extensions" in selected:
         extensions = stage / "share/extensions"
-        programs.update(path for path in binary_paths(stage) if path.is_relative_to(extensions))
+        programs.update(path for path in binary_paths(stage, include_bin=False)
+                        if path.is_relative_to(extensions))
     # A ready base may contain symlinks. Only stage-local files may be processed.
     replaced = split_symbols(
         (path for path in sorted(programs) if path.resolve().is_relative_to(root)), debug_root,
     )
-    for manifest, binary in module_programs.items():
+    # Only the private stage's ELF files changed; reuse its parsed inventory.
+    digests = {}
+    for manifest, (spec, binary) in module_programs.items():
         if binary in replaced:
-            spec = json.loads(manifest.read_text())
-            with binary.open("rb") as contents:
-                spec["sha256"] = hashlib.file_digest(contents, "sha256").hexdigest()
+            if binary not in digests:
+                with binary.open("rb") as contents:
+                    digests[binary] = hashlib.file_digest(contents, "sha256").hexdigest()
+            spec["sha256"] = digests[binary]
             manifest.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n")
 
 
@@ -124,6 +130,7 @@ def assemble(stage, selected, roots, profile, base_record=None):
                  "dev" if profile == "debug" else "release", "--bundle", str(stage)], modules,
                 env=release_env if flags else None)
             # Hook SDK is copied as source; selecting modules never compiles Core.
+            print("Modules: staging hook SDK", flush=True)
             assemble_modules(roots["core"], modules, stage)
         elif component == "extensions":
             shutil.rmtree(stage / "share/extensions", ignore_errors=True)
@@ -163,11 +170,15 @@ def assemble(stage, selected, roots, profile, base_record=None):
             record["component_build_environment"] = environment_overrides
         else:
             record.pop("component_build_environment", None)
+        core = SOURCE_NAMES["core"]
+        # A full bundle takes its hook SDK from the same checkout as its Core.
+        # Preserve that source before a partial update can replace Core alone.
+        if "modules" not in selected and "build_mode" not in base_record:
+            record.setdefault("module_sdk_source", record["sources"][core])
         for component in selected:
             record["sources"][SOURCE_NAMES[component]] = source_record(
                 SOURCE_NAMES[component], roots[component])
         if "modules" in selected:
-            core = SOURCE_NAMES["core"]
             # Only reuse Core's record if this update built it from the same checkout.
             record["module_sdk_source"] = (record["sources"][core] if "core" in selected
                                            else source_record(core, roots["core"]))
@@ -177,10 +188,11 @@ def assemble(stage, selected, roots, profile, base_record=None):
         (stage / "share/release-sources.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
-def archive(portable=None):
+def archive(portable=None, *, packaged_version=None):
     portable = portable or PORTABLE
-    packaged = json.loads((portable / "share/release-sources.json").read_text())["version"]
-    path = BUILD / f"{portable.name}-{packaged}-linux-{os.uname().machine}.tar.gz"
+    if packaged_version is None:
+        packaged_version = json.loads((portable / "share/release-sources.json").read_text())["version"]
+    path = BUILD / f"{portable.name}-{packaged_version}-linux-{os.uname().machine}.tar.gz"
     # Build on the same filesystem, then replace only after gzip close succeeds.
     # Ordinary file creation retains the process umask, unlike mkstemp's 0600.
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
@@ -205,7 +217,7 @@ def parser():
     result.add_argument("--base", type=Path, default=None,
                         help="ready portable (default: build/Proteus-Forge under Forge, otherwise build/Proteus)")
     result.add_argument("--pinned", action="store_true",
-                        help="resolve only the recorded Core, Modules and Extensions revisions")
+                        help="use the recorded Core, Modules and Extensions revisions; Desktop uses this checkout")
     result.add_argument("--forge", action="store_true",
                         help="use build/Proteus-Forge (run through Core's scripts/with-forge)")
     result.add_argument("--debug", action="store_true", help="use debug instead of ordinary release builds")
@@ -225,7 +237,7 @@ def main(argv=None):
     if args.reuse_binaries:
         selected = ()
     if args.pinned and not args.full:
-        arguments.error("--pinned requires --full so every packaged source follows its pin")
+        arguments.error("--pinned requires --full to build Core, Modules and Extensions from their pins")
     forge_active = bool(os.environ.get("PROTEUS_FORGE_BINARY"))
     if args.forge and selected and not args.plan and not forge_active:
         arguments.error("--forge builds must run through Core's scripts/with-forge")
@@ -295,7 +307,7 @@ def _ignore_replaced_module_workers(base):
         for manifest in modules.glob("*/module.json"):
             if not _ordinary_directory(manifest.parent) or not stat.S_ISREG(manifest.lstat().st_mode):
                 return None
-            program = bundled_module_program(manifest)
+            _, program = read_bundled_module(manifest)
             worker = base / program
             if (program != OPENCODE_LAUNCHER and stat.S_ISREG(worker.lstat().st_mode)
                     and os.access(worker, os.R_OK)):
@@ -316,7 +328,7 @@ def _update(args, selected, portable):
     print(f"Base: {base}")
     pinned = getattr(args, "pinned", False)
     if pinned:
-        print("Sources: pinned revisions")
+        print("Sources: pinned Core, Modules and Extensions; Desktop uses this checkout")
     if args.forge:
         print(f"Forge portable: {portable}")
     for component in COMPONENTS:
@@ -330,6 +342,10 @@ def _update(args, selected, portable):
     # after it returns: a local limit may re-exec this whole invocation.
     if selected:
         limit()
+    # The packaged hook SDK requires Node. Check before resolving sources,
+    # copying any ready base or building any selected component.
+    if "modules" in selected:
+        require_node()
     roots = {"desktop": NATIVE}
     resolve_source = lambda source: resolve(source, pinned=True) if pinned else resolve(source)
     # Resolve only chosen sources; modules also need read-only hook SDK sources.
@@ -383,7 +399,8 @@ def _update(args, selected, portable):
             shutil.rmtree(stage)
     print(f"Portable: {portable}")
     if not args.no_archive:
-        print(f"Archive:  {archive(portable)}")
+        # Publication renamed the validated stage under this update's lock.
+        print(f"Archive:  {archive(portable, packaged_version=packaged['version'])}")
 
 
 if __name__ == "__main__":

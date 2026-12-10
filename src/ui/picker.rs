@@ -350,6 +350,22 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
     }
 }
 
+/// A rendered row may still receive the pointer event immediately after a
+/// refresh. Its captured index is a hint, not the current choice's identity.
+fn clicked_match<T: PartialEq>(
+    options: &[Choice<T>],
+    matches: &[MatchedChoice],
+    index: usize,
+    value: &T,
+) -> Option<usize> {
+    let same_value = |item: &MatchedChoice| &options[item.option].value == value;
+    if matches.get(index).is_some_and(same_value) {
+        Some(index)
+    } else {
+        matches.iter().position(same_value)
+    }
+}
+
 fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<Row>) {
     let terms: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
@@ -462,6 +478,11 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                                 row.child(selection::focus(cx))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                let Some(index) =
+                                    clicked_match(&this.options, &this.matches, index, &value)
+                                else {
+                                    return;
+                                };
                                 this.cursor = index;
                                 cx.notify();
                                 (this.pick)(value.clone(), window, cx);
@@ -640,5 +661,21 @@ mod tests {
                 Row::Choice(3),
             ],
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn pointer_row_follows_visible_value_across_options_refresh() {
+        let choice = |value: &'static str| Choice {
+            label: value.into(),
+            value,
+            selected: false,
+            group: None,
+        };
+        let options = [choice("retained"), choice("other")];
+        let (all, _) = matching(&options, "");
+        assert_eq!(clicked_match(&options, &all, 1, &"retained"), Some(0));
+        assert_eq!(clicked_match(&options, &all, 1, &"removed"), None);
+        let (filtered, _) = matching(&options, "other");
+        assert_eq!(clicked_match(&options, &filtered, 0, &"retained"), None);
     }
 }

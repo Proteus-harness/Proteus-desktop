@@ -1,4 +1,5 @@
 """Read-only synthetic workspace DTOs matching app_server/http/workspace.rs."""
+import os
 from pathlib import Path
 
 
@@ -13,9 +14,15 @@ def addressed_path(state, relative):
 def listing(state, relative):
     root = Path(state.workspace)
     path = addressed_path(state, relative)
-    entries = [{"name": entry.name, "path": str(entry.relative_to(root)),
-                "kind": "directory" if entry.is_dir() else "file"}
-               for entry in path.iterdir()]
+    entries = []
+    with os.scandir(path) as children:
+        for entry in children:
+            child = Path(entry.path)
+            # Preserve Path's broken/looping symlink behavior. For ordinary
+            # entries scandir can already know the type without a new stat.
+            is_dir = child.is_dir() if entry.is_symlink() else entry.is_dir()
+            entries.append({"name": entry.name, "path": str(child.relative_to(root)),
+                            "kind": "directory" if is_dir else "file"})
     entries.sort(key=lambda entry: (entry["kind"] != "directory", entry["name"].lower()))
     return {"path": relative, "entries": entries, "truncated": False}
 

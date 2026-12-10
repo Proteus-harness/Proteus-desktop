@@ -10,7 +10,7 @@ use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 use serde_json::Value;
 
 use super::{SettingsView, editors::TextInput, fields::FieldSpec};
-use crate::settings::FieldPath;
+use crate::settings::{FieldPath, choice_title};
 
 pub(super) mod editor;
 mod suggest;
@@ -42,7 +42,14 @@ fn array(value: Option<&Value>) -> Option<&[Value]> {
     }
 }
 
-fn tag_label(value: &Value) -> String {
+fn tag_label(field: &ConfigField, value: &Value) -> String {
+    if value.is_string()
+        && let ConfigValueSchema::Array { items } = &field.value
+        && let ConfigValueSchema::Enum { options } = items.as_ref()
+        && let Some(title) = choice_title(options, value)
+    {
+        return title.to_owned();
+    }
     match value {
         Value::String(text) if !text.is_empty() => text.clone(),
         Value::String(_) => "\"\"".into(),

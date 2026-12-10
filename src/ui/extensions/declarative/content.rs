@@ -480,9 +480,10 @@ impl ContentView {
             return;
         };
         self.layout_ready.set_ready(false);
+        let markdown_body = self.body && content.language == "text/markdown";
         self.content = content.clone();
         self.rendered
-            .update(cx, |view, cx| view.set_content(content, cx));
+            .update(cx, |view, cx| view.set_content(content, markdown_body, cx));
         cx.notify();
     }
 

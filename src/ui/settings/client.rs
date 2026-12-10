@@ -240,12 +240,13 @@ impl SettingsView {
 
     fn text_row(
         &self,
+        current: &Preferences,
         text: &RowText,
         control: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
         let field = text.field;
-        let reset = (!field.is_default(&prefs::settings(cx))).then(|| {
+        let reset = (!field.is_default(current)).then(|| {
             let view = cx.entity().downgrade();
             let hint = match field {
                 Preference::InterfaceFont => "Вернуть шрифт темы",
@@ -267,7 +268,7 @@ impl SettingsView {
             row_with_reset(
                 text.title,
                 match field {
-                    Preference::Scale => Some(scale_help(&prefs::current(cx).shortcuts).into()),
+                    Preference::Scale => Some(scale_help(&current.shortcuts).into()),
                     _ => text.about.map(Into::into),
                 },
                 control,
@@ -291,6 +292,7 @@ impl SettingsView {
         let current = &prefs::settings(cx);
         let themes = [
             self.text_row(
+                current,
                 &THEME,
                 choice("pref-theme", &THEMES, current.theme, |prefs, value| {
                     prefs.theme = value
@@ -299,6 +301,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &DARK_PALETTE,
                 theme_choice(
                     "pref-dark-theme",
@@ -311,6 +314,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &LIGHT_PALETTE,
                 theme_choice(
                     "pref-light-theme",
@@ -324,14 +328,16 @@ impl SettingsView {
             .into_any_element(),
         ];
         let typography = [
-            self.text_row(&INTERFACE_FONT, self.fonts.interface(), cx)
+            self.text_row(current, &INTERFACE_FONT, self.fonts.interface(), cx)
                 .into_any_element(),
             self.text_row(
+                current,
                 &INTERFACE_TEXT,
                 slider(&self.sizes.interface_text, "px", cx),
                 cx,
             ),
             self.text_row(
+                current,
                 &SCALE,
                 choice("pref-scale", &SCALES, current.view.scale, |prefs, value| {
                     prefs.view.scale = value
@@ -342,18 +348,21 @@ impl SettingsView {
         ];
         let interface = [
             self.text_row(
+                current,
                 &SETTINGS_WIDTH,
                 slider(&self.sizes.settings_width, "px", cx),
                 cx,
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &SURFACE_RADIUS,
                 slider(&self.sizes.surface_radius, "px", cx),
                 cx,
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &MOTION,
                 choice("pref-motion", &MOTIONS, current.motion, |prefs, value| {
                     prefs.motion = value
@@ -362,6 +371,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &FRAME_METER,
                 kit::switch("pref-frame-meter")
                     .checked(current.show_frame_meter)
@@ -371,6 +381,7 @@ impl SettingsView {
                 cx,
             ),
             self.text_row(
+                current,
                 &TRUNCATION,
                 choice(
                     "pref-truncation",
@@ -383,9 +394,15 @@ impl SettingsView {
             .into_any_element(),
         ];
         let hints = [
-            self.text_row(&HINT_DELAY, slider(&self.sizes.hint_delay, "мс", cx), cx)
-                .into_any_element(),
             self.text_row(
+                current,
+                &HINT_DELAY,
+                slider(&self.sizes.hint_delay, "мс", cx),
+                cx,
+            )
+            .into_any_element(),
+            self.text_row(
+                current,
                 &HINT_TITLE,
                 choice(
                     "pref-hint-title",
@@ -397,6 +414,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &HINT_DESCRIPTION,
                 kit::switch("pref-hint-description")
                     .checked(current.hints.description)
@@ -408,6 +426,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &HINT_SHORTCUT,
                 kit::switch("pref-hint-shortcut")
                     .checked(current.hints.shortcut)
@@ -450,6 +469,7 @@ impl SettingsView {
         let current = &prefs::settings(cx);
         let rows = [self
             .text_row(
+                current,
                 &SEND,
                 choice("pref-send", &SEND_MODES, current.send, |prefs, value| {
                     prefs.send = value
@@ -458,15 +478,26 @@ impl SettingsView {
             )
             .into_any_element()];
         let sizes = [
-            self.text_row(&CHAT_FONT, self.fonts.chat(), cx)
+            self.text_row(current, &CHAT_FONT, self.fonts.chat(), cx)
                 .into_any_element(),
-            self.text_row(&USER_CHAT_FONT, self.fonts.user_chat(), cx)
-                .into_any_element(),
-            self.text_row(&TEXT_SIZE, slider(&self.sizes.chat_text, "px", cx), cx)
-                .into_any_element(),
-            self.text_row(&CHAT_WIDTH, slider(&self.sizes.chat_width, "px", cx), cx)
+            self.text_row(current, &USER_CHAT_FONT, self.fonts.user_chat(), cx)
                 .into_any_element(),
             self.text_row(
+                current,
+                &TEXT_SIZE,
+                slider(&self.sizes.chat_text, "px", cx),
+                cx,
+            )
+            .into_any_element(),
+            self.text_row(
+                current,
+                &CHAT_WIDTH,
+                slider(&self.sizes.chat_width, "px", cx),
+                cx,
+            )
+            .into_any_element(),
+            self.text_row(
+                current,
                 &COMPACT_TOOLS,
                 kit::switch("pref-compact-tools")
                     .checked(current.view.compact_tools)
@@ -479,6 +510,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &AUTOSCROLL,
                 kit::switch("pref-autoscroll")
                     .checked(current.view.autoscroll)
@@ -491,6 +523,7 @@ impl SettingsView {
             )
             .into_any_element(),
             self.text_row(
+                current,
                 &NOTIFICATIONS_ROW,
                 choice(
                     "pref-notifications",

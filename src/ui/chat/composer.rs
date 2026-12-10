@@ -39,6 +39,14 @@ impl Chat {
             v_flex()
                 .w_full()
                 .max_w(prefs::chat_width(cx))
+                .children(self.saved_history_caption().map(|caption| {
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(caption)
+                }))
                 .children(banner)
                 .children(dock.map(|dock| {
                     div()
@@ -58,6 +66,16 @@ impl Chat {
                         .child(self.render_input_box(start, end, cx)),
                 ),
         )
+    }
+
+    fn saved_history_caption(&self) -> Option<&'static str> {
+        // Transport can connect before the first authoritative snapshot.
+        // The early saved page remains the source of the displayed history.
+        (self.codex.is_none()
+            && self.session.durable_id().is_none()
+            && self.history.turn_cursor().is_some()
+            && !self.session.transcript.entries().is_empty())
+        .then_some("Показана сохранённая история")
     }
 
     fn render_connection_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

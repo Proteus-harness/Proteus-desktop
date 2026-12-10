@@ -7,7 +7,8 @@ import os
 import shutil
 from pathlib import Path
 
-from runtime_paths import desktop_compatibility, verify_feature_requirements
+from runtime_paths import (desktop_compatibility, validate_extension_protocol,
+                           verify_feature_requirements, verify_installed_extension_id)
 from storage_compatibility import verify_storage
 
 from component_names import SOURCE_NAMES
@@ -77,6 +78,10 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
         verify_feature_requirements(requirements, desktop["desktop_features"])
     if verify_compatibility:
         _verify_packaged_extensions(record, extension_specs)
+    if verify_compatibility or desktop_update is not None:
+        for path, spec in extension_specs:
+            verify_installed_extension_id(path, spec.get("id"))
+    if verify_compatibility:
         verify_storage(base, module_specs)
     return record
 
@@ -90,7 +95,10 @@ def _extension_compatibility(specs):
     protocols = set()
     requirements = []
     for path, manifest in specs:
-        protocols.add(manifest["protocol"])
+        try:
+            protocols.add(validate_extension_protocol(manifest["protocol"]))
+        except ValueError as error:
+            raise SystemExit(f"Extension {path.parent.name}: {error}.") from error
         requirements.append((path, manifest.get("required_features", [])))
     return protocols, requirements
 
@@ -138,11 +146,12 @@ OPENCODE_WORKER = Path("share/opencode-runtime/workflow/opencode-runtime/worker.
 OPENCODE_LAUNCHER = Path("bin/proteus-opencode-module")
 
 
-def bundled_module_program(path):
-    program = Path(json.loads(path.read_text())["command"][0])
+def read_bundled_module(path):
+    spec = json.loads(path.read_text())
+    program = Path(spec["command"][0])
     if program.parent != Path("bin"):
         raise SystemExit(f"Unexpected bundled module command: {program}")
-    return program
+    return spec, program
 
 
 def clear_modules(stage):
@@ -152,7 +161,7 @@ def clear_modules(stage):
     preserved = None
     retired_programs = set()
     for path in root.glob("*/module.json"):
-        program = bundled_module_program(path)
+        _, program = read_bundled_module(path)
         if runtime_present and path.parent == optional and program == OPENCODE_LAUNCHER:
             preserved = optional
             continue
@@ -182,14 +191,21 @@ def update_lock(destination):
     path = destination.parent / f".{destination.name}.update.lock"
     with path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # Do not build or stage an update that is already unable to publish.
+        _available_backup_path(destination)
         yield
+
+
+def _available_backup_path(destination):
+    previous = destination.with_name(destination.name + ".previous")
+    if previous.exists():
+        raise SystemExit(f"Unresolved previous package at {previous}; inspect it before retrying")
+    return previous
 
 
 def publish(stage, destination):
     """Rollback on a failed final rename; the old package survives all build failures."""
-    previous = destination.with_name(destination.name + ".previous")
-    if previous.exists():
-        raise SystemExit(f"Unresolved previous package at {previous}; inspect it before retrying")
+    previous = _available_backup_path(destination)
     had_previous = destination.exists()
     if had_previous:
         destination.rename(previous)

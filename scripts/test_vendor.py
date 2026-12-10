@@ -83,7 +83,11 @@ def development_profiles(original, profiles):
     return "".join(lines)
 
 
-def manifest(package, root=ROOT):
+def read_host_manifest(root):
+    return tomllib.loads((root / "Cargo.toml").read_text())
+
+
+def manifest(package, root=ROOT, *, host=None):
     """Project the manifest and source links; compile the unmodified checkout."""
     source = root / "vendor" / package
     destination = root / "build/verification/vendor" / package
@@ -98,7 +102,8 @@ def manifest(package, root=ROOT):
         build = metadata["package"]["build"]
         original = original.replace('build = ' + json.dumps(build),
                                     'build = ' + json.dumps(str(source / build)), 1)
-    host = tomllib.loads((root / "Cargo.toml").read_text())
+    if host is None:
+        host = read_host_manifest(root)
     original = development_profiles(original, host.get("profile", {}))
     patches = host["patch"]["crates-io"]
     original += "\n[workspace]\n\n[patch.crates-io]\n"
@@ -131,8 +136,12 @@ def main(argv=None):
     if args.test_threads is not None and args.test_threads < 1:
         parser.error("--test-threads must be positive")
     status = 0
-    for package in dict.fromkeys(args.packages):
-        path = manifest(package)
+    packages = dict.fromkeys(args.packages)
+    # One snapshot for projection-only batches. Real builds can take time,
+    # so keep reading live settings before each subsequent Cargo invocation.
+    host = read_host_manifest(ROOT) if args.prepare_only and len(packages) > 1 else None
+    for package in packages:
+        path = manifest(package, host=host)
         command = ["cargo", "test", "--manifest-path", str(path),
                    "--target-dir", str(ROOT / "target"), "--lib"]
         if FEATURES[package]:

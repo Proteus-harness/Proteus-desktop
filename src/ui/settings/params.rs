@@ -95,6 +95,9 @@ impl SettingsView {
                 let id = hashed_id("params-mode", &(&slot, &module));
                 if !json && self.editors.form_error(&slot, &module) {
                     let view = cx.weak_entity();
+                    let page = self.page.clone();
+                    let profile_revision = self.profile_revision;
+                    let edit_revision = self.edit_revision;
                     return select_menu(
                         id,
                         "JSON…",
@@ -105,6 +108,15 @@ impl SettingsView {
                         }],
                         move |(), cx| {
                             let _ = view.update(cx, |this, cx| {
+                                // A retained menu can still report a click after navigation
+                                // or after an edit the user has not agreed to discard.
+                                if this.page != page
+                                    || this.profile_revision != profile_revision
+                                    || this.edit_revision != edit_revision
+                                    || !this.editors.form_error(&slot, &module)
+                                {
+                                    return;
+                                }
                                 this.switch_mode(
                                     &slot,
                                     &module,

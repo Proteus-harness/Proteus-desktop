@@ -123,7 +123,7 @@ impl Workspace {
         } else if agent == AgentKind::Codex {
             self.new_codex(project, None, window, cx);
         } else {
-            self.new_chat_in(project, window, cx);
+            self.new_chat_in_for_agent(project, agent, window, cx);
         }
     }
 
@@ -146,6 +146,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let agent = prefs::current(cx).preferred_agent;
+        self.new_chat_in_for_agent(project, agent, window, cx);
+    }
+
+    /// A chooser already selected its agent before waiting for the catalog.
+    fn new_chat_in_for_agent(
+        &mut self,
+        project: PathBuf,
+        agent: AgentKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.begin_navigation(cx) {
             return;
         }
@@ -158,7 +170,6 @@ impl Workspace {
             }
         };
         prefs::update(cx, |prefs| prefs.recent.touch(&project));
-        let agent = prefs::current(cx).preferred_agent;
         let blank = self.active_chat_view().and_then(|chat| {
             let key = self.active_chat_key()?;
             (AgentKind::for_key(&key) == agent && chat.read(cx).is_blank(cx))

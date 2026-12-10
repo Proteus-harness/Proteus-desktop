@@ -31,6 +31,13 @@ def desktop_compatibility(native):
     }
 
 
+def validate_extension_protocol(protocol):
+    # JSON floats and booleans can compare equal to Python ints, but Rust expects u32.
+    if type(protocol) is not int or not 0 <= protocol < (1 << 32):
+        raise ValueError("protocol must be an unsigned 32-bit JSON integer")
+    return protocol
+
+
 def verify_feature_requirements(requirements, supported):
     if supported is None:
         raise SystemExit("Ready Desktop has no supported-feature provenance; explicitly rebuild Desktop first")
@@ -38,9 +45,17 @@ def verify_feature_requirements(requirements, supported):
     for path, required in requirements:
         if not isinstance(required, list) or not all(isinstance(feature, str) for feature in required):
             raise SystemExit(f"Extension {path.parent.name}: required_features must be a string array. Reinstall a valid extension package.")
-        missing = sorted(set(required) - supported)
+        unique = set(required)
+        missing = sorted(unique - supported)
         if missing:
             raise SystemExit(f"Extension {path.parent.name} requires unsupported Desktop features: {', '.join(missing)}; select compatible packages or rebuild Desktop")
+        if len(unique) != len(required):
+            raise SystemExit(f"Extension {path.parent.name}: required_features must not contain duplicate entries.")
+
+def verify_installed_extension_id(path, declared_id):
+    folder = path.parent.name
+    if declared_id != folder:
+        raise SystemExit(f"Extension {folder}: manifest id {declared_id!r} does not match installed folder {folder!r}.")
 
 
 def _find_executable(command, *, cwd=None, path=None):
@@ -92,8 +107,11 @@ def require_extensions(directory, *, hint, path=None, native=None):
             command = spec["command"]
             if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
                 raise ValueError("command must be a nonempty string array")
-            if desktop is not None and spec.get("protocol") != desktop["desktop_protocol"]:
-                raise ValueError(f"protocol differs from Desktop {desktop['desktop_protocol']}. Select compatible ready extensions or --build-extensions explicitly")
+            if desktop is not None:
+                protocol = validate_extension_protocol(spec.get("protocol"))
+                if protocol != desktop["desktop_protocol"]:
+                    raise ValueError(f"protocol differs from Desktop {desktop['desktop_protocol']}. Select compatible ready extensions or --build-extensions explicitly")
+                verify_installed_extension_id(manifest, spec.get("id"))
             if _find_executable(command[0], cwd=manifest.parent, path=path) is None:
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:

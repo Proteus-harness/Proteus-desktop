@@ -120,7 +120,12 @@ impl Transcript {
                             && before.role == role
                             && before.text.as_ref() == message.text
                     })
-                    .map(|before| (before.key, Some(before.text.clone()), before.time)),
+                    .map(|before| {
+                        // Positional reuse keeps the row key, not the clock of
+                        // a different attachment-only or same-caption message.
+                        let time = before.time.filter(|_| before.images == message.images);
+                        (before.key, Some(before.text.clone()), time)
+                    }),
             };
             let entry = if let Some((key, shared, time)) = reused {
                 let mut entry = self.entry_from_with_text(message, role, shared);
@@ -756,6 +761,7 @@ fn local_time_of(old: &mut &[Entry], entry: &Entry) -> Option<i64> {
                 && before.role == entry.role
                 && before.text == entry.text
                 && before.time.is_some()
+                && before.images == entry.images
         })
         .and_then(|before| before.time)
 }

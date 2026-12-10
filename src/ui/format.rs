@@ -99,7 +99,7 @@ pub(super) fn clip_block_counting<'a>(
                 return out;
             }
             if partial {
-                out.push('\n');
+                out.push_str("\n… Текст обрезан · ");
             }
             out.push_str(&format!("Ещё строк: {rest}"));
             return out;
@@ -201,7 +201,10 @@ mod tests {
         assert_eq!(clip_block("a\nb\nc", 2, 100), "a\nb\nЕщё строк: 1");
         assert_eq!(clip_block("a\nb\n", 5, 100), "a\nb");
         assert_eq!(clip_block("abcdef", 5, 3), "abc\n… Текст обрезан");
-        assert_eq!(clip_block("abcdef\nz", 5, 3), "abc\nЕщё строк: 1");
+        assert_eq!(
+            clip_block("abcdef\nz", 5, 3),
+            "abc\n… Текст обрезан · Ещё строк: 1"
+        );
     }
 
     #[test]
@@ -220,7 +223,10 @@ mod tests {
 
     #[test]
     fn partial_lines_are_not_counted_as_fully_hidden() {
-        assert_eq!(clip_block("ab\n🦀z\ny\n", 5, 7), "ab\n🦀\nЕщё строк: 1");
+        assert_eq!(
+            clip_block("ab\n🦀z\ny\n", 5, 7),
+            "ab\n🦀\n… Текст обрезан · Ещё строк: 1"
+        );
         assert_eq!(clip_block("ab\n🦀z\ny\n", 5, 6), "ab\nЕщё строк: 2");
         assert_eq!(clip_block("ab\n🦀z\ny\n", 1, 7), "ab\nЕщё строк: 2");
     }

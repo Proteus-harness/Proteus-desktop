@@ -33,7 +33,9 @@ pub struct SelectableText {
 /// Retain the element's selection participant and the view that paints it.
 struct SelectionState {
     handle: TextSelectionHandle,
-    shared: bool,
+    // Shared handles own their document-wide copy text; only an independent
+    // run can replace its handle's fallback.
+    owned_text: Option<SharedString>,
     owner: EntityId,
     _subscription: Subscription,
 }
@@ -202,20 +204,26 @@ impl Element for SelectableText {
             global_id.expect("SelectableText must have a stable element id"),
             |retained: Option<SelectionState>, window| {
                 let retained = retained.filter(|state| {
-                    state.shared == self.handle.is_some()
+                    state.owned_text.is_none() == self.handle.is_some()
                         && self
                             .handle
                             .as_ref()
                             .is_none_or(|handle| state.handle.entity_id() == handle.entity_id())
                 });
                 let owner = window.current_view();
-                let state = match retained {
+                let mut state = match retained {
                     Some(state) if state.owner == owner => state,
                     previous => {
-                        let handle = previous
-                            .map(|state| state.handle)
-                            .or_else(|| self.handle.clone())
-                            .unwrap_or_else(|| TextSelectionHandle::new(self.text.clone(), cx));
+                        let (handle, owned_text) = if let Some(previous) = previous {
+                            (previous.handle, previous.owned_text)
+                        } else if let Some(handle) = &self.handle {
+                            (handle.clone(), None)
+                        } else {
+                            (
+                                TextSelectionHandle::new(self.text.clone(), cx),
+                                Some(self.text.clone()),
+                            )
+                        };
                         let subscription = handle.subscribe(
                             move |event, cx| {
                                 if matches!(event, TextSelectionEvent::SelectionChanged(_)) {
@@ -226,12 +234,20 @@ impl Element for SelectableText {
                         );
                         SelectionState {
                             handle,
-                            shared: self.handle.is_some(),
+                            owned_text,
                             owner,
                             _subscription: subscription,
                         }
                     }
                 };
+                if let Some(owned_text) = &mut state.owned_text
+                    && *owned_text != self.text
+                {
+                    // Whole-row selection uses the fallback, not the runs
+                    // projected by the next paint.
+                    state.handle.set_fallback_copy_text(self.text.clone(), cx);
+                    *owned_text = self.text.clone();
+                }
                 (state.handle.clone(), state)
             },
         );

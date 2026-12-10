@@ -80,7 +80,7 @@ impl Tree {
         } else {
             self.item(row, &anchor, cx)
         };
-        let hint = row.hint.clone().filter(|hint| {
+        let hint = row.hint.as_deref().filter(|hint| {
             let hint = hint.trim();
             !hint.is_empty() && hint != row.label.trim() && hint != row.detail.trim()
         });

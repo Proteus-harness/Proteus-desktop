@@ -375,6 +375,10 @@ impl SettingsView {
         (self.context.chat.clone(), self.page.clone())
     }
 
+    pub(super) fn is_for_chat(&self, chat: Option<&str>) -> bool {
+        self.context.chat.as_deref() == chat
+    }
+
     pub(super) fn navigate_to(
         &mut self,
         page: PageId,
@@ -419,6 +423,8 @@ impl SettingsView {
     fn set_page(&mut self, page: PageId, cx: &mut Context<Self>) {
         if self.page != page {
             self.extension_instructions = None;
+            // The shortcut recorder is only visible on its owning page.
+            self.recording = None;
         }
         self.page = page;
         cx.emit(SettingsEvent::NavigationChanged);
@@ -455,6 +461,17 @@ impl SettingsView {
         crate::ui::motion::reveal(reveal_key(key), self.is_open(key), cx, || {
             self.disclosures.nested(key, content)
         })
+    }
+
+    /// Client pages have no profile save bar; Catalog routes its own notice.
+    fn client_page_profile_error(&self) -> Option<&SharedString> {
+        if self.page.is_agent() || self.page == PageId::Catalog {
+            return None;
+        }
+        self.feedback
+            .as_ref()
+            .filter(|feedback| feedback.error)
+            .map(|feedback| &feedback.text)
     }
 
     fn clear_feedback(&mut self) {
@@ -583,7 +600,22 @@ impl Render for SettingsView {
                     .min_w_0()
                     .h_full()
                     .bg(background)
-                    .child(self.disclosures.render(|| self.render_frame(window, cx)))
+                    .child(self.disclosures.render(|| {
+                        let page = self.render_frame(window, cx);
+                        let Some(error) = self.client_page_profile_error() else {
+                            return page;
+                        };
+                        v_flex()
+                            .size_full()
+                            .child(div().flex_1().min_h_0().child(page))
+                            .child(widgets::operation_status(
+                                "settings-profile-feedback",
+                                Some((error.clone(), true)),
+                                false,
+                                cx,
+                            ))
+                            .into_any_element()
+                    }))
                     .workspace_surface(radius, panel),
             )
             .workspace_surface(radius, chrome)

@@ -64,7 +64,8 @@ def prepare(args):
         "surfaces": {"content": {"languages": ["memory-svg"], "formats": ["text/markdown"]}},
         "required_features": ["surfaces.content.v1", "widgets.svg.v1"],
         "author": "Proteus Project"})
-    save(args.output / "corpus.json", manifest())
+    corpus = manifest()
+    save(args.output / "corpus.json", corpus)
     prefs = args.output / "xdg-config/dev.proteus.native"
     prefs.mkdir(mode=0o700)
     save(prefs / "preferences.json", {"motion": "off", "preferred_agent": "proteus"})
@@ -74,10 +75,12 @@ def prepare(args):
         ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
         ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "extensions"))}
     env.update(SHELL="/bin/sh", PROTEUS_STARTUP_TRACE="1", PYTHONDONTWRITEBYTECODE="1")
-    return fixture, env
+    # Keep validating against the corpus generated for this run, not a
+    # file that could be replaced while the fixture is receiving receipts.
+    return fixture, env, corpus["stages"]
 
 
-def read_receipts(output):
+def read_receipts(output, expected_stages):
     path = output / "rendered.jsonl"
     if not path.exists():
         return []
@@ -89,10 +92,10 @@ def read_receipts(output):
     if len(lines) > 512:
         raise RuntimeError("Renderer receipt count exceeds bound")
     rows = [json.loads(line) for line in lines]
-    expected = manifest()["stages"]
     for row in rows:
         stage = row["stage"]
-        if type(stage) is not int or not 0 <= stage < STAGES or row["svg_sha256"] != expected[stage]["svg_sha256"]:
+        if (type(stage) is not int or not 0 <= stage < STAGES
+                or row["svg_sha256"] != expected_stages[stage]["svg_sha256"]):
             raise RuntimeError("Renderer receipt differs from deterministic corpus")
     return rows
 
@@ -129,7 +132,7 @@ def reap_adopted():
 
 
 def run(args):
-    fixture, env = prepare(args)
+    fixture, env, expected_stages = prepare(args)
     process = tree = recorder = None
     started = time.monotonic()
     interrupted = False
@@ -146,7 +149,7 @@ def run(args):
             state.update(fixture.metrics(), fixture_errors=list(fixture.errors))
             save(args.output / "trace.json", fixture.trace)
         try:
-            receipts = read_receipts(args.output)
+            receipts = read_receipts(args.output, expected_stages)
             state.update(renderer_receipts=len(receipts), rendered_stages=sorted({row["stage"] for row in receipts}))
         except (ValueError, RuntimeError, KeyError, TypeError) as exc:
             if strict:
@@ -195,7 +198,7 @@ def run(args):
                 if len(fresh) != 1 or not re.fullmatch(r"next-\d{2}", fresh[0].name):
                     raise RuntimeError("Request one exact next-NN stage at a time")
                 stage = int(fresh[0].name[5:])
-                delivered = {row["stage"] for row in read_receipts(args.output)}
+                delivered = {row["stage"] for row in read_receipts(args.output, expected_stages)}
                 if fixture.stage not in delivered:
                     raise RuntimeError("Previous stage has no SVG callback receipt; wait for renderer")
                 fixture.advance(stage)
@@ -203,7 +206,7 @@ def run(args):
                 state["stage"] = f"svg-{stage:02d}"
                 recorder.mark(state["stage"])
             if (args.output / "control/clear").exists() and state["stage"] != "cleared":
-                if STAGES - 1 not in {row["stage"] for row in read_receipts(args.output)}:
+                if STAGES - 1 not in {row["stage"] for row in read_receipts(args.output, expected_stages)}:
                     raise RuntimeError("Final stage has no SVG callback receipt; wait for renderer")
                 fixture.clear()
                 state["stage"] = "cleared"

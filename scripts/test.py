@@ -16,6 +16,14 @@ HEADLESS_PACKAGES = {
 }
 
 
+def short_package_tail(arg):
+    """Find Cargo's -p after simple -q/-r/-v flags, without consuming its value."""
+    if not arg.startswith("-"):
+        return None
+    cluster = arg[1:].lstrip("qrv")
+    return cluster[1:] if cluster.startswith("p") else None
+
+
 def headless_only(args):
     """Recognize a conservative subset of Cargo arguments, never libtest args.
 
@@ -35,11 +43,13 @@ def headless_only(args):
         if arg == "--":
             break
         option, separator, value = arg.partition("=")
-        if arg in ("-p", "--package") or arg in valued:
+        short = short_package_tail(arg)
+        package_value_follows = arg == "--package" or short == ""
+        if package_value_follows or arg in valued:
             index += 1
             if index == len(args) or args[index].startswith("-") or not args[index]:
                 return False
-            if arg in ("-p", "--package"):
+            if package_value_follows:
                 packages.append(args[index])
         elif option == "--package" and separator:
             packages.append(value)
@@ -54,8 +64,8 @@ def headless_only(args):
             if integration or not value.isidentifier():
                 return False
             integration = True
-        elif arg.startswith("-p") and not arg.startswith("--"):
-            packages.append(arg[2:])
+        elif short is not None:
+            packages.append(short.removeprefix("="))
         elif arg in flags:
             pass
         elif option in valued and separator and value and not value.startswith("-"):
@@ -93,10 +103,23 @@ def conformance_args(args):
     Explicit Cargo scopes and libtest arguments remain entirely caller-owned.
     The default release gate reuses its built Native target for this one test.
     """
-    build_flags = {"--release", "--locked", "--offline", "--frozen", "-q", "--quiet",
+    build_flags = {"-r", "--release", "--locked", "--offline", "--frozen", "-q", "--quiet",
                    "-v", "-vv", "--verbose"}
-    if any(arg not in build_flags for arg in args):
-        return None
+    arguments = iter(args)
+    for arg in arguments:
+        if arg in build_flags:
+            continue
+        option, separator, jobs = arg.partition("=")
+        if option in ("-j", "--jobs"):
+            if not separator:
+                jobs = next(arguments, "")
+        elif arg.startswith("-j"):
+            jobs = arg[2:]
+        else:
+            return None
+        # A positive job count affects execution, not which tests are selected.
+        if not jobs.isascii() or not jobs.isdecimal() or not jobs.lstrip("0"):
+            return None
     return [*args, "-p", "proteus-native", "--bin", "proteus-native",
             CONFORMANCE, "--", "--ignored", "--exact"]
 
@@ -107,12 +130,16 @@ def explicit_selection(args):
     # Cargo accepts clusters such as -vp and -rqp=package: q/r/v take no value.
     return any(arg in ("--package", "--workspace", "--all", "--manifest-path")
                or arg.startswith(("--package=", "--manifest-path="))
-               or arg.startswith("-") and arg[1:].lstrip("qrv").startswith("p")
+               or short_package_tail(arg) is not None
                for arg in before)
 
 
 def main(args):
+    # Cargo help runs no tests; it does not need licenses, Zig or a build scope.
+    if len(args) == 1 and args[0] in ("-h", "--help"):
+        return subprocess.call(["cargo", "test", args[0]], cwd=ROOT)
     args, extensions_enabled, build_extensions = runner_options(args)
+    conformance = conformance_args(args) if extensions_enabled else None
     limit()
     env = os.environ.copy()
     headless = headless_only(args)
@@ -127,7 +154,13 @@ def main(args):
             raise SystemExit("\n".join(problems))
         if build_extensions:
             subprocess.run([sys.executable, str(extensions / "package.py"), "--dev"], check=True, env=env)
-        require_extensions(extensions / "packages", hint="Prepare extensions explicitly: python3 scripts/test.py --build-extensions.", path=env.get("PATH"))
+        # The default wire check always targets this Desktop checkout. Explicit
+        # scopes may test another manifest, so keep their ready-file check only.
+        require_extensions(
+            extensions / "packages",
+            hint="Prepare extensions explicitly: python3 scripts/test.py --build-extensions.",
+            path=env.get("PATH"), native=ROOT if conformance is not None else None,
+        )
         env["PROTEUS_TEST_EXTENSIONS_SOURCE"] = str(extensions)
         env["PROTEUS_EXTENSIONS_DIR"] = str(extensions / "packages")
     if headless:
@@ -138,7 +171,6 @@ def main(args):
     cargo_args = args[:args.index("--")] if "--" in args else args
     command = ["cargo", "test"] if "--locked" in cargo_args else ["cargo", "test", "--locked"]
     result = subprocess.call([*command, *selection, *args], cwd=ROOT, env=env)
-    conformance = conformance_args(args) if extensions_enabled else None
     if result == 0 and conformance is not None:
         return subprocess.call([*command, *conformance], cwd=ROOT, env=env)
     return result

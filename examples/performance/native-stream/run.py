@@ -100,6 +100,25 @@ def advance(args):
     print("Requested " + args.stage, flush=True)
 
 
+def inspect_capture(path, expected):
+    """Compare exact bytes and hash the actual capture, even after a mismatch."""
+    checksum = hashlib.sha256()
+    size = 0
+    matches = True
+    with path.open("rb") as stream, memoryview(expected) as reference:
+        while True:
+            # A short expected capture needs at most one extra byte to
+            # detect a longer file; after a mismatch, drain in full blocks.
+            limit = min(64 * 1024, len(expected) - size + 1) if matches else 64 * 1024
+            if not (chunk := stream.read(limit)):
+                break
+            end = size + len(chunk)
+            matches = matches and chunk == reference[size:end]
+            checksum.update(chunk)
+            size = end
+    return matches and size == len(expected), size, checksum.hexdigest()
+
+
 def check_copy(args):
     state = json.loads((args.output / "state.json").read_text())
     if state["stage"] != args.stage or state["status"] != "running":
@@ -107,18 +126,17 @@ def check_copy(args):
     if args.row not in COPY_ROWS.get(args.stage, ()):
         raise ValueError("Message text is still streaming and is not stable for this check")
     expected = EXPECTED[args.stage][args.row].encode()
-    actual = args.file.read_bytes()
-    passed = actual == expected
+    passed, actual_bytes, actual_sha256 = inspect_capture(args.file, expected)
     save(args.output / f"copy-{args.stage}-{args.row}.json", {
         "passed": passed, "stage": args.stage, "row": args.row,
         "source": str(args.file.resolve()), "at_ns": time.monotonic_ns(),
-        "expected_bytes": len(expected), "actual_bytes": len(actual),
-        "actual_sha256": hashlib.sha256(actual).hexdigest(),
+        "expected_bytes": len(expected), "actual_bytes": actual_bytes,
+        "actual_sha256": actual_sha256,
         "expected_sha256": hashlib.sha256(expected).hexdigest(),
     })
     if not passed:
         raise RuntimeError("Clipboard bytes differ; no whitespace normalization is applied")
-    print(f"PASS {args.stage}/{args.row}: {len(actual)} exact UTF-8 bytes", flush=True)
+    print(f"PASS {args.stage}/{args.row}: {actual_bytes} exact UTF-8 bytes", flush=True)
 
 
 def run(args):

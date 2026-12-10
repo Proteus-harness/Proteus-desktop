@@ -47,6 +47,7 @@ enum Content {
         index: usize,
         open: bool,
         animate: bool,
+        count: ProjectCount,
     },
     More {
         path: Rc<Path>,
@@ -68,6 +69,26 @@ enum Content {
         order_group: Option<Rc<OrderGroup>>,
     },
     Empty,
+}
+
+#[derive(Clone, Copy)]
+struct ProjectCount {
+    roots: usize,
+    searching: bool,
+    has_more: bool,
+}
+
+impl ProjectCount {
+    fn caption(self) -> String {
+        let count = crate::settings::catalog::plural(self.roots, "чат", "чата", "чатов");
+        if self.searching {
+            format!("В результатах {count}")
+        } else if self.has_more {
+            format!("Загружено {count}")
+        } else {
+            count
+        }
+    }
 }
 
 struct Fold {
@@ -96,11 +117,26 @@ impl Item {
         }
     }
 
-    fn weight(&self) -> usize {
-        1 + self
-            .fold
+    fn spend_rows(&self, remaining: &mut usize) -> bool {
+        let Some(left) = remaining.checked_sub(1) else {
+            return false;
+        };
+        *remaining = left;
+        self.fold
             .as_ref()
-            .map_or(0, |fold| fold.body.iter().map(Self::weight).sum())
+            .is_none_or(|fold| fold.body.iter().all(|item| item.spend_rows(remaining)))
+    }
+
+    fn mark_cursor(&mut self, target: &ChatKey) -> bool {
+        if let Content::Session { key, look, .. } = &mut self.content
+            && key.as_ref() == target
+        {
+            look.cursor = true;
+            return true;
+        }
+        self.fold
+            .as_mut()
+            .is_some_and(|fold| fold.body.iter_mut().any(|item| item.mark_cursor(target)))
     }
 
     fn cursor_targets(&self, slot: usize, shown: &mut Vec<(Rc<ChatKey>, usize)>) {
@@ -128,9 +164,10 @@ impl Fold {
     /// Keep large branches as individual list items instead of laying out
     /// every descendant in one animated item at each frame.
     fn append(self, mut head: Item, list: &mut Vec<Item>, limit: usize) {
+        let mut remaining = limit;
         let fits = !self.body.is_empty()
             && self.body.len() <= limit
-            && self.body.iter().map(Item::weight).sum::<usize>() <= limit;
+            && self.body.iter().all(|item| item.spend_rows(&mut remaining));
         if fits {
             head.fold = Some(self);
             list.push(head);
@@ -150,7 +187,6 @@ impl Fold {
 
 struct SessionLayout<'a> {
     current: Option<&'a ChatKey>,
-    cursor: Option<&'a ChatKey>,
     branches: &'a std::collections::HashSet<ChatKey>,
     searching: bool,
     at: Instant,
@@ -195,7 +231,7 @@ impl SessionLayout<'_> {
             ordinal: self.ordinal,
             look: Look {
                 selected: self.current == Some(dir),
-                cursor: self.cursor == Some(dir),
+                cursor: false,
                 depth,
                 branch_open: open,
                 branch_fits,
@@ -249,16 +285,9 @@ impl SessionLayout<'_> {
 impl Workspace {
     pub(super) fn render_sessions(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let current = self.active_chat_key();
-        let cursor = self
-            .session_list
-            .focus
-            .is_focused(window)
-            .then(|| self.session_list.cursor_key(current.as_ref()))
-            .flatten();
         let at = Instant::now();
         let mut layout = SessionLayout {
             current: current.as_ref(),
-            cursor,
             branches: &self.session_list.branches,
             searching: !self.session_list.search.is_empty(),
             at,
@@ -295,11 +324,20 @@ impl Workspace {
             let open = layout.searching || !self.session_list.collapsed.contains(project.path);
             let all = layout.searching || self.session_list.expanded.contains(project.path);
             let animate = !all || project.rows.len() <= layout.limit;
+            let has_more = self
+                .codex_catalogs
+                .get(project.path)
+                .is_some_and(|cursor| cursor.has_more());
             let head = Item::new(Content::Project {
                 path: path.clone(),
                 index,
                 open,
                 animate,
+                count: ProjectCount {
+                    roots: project.rows.len(),
+                    searching: layout.searching,
+                    has_more,
+                },
             });
             let key = fold_key(project.path);
             let folding = animate && layout.moving(&key, open, cx);
@@ -316,10 +354,6 @@ impl Workspace {
             let (hidden, rest) = project_rows::visit(&project.rows, all, more_moving, |row| {
                 layout.add(row, 1, group.as_ref(), &mut body, cx)
             });
-            let has_more = self
-                .codex_catalogs
-                .get(project.path)
-                .is_some_and(|cursor| cursor.has_more());
             if !layout.searching && (project.rows.len() > PROJECT_ROWS || has_more) {
                 let button = Item::new(Content::More {
                     path,
@@ -404,6 +438,13 @@ impl Workspace {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
         self.session_list.set_layout(slots, shown, window);
+        // Highlight the same visible target as the keyboard actions, not a
+        // row remembered from before the list was filtered or folded.
+        if self.session_list.focus.is_focused(window)
+            && let Some((key, slot)) = self.session_list.visible_cursor(current.as_ref())
+        {
+            items[slot].mark_cursor(key);
+        }
         let entering = self
             .sessions_arrived
             .is_some_and(|at| at.elapsed() < ENTRANCE);
@@ -466,8 +507,9 @@ impl Workspace {
                 index,
                 open,
                 animate,
+                count,
             } => self
-                .render_project(*index, path, !open, *animate, cx)
+                .render_project(*index, path, !open, *animate, *count, cx)
                 .into_any_element(),
             Content::More {
                 path,
@@ -530,7 +572,11 @@ impl Workspace {
                 .py_2()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Ничего не найдено")
+                .child(if self.codex_catalog_loading {
+                    "Поиск продолжается…"
+                } else {
+                    "Ничего не найдено"
+                })
                 .into_any_element(),
         };
         self.render_panel_fold(item, row, entering, at, cx)
@@ -573,6 +619,7 @@ impl Workspace {
         path: &Path,
         collapsed: bool,
         animate: bool,
+        count: ProjectCount,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -581,7 +628,6 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let pinned = prefs::current(cx).pinned_projects.contains(&path);
         let card_path = path.clone();
-        let card_workspace = workspace.clone();
         let row = h_flex()
             .id(("session-project", gi))
             .group("project-row")
@@ -662,7 +708,7 @@ impl Workspace {
             .trigger_style(StyleRefinement::default().w_full());
         hover_card::row(ElementId::Path(Arc::from(card_path.as_path())), row, cx)
             .mt_1()
-            .content(move |_, window, cx| project_card(&card_path, &card_workspace, window, cx))
+            .content(move |_, window, cx| project_card(&card_path, count, window, cx))
     }
 
     fn render_more(
@@ -744,31 +790,12 @@ impl Workspace {
 
 fn project_card(
     path: &Path,
-    workspace: &WeakEntity<Workspace>,
+    count: ProjectCount,
     window: &Window,
     cx: &App,
 ) -> Stateful<Div> {
     let preferences = prefs::current(cx);
     let pinned = preferences.pinned_projects.contains(path);
-    let (count, has_more) = workspace
-        .read_with(cx, |workspace, _| {
-            let count = workspace
-                .sessions
-                .iter()
-                .filter(|session| {
-                    session.workspace_path == path
-                        && session.parent.is_none()
-                        && !preferences.sessions.get(&session.key).archived
-                })
-                .count();
-            let has_more = workspace
-                .codex_catalogs
-                .get(path)
-                .is_some_and(|cursor| cursor.has_more());
-            (count, has_more)
-        })
-        .unwrap_or_default();
-    let count = crate::settings::catalog::plural(count, "чат", "чата", "чатов");
     let pin = kit::button("pin-session-project")
         .icon(if pinned { Lucide::PinOff } else { Lucide::Pin })
         .quiet(cx)
@@ -783,22 +810,19 @@ fn project_card(
             move |_, _, cx| {
                 cx.stop_propagation();
                 prefs::update(cx, |preferences| {
-                    if !preferences.pinned_projects.remove(&path) {
+                    if pinned {
+                        preferences.pinned_projects.remove(&path);
+                    } else {
                         preferences.pinned_projects.insert(path.clone());
                     }
                 });
                 cx.refresh_windows();
             }
         });
-    let count = if has_more {
-        format!("Загружено {count}")
-    } else {
-        count
-    };
     hover_card::surface(
         folder_name(path),
         Some(pin.into_any_element()),
-        [count, path.display().to_string()],
+        [count.caption(), path.display().to_string()],
         window,
         cx,
     )

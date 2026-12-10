@@ -4,13 +4,16 @@ from functools import cached_property
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture import ChatSpacesFixture
 from run import prepare
+from workspace import listing
 
 
 class FixtureTests(unittest.TestCase):
@@ -121,6 +124,35 @@ class FixtureTests(unittest.TestCase):
         added = self.fixture.sessions[result["output"]["session_dir"]]
         self.assertNotEqual(added.session_id, survivor.session_id)
         self.assertEqual(len(self.fixture.sessions), 3)
+
+    def test_workspace_listing_reuses_ordinary_entry_type_without_changing_symlinks(self):
+        root = self.root.resolve()
+        folder = root / "nested"
+        folder.mkdir()
+        (folder / "Zeta").mkdir()
+        (folder / "alias").symlink_to("Zeta", target_is_directory=True)
+        (folder / "dangling").symlink_to("absent")
+        (folder / "loop").symlink_to("loop")
+        for name in ("B-note", "a-note"):
+            (folder / name).touch()
+
+        checked = []
+        real_is_dir = Path.is_dir
+
+        def is_dir(path):
+            checked.append(path.name)
+            return real_is_dir(path)
+
+        with patch.object(Path, "is_dir", is_dir):
+            actual = listing(SimpleNamespace(workspace=str(root)), "nested")
+
+        expected = [
+            {"name": name, "path": f"nested/{name}", "kind": kind}
+            for name, kind in (("alias", "directory"), ("Zeta", "directory"),
+                               ("a-note", "file"), ("B-note", "file"), ("dangling", "file"), ("loop", "file"))
+        ]
+        self.assertEqual(actual, {"path": "nested", "entries": expected, "truncated": False})
+        self.assertCountEqual(checked, ["alias", "dangling", "loop"])
 
     def test_files_listing_and_content_follow_addressed_root_and_child_cwd(self):
         main = self.fixture.main

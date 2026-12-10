@@ -191,6 +191,7 @@ pub(super) struct DeclarativeView {
     pub(super) root_revision: u64,
     keys: HashMap<String, String>,
     action_sequence: u64,
+    pub(super) root_action_sequence: u64,
     resize_on_reply: bool,
     source_revision: Option<u64>,
     accepted_source_revision: Option<u64>,
@@ -311,6 +312,7 @@ impl DeclarativeView {
             root_revision: 0,
             keys: HashMap::new(),
             action_sequence: 0,
+            root_action_sequence: 0,
             resize_on_reply: false,
             source_revision,
             accepted_source_revision: None,
@@ -375,12 +377,23 @@ impl DeclarativeView {
         )
     }
 
-    pub(super) fn set_content(&mut self, content: Arc<Content>, cx: &mut Context<Self>) {
+    pub(super) fn set_content(
+        &mut self,
+        content: Arc<Content>,
+        markdown_body: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.source_revision = content.source_revision;
         self.failure = None;
         let id = self.view.clone();
-        self.runtime
+        let append = self
+            .runtime
             .update(cx, |runtime, cx| runtime.set_content(&id, content, cx));
+        // A growing answer can show its formatted prefix. After replacement,
+        // the old tree is not a prefix of the answer being presented anymore.
+        if markdown_body && !append {
+            self.accepted_source_revision = None;
+        }
         cx.notify();
     }
 
@@ -480,6 +493,7 @@ impl DeclarativeView {
         self.keys = keys;
         self.accepted_source_revision = self.source_revision;
         self.root = Some(root);
+        self.root_action_sequence = sequence;
         cx.notify();
         true
     }
@@ -501,7 +515,11 @@ impl DeclarativeView {
     }
 
     fn layout_pending_with(&self, failed: bool, ready: impl FnOnce() -> bool) -> bool {
-        !failed && (self.accepted_source_revision != self.source_revision || !ready())
+        // An accepted empty container explicitly falls back to the source.
+        // Only an older reply or a tree with unfinished work is pending.
+        !failed
+            && (self.accepted_source_revision != self.source_revision
+                || (!self.empty_root() && !ready()))
     }
 
     pub(super) fn ready(&self, cx: &App) -> bool {
@@ -523,6 +541,9 @@ impl DeclarativeView {
     }
 
     fn tree_ready(&self, cx: &App) -> bool {
+        if self.source_revision.is_some() && self.accepted_source_revision.is_none() {
+            return false;
+        }
         let mut pending = false;
         if let Some(root) = &self.root {
             root.visit(&mut |node| match node {
@@ -537,9 +558,14 @@ impl DeclarativeView {
                 _ => {}
             });
         }
-        !pending && self.root.as_deref().is_some_and(|root| {
-            !matches!(root, Node::Stack {children, ..} | Node::Fill {children} if children.is_empty())
-        })
+        !pending && self.root.is_some() && !self.empty_root()
+    }
+
+    fn empty_root(&self) -> bool {
+        matches!(
+            self.root.as_deref(),
+            Some(Node::Stack { children, .. } | Node::Fill { children }) if children.is_empty()
+        )
     }
 
     /// Prepare an accepted tree before a content shell chooses its fallback.
@@ -580,6 +606,15 @@ impl DeclarativeView {
     }
 
     pub(super) fn act(&mut self, action: String, value: Option<Value>, cx: &mut Context<Self>) {
+        let _ = self.send_action(action, value, cx);
+    }
+
+    pub(super) fn send_action(
+        &mut self,
+        action: String,
+        value: Option<Value>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
         let sequence = self.action_sequence + 1;
         let message = Outgoing::Action {
             sequence,
@@ -593,10 +628,12 @@ impl DeclarativeView {
                 self.action_failure = None;
                 self.resize_on_reply = true;
                 cx.emit(WillResize);
+                Some(sequence)
             }
             Err(error) => {
                 self.action_failure = Some(format!("Действие не отправлено: {error}"));
                 cx.notify();
+                None
             }
         }
     }
@@ -630,6 +667,7 @@ impl DeclarativeView {
         self.keys.clear();
         self.presentation = None;
         self.action_sequence = 0;
+        self.root_action_sequence = 0;
         self.resize_on_reply = false;
         // Only a restart may reconnect the same native PTY. On disable/removal
         // stop it explicitly: a hidden retained element can still own its Entity.

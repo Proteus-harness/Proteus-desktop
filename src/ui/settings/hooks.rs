@@ -18,50 +18,44 @@ impl SettingsView {
         let Some(snapshot) = self.snapshot() else {
             return Vec::new();
         };
-        let enabled: Vec<reorder::Row> = self
-            .draft
-            .hooks
-            .iter()
-            .enumerate()
-            .map(|(ix, id)| {
-                let view = cx.weak_entity();
-                let preview_id = id.clone();
-                reorder::Row::new(id.clone(), id.clone(), self.hook_row(ix, id, cx)).preview(
-                    move |cx| {
-                        view.update(cx, |this, cx| {
-                            this.hook_row(ix, &preview_id, cx).into_any_element()
-                        })
-                        .ok()
-                    },
-                )
-            })
-            .collect();
-        let enabled = if enabled.is_empty() {
-            card([note("Hooks не включены.", cx).into_any_element()], cx)
-        } else if enabled.len() == 1 {
-            card(
-                [self
-                    .hook_row(0, &self.draft.hooks[0], cx)
-                    .into_any_element()],
-                cx,
-            )
-        } else {
-            let view = cx.weak_entity();
-            card(
-                [
-                    reorder::List::new("settings-hook-order", enabled, move |id, before, _, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            let id = id.to_string();
-                            let before = before.map(|id| id.to_string());
-                            this.update_draft(cx, |draft| {
-                                move_before(&mut draft.hooks, &id, before.as_ref());
-                            });
-                        });
+        let enabled = match self.draft.hooks.as_slice() {
+            [] => card([note("Hooks не включены.", cx).into_any_element()], cx),
+            [id] => card([self.hook_row(0, id, cx).into_any_element()], cx),
+            hooks => {
+                let enabled: Vec<reorder::Row> = hooks
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, id)| {
+                        let view = cx.weak_entity();
+                        let preview_id = id.clone();
+                        reorder::Row::new(id.clone(), id.clone(), self.hook_row(ix, id, cx))
+                            .preview(move |cx| {
+                                view.update(cx, |this, cx| {
+                                    this.hook_row(ix, &preview_id, cx).into_any_element()
+                                })
+                                .ok()
+                            })
                     })
-                    .into_any_element(),
-                ],
-                cx,
-            )
+                    .collect();
+                let view = cx.weak_entity();
+                card(
+                    [reorder::List::new(
+                        "settings-hook-order",
+                        enabled,
+                        move |id, before, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                let id = id.to_string();
+                                let before = before.map(|id| id.to_string());
+                                this.update_draft(cx, |draft| {
+                                    move_before(&mut draft.hooks, &id, before.as_ref());
+                                });
+                            });
+                        },
+                    )
+                    .into_any_element()],
+                    cx,
+                )
+            }
         };
 
         let available: Vec<AnyElement> = snapshot

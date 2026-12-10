@@ -46,7 +46,7 @@ def load_portable():
         "limits": module("limits", limit=forbidden),
         "cargo_binary": module("cargo_binary", build_binary=forbidden),
         "desktop_toolchain": module("desktop_toolchain", prepare_desktop=forbidden),
-        "portable_modules": module("portable_modules", assemble=forbidden),
+        "portable_modules": module("portable_modules", assemble=forbidden, require_node=forbidden),
         "portable_state": state,
         "release_metadata": module("release_metadata", NOTICE_README="synthetic notices",
             forge_build_environment=lambda _root: {},
@@ -82,10 +82,10 @@ def module_files(stage):
     put(stage / "share/modules/sample/module.json", json.dumps({"command": ["bin/module"]}))
 
 
-def extension_files(folder, protocol=4, required=()):
-    put(folder / "sample/bin/extension", executable=True)
-    put(folder / "sample/extension.json", json.dumps({
-        "command": ["bin/extension"], "protocol": protocol, "required_features": list(required),
+def extension_files(folder, protocol=4, required=(), *, name="sample"):
+    put(folder / name / "bin/extension", executable=True)
+    put(folder / name / "extension.json", json.dumps({
+        "id": name, "command": ["bin/extension"], "protocol": protocol, "required_features": list(required),
     }))
 
 
@@ -185,6 +185,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.install_desktop = Mock(side_effect=lambda stage, flags: desktop_files(stage))
         p.install_core = Mock(side_effect=lambda stage, core, flags: core_files(stage))
         p.assemble_modules = Mock()
+        p.require_node = Mock()
         p.install_component_notices = lambda stage, name, root: put(stage / "share/licenses" / name / "LICENSE")
         p.source_record = lambda name, root: {"commit": "synthetic-new"}
         p.version = lambda root: "fixture-new"
@@ -213,8 +214,9 @@ class PortableCompatibilityTests(unittest.TestCase):
         with patch.dict(sys.modules, {"release_metadata": self.replacements["release_metadata"]}), \
              patch("subprocess.run", side_effect=forbidden), \
              patch("subprocess.check_output", side_effect=forbidden), \
-             contextlib.redirect_stdout(io.StringIO()):
+             contextlib.redirect_stdout(io.StringIO()) as output:
             self.portable.main([*args, "--no-archive"])
+        return output.getvalue()
 
     def assert_rejected_unchanged(self, args, message):
         before = snapshot(self.portable.PORTABLE)
@@ -225,6 +227,81 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.archive.assert_not_called()
         self.assertEqual(list(self.portable.BUILD.glob("Proteus.next-*")), [])
         self.assertFalse(self.portable.PORTABLE.with_suffix(".previous").exists())
+
+    def test_catalog_manifest_identity_is_checked_only_in_installed_layout(self):
+        example = HERE.parent / "examples/catalog/client/demo/extension.json"
+        raw = example.read_bytes()
+        spec = json.loads(raw)
+        identity = spec["id"]
+        basename = example.parent.name
+        source = self.source["extensions"] / "packages" / basename / "extension.json"
+        put(source, raw.decode("utf-8"))
+
+        def package_catalog(command, cwd, *, env=None):
+            self.assertEqual(cwd, self.source["extensions"])
+            bundle = Path(command[command.index("--bundle") + 1]) / basename
+            put(bundle / "extension.json", raw.decode("utf-8"))
+            put(bundle / spec["command"][0], executable=True)
+
+        self.portable.run.side_effect = package_catalog
+        args = ["--components", "extensions"]
+        self.assert_rejected_unchanged(args, f"manifest id {identity!r} does not match installed folder {basename!r}")
+        self.portable.run.assert_called_once()  # source layout was accepted; only the stage failed
+        basename = identity
+        self.run_main(args)
+        self.portable.publish.assert_called_once()
+        installed = self.portable.PORTABLE / "share/extensions" / identity / "extension.json"
+        self.assertEqual(installed.read_bytes(), raw)
+
+        misplaced = installed.parent.with_name(example.parent.name)
+        installed.parent.rename(misplaced)
+        before = snapshot(self.portable.PORTABLE)
+        with self.assertRaisesRegex(SystemExit, f"manifest id {identity!r} does not match installed folder {misplaced.name!r}"):
+            self.run_main(["--components", "desktop"])
+        self.portable.install_desktop.assert_not_called()
+        self.assertEqual(snapshot(self.portable.PORTABLE), before)
+        self.run_main(["--components", "desktop", "extensions"])
+        self.assertEqual(installed.read_bytes(), raw)
+        self.assertFalse(misplaced.exists())
+
+    def test_catalog_non_integer_protocol_does_not_replace_ready_portable(self):
+        example = HERE.parent / "examples/catalog/client/demo/extension.json"
+        raw = example.read_bytes()
+        spec = json.loads(raw)
+        identity = spec["id"]
+        token = b'"protocol": 4,'
+        self.assertEqual(raw.count(token), 1)
+        manifest = raw
+
+        def package_catalog(command, cwd, *, env=None):
+            self.assertEqual(cwd, self.source["extensions"])
+            bundle = Path(command[command.index("--bundle") + 1]) / identity
+            put(bundle / spec["command"][0], executable=True)
+            (bundle / "extension.json").write_bytes(manifest)
+
+        self.portable.run.side_effect = package_catalog
+        args = ["--components", "desktop", "extensions"]
+        for protocol in (b"4.0", b"4e0"):
+            manifest = raw.replace(token, b'"protocol": ' + protocol + b",")
+            self.assert_rejected_unchanged(
+                args, f"Extension {identity}: protocol must be an unsigned 32-bit JSON integer")
+        self.assertEqual(self.portable.run.call_count, 2)
+        manifest = raw
+        self.run_main(args)
+        self.portable.publish.assert_called_once()
+        installed = self.portable.PORTABLE / "share/extensions" / identity / "extension.json"
+        self.assertEqual(installed.read_bytes(), raw)
+
+    def test_non_integer_retained_protocol_can_be_repaired_by_joint_update(self):
+        base = self.portable.PORTABLE
+        extension_files(base / "share/extensions", protocol=4.0)
+        self.assertEqual(self.state.read_record(base)["desktop_protocol"], 4)
+        self.assert_rejected_unchanged(["--components", "desktop"],
+                                       "Extension sample: protocol must be an unsigned 32-bit JSON integer")
+        self.portable.install_desktop.assert_not_called()
+        self.run_main(["--components", "desktop", "extensions"])
+        self.portable.publish.assert_called_once()
+        self.assertEqual(shipped_protocols(base), {4})
 
     def test_joint_protocol_mismatch_preserves_destination(self):
         self.shipped_protocol = 5
@@ -249,6 +326,13 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.shipped_required = [FEATURE]
         self.assert_rejected_unchanged(["--components", "desktop", "extensions"], "unsupported.*" + FEATURE)
 
+    def test_joint_duplicate_required_feature_preserves_destination(self):
+        self.features = [FEATURE]
+        self.shipped_required = [FEATURE, FEATURE]
+        self.set_native()
+        self.assert_rejected_unchanged(["--components", "desktop", "extensions"],
+                                       "required_features must not contain duplicate entries")
+
     def test_full_missing_feature_preserves_destination(self):
         self.shipped_required = [FEATURE]
         self.assert_rejected_unchanged(["--full"], "unsupported.*" + FEATURE)
@@ -262,6 +346,53 @@ class PortableCompatibilityTests(unittest.TestCase):
         saved = self.state.read_record(self.portable.PORTABLE)
         self.assertEqual(saved["desktop_features"], [FEATURE])
         self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
+
+    def test_partial_updates_keep_the_source_of_the_packaged_hook_sdk(self):
+        p = self.portable
+        core = self.state.SOURCE_NAMES["core"]
+        sdk = "share/modules/hook-process/worker.mjs"
+        revision = "sdk-and-core-A"
+
+        def assemble_sdk(checkout, _modules, stage):
+            self.assertEqual(checkout, self.source["harness"])
+            put(stage / sdk, revision)
+
+        p.assemble_modules.side_effect = assemble_sdk
+        release = load("_compatibility_metadata", "release_metadata.py")
+        release.command = lambda *args: "synthetic tool"
+        release.source_record = lambda name, path: {"commit": revision, "dirty": False}
+        release.version = lambda root: "1.0.0"
+        p.write_manifest = release.write_manifest
+        p.source_record = release.source_record
+
+        self.run_main(["--full"])
+        full = self.state.read_record(p.PORTABLE)
+        self.assertNotIn("module_sdk_source", full)
+        old_core = full["sources"][core]
+        self.assertEqual(old_core["commit"], "sdk-and-core-A")
+
+        self.run_main(["--components", "desktop"])
+        revision = "new-core-B"
+        self.run_main(["--components", "core"])
+        partial = self.state.read_record(p.PORTABLE)
+        self.assertEqual(partial["sources"][core]["commit"], "new-core-B")
+        self.assertEqual((p.PORTABLE / sdk).read_text(), "sdk-and-core-A")
+        self.assertEqual(partial["module_sdk_source"], old_core)
+
+        revision = "new-sdk-C"
+        self.run_main(["--components", "modules"])
+        updated = self.state.read_record(p.PORTABLE)
+        self.assertEqual(updated["sources"][core]["commit"], "new-core-B")
+        self.assertEqual((p.PORTABLE / sdk).read_text(), "new-sdk-C")
+        self.assertEqual(updated["module_sdk_source"]["commit"], "new-sdk-C")
+
+    def test_legacy_partial_without_sdk_provenance_does_not_guess_it(self):
+        path = self.portable.PORTABLE / "share/release-sources.json"
+        legacy = json.loads(path.read_text())
+        legacy["build_mode"] = "partial"
+        path.write_text(json.dumps(legacy))
+        self.run_main(["--components", "core"])
+        self.assertNotIn("module_sdk_source", self.state.read_record(self.portable.PORTABLE))
 
     def test_joint_update_repairs_incompatible_base(self):
         extension_files(self.portable.PORTABLE / "share/extensions", 5, [FEATURE])
@@ -389,8 +520,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         packaged_dir = base / "share/extensions"
         source_dir = source / "packages"
         for directory in (packaged_dir, source_dir):
-            (directory / "sample").rename(directory / "second")
-            extension_files(directory)
+            extension_files(directory, name="second")
         calls = (
             (packaged_dir, lambda: self.state.read_record(base, desktop_update=native)),
             (packaged_dir, lambda: self.state.read_record(base, verify_compatibility=True)),
@@ -721,8 +851,13 @@ class PortableCompatibilityTests(unittest.TestCase):
     def test_plan_never_validates_or_publishes(self):
         before = snapshot(self.root)
         self.portable.read_record = forbidden
-        self.run_main(["--full", "--plan"])
-        self.assertEqual(snapshot(self.root), before)
+        for flags in ([], ["--pinned"]):
+            with self.subTest(flags=flags):
+                output = self.run_main(["--full", "--plan", *flags])
+                if flags:
+                    self.assertIn("pinned Core, Modules and Extensions", output)
+                    self.assertIn("Desktop uses this checkout", output)
+                self.assertEqual(snapshot(self.root), before)
         self.portable.resolve.assert_not_called()
         self.portable.publish.assert_not_called()
         self.portable.run.assert_not_called()

@@ -18,17 +18,30 @@ fn color(segment: &Segment, cx: &App) -> Hsla {
         .unwrap_or_else(|| tone_color(segment.tone, cx))
 }
 
-fn hint(segment: &Segment) -> SharedString {
-    [
+fn hint(segment: &Segment) -> Option<SharedString> {
+    const SEPARATOR: &str = " · ";
+    let mut parts = [
         Some(segment.label.as_str()),
         segment.value.as_deref(),
         segment.detail.as_deref(),
     ]
     .into_iter()
     .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ")
-    .into()
+    .filter(|part| !part.trim().is_empty());
+    let first = parts.next()?;
+    let bytes = parts
+        .clone()
+        .fold(first.len(), |bytes, part| bytes + SEPARATOR.len() + part.len());
+    if bytes == first.len() {
+        return Some(first.into());
+    }
+    let mut text = String::with_capacity(bytes);
+    text.push_str(first);
+    for part in parts {
+        text.push_str(SEPARATOR);
+        text.push_str(part);
+    }
+    Some(text.into())
 }
 
 /// Expand runs lazily, resolving a style only for segments that contribute cells.
@@ -64,12 +77,16 @@ pub(super) fn cells(
                     .gap(prefs::scaled(3.))
                     .children((start..count.min(start + columns)).map(|index| {
                         let (color, hint) = styles.next().expect("one style per counted cell");
-                        div()
+                        let cell = div()
                             .id(SharedString::from(format!("{path}-cell-{index}")))
                             .size(prefs::scaled(14.))
                             .rounded(radius)
-                            .bg(color)
-                            .tip_text(hint)
+                            .bg(color);
+                        if let Some(hint) = hint {
+                            cell.tip_text(hint)
+                        } else {
+                            cell
+                        }
                     }))
             }));
     if !show_legend {

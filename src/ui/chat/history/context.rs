@@ -9,7 +9,7 @@ use std::ops::Range;
 pub(super) struct ContextSeek {
     target: ScrollTarget,
     rows: usize,
-    bytes: usize,
+    remaining_bytes: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -24,15 +24,22 @@ impl ContextSeek {
         Self {
             target,
             rows: 0,
-            bytes: 0,
+            remaining_bytes: CACHE_BYTES,
         }
     }
 
     pub(super) fn loaded(&mut self, entries: &[crate::transcript::Entry]) -> ChargedRows {
         let count = entries.len();
-        let bytes = entries.iter().map(|entry| entry.retained_bytes()).sum();
+        // The trim needs an exact charge only when the batch fits. Report a
+        // value above the limit when it does not, without counting its tail.
+        let bytes = entries
+            .iter()
+            .try_fold(CACHE_BYTES, |left, entry| {
+                left.checked_sub(entry.retained_bytes())
+            })
+            .map_or(CACHE_BYTES + 1, |left| CACHE_BYTES - left);
         self.rows += count;
-        self.bytes += bytes;
+        self.remaining_bytes = self.remaining_bytes.saturating_sub(bytes);
         ChargedRows { count, bytes }
     }
 
@@ -64,7 +71,7 @@ impl ContextSeek {
         }) else {
             return ContextStep::Complete;
         };
-        if self.rows >= CACHE_ROWS || self.bytes >= CACHE_BYTES {
+        if self.rows >= CACHE_ROWS || self.remaining_bytes == 0 {
             ContextStep::RowStart(ScrollTarget {
                 fraction: 0.,
                 ..self.target

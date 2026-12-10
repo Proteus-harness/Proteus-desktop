@@ -73,11 +73,7 @@ pub(super) fn frame(
 ) -> Frame {
     let dragging = drag::current(cx)
         .and_then(|key| key.strip_prefix("badge:"))
-        .and_then(|id| {
-            extensions::badge_ids()
-                .into_iter()
-                .find(|known| *known == id)
-        });
+        .and_then(extensions::badge_id);
     arrangement.update(|state| {
         if state.dragging != dragging {
             state.dragging = dragging;

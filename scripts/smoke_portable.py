@@ -20,16 +20,21 @@ from release_symbols import binary_paths, build_id, is_elf
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def request(origin, token, path, body=None, authenticated=True):
-    headers = {"Content-Type": "application/json"}
-    if authenticated:
-        headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(origin + path, headers=headers,
-        data=None if body is None else json.dumps(body).encode())
+def requests_to(origin, token):
+    """Reuse this probe's direct transport, with authentication per request."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=30) as response:
-        content = response.read()
-        return json.loads(content) if content else None
+
+    def request(path, body=None, authenticated=True):
+        headers = {"Content-Type": "application/json"}
+        if authenticated:
+            headers["Authorization"] = "Bearer " + token
+        req = urllib.request.Request(origin + path, headers=headers,
+            data=None if body is None else json.dumps(body).encode())
+        with opener.open(req, timeout=30) as response:
+            content = response.read()
+            return json.loads(content) if content else None
+
+    return request
 
 
 def check_journal_evidence(journal):
@@ -188,35 +193,35 @@ entry = ''' + json.dumps(str(hook)) + "\n")
                         raise RuntimeError("Portable HTTP readiness timeout")
                     ready = json.loads(process.stdout.readline())
                 assert ready["type"] == "http_ready"
-                origin = ready["origin"]
-                request(origin, token, "/health", authenticated=False)
+                request = requests_to(ready["origin"], token)
+                request("/health", authenticated=False)
                 try:
-                    request(origin, token, "/sessions", authenticated=False)
+                    request("/sessions", authenticated=False)
                 except urllib.error.HTTPError as error:
                     assert error.code in (401, 403)
                 else:
                     raise AssertionError("Unauthenticated sessions were accepted")
                 session = str(journal.parent)
-                opened = request(origin, token, "/resume", {
+                opened = request("/resume", {
                     "id": "synthetic-release-resume", "session_dir": session,
                 })
                 assert opened["ok"] and opened["output"]["session_dir"] == session, opened
                 history_path = "/history?" + urllib.parse.urlencode({"session_dir": session})
-                first_history = json.dumps(request(origin, token, history_path))
+                first_history = json.dumps(request(history_path))
                 assert first_task in first_history and "smoke.txt" in first_history
                 assert journal.read_bytes() == before
                 checks.append("authenticated_http_cold_history_preserves_journal")
                 second_task = "release HTTP smoke after cold resume"
-                answer = request(origin, token, "/send", {
+                answer = request("/send", {
                     "id": "synthetic-release-http", "text": second_task, "session_dir": session,
                 })
                 assert answer["ok"] and "Fake final answer." in json.dumps(answer["output"]), answer
-                history = json.dumps(request(origin, token, history_path))
+                history = json.dumps(request(history_path))
                 assert first_task in history and second_task in history
                 after = journal.read_bytes()
                 assert len(after) > len(before) and after.startswith(before)
                 assert (workspace / "smoke.txt").read_text() == "smoke\n"
-                request(origin, token, "/shutdown", {})
+                request("/shutdown", {})
                 assert process.wait(timeout=15) == 0
                 checks.append("authenticated_http_continues_same_session")
             finally:

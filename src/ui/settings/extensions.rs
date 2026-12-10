@@ -34,14 +34,17 @@ impl SettingsView {
         let rows = extensions::ordered(cx)
             .into_iter()
             .map(|entry| {
+                let id = entry.id();
                 reorder::Row::new(
-                    entry.id(),
+                    id,
                     entry.manifest.title.as_str(),
                     self.extension_row(entry, cx),
                 )
                 .preview({
                     let view = cx.weak_entity();
                     move |cx| {
+                        // A drag can outlive the installed snapshot of this row.
+                        let entry = extensions::find(id)?;
                         view.update(cx, |this, cx| {
                             this.extension_row(entry, cx).into_any_element()
                         })
@@ -122,17 +125,7 @@ impl SettingsView {
             let _ = cx.update(|cx| extensions::packages_changed(cx));
             let _ = this.update(cx, |this, cx| {
                 this.catalogs.busy = false;
-                this.extension_notice = Some(if errors.is_empty() {
-                    Feedback {
-                        text: format!("Установлено: {}", installed.join(", ")).into(),
-                        error: false,
-                    }
-                } else {
-                    Feedback {
-                        text: errors.join("\n").into(),
-                        error: true,
-                    }
-                });
+                this.extension_notice = Some(archive_install_feedback(&installed, &errors));
                 cx.notify();
             });
         })
@@ -395,6 +388,25 @@ fn surface_chips(entry: &Installed, cx: &App) -> Vec<Div> {
     }
     chips.extend(entry.manifest.tags().map(|tag| chip(tag, Tone::Muted, cx)));
     chips
+}
+
+/// Each archive is independent; a failed item does not undo earlier imports.
+fn archive_install_feedback(installed: &[String], errors: &[String]) -> Feedback {
+    let text = if errors.is_empty() {
+        format!("Установлено: {}", installed.join(", "))
+    } else if installed.is_empty() {
+        errors.join("\n")
+    } else {
+        format!(
+            "Установлено: {}\nОшибки при установке:\n{}",
+            installed.join(", "),
+            errors.join("\n"),
+        )
+    };
+    Feedback {
+        text: text.into(),
+        error: !errors.is_empty(),
+    }
 }
 
 fn is_zip(path: &Path) -> bool {

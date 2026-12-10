@@ -28,8 +28,9 @@ def version(desktop):
 
 def worktree_status(root):
     """Read the current commit and worktree state together; unborn HEAD has no commit."""
+    # We need dirty/clean, not rename relationships or similarity scores.
     status = subprocess.check_output(
-        ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
+        ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames",
          "--untracked-files=normal", "-z"], cwd=root,
     )
     revision = None

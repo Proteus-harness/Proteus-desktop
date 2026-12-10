@@ -9,6 +9,7 @@ use crate::declarative::widget::Node;
 use crate::ui::layout_readiness::Token;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Rope, TextareaState};
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -66,6 +67,10 @@ pub(super) struct TextInput {
     submit: Option<String>,
     lines: usize,
     value: String,
+    // A change sent ahead of the next declaration makes a return to its old
+    // value a user edit too, not just an echo of a programmatic update.
+    reported_change: Cell<bool>,
+    submitted_edit: u64,
     placeholder: String,
     _subscription: Subscription,
 }
@@ -73,7 +78,11 @@ pub(super) struct TextInput {
 impl TextInput {
     fn action_for(&self, text: &str, event: &InputEvent) -> Option<&str> {
         match event {
-            InputEvent::Change if self.value != text => Some(&self.action),
+            InputEvent::Change => {
+                let differs = self.value != text;
+                let reverted = self.settings && self.reported_change.replace(differs);
+                (differs || reverted).then_some(self.action.as_str())
+            }
             InputEvent::PressEnter { secondary, .. }
                 if *secondary == matches!(self.state, Text::Area(_)) =>
             {
@@ -429,9 +438,23 @@ impl DeclarativeView {
             } => {
                 let grow = settings && *lines > 1;
                 if let Some(input) = self.fields.inputs.get_mut(id) {
+                    let action_changed = input.action != *action;
+                    let binding_changed = action_changed || input.settings != settings;
+                    // An accepted tree may not be prepared until after another key
+                    // delivered a newer edit. Its value cannot replace that draft.
+                    let draft_ahead = settings
+                        && !binding_changed
+                        && input.submitted_edit > self.root_action_sequence;
+                    let value_changed = !draft_ahead && input.value != *value;
                     let layout_changed =
-                        input.grow != grow || input.lines != *lines || input.value != *value;
-                    if input.action != *action {
+                        input.grow != grow || input.lines != *lines || value_changed;
+                    if value_changed || binding_changed {
+                        input.reported_change.set(false);
+                    }
+                    if binding_changed {
+                        input.submitted_edit = 0;
+                    }
+                    if action_changed {
                         input.action.clone_from(action);
                     }
                     if input.submit != *submit {
@@ -444,7 +467,7 @@ impl DeclarativeView {
                         input.placeholder = placeholder.clone();
                         input.state.set_placeholder(placeholder.clone(), window, cx);
                     }
-                    if input.value != *value {
+                    if value_changed {
                         input.value = value.clone();
                         if input.state.text(cx) != value.as_str() {
                             input.state.set_value(value.clone(), window, cx);
@@ -466,11 +489,19 @@ impl DeclarativeView {
                             };
                             let action = input.action_for(&text, event);
                             if let Some(action) = action {
-                                this.act(
+                                let settings_edit =
+                                    input.settings && matches!(event, InputEvent::Change);
+                                let sequence = this.send_action(
                                     action.to_owned(),
                                     Some(serde_json::json!(text.to_string())),
                                     cx,
                                 );
+                                if settings_edit
+                                    && let Some(sequence) = sequence
+                                    && let Some(input) = this.fields.inputs.get_mut(&identity)
+                                {
+                                    input.submitted_edit = sequence;
+                                }
                             }
                         };
                     let (state, subscription) = if multi {
@@ -520,6 +551,8 @@ impl DeclarativeView {
                             submit: submit.clone(),
                             lines: *lines,
                             value: value.clone(),
+                            reported_change: Cell::new(false),
+                            submitted_edit: 0,
                             placeholder: placeholder.clone(),
                             _subscription: subscription,
                         },

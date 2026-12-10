@@ -467,19 +467,16 @@ impl HeightMap {
         let (middle, right) = split(&rest, rows.len());
         let mut stale = SumTree::new(());
         for span in middle.iter() {
-            stale = join(
-                stale,
-                SumTree::from_item(
-                    Span {
-                        kind: if span.kind == Kind::Measured {
-                            Kind::Stale
-                        } else {
-                            span.kind
-                        },
-                        ..*span
+            push_joined(
+                &mut stale,
+                Span {
+                    kind: if span.kind == Kind::Measured {
+                        Kind::Stale
+                    } else {
+                        span.kind
                     },
-                    (),
-                ),
+                    ..*span
+                },
             );
         }
         self.assign(join(join(left, stale), right));
@@ -512,15 +509,12 @@ impl HeightMap {
         }
         let mut excluded = SumTree::new(());
         for span in middle.iter() {
-            excluded = join(
-                excluded,
-                SumTree::from_item(
-                    Span {
-                        persistent: false,
-                        ..*span
-                    },
-                    (),
-                ),
+            push_joined(
+                &mut excluded,
+                Span {
+                    persistent: false,
+                    ..*span
+                },
             );
         }
         self.assign(join(join(left, excluded), right));
@@ -532,19 +526,16 @@ impl HeightMap {
         }
         let mut stale = SumTree::new(());
         for span in self.tree.iter() {
-            stale = join(
-                stale,
-                SumTree::from_item(
-                    Span {
-                        kind: if span.kind == Kind::Measured {
-                            Kind::Stale
-                        } else {
-                            span.kind
-                        },
-                        ..*span
+            push_joined(
+                &mut stale,
+                Span {
+                    kind: if span.kind == Kind::Measured {
+                        Kind::Stale
+                    } else {
+                        span.kind
                     },
-                    (),
-                ),
+                    ..*span
+                },
             );
         }
         self.assign(stale);
@@ -620,16 +611,13 @@ impl HeightMap {
         }
         let mut unknown = SumTree::new(());
         for span in self.tree.iter() {
-            unknown = join(
-                unknown,
-                SumTree::from_item(
-                    Span {
-                        pixels: prior * span.rows as f64,
-                        kind: Kind::Unknown,
-                        ..*span
-                    },
-                    (),
-                ),
+            push_joined(
+                &mut unknown,
+                Span {
+                    pixels: prior * span.rows as f64,
+                    kind: Kind::Unknown,
+                    ..*span
+                },
             );
         }
         self.assign(unknown);

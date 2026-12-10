@@ -44,28 +44,30 @@ impl TabLayout {
     }
 
     fn open_target(&self, id: &str, can_split: impl Fn(PaneId) -> bool) -> Target {
-        let shows_chat = |pane: PaneId| self.active(pane).is_some_and(is_chat);
-        // The focused pane first, then the others in reading order.
-        let mut panes = self.pane_ids();
-        if let Some(ix) = panes.iter().position(|pane| *pane == self.focused) {
+        // Keep the pane data in reading order, with the focused pane first.
+        let mut panes = self.panes();
+        if let Some(ix) = panes.iter().position(|pane| pane.id == self.focused) {
             panes[..=ix].rotate_right(1);
         }
-        let base = panes[0];
-        let empty = |pane: &PaneId| self.pane(*pane).is_some_and(|pane| pane.tabs.is_empty());
-        if let Some(pane) = panes.iter().copied().find(empty) {
-            return Target::Pane(pane);
+        let base = panes[0].id;
+        if let Some(pane) = panes.iter().find(|pane| pane.tabs.is_empty()) {
+            return Target::Pane(pane.id);
         }
-        if is_chat(id) {
-            let pane = panes.iter().copied().find(|pane| shows_chat(*pane));
-            return Target::Pane(pane.unwrap_or(base));
+        let opens_chat = is_chat(id);
+        if let Some(pane) = panes
+            .iter()
+            .find(|pane| pane.active.as_deref().is_some_and(is_chat) == opens_chat)
+        {
+            return Target::Pane(pane.id);
         }
-        if let Some(pane) = panes.iter().copied().find(|pane| !shows_chat(*pane)) {
-            return Target::Pane(pane);
+        if opens_chat {
+            return Target::Pane(base);
         }
+        // All directions query the same immutable geometry.
+        let rects = self.rects();
         let neighbor = [Edge::Right, Edge::Left, Edge::Bottom, Edge::Top]
             .into_iter()
-            .filter_map(|edge| self.neighbor(base, edge))
-            .find(|pane| panes.contains(pane));
+            .find_map(|edge| Self::neighbor_in(&rects, base, edge));
         match neighbor {
             Some(pane) => Target::Pane(pane),
             None if can_split(base) && !self.is_locked(base) => Target::Split(base),

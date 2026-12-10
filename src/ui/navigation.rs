@@ -59,7 +59,7 @@ impl Workspace {
             Destination::Settings { chat, .. } => self
                 .settings
                 .as_ref()
-                .is_some_and(|view| view.read(cx).location().0 != *chat),
+                .is_some_and(|view| !view.read(cx).is_for_chat(chat.as_deref())),
         };
         if leaves_settings
             && let Some(settings) = self.settings.clone()
@@ -92,11 +92,7 @@ impl Workspace {
                 }
             }
             Destination::Settings { chat, page } => {
-                if self
-                    .settings
-                    .as_ref()
-                    .is_some_and(|view| view.read(cx).location().0 != chat)
-                {
+                if leaves_settings {
                     self.close_settings(cx);
                 }
                 if let Some(chat) = &chat {

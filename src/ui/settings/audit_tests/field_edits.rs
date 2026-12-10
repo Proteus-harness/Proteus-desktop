@@ -97,8 +97,9 @@ fn checkbox_membership_revert_restores_the_saved_order_and_omission() {
                 value: None,
                 view: view.downgrade(),
             };
-            spec.set_choices(vec![json!("x"), json!(4)], cx);
-            spec.set_choices(vec![json!("x"), json!(4), json!(false)], cx);
+            let options = [json!("x"), json!(4), json!(false)];
+            spec.set_choice(&options, 2, false, cx);
+            spec.set_choice(&options, 2, true, cx);
             view.update(cx, |view, _| assert_clean(view));
         });
     }
@@ -106,6 +107,45 @@ fn checkbox_membership_revert_restores_the_saved_order_and_omission() {
         checkbox_value(vec![json!(1), json!(2)], Some(&json!([2, 2]))),
         json!([1, 2])
     );
+}
+
+#[::core::prelude::v1::test]
+fn checkbox_edits_from_the_same_frame_keep_each_others_values() {
+    with_view(json!({"choices":[1], "other":true}), |view, cx| {
+        let path = FieldPath::new("tool", "codex_patch", "choices");
+        let options = [json!(1), json!(2), json!(3)];
+        let field = ConfigField::new(
+            "choices",
+            "Choices",
+            "",
+            ConfigValueSchema::Array {
+                items: Box::new(ConfigValueSchema::Enum {
+                    options: options
+                        .iter()
+                        .map(|value| ConfigChoice {
+                            value: value.clone(),
+                            title: value.to_string(),
+                        })
+                        .collect(),
+                }),
+            },
+        );
+        assert!(!crate::ui::settings::tags::is_tag_field(&field));
+        let spec = FieldSpec {
+            path: path.clone(),
+            field,
+            value: Some(json!([1])),
+            view: view.downgrade(),
+        };
+        spec.set_choice(&options, 1, true, cx);
+        spec.set_choice(&options, 2, true, cx);
+        spec.set_choice(&options, 0, false, cx);
+        view.update(cx, |view, _| {
+            assert_eq!(view.draft.value(&path), Some(&json!([2, 3])));
+            let other = FieldPath::new("tool", "codex_patch", "other");
+            assert_eq!(view.draft.value(&other), Some(&json!(true)));
+        });
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -198,4 +238,73 @@ fn text_revert_uses_the_same_raw_baseline_rules_as_switches() {
             });
         });
     }
+}
+
+#[::core::prelude::v1::test]
+fn retained_enum_menu_uses_the_current_schema_after_a_save_ack() {
+    use proteus_contracts::app_protocol::config_builder::{ConfigBuilderModule, ConfigBuilderSlot};
+    use proteus_contracts::domain::ModuleConfigSchema;
+    let make_field = |choices: &[i32], default: i32| {
+        ConfigField::new(
+            "strategy",
+            "Strategy",
+            "",
+            ConfigValueSchema::Enum {
+                options: choices
+                    .iter()
+                    .map(|&value| ConfigChoice {
+                        value: json!(value),
+                        title: value.to_string(),
+                    })
+                    .collect(),
+            },
+        )
+        .with_default(default)
+    };
+    with_view(json!({}), |view, cx| {
+        let path = FieldPath::new("context", "fixture", "group").child("strategy");
+        let old_menu = FieldSpec {
+            path: path.clone(),
+            field: make_field(&[1, 2, 3], 1),
+            value: Some(json!(2)),
+            view: view.downgrade(),
+        };
+        view.update(cx, |view, cx| {
+            let submitted = view.edit_revision;
+            view.edit_field(
+                &FieldPath::new("context", "fixture", "note"),
+                Some(json!("kept")),
+                None,
+                cx,
+            );
+            let mut snapshot = ConfigBuilderSnapshot::default();
+            snapshot.slots.push(ConfigBuilderSlot {
+                id: "context".into(),
+                modules: vec![ConfigBuilderModule {
+                    id: "fixture".into(),
+                    slot: "context".into(),
+                    config_schema: Some(ModuleConfigSchema {
+                        fields: vec![ConfigField::new(
+                            "group",
+                            "Group",
+                            "",
+                            ConfigValueSchema::Object {
+                                fields: vec![make_field(&[1, 3], 3)],
+                            },
+                        )],
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            view.accept_save(snapshot, submitted);
+        });
+        old_menu.select_choice(Some(json!(1)), cx);
+        old_menu.select_choice(Some(json!(2)), cx);
+        view.update(cx, |view, _| {
+            assert_eq!(view.draft.value(&path), Some(&json!(1)))
+        });
+        old_menu.select_choice(Some(json!(3)), cx);
+        view.update(cx, |view, _| assert_eq!(view.draft.value(&path), None));
+    });
 }

@@ -188,9 +188,11 @@ impl SessionList {
             .or_else(|| active().and_then(|key| at(key.borrow())))
     }
 
-    pub(super) fn cursor_key(&self, active: Option<&ChatKey>) -> Option<&ChatKey> {
-        self.cursor_position(|| active)
-            .map(|row| self.shown[row].0.as_ref())
+    pub(super) fn visible_cursor(&self, active: Option<&ChatKey>) -> Option<(&ChatKey, usize)> {
+        self.cursor_position(|| active).map(|row| {
+            let (key, slot) = &self.shown[row];
+            (key.as_ref(), *slot)
+        })
     }
 
     fn reveal_slot(&self, index: usize) {

@@ -101,17 +101,17 @@ impl SettingsView {
                 model.model.clone()
             }
         };
-        let summary = model.map(detail).unwrap_or_else(|| {
-            if role.editable {
-                ModelTarget::Root.configured(&self.draft).map_or_else(
-                    || "Наследуется".into(),
-                    |model| format!("Наследуется · {}", detail(model)),
-                )
-            } else {
-                "Собственная конфигурация".into()
-            }
-        });
-        let changed = target.alias(&self.draft) != target.alias(&self.baseline)
+        let selected = target.alias(&self.draft);
+        let summary = match DisplayedModelChoice::new(selected, model) {
+            DisplayedModelChoice::Resolved(model) => detail(model),
+            _ if !role.editable => "Собственная конфигурация".into(),
+            DisplayedModelChoice::Missing => MISSING_MODEL_LABEL.into(),
+            DisplayedModelChoice::Unset => ModelTarget::Root.configured(&self.draft).map_or_else(
+                || "Наследуется".into(),
+                |model| format!("Наследуется · {}", detail(model)),
+            ),
+        };
+        let changed = selected != target.alias(&self.baseline)
             || target.configured(&self.draft) != target.configured(&self.baseline)
             || self
                 .editors
@@ -288,10 +288,11 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let default = default_label(target);
+        let choice = DisplayedModelChoice::new(target.alias(&self.draft), model);
         let options = std::iter::once(MenuOption {
             label: default.into(),
             value: None,
-            checked: model.is_none(),
+            checked: matches!(choice, DisplayedModelChoice::Unset),
         })
         .chain(snapshot.model_modules.iter().map(|module| MenuOption {
             label: module.id.clone().into(),
@@ -303,9 +304,7 @@ impl SettingsView {
         let target = target.clone();
         select_menu(
             hashed_id("model-connection", &target),
-            model
-                .map_or(default, |model| model.provider.as_str())
-                .to_owned(),
+            choice.button_label(default, |model| model.provider.clone()),
             options,
             move |provider, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -351,13 +350,14 @@ impl SettingsView {
     ) -> AnyElement {
         let default = default_label(target);
         let selected = target.alias(&self.draft);
-        let route = |model: &ConfigBuilderModelPreset| {
+        let choice = DisplayedModelChoice::new(selected, model);
+        fn route(model: &ConfigBuilderModelPreset) -> (&str, &str, Option<&str>) {
             (
-                model.provider.clone(),
-                model.model.clone(),
-                model.reasoning.effort.clone(),
+                model.provider.as_str(),
+                model.model.as_str(),
+                model.reasoning.effort.as_deref(),
             )
-        };
+        }
         let mut seen: HashSet<_> = model.map(route).into_iter().collect();
         let options = std::iter::once(MenuOption {
             label: default.into(),
@@ -380,7 +380,7 @@ impl SettingsView {
         let target = target.clone();
         select_menu(
             hashed_id("model-choice", &target),
-            model.map_or_else(|| default.into(), model_label),
+            choice.button_label(default, model_label),
             options,
             move |value, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -388,6 +388,36 @@ impl SettingsView {
                 });
             },
         )
+    }
+}
+
+const MISSING_MODEL_LABEL: &str = "Выбранная модель не найдена";
+
+enum DisplayedModelChoice<'a> {
+    Unset,
+    Resolved(&'a ConfigBuilderModelPreset),
+    Missing,
+}
+
+impl<'a> DisplayedModelChoice<'a> {
+    fn new(selected: Option<&str>, model: Option<&'a ConfigBuilderModelPreset>) -> Self {
+        match (selected, model) {
+            (_, Some(model)) => Self::Resolved(model),
+            (Some(_), None) => Self::Missing,
+            (None, None) => Self::Unset,
+        }
+    }
+
+    fn button_label(
+        self,
+        default: &str,
+        format_model: impl FnOnce(&ConfigBuilderModelPreset) -> String,
+    ) -> String {
+        match self {
+            Self::Unset => default.into(),
+            Self::Resolved(model) => format_model(model),
+            Self::Missing => MISSING_MODEL_LABEL.into(),
+        }
     }
 }
 

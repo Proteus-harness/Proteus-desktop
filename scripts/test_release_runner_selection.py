@@ -2,14 +2,17 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
 
 from _fixture_source import fixture_code
+from runtime_paths import require_extensions
 
 
 RUNNER_PATH = Path(__file__).with_name("test.py")
@@ -128,6 +131,7 @@ class SelectionTests(unittest.TestCase):
         for extra in (["-p"], ["--package"], ["--package="], ["-p", "--lib"],
                       ["--jobs"], ["--color", ""], ["--color=--package"],
                       ["--profile"], ["--profile="], ["--profile", "--release"],
+                      ["-vp"], ["-vp="], ["-vp=", "proteus-tabs"],
                       ["one", "two"], ["--jobs", "-p", "proteus-tabs"]):
             with self.subTest(extra=extra):
                 self.assertFalse(self.runner.headless_only(["-p", "proteus-diff", *extra]))
@@ -151,6 +155,28 @@ class RunnerTests(unittest.TestCase):
         self.runner.check.assert_not_called()
         self.runner.subprocess.run.assert_not_called()
         self.runner.subprocess.call.assert_not_called()
+
+    def test_standalone_cargo_help_does_not_enter_workspace_gate(self):
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                runner = load_runner()
+                runner.subprocess.call.return_value = 3
+                self.assertEqual(runner.main([flag]), 3)
+                runner.subprocess.call.assert_called_once_with(["cargo", "test", flag], cwd=ROOT)
+                runner.limit.assert_not_called()
+                runner.check.assert_not_called()
+                runner.resolve.assert_not_called()
+                runner.require_extensions.assert_not_called()
+                runner.prepare_desktop.assert_not_called()
+                runner.subprocess.run.assert_not_called()
+
+    def test_help_after_libtest_boundary_keeps_the_requested_gate(self):
+        args = ["-p", "proteus-diff", "--", "--help"]
+        self.assertEqual(self.runner.main(args), 0)
+        self.runner.limit.assert_called_once_with()
+        self.runner.check.assert_called_once_with(ROOT)
+        self.assertEqual(self.runner.subprocess.call.call_args.args[0],
+                         ["cargo", "test", "--locked", *args])
 
     def test_default_gate_is_desktop_only(self):
         self.assertEqual(self.runner.main([]), 0)
@@ -181,6 +207,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(env["PROTEUS_TEST_EXTENSIONS_SOURCE"], str(EXTENSIONS))
         self.assertEqual(env["PROTEUS_EXTENSIONS_DIR"], str(EXTENSIONS / "packages"))
         self.assertEqual([c.args[0] for c in self.runner.check.call_args_list], [ROOT, EXTENSIONS])
+
+    def test_short_release_flag_preserves_extension_conformance(self):
+        self.runner.subprocess.call.side_effect = [0, 102]
+        self.assertEqual(self.runner.main(["--extensions", "-r"]), 102)
+        self.assertEqual([call.args[0] for call in self.runner.subprocess.call.call_args_list], [
+            ["cargo", "test", "--locked", "--workspace", "-r"],
+            ["cargo", "test", "--locked", "-r", "-p", "proteus-native", "--bin",
+             "proteus-native", self.runner.CONFORMANCE, "--", "--ignored", "--exact"],
+        ])
 
     def test_explicit_lock_is_not_inserted_twice(self):
         args = ["-p", "proteus-tabs", "--locked", "--lib"]
@@ -213,6 +248,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_explicit_scope_and_libtest_flags_are_not_widened_for_extensions(self):
         for args in (
+            ["--manifest-path", "/unrelated/Cargo.toml"],
             ["-p", "proteus-tabs", "--lib"],
             ["-p", "proteus-native", "--bin", "proteus-native", "ui::reorder"],
             ["--", "--nocapture"],
@@ -220,6 +256,7 @@ class RunnerTests(unittest.TestCase):
         ):
             runner = load_runner()
             runner.main(["--extensions", *args])
+            self.assertIsNone(runner.require_extensions.call_args.kwargs.get("native"))
             runner.subprocess.call.assert_called_once()
             selection = [] if runner.explicit_selection(args) else ["--workspace"]
             self.assertEqual(runner.subprocess.call.call_args.args[0],
@@ -230,6 +267,31 @@ class RunnerTests(unittest.TestCase):
         runner.subprocess.run.assert_not_called()
         self.assertEqual(runner.subprocess.call.call_args.args[0][-3:], ["--", "--extensions", "--build-extensions"])
 
+    def test_job_cap_does_not_skip_unfiltered_extension_conformance(self):
+        for jobs in (["-j6"], ["-j=6"], ["-j", "6"], ["--jobs", "6"], ["--jobs=6"]):
+            for extension in ("--extensions", "--build-extensions"):
+                with self.subTest(jobs=jobs, extension=extension):
+                    runner = load_runner()
+                    runner.subprocess.call.side_effect = [0, 102]
+                    flags = ["--release", *jobs, "--offline"]
+                    self.assertEqual(runner.main([extension, *flags]), 102)
+                    self.assertEqual([call.args[0] for call in runner.subprocess.call.call_args_list], [
+                        ["cargo", "test", "--locked", "--workspace", *flags],
+                        ["cargo", "test", "--locked", *flags, "-p", "proteus-native", "--bin",
+                         "proteus-native", runner.CONFORMANCE, "--", "--ignored", "--exact"],
+                    ])
+
+    def test_job_cap_does_not_widen_explicit_or_ambiguous_test_scope(self):
+        for args in (["-j"], ["--jobs", "--release"], ["--jobs=foreign"],
+                     ["--jobs=0"], ["-j6", "--no-run"], ["-j6", "tests::history"],
+                     ["-j6", "--test=transport"], ["-j6", "-p", "proteus-tabs"],
+                     ["-j6", "--manifest-path", "/synthetic/other/Cargo.toml"],
+                     ["-j6", "--", "--ignored"], ["--", "-j6"]):
+            with self.subTest(args=args):
+                runner = load_runner()
+                self.assertEqual(runner.main(["--extensions", *args]), 0)
+                runner.subprocess.call.assert_called_once()
+
     def test_workspace_failure_prevents_conformance_and_its_failure_is_reported(self):
         self.runner.subprocess.call.return_value = 101
         self.assertEqual(self.runner.main(["--extensions"]), 101)
@@ -237,6 +299,47 @@ class RunnerTests(unittest.TestCase):
         runner = load_runner()
         runner.subprocess.call.side_effect = [0, 102]
         self.assertEqual(runner.main(["--extensions"]), 102)
+
+    def test_extension_conformance_preflights_the_desktop_contract(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            contract = root / "src/declarative/protocol.rs"
+            contract.parent.mkdir(parents=True)
+            contract.write_text(
+                'pub const PROTOCOL: u32 = 4;\n'
+                'pub const FEATURES: &[&str] = &["ready.v1"];\n'
+            )
+            extensions = root / "extensions"
+            package = extensions / "packages/example"
+            program = package / "bin/ext"
+            program.parent.mkdir(parents=True)
+            program.write_bytes(b"inert extension fixture")
+            program.chmod(0o700)
+            manifest = package / "extension.json"
+            self.runner.ROOT = root
+            self.runner.resolve.return_value = extensions
+            self.runner.require_extensions = require_extensions
+            cases = (
+                (5, ["ready.v1"], "protocol differs"),
+                (4, ["missing.v1"], "unsupported Desktop features"),
+            )
+            for protocol, features, error in cases:
+                with self.subTest(protocol=protocol, features=features):
+                    manifest.write_text(json.dumps({
+                        "id": "example", "protocol": protocol, "required_features": features,
+                        "command": ["bin/ext"],
+                    }))
+                    with self.assertRaisesRegex(SystemExit, error):
+                        self.runner.main(["--extensions"])
+                    self.runner.prepare_desktop.assert_not_called()
+                    self.runner.subprocess.run.assert_not_called()
+                    self.runner.subprocess.call.assert_not_called()
+            manifest.write_text(json.dumps({
+                "id": "example", "protocol": 4, "required_features": ["ready.v1"],
+                "command": ["bin/ext"],
+            }))
+            self.assertEqual(self.runner.main(["--extensions"]), 0)
+            self.assertEqual(self.runner.subprocess.call.call_count, 2)
 
     def test_missing_ready_extensions_fail_before_cargo(self):
         self.runner.require_extensions.side_effect = SystemExit("missing executable; --build-extensions")
@@ -275,6 +378,36 @@ class RunnerTests(unittest.TestCase):
                     cargo = runner.subprocess.call.call_args
                     self.assertEqual(cargo.args[0], ["cargo", "test", "--locked", *args])
                     self.assertNotIn("ZIG", cargo.kwargs["env"])
+
+    def test_clustered_headless_package_does_not_prepare_terminal_tools(self):
+        for selector in (["-vp", "proteus-tabs"], ["-qpproteus-tabs"],
+                         ["-rqp=proteus-tabs"], ["-p=proteus-tabs"]):
+            with self.subTest(selector=selector):
+                runner = load_runner()
+                runner.prepare_desktop.side_effect = RuntimeError("fixture Zig unavailable")
+                args = [*selector, "--lib", "--", "--exact"]
+                self.assertEqual(runner.main(args), 0)
+                runner.prepare_desktop.assert_not_called()
+                runner.resolve.assert_not_called()
+                runner.check.assert_called_once_with(ROOT)
+                runner.subprocess.call.assert_called_once()
+                self.assertEqual(runner.subprocess.call.call_args.args[0],
+                                 ["cargo", "test", "--locked", *args])
+
+    def test_clustered_package_keeps_full_setup_for_broader_or_unknown_args(self):
+        for extra in (["-zp", "proteus-tabs"],
+                      ["--workspace", "--exclude", "proteus-native"],
+                      ["-rqp=proteus-native"],
+                      ["--manifest-path=other/Cargo.toml"]):
+            with self.subTest(extra=extra):
+                runner = load_runner()
+                args = ["-vp", "proteus-tabs", *extra]
+                self.assertEqual(runner.main(args), 0)
+                runner.prepare_desktop.assert_called_once()
+                runner.check.assert_called_once_with(ROOT)
+                runner.subprocess.call.assert_called_once()
+                self.assertEqual(runner.subprocess.call.call_args.args[0],
+                                 ["cargo", "test", "--locked", *args])
 
     def test_toolchain_failure_prevents_cargo(self):
         self.runner.prepare_desktop.side_effect = RuntimeError("missing pinned Zig")

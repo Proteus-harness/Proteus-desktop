@@ -57,8 +57,13 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
             assert_eq!(retained.state.text(cx), "unsent draft");
             assert_eq!(state.read(cx).selected_text().to_string(), "unsent");
             assert_eq!(retained.lines, 7);
+            assert_eq!(retained.action_for("declared", &InputEvent::Change), None);
             assert_eq!(
                 retained.action_for("unsent draft", &InputEvent::Change),
+                Some("new-change")
+            );
+            assert_eq!(
+                retained.action_for("declared", &InputEvent::Change),
                 Some("new-change")
             );
             assert_eq!(retained.action_for("declared", &InputEvent::Change), None);

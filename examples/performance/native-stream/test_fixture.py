@@ -1,4 +1,5 @@
 """Transport/control checks; these do not claim to validate native rendering."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -251,6 +253,36 @@ class ControlTests(unittest.TestCase):
             clipboard.write_bytes(EXPECTED["hold"]["secondary"].encode())
             check_copy(SimpleNamespace(output=output, stage="hold", row="secondary", file=clipboard))
             self.assertTrue(json.loads((output / "copy-hold-secondary.json").read_text())["passed"])
+
+    def test_large_wrong_copy_still_hashes_every_byte_without_loading_the_file(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            save(output / "state.json", {"stage": "barrier", "status": "running"})
+            clipboard = output / "clipboard.bin"
+            data = EXPECTED["barrier"]["primary"].encode() + b"x" * (256 * 1024 + 1)
+            clipboard.write_bytes(data)
+            args = SimpleNamespace(output=output, stage="barrier", row="primary", file=clipboard)
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+                with self.assertRaisesRegex(RuntimeError, "Clipboard bytes differ"):
+                    check_copy(args)
+            receipt = json.loads((output / "copy-barrier-primary.json").read_text())
+            self.assertFalse(receipt["passed"])
+            self.assertEqual(receipt["actual_bytes"], len(data))
+            self.assertEqual(receipt["actual_sha256"], hashlib.sha256(data).hexdigest())
+
+    def test_byte_comparison_across_blocks_does_not_accept_prefixes(self):
+        from run import inspect_capture
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "blob"
+            expected = b"a" * (64 * 1024) + b"tail"
+            for actual in (expected, expected[:-1], expected + b"x", expected[:-1] + b"X", b""):
+                with self.subTest(size=len(actual), suffix=actual[-5:]):
+                    path.write_bytes(actual)
+                    self.assertEqual(inspect_capture(path, expected), (
+                        actual == expected, len(actual), hashlib.sha256(actual).hexdigest(),
+                    ))
+            self.assertEqual(inspect_capture(path, b""), (True, 0, hashlib.sha256(b"").hexdigest()))
 
 
 class StatusTransportTests(unittest.TestCase):

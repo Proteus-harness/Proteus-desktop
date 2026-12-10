@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +31,14 @@ def _detach(path, revision):
                    stdout=subprocess.DEVNULL)
 
 
+def require_source_pin(name, spec):
+    """A release pin identifies one exact commit, not a movable Git revision."""
+    revision = spec.get("rev")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise SystemExit(f"{name} must pin a full commit SHA")
+    return revision
+
+
 def resolve(name, *, pinned=False):
     spec = json.loads((ROOT / "repositories.json").read_text())[name]
     override = os.environ.get(spec["env"])
@@ -43,9 +52,9 @@ def resolve(name, *, pinned=False):
         local = local.resolve()
         if (local / spec["marker"]).is_file():
             return local
+    revision = require_source_pin(name, spec) if pinned else spec["rev"]
     path = ROOT / "build/sources" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    revision = spec["rev"]
     if not path.exists():
         with staged_checkout(path, spec["url"]) as staged:
             _run_git(["git", "fetch", "--depth=1", "origin", revision], staged)
@@ -74,7 +83,7 @@ def copy_tracked(repository, source, target, *, required=True):
     previous_parent = None
     for name in tracked.split(b"\0"):
         if name:
-            relative = Path(name.decode())
+            relative = Path(os.fsdecode(name))
             destination = target / relative.relative_to(source)
             parent = destination.parent
             if parent != previous_parent:

@@ -5,7 +5,7 @@ use std::{collections::HashSet, rc::Rc};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use proteus_contracts::domain::{ConfigChoice, ConfigField};
+use proteus_contracts::domain::{ConfigChoice, ConfigField, ConfigValueSchema};
 use serde_json::Value;
 
 use super::SettingsView;
@@ -14,6 +14,7 @@ use super::widgets::{
     Fit, MenuOption, SHORT_INPUT_WIDTH, Tone, changed_dot, chip, described, field_row, hashed_id,
     reset_mark, select_menu,
 };
+use crate::settings::catalog::module_info;
 use crate::settings::{FieldKind, FieldPath, TextFormat, choice_title, field_kind};
 use crate::ui::kit;
 use crate::ui::prefs;
@@ -39,9 +40,29 @@ impl FieldSpec {
         });
     }
 
-    fn set_choices(&self, next: Vec<Value>, cx: &mut App) {
+    fn set_choice(&self, options: &[Value], index: usize, checked: bool, cx: &mut App) {
         let _ = self.view.update(cx, |this, cx| {
             let default = self.field.default.as_ref();
+            // Several retained checkboxes can report changes before a redraw.
+            // Keep the other selections from the live draft, not this frame.
+            let selected = this
+                .draft
+                .value(&self.path)
+                .or(default)
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let next = options
+                .iter()
+                .filter(|option| {
+                    if **option == options[index] {
+                        checked
+                    } else {
+                        selected.contains(option)
+                    }
+                })
+                .cloned()
+                .collect();
             let saved = this.baseline.value(&self.path).or(default);
             this.edit_field(&self.path, Some(checkbox_value(next, saved)), default, cx);
         });
@@ -62,6 +83,22 @@ impl FieldSpec {
 }
 
 impl SettingsView {
+    pub(super) fn required_field_hint(
+        &self,
+        path: &FieldPath,
+        field: &ConfigField,
+        value: Option<&Value>,
+        cx: &App,
+    ) -> Option<Div> {
+        if value.is_some() || !field.required || field.default.is_some() {
+            return None;
+        }
+        let mut parent = path.clone();
+        parent.keys.pop();
+        (parent.keys.is_empty() || self.draft.value(&parent).is_some())
+            .then(|| chip("Нужно задать", Tone::Warning, cx))
+    }
+
     pub(super) fn edit_field(
         &mut self,
         path: &FieldPath,
@@ -184,14 +221,7 @@ impl SettingsView {
                 cx,
             )
         });
-        let missing = (spec.value.is_none() && field.required && field.default.is_none())
-            .then(|| {
-                let mut group = path.clone();
-                group.keys.pop();
-                (group.keys.is_empty() || self.draft.value(&group).is_some())
-                    .then(|| chip("Нужно задать", Tone::Warning, cx))
-            })
-            .flatten();
+        let missing = self.required_field_hint(path, field, spec.value.as_ref(), cx);
         let title = h_flex()
             .min_w_0()
             .gap_1()
@@ -212,6 +242,48 @@ impl SettingsView {
             cx,
         )
     }
+}
+
+impl FieldSpec {
+    fn select_choice(&self, value: Option<Value>, cx: &mut App) {
+        let _ = self.view.update(cx, |this, cx| {
+            // An open menu retains its items while the module schema can change.
+            let Some(default) = this
+                .snapshot()
+                .and_then(|snapshot| module_info(snapshot, &self.path.slot, &self.path.module))
+                .and_then(|info| info.schema)
+                .and_then(|schema| choice_owner(&schema.fields, &self.path.keys, value.as_ref()))
+                .map(|field| field.default.clone())
+            else {
+                return;
+            };
+            this.edit_field(&self.path, value, default.as_ref(), cx);
+        });
+    }
+}
+
+fn choice_owner<'a>(
+    fields: &'a [ConfigField],
+    keys: &[String],
+    value: Option<&Value>,
+) -> Option<&'a ConfigField> {
+    let (key, parents) = keys.split_last()?;
+    let fields = parents.iter().try_fold(fields, |fields, parent| {
+        let field = fields.iter().find(|field| &field.key == parent)?;
+        match &field.value {
+            ConfigValueSchema::Object { fields } => Some(fields.as_slice()),
+            _ => None,
+        }
+    })?;
+    let field = fields.iter().find(|field| &field.key == key)?;
+    let ConfigValueSchema::Enum { options } = &field.value else {
+        return None;
+    };
+    match value {
+        Some(value) => options.iter().any(|choice| &choice.value == value),
+        None => !field.required && field.default.is_none(),
+    }
+    .then_some(field)
 }
 
 /// Shows the value in effect; with a module default there is nothing like
@@ -238,7 +310,7 @@ fn choice_menu(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
     }));
     let handler = spec.clone();
     select_menu(spec.id("choice"), label, items, move |value, cx| {
-        handler.set(value, cx)
+        handler.select_choice(value, cx)
     })
 }
 
@@ -258,10 +330,10 @@ fn checkbox_value(next: Vec<Value>, saved: Option<&Value>) -> Value {
 }
 
 fn multi_choice(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
-    let selected: Rc<[Value]> = spec
+    let selected = spec
         .effective()
         .and_then(Value::as_array)
-        .map(|values| Rc::from(values.as_slice()))
+        .map(Vec::as_slice)
         .unwrap_or_default();
     // All checkboxes use the same immutable inputs. Titles belong to the labels,
     // not to each retained click handler.
@@ -269,7 +341,6 @@ fn multi_choice(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
     let boxes = options.iter().enumerate().map(|(ix, choice)| {
         let checked = selected.contains(&choice.value);
         let (handler, values) = (spec.clone(), values.clone());
-        let selected = selected.clone();
         div().min_w_0().max_w_full().child(
             kit::checkbox(hashed_id("multi", &(&spec.path, ix)))
                 .checked(checked)
@@ -277,18 +348,7 @@ fn multi_choice(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
                 .max_w_full()
                 .label(choice.title.clone())
                 .on_click(move |checked, _, cx| {
-                    let next: Vec<Value> = values
-                        .iter()
-                        .filter(|option| {
-                            if **option == values[ix] {
-                                *checked
-                            } else {
-                                selected.contains(option)
-                            }
-                        })
-                        .cloned()
-                        .collect();
-                    handler.set_choices(next, cx);
+                    handler.set_choice(&values, ix, *checked, cx);
                 }),
         )
     });

@@ -123,11 +123,12 @@ impl SettingsView {
                         };
                         (status, true)
                     }
+                    None if snapshot.is_none() => (("Статус неизвестен", Tone::Muted), false),
                     // Draft entries unknown to the profile appear in the
                     // Tools page's list of unavailable tools.
                     None => (
                         ("Не подключён", Tone::Warning),
-                        snapshot.is_some() && self.draft.tools.contains(name),
+                        self.draft.tools.contains(name),
                     ),
                 };
                 let title = if has_settings_row {
@@ -261,7 +262,9 @@ impl SettingsView {
         }
         if let Some(widget) = &entry.manifest.surfaces.badge {
             let saved = &prefs::visual(cx).extensions;
-            let place_reset = (saved.badge_place(id, widget.place) != widget.place).then(|| {
+            // A saved placement can equal the package default today but
+            // still override a different default after an update.
+            let place_reset = saved.badges.contains_key(id).then(|| {
                 kit::setting_reset(
                     "extension-widget-place-reset".into(),
                     "Вернуть расположение из расширения",

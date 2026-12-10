@@ -18,8 +18,8 @@ from lifecycle import cleanup, enable_subreaper
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def read_kib(text, key):
-    for line in text.splitlines():
+def read_kib(lines, key):
+    for line in lines:
         if line.startswith(key):
             return int(line.split()[1])
     return 0
@@ -41,9 +41,10 @@ def tree_memory(pid, proc_root=Path("/proc")):
                 continue
             status = (proc / "status").read_text()
             smaps = (proc / "smaps_rollup").read_text()
-            rss += read_kib(status, "VmRSS:")
-            pss += read_kib(smaps, "Pss:")
-            swap += read_kib(smaps, "Swap:")
+            rss += read_kib(status.splitlines(), "VmRSS:")
+            rollup_lines = smaps.splitlines()
+            pss += read_kib(rollup_lines, "Pss:")
+            swap += read_kib(rollup_lines, "Swap:")
             for task in (proc / "task").iterdir():
                 pending.extend(int(value) for value in (task / "children").read_text().split())
         except (FileNotFoundError, ProcessLookupError, PermissionError):
