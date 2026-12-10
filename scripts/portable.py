@@ -15,7 +15,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 from sources import copy_tracked, resolve
@@ -28,6 +27,7 @@ from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCOD
                             publish, read_bundled_module, read_record, update_lock,
                             verify_extension_source)
 from runtime_paths import desktop_compatibility
+from release_archive import normalize_member, open_archive
 from release_metadata import (forge_build_environment, install_component_notices,
                               source_record, version, write_manifest)
 from release_symbols import binary_paths, split_symbols
@@ -198,8 +198,8 @@ def archive(portable=None, *, packaged_version=None):
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
     with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=BUILD) as temporary:
         staged = Path(temporary) / path.name
-        with tarfile.open(staged, "w:gz", compresslevel=8) as tar:
-            tar.add(portable, arcname="Proteus")
+        with open_archive(staged) as tar:
+            tar.add(portable, arcname="Proteus", filter=normalize_member)
         if mode is not None:
             staged.chmod(mode)
         os.replace(staged, path)

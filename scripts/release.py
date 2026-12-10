@@ -16,6 +16,7 @@ from pathlib import Path
 from cargo_binary import build_binary
 from component_names import SOURCE_NAMES
 from portable_state import publish, update_lock
+from release_archive import normalize_member, open_archive
 from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
 from release_symbols import build_id, debug_file, is_elf
 from sources import require_source_pin, staged_checkout
@@ -160,6 +161,13 @@ def gates(section="all"):
     check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
 
 
+def source_tar_member(member):
+    # Safe extraction keeps Git's file modes but creates directories using the local umask.
+    if member.isdir():
+        member.mode = 0o755
+    return normalize_member(member)
+
+
 def source_archive(source, destination, records):
     """Export the reviewed commits, even if a checkout moves during packaging."""
     with tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary:
@@ -170,7 +178,8 @@ def source_archive(source, destination, records):
         roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
         for component, path in roots.items():
             name = SOURCE_NAMES[component]
-            args = ["git", "archive", "--format=tar", f"--prefix={name}/", records[name]["commit"]]
+            args = ["git", "-c", "tar.umask=0022", "archive", "--format=tar",
+                    f"--prefix={name}/", records[name]["commit"]]
             print("+", " ".join(args), flush=True)
             with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
                 read_error = None
@@ -187,8 +196,8 @@ def source_archive(source, destination, records):
                     raise subprocess.CalledProcessError(snapshot.returncode, args)
                 if read_error is not None:
                     raise read_error
-        with tarfile.open(destination, "w:gz", compresslevel=8) as archive:
-            archive.add(exported, arcname="sources")
+        with open_archive(destination) as archive:
+            archive.add(exported, arcname="sources", filter=source_tar_member)
 
 
 def release_symbol_files(inventory, debug_root):
@@ -204,6 +213,12 @@ def release_symbol_files(inventory, debug_root):
             raise SystemExit(f"Missing or mismatched symbols for ELF build ID {identifier}: {path}")
         files.append(path)
     return files
+
+
+def symbol_archive(debug_root, destination, symbols):
+    with open_archive(destination) as archive:
+        for path in symbols:
+            archive.add(path, arcname=path.relative_to(debug_root).as_posix(), filter=normalize_member)
 
 
 def assets():
@@ -243,9 +258,7 @@ def assets():
             raise SystemExit("Release archive differs from the successfully relocated archive")
         # Export the committed sources only for a portable that passed smoke.
         source_archive(source, stage / f"{stem}-sources.tar.gz", embedded["sources"])
-        with tarfile.open(stage / f"{stem}-linux-{machine}-debug.tar.gz", "w:gz", compresslevel=8) as archive:
-            for path in symbols:
-                archive.add(path, arcname=path.relative_to(debug_root).as_posix())
+        symbol_archive(debug_root, stage / f"{stem}-linux-{machine}-debug.tar.gz", symbols)
         (stage / "release-sources.json").write_bytes(provenance_bytes)
         shutil.copy2(portable / "share/licenses/README.txt", stage / "LICENSES.txt")
         (stage / "release-smoke.json").write_bytes(smoke_bytes)

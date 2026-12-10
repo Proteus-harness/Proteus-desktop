@@ -266,6 +266,31 @@ class PortableSerializationTests(unittest.TestCase):
             self.assertEqual(saved.extractfile('Proteus/core.txt').read(), b'new')
         self.assertEqual(list(portable.BUILD.glob(f'.{archive.name}.*')), [])
 
+    def test_archive_bytes_ignore_build_clock_and_local_ownership(self):
+        def packed(root, stamp):
+            portable, _ = configure(root)
+            seed(portable.PORTABLE, 'same')
+            member = portable.PORTABLE / 'core.txt'
+            member.chmod(0o751)
+            alias = portable.PORTABLE / 'alias'
+            alias.symlink_to('core.txt')
+            for path in [portable.PORTABLE, *portable.PORTABLE.rglob('*')]:
+                portable.os.utime(path, (stamp, stamp), follow_symlinks=False)
+            with patch('time.time', return_value=stamp):
+                return portable.archive()
+
+        first = packed(self.root / 'a', 123456789)
+        second = packed(self.root / 'b', 987654321)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        with tarfile.open(first) as archive:
+            self.assertTrue(all((m.mtime, m.uid, m.gid, m.uname, m.gname) ==
+                                (0, 0, 0, '', '') for m in archive))
+            self.assertEqual(archive.getmember('Proteus/core.txt').mode, 0o751)
+            self.assertEqual(archive.extractfile('Proteus/core.txt').read(), b'same')
+            link = archive.getmember('Proteus/alias')
+            self.assertTrue(link.issym())
+            self.assertEqual(link.linkname, 'core.txt')
+
     def test_new_archive_keeps_normal_creation_permissions(self):
         portable, _ = configure(self.root)
         seed(portable.PORTABLE, 'old')

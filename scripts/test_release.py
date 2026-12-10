@@ -322,15 +322,33 @@ class ReleaseSourcesTests(unittest.TestCase):
 
         target = self.desktop / "build/sources.tar.gz"
         target.parent.mkdir()
-        release.source_archive(self.source, target, record["sources"])
+        for root in expected_roots.values():
+            release.git(root, "config", "--local", "tar.umask", "user")
+
+        def export(path, stamp, umask):
+            previous = os.umask(umask)
+            try:
+                with patch("time.time", return_value=stamp):
+                    release.source_archive(self.source, path, record["sources"])
+            finally:
+                os.umask(previous)
+
+        export(target, 123456789, 0o022)
+        second = target.with_name("another-sources.tar.gz")
+        export(second, 987654321, 0o077)
+        self.assertEqual(target.read_bytes(), second.read_bytes())
         with tarfile.open(target) as archive:
             names = archive.getnames()
+            self.assertTrue(all((m.mtime, m.uid, m.gid, m.uname, m.gname) ==
+                                (0, 0, 0, "", "") for m in archive))
+            self.assertEqual(archive.getmember("sources").mode, 0o755)
             for name in expected_roots:
                 self.assertEqual(archive.extractfile(f"sources/{name}/LICENSE").read(),
                                  (name + " synthetic license").encode())
                 prefix = f"sources/{name}"
                 content = archive.getmember(f"{prefix}/fixture.bin")
-                self.assertTrue(content.mode & 0o111)
+                self.assertEqual(content.mode, 0o755)
+                self.assertEqual(archive.getmember(f"{prefix}/LICENSE").mode, 0o644)
                 self.assertEqual(archive.extractfile(content).read(), bytes(range(256)) * 1024)
                 link = archive.getmember(f"{prefix}/fixture-link")
                 self.assertTrue(link.issym())
@@ -393,6 +411,31 @@ class ReleaseSourcesTests(unittest.TestCase):
         recorded = dict(line.split("  ", 1)[::-1]
                         for line in (distribution / "SHA256SUMS").read_text().splitlines())
         self.assertEqual(recorded, checksums)
+
+    def test_symbol_archive_bytes_ignore_clock_and_symbol_mtime(self):
+        reference, identifier = self.debug_fixture()
+        debug_root = self.desktop / "debug"
+        symbol = release.debug_file(debug_root, identifier)
+        symbol.parent.mkdir(parents=True)
+        shutil.copyfile(reference, symbol)
+        symbol.chmod(0o640)
+        archives = []
+        for index, stamp in enumerate((123456789, 987654321)):
+            target = self.desktop / f"symbols-{index}.tar.gz"
+            os.utime(symbol, (stamp, stamp))
+            with patch("time.time", return_value=stamp):
+                release.symbol_archive(debug_root, target, [symbol])
+            archives.append(target)
+
+        self.assertEqual(archives[0].read_bytes(), archives[1].read_bytes())
+        name = symbol.relative_to(debug_root).as_posix()
+        with tarfile.open(archives[0]) as archive:
+            self.assertEqual(archive.getnames(), [name])
+            member = archive.getmember(name)
+            self.assertEqual(member.mode, 0o640)
+            self.assertEqual((member.mtime, member.uid, member.gid, member.uname, member.gname),
+                             (0, 0, 0, "", ""))
+            self.assertEqual(archive.extractfile(member).read(), reference.read_bytes())
 
     def test_missing_or_mismatched_symbols_leave_the_previous_release_alone(self):
         archive, record = self.release_assets_fixture()
