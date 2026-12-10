@@ -38,6 +38,7 @@ fn wildcard_model_package_is_discovered_from_receipt_and_registrations_stay_conc
     let locations = Locations {
         cache: root.join("cache"),
         extensions: root.join("extensions"),
+        bundled_extensions: root.join("bundled-extensions"),
         plugins: root.join("plugins"),
         skills: root.join("skills"),
         modules: root.join("modules"),
