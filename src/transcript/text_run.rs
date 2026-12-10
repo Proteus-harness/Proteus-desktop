@@ -87,6 +87,7 @@ impl TextRun {
 pub(crate) struct TextRunOutcome {
     pub(crate) feedback_changed: bool,
     changes: Changes,
+    layout: Change,
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +110,14 @@ enum Changes {
 }
 
 impl TextRunOutcome {
+    fn new(changes: Changes, layout: Change) -> Self {
+        Self {
+            feedback_changed: false,
+            changes,
+            layout,
+        }
+    }
+
     pub fn event_changes(&self) -> impl DoubleEndedIterator<Item = Change> {
         let (first, row, updates) = match self.changes {
             Changes::One(change) => ((change != Change::None).then_some(change), 0, 0),
@@ -133,14 +142,9 @@ impl TextRunOutcome {
     }
 
     pub fn layout_changes(&self) -> impl Iterator<Item = Change> {
-        // Creation must survive even if a later empty delta truncates the row.
-        let mut events = self.event_changes();
-        let first = events.next();
-        if first == Some(Change::Pushed) {
-            first.into_iter()
-        } else {
-            events.next_back().or(first).into_iter()
-        }
+        (self.layout != Change::None)
+            .then_some(self.layout)
+            .into_iter()
     }
 
     pub fn shown(&self) -> bool {
@@ -202,13 +206,15 @@ impl Transcript {
     pub(crate) fn apply_text_run(&mut self, run: &TextRun) -> TextRunOutcome {
         let events = run.events();
         let len = events.len();
-        let unchanged = || TextRunOutcome {
-            changes: Changes::Run {
-                row: 0,
-                len,
-                start: RunStart::Unchanged,
-            },
-            feedback_changed: false,
+        let unchanged = || {
+            TextRunOutcome::new(
+                Changes::Run {
+                    row: 0,
+                    len,
+                    start: RunStart::Unchanged,
+                },
+                Change::None,
+            )
         };
         let Some(first) = events.first().and_then(|event| delta(event)) else {
             return unchanged();
@@ -217,10 +223,7 @@ impl Transcript {
         if len == 1 {
             let change = self.apply_runtime(first.envelope.thread_id, &first.envelope.event);
             self.stamp(change, first.envelope.timestamp_ms);
-            return TextRunOutcome {
-                changes: Changes::One(change),
-                feedback_changed: false,
-            };
+            return TextRunOutcome::new(Changes::One(change), change);
         }
         if !self.is_turn_thread(first.envelope.thread_id) {
             return unchanged();
@@ -253,6 +256,12 @@ impl Transcript {
         } else {
             return unchanged();
         };
+        let changes = Changes::Run { row, len, start };
+        // A resident streaming row can finish the batch exactly where it
+        // started. Keep its source allocation and the original event effects.
+        if index.is_some_and(|index| self.entries[index].streaming && edit.matches_base()) {
+            return TextRunOutcome::new(changes, Change::None);
+        }
         #[cfg(test)]
         {
             if !edit.tail.is_empty() {
@@ -261,10 +270,11 @@ impl Transcript {
             self.text_work.delta_row_replacements += 1;
         }
         let text = edit.finish();
-        if let Some(index) = index {
+        let layout = if let Some(index) = index {
             let entry = &mut self.entries[index];
             entry.text = text;
             entry.streaming = true;
+            Change::Updated(index)
         } else {
             self.stop_streaming();
             let key = self.allocate_key();
@@ -279,11 +289,10 @@ impl Transcript {
                 streaming: true,
                 time: created.map(|(_, at)| at),
             });
-        }
-        TextRunOutcome {
-            changes: Changes::Run { row, len, start },
-            feedback_changed: false,
-        }
+            // Creation survives even if a later empty delta truncates the row.
+            Change::Pushed
+        };
+        TextRunOutcome::new(changes, layout)
     }
 }
 
@@ -319,6 +328,10 @@ impl<'a> DeltaEdit<'a> {
             self.tail.truncate(keep - self.keep);
         }
         self.tail.push_str(text);
+    }
+
+    fn matches_base(&self) -> bool {
+        &self.base[self.keep..] == self.tail.as_str()
     }
 
     fn finish(self) -> std::sync::Arc<str> {

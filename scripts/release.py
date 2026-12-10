@@ -13,11 +13,13 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from cargo_binary import build_binary
 from component_names import SOURCE_NAMES
 from portable_state import publish, update_lock
+from release_archive import normalize_member, open_archive
 from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
 from release_symbols import build_id, debug_file, is_elf
-from sources import staged_checkout
+from sources import require_source_pin, staged_checkout
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -34,8 +36,14 @@ def git(root, *args):
 
 
 def paths():
-    return {name: Path(os.environ.get(spec["env"], BUILD / "sources" / name)).resolve()
-            for name, spec in SPECS.items()}
+    roots = {}
+    for name, spec in SPECS.items():
+        key = spec["env"]
+        value = os.environ.get(key, BUILD / "sources" / name)
+        if value == "":
+            raise SystemExit(f"{key} is empty; unset it to use the default pinned checkout or specify a directory.")
+        roots[name] = Path(value).expanduser().resolve()
+    return roots
 
 
 def checkout_pin(name, spec, destination):
@@ -47,10 +55,10 @@ def checkout_pin(name, spec, destination):
 
 def prepare():
     """Ignore siblings and ambient source overrides; CI always builds committed pins."""
+    for name, spec in SPECS.items():
+        require_source_pin(name, spec)
     lines = []
     for name, spec in SPECS.items():
-        if not re.fullmatch(r"[0-9a-f]{40}", spec["rev"]):
-            raise SystemExit(f"{name} must pin a full commit SHA")
         destination = BUILD / "sources" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
@@ -114,19 +122,33 @@ def sdk_gate(core):
         target = core / target
     target = target.resolve()
     env["CARGO_TARGET_DIR"] = str(target)
-    run(["cargo", "build", "--locked", "--manifest-path", "examples/modules/rust-tool/Cargo.toml"], core, env=env)
-    run(["cargo", "build", "--locked", "-p", "proteus-module-protocol", "--features", "conformance-cli", "--bin", "proteus-component-conformance"], core, env=env)
+    starter_manifest = "examples/modules/rust-tool/Cargo.toml"
+    starter = build_binary(
+        core, "proteus-rust-tool-example", "proteus-rust-tool-example",
+        ["--manifest-path", starter_manifest], core / starter_manifest, environ=env,
+    )
+    conformance = build_binary(
+        core, "proteus-module-protocol", "proteus-component-conformance",
+        ["--features", "conformance-cli"], core / "crates/proteus-module-protocol/Cargo.toml",
+        environ=env,
+    )
     run([sys.executable, "examples/modules/rust-tool/smoke.py",
-         "--conformance", target / "debug/proteus-component-conformance",
-         "--module", target / "debug/proteus-rust-tool-example"], core, env=env)
+         "--conformance", conformance, "--module", starter], core, env=env)
 
 
 def gates(section="all"):
     source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
+    if section in ("all", "desktop"):
+        run([sys.executable, "-m", "unittest", "test_portable_serialization"], ROOT / "scripts")
     for name, path in (("core", source["harness"]), ("modules", source["modules"]), ("desktop", ROOT)):
         if section in ("all", name):
             run(["cargo", "fmt", "--all", "--", "--check"], path)
-            run([sys.executable, "scripts/test.py", *(["--build-extensions"] if name == "desktop" else ["full"])], path)
+            if name == "desktop":
+                # The dev wrapper otherwise prefers a matching sibling checkout.
+                env = {**os.environ, SPECS["extensions"]["env"]: str(source["extensions"])}
+                run([sys.executable, "scripts/test.py", "--build-extensions"], path, env=env)
+            else:
+                run([sys.executable, "scripts/test.py", "full"], path)
             if name == "core":
                 sdk_gate(path)
     if section in ("all", "extensions"):
@@ -139,6 +161,13 @@ def gates(section="all"):
     check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
 
 
+def source_tar_member(member):
+    # Safe extraction keeps Git's file modes but creates directories using the local umask.
+    if member.isdir():
+        member.mode = 0o755
+    return normalize_member(member)
+
+
 def source_archive(source, destination, records):
     """Export the reviewed commits, even if a checkout moves during packaging."""
     with tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary:
@@ -149,7 +178,8 @@ def source_archive(source, destination, records):
         roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
         for component, path in roots.items():
             name = SOURCE_NAMES[component]
-            args = ["git", "archive", "--format=tar", f"--prefix={name}/", records[name]["commit"]]
+            args = ["git", "-c", "tar.umask=0022", "archive", "--format=tar",
+                    f"--prefix={name}/", records[name]["commit"]]
             print("+", " ".join(args), flush=True)
             with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
                 read_error = None
@@ -166,8 +196,8 @@ def source_archive(source, destination, records):
                     raise subprocess.CalledProcessError(snapshot.returncode, args)
                 if read_error is not None:
                     raise read_error
-        with tarfile.open(destination, "w:gz", compresslevel=8) as archive:
-            archive.add(exported, arcname="sources")
+        with open_archive(destination) as archive:
+            archive.add(exported, arcname="sources", filter=source_tar_member)
 
 
 def release_symbol_files(inventory, debug_root):
@@ -183,6 +213,12 @@ def release_symbol_files(inventory, debug_root):
             raise SystemExit(f"Missing or mismatched symbols for ELF build ID {identifier}: {path}")
         files.append(path)
     return files
+
+
+def symbol_archive(debug_root, destination, symbols):
+    with open_archive(destination) as archive:
+        for path in symbols:
+            archive.add(path, arcname=path.relative_to(debug_root).as_posix(), filter=normalize_member)
 
 
 def assets():
@@ -205,6 +241,9 @@ def assets():
     smoke_record = json.loads(smoke_bytes.decode("utf-8"))
     if smoke_record.get("source_manifest") != embedded or smoke_record.get("status") != "passed":
         raise SystemExit("Portable smoke evidence does not match this release")
+    expected_digest = smoke_record.get("archive_sha256")
+    if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise SystemExit("Portable smoke evidence has no valid archive SHA-256; rerun release smoke")
     debug_root = (BUILD / "debug").resolve()
     symbols = release_symbol_files(smoke_record.get("elf_build_ids"), debug_root)
     distribution = BUILD / "release"
@@ -215,13 +254,11 @@ def assets():
         shutil.copy2(binary_archive, staged_archive)
         with staged_archive.open("rb") as stream:
             archive_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if smoke_record.get("archive_sha256") != archive_digest:
+        if expected_digest != archive_digest:
             raise SystemExit("Release archive differs from the successfully relocated archive")
         # Export the committed sources only for a portable that passed smoke.
         source_archive(source, stage / f"{stem}-sources.tar.gz", embedded["sources"])
-        with tarfile.open(stage / f"{stem}-linux-{machine}-debug.tar.gz", "w:gz", compresslevel=8) as archive:
-            for path in symbols:
-                archive.add(path, arcname=path.relative_to(debug_root).as_posix())
+        symbol_archive(debug_root, stage / f"{stem}-linux-{machine}-debug.tar.gz", symbols)
         (stage / "release-sources.json").write_bytes(provenance_bytes)
         shutil.copy2(portable / "share/licenses/README.txt", stage / "LICENSES.txt")
         (stage / "release-smoke.json").write_bytes(smoke_bytes)

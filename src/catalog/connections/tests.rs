@@ -2,6 +2,128 @@ use super::*;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderModule;
 use serde_json::json;
 
+#[test]
+fn wildcard_model_package_is_discovered_from_receipt_and_registrations_stay_concrete() {
+    use crate::catalog::{
+        Locations, Preferences, Source, install,
+        schema::{Catalog, Entry, Kind},
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("build/verification")
+        .join(format!("model-template-install-{}", uuid::Uuid::new_v4()));
+    let source_dir = root.join("source");
+    let manifest_dir = source_dir.join("share/modules/model-pack");
+    std::fs::create_dir_all(&manifest_dir).unwrap();
+    std::fs::create_dir_all(source_dir.join("bin")).unwrap();
+    let binary = source_dir.join("bin/provider");
+    let bytes = b"test-only template package";
+    std::fs::write(&binary, bytes).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        manifest_dir.join("module.json"),
+        json!({
+            "id": "model-pack", "version": "1", "command": ["bin/provider"],
+            "exports": {"model": ["*"]},
+            "sha256": format!("{:x}", Sha256::digest(bytes)),
+            "model_connections": [{
+                "id": "sample", "title": "Sample", "description": "",
+                "module_id": "work", "module_config": {}, "env_allowlist": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let locations = Locations {
+        cache: root.join("cache"),
+        extensions: root.join("extensions"),
+        plugins: root.join("plugins"),
+        skills: root.join("skills"),
+        modules: root.join("modules"),
+    };
+    let source = Source {
+        url: "https://example.invalid/catalog".into(),
+        branch: None,
+    };
+    let entry = Entry {
+        id: "model-pack".into(),
+        kind: Kind::ProcessModule,
+        title: "Model pack".into(),
+        description: String::new(),
+        category: "model".into(),
+        version: "1".into(),
+        path: ".".into(),
+        source: None,
+    };
+    let catalog = Catalog {
+        root: source_dir,
+        revision: None,
+        title: "Fixture".into(),
+        categories: Vec::new(),
+        entries: vec![entry.clone()],
+        problems: Vec::new(),
+    };
+    let profile = root.join("config.toml");
+    let source_profile = br#"[components.active-provider]
+command = "old-provider"
+[components.active-provider.exports.model.existing]
+"#;
+    std::fs::write(&profile, source_profile).unwrap();
+    let installed =
+        install::prepare(&locations, &source, &catalog, &entry, None, &profile, &[]).unwrap();
+    let Target::Component {
+        command, exports, ..
+    } = &installed.target
+    else {
+        panic!("expected installed process package");
+    };
+    assert!(model_templates_only(exports));
+    let mut concrete = exports.clone();
+    concrete.insert("model".into(), vec!["work".into()]);
+    assert!(!model_templates_only(&concrete));
+    let mut mixed = exports.clone();
+    mixed.insert("tool".into(), vec!["search".into()]);
+    assert!(!model_templates_only(&mixed));
+    let prepared_command = command.clone();
+
+    let mut preferences = Preferences::default();
+    assert!(!template_receipt_would_replace(
+        &installed,
+        &preferences.installed
+    ));
+    preferences.remember(installed.clone());
+    // If a second window was staging a fresh template concurrently, saving
+    // that receipt would now replace this one even without a captured old receipt.
+    let mut racing = installed;
+    racing.version = "2".into();
+    assert!(template_receipt_would_replace(
+        &racing,
+        &preferences.installed
+    ));
+    racing.profile = Some(root.join("another-profile.toml"));
+    assert!(!template_receipt_would_replace(
+        &racing,
+        &preferences.installed
+    ));
+    let preferences: Preferences =
+        serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
+    assert!(install::receipt(&preferences.installed, &source, &entry, &profile).is_some());
+    let discovery = discover_with_root(&preferences.installed, None);
+    assert!(discovery.problems.is_empty(), "{:?}", discovery.problems);
+    assert_eq!(discovery.choices.len(), 1);
+    let request = discovery.choices[0]
+        .request("new-connection", &ConfigBuilderSnapshot::default())
+        .unwrap();
+    let package = &request.component_packages[0];
+    assert_eq!(package.command, prepared_command);
+    assert_eq!(package.exports["model"], ["new-connection"]);
+    assert!(package.replace.is_empty());
+    assert!(request.model.is_none());
+    assert_eq!(std::fs::read(&profile).unwrap(), source_profile);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn choice() -> Choice {
     Choice {
         package: "fixture".into(),

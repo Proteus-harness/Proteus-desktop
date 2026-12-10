@@ -395,3 +395,69 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
         });
     }
 }
+
+#[::core::prelude::v1::test]
+fn removing_one_mcp_server_keeps_its_neighbors_raw_editors_and_callbacks() {
+    use super::super::editors::TextInput;
+    use super::super::mcp::mcp_key;
+
+    let mut cx = context();
+    let (window, view) = view(&mut cx);
+    let input = window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.accept(with_addons(json!({"addons":{},"mcp_servers":[
+                {"name":"head","command":"one"},
+                {"name":"drop","command":"same"}, {"name":"keep","command":"same"}]})));
+            for name in ["head", "drop", "keep"] {
+                view.open.insert(mcp_key(name));
+            }
+            view.prepare_mcp_forms(window, cx);
+            // Equal parsed rows are reachable while editing names; their
+            // retained input states are still independent.
+            view.mcp_text_changed(2, McpText::Name, "drop", cx);
+            assert_eq!(
+                view.draft.addons.mcp_servers[1],
+                view.draft.addons.mcp_servers[2]
+            );
+            let TextInput::Line(head) = view.editors.mcp[&0].inputs[&McpText::TimeoutMs].clone()
+            else {
+                panic!("line timeout");
+            };
+            let TextInput::Line(input) = view.editors.mcp[&2].inputs[&McpText::TimeoutMs].clone()
+            else {
+                panic!("line timeout");
+            };
+            input.update(cx, |state, cx| state.set_value("invalid-ms", window, cx));
+            view.mcp_text_changed(2, McpText::TimeoutMs, "invalid-ms", cx);
+            view.remove_mcp_server(1, cx);
+            assert_eq!(view.editors.mcp.len(), 2);
+            for (ix, expected) in [(0, &head), (1, &input)] {
+                let TextInput::Line(actual) = &view.editors.mcp[&ix].inputs[&McpText::TimeoutMs]
+                else {
+                    panic!("line timeout");
+                };
+                assert_eq!(actual.entity_id(), expected.entity_id());
+            }
+            assert_eq!(input.read(cx).value().as_ref(), "invalid-ms");
+            assert!(
+                view.editors.mcp[&1]
+                    .errors
+                    .contains_key(&McpText::TimeoutMs)
+            );
+            assert!(!view.can_save());
+            input
+        })
+    });
+    window.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("17", window, cx);
+            cx.emit(InputEvent::Change);
+        });
+    });
+    cx.run_until_parked();
+    view.update(&mut cx, |view, _| {
+        assert_eq!(view.draft.addons.mcp_servers[0].timeout_ms, None);
+        assert_eq!(view.draft.addons.mcp_servers[1].timeout_ms, Some(17));
+        assert!(!view.editors.has_errors());
+    });
+}

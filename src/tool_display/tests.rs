@@ -344,7 +344,11 @@ fn expanded_known_path_list_is_bounded_and_keeps_filename_boundaries() {
     assert_eq!(compact.lines().count(), 20);
     assert!(compact.lines().all(|line| line.ends_with("\"…")));
     assert!(path_list_preview("custom", &args).is_none());
-    for paths in [json!(["one"]), json!(["a", 2]), json!(vec!["a"; 21])] {
+    assert_eq!(
+        path_list_preview("read_many_files", &json!({"paths": ["one\nfile"]})).as_deref(),
+        Some("\"one\\nfile\"")
+    );
+    for paths in [json!([]), json!(["a", 2]), json!(vec!["a"; 21])] {
         let args = json!({"paths": paths});
         assert!(path_list_preview("read_many_files", &args).is_none());
     }

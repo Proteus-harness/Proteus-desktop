@@ -953,6 +953,19 @@ impl SelectableTextState {
             let fully_selected = self
                 .snapshot
                 .is_some_and(|snapshot| snapshot.coverage == TextSelectionCoverage::Full);
+            // The gesture may have changed before paint recomputed its byte
+            // ranges. Use the retained plain-text layout instead of copying
+            // the whole run just because the partial-selection cache is cold.
+            if !fully_selected
+                && self.snapshot.and_then(|snapshot| snapshot.window_points()).is_some()
+                && self.copy.is_none()
+                && self.projected_copy_text.borrow().is_none()
+            {
+                let runs = self.runs.borrow();
+                if !runs.is_empty() {
+                    self.project_copy(&runs);
+                }
+            }
             let fallback = if fully_selected && !self.fallback_copy_text.is_empty() {
                 self.fallback_copy_text.clone()
             } else {

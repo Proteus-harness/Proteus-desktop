@@ -73,9 +73,7 @@ def uses_local_backend(application):
     return origin is None and agent != "codex"
 
 
-def main(args):
-    config, application = options(args)
-    env = os.environ.copy()
+def configure_runtime(config, application, env):
     base = config.base.expanduser().resolve()
     env["PATH"] = str(base / "bin") + os.pathsep + env.get("PATH", "")
     hint = "Provide an existing portable with --base PATH or set PROTEUS_BIN to a ready backend."
@@ -91,11 +89,28 @@ def main(args):
         subprocess.run([sys.executable, str(extensions / "package.py"), "--dev"], check=True, env=env)
         directory = extensions / "packages"
     else:
-        directory = Path(env.get("PROTEUS_EXTENSIONS_DIR", str(base / "share/extensions"))).expanduser().resolve()
+        extension_path = env.get("PROTEUS_EXTENSIONS_DIR", str(base / "share/extensions"))
+        if extension_path == "":
+            raise SystemExit("PROTEUS_EXTENSIONS_DIR is empty; unset it to use the base extensions or specify a directory.")
+        directory = Path(extension_path).expanduser().resolve()
     require_extensions(directory, hint="Use --base PATH with ready extensions, set PROTEUS_EXTENSIONS_DIR, or explicitly pass --build-extensions.", path=env["PATH"], native=ROOT)
     env["PROTEUS_EXTENSIONS_DIR"] = str(directory)
+
+
+def main(args):
+    config, application = options(args)
+    env = os.environ.copy()
+    # Native's src/version.rs exits before opening any runtime for either
+    # exact standalone spelling. An explicit wrapper build still takes effect.
+    version_only = application in (["--version"], ["-V"]) and not config.build_extensions
+    if not version_only:
+        configure_runtime(config, application, env)
     env = prepare_desktop(ROOT, environ=env)
-    print("Building/running Desktop only; using installed Codex or ready Proteus runtime and extensions.", file=sys.stderr)
+    if version_only:
+        print("Building Desktop to print its version.", file=sys.stderr)
+    else:
+        print("Building/running Desktop only; using installed Codex or ready Proteus runtime and extensions.",
+              file=sys.stderr)
     return subprocess.call(["cargo", "run", "--locked", "-p", "proteus-native", "--", *application], cwd=ROOT, env=env)
 
 

@@ -86,7 +86,11 @@ pub(super) enum ComposerSlot {
 
 pub(super) enum ChatEvent {
     SessionStateChanged(u64),
-    SessionEntriesChanged(crate::transcript::Change, u64),
+    SessionEntriesChanged {
+        change: crate::transcript::Change,
+        event_id: u64,
+        refresh_saved_children: bool,
+    },
     /// A run of this session finished.
     RunSettled,
     /// Background read projections changed the saved session list.
@@ -156,7 +160,17 @@ impl ChatEvent {
         Self::SessionStateChanged(Self::projection_id())
     }
     fn entries_changed(change: crate::transcript::Change) -> Self {
-        Self::SessionEntriesChanged(change, Self::projection_id())
+        Self::entries_changed_with_child_refresh(change, true)
+    }
+    fn entries_changed_with_child_refresh(
+        change: crate::transcript::Change,
+        refresh_saved_children: bool,
+    ) -> Self {
+        Self::SessionEntriesChanged {
+            change,
+            event_id: Self::projection_id(),
+            refresh_saved_children,
+        }
     }
 }
 

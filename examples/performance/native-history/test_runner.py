@@ -1,9 +1,11 @@
 """Native Rust renderers and their Node worker belong to the extension total."""
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 import tomllib
+from unittest.mock import patch
 
 from run import (process_group, canonical_files, validate_canonical, profile, storage_binary,
                  idle_cpu, idle_medians, observe_readiness, save_case_report, traces)
@@ -45,6 +47,38 @@ class ProcessGroups(unittest.TestCase):
             blob.write_text('changed')
             with self.assertRaisesRegex(AssertionError, 'changed='):
                 validate_canonical(root, expected)
+
+    def test_canonical_oracle_checks_types_only_for_durable_candidate_paths(self):
+        with TemporaryDirectory() as directory:
+            # A "blobs" component outside the comparison root is not evidence.
+            root = Path(directory) / 'blobs'
+            blob_dir = root / 'nested/blobs'
+            blob_dir.mkdir(parents=True)
+            journal = root / 'journal.jsonl'
+            blob = blob_dir / 'attachment.bin'
+            durable = {journal: b'a journal', blob: b'an attachment'}
+            for path, content in durable.items():
+                path.write_bytes(content)
+            cache = root / 'blobs-old'
+            cache.mkdir()
+            for number in range(64):
+                (cache / f'view-cache-{number}.bin').write_bytes(b'derived')
+
+            candidates = []
+            real_is_file = Path.is_file
+
+            def is_file(path):
+                candidates.append(path)
+                return real_is_file(path)
+
+            with patch.object(Path, 'is_file', is_file):
+                actual = canonical_files(root)
+
+            expected = {path.relative_to(root).as_posix(): hashlib.sha256(content).hexdigest()
+                        for path, content in durable.items()}
+            self.assertEqual(actual, expected)
+            self.assertEqual(len(candidates), 3)
+            self.assertEqual(set(candidates), {journal, blob_dir, blob})
 
     def test_rust_packages_and_workers_are_counted_as_extensions(self):
         root = Path('/portable/share/extensions')
@@ -142,6 +176,22 @@ class ReadinessPolling(unittest.TestCase):
             self.assertEqual(stages[stage]['elapsed_ms'], 8)
             self.assertEqual(stages['backend.ready']['elapsed_ms'], 2)
             self.assertEqual(windows, [{'payload_bytes': 250}])
+
+    def test_final_trace_streams_mixed_line_boundaries_and_preserves_first_marker(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'native.log'
+            path.write_bytes(
+                b'log with bad byte \xff and PROTEUS_STARTUP {"stage":"boot","elapsed_ms":4}\r\n'
+                b'PROTEUS_HISTORY {"rows":50}\vPROTEUS_HISTORY malformed\r'
+                b'PROTEUS_STARTUP {"stage":"boot","elapsed_ms":8}\xe2\x80\xa8'
+                b'PROTEUS_HISTORY {"rows":51}'
+            )
+            with patch.object(Path, 'read_text', side_effect=AssertionError('whole log read')):
+                stages, windows = traces(path)
+            self.assertEqual(stages, {'boot': {'stage': 'boot', 'elapsed_ms': 4}})
+            self.assertEqual(windows, [{'rows': 50}, {'rows': 51}])
 
 
 class IdleMemory(unittest.TestCase):

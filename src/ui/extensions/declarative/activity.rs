@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use super::view::DeclarativeView;
 use super::{Host, SurfaceKind, embedded_surface, installed, runtime};
-use crate::declarative::presentation::Face;
+use crate::declarative::presentation::{Face, Presentation};
 use crate::ui::extensions::SurfaceView;
 
 pub(in crate::ui) struct ActivitySummary {
@@ -15,6 +15,17 @@ pub(in crate::ui) struct ActivitySummary {
     pub icon: Lucide,
     /// The first presentation line is the package's compact contextual hint.
     pub current: Option<String>,
+}
+
+fn activity_label<'a>(presentation: Option<&'a Presentation>, package_title: &'a str) -> &'a str {
+    let Some(presentation) = presentation else {
+        return package_title;
+    };
+    match &presentation.face {
+        Face::Text { text, .. } if !text.trim().is_empty() => text,
+        _ if !presentation.title.trim().is_empty() => &presentation.title,
+        _ => package_title,
+    }
 }
 
 pub(in crate::ui) struct ActivityContribution {
@@ -64,13 +75,7 @@ impl ActivityContribution {
         if error.is_none() && presentation.is_none_or(|presentation| presentation.hidden) {
             return None;
         }
-        let label = presentation
-            .map(|presentation| match &presentation.face {
-                Face::Text { text, .. } if !text.is_empty() => text.clone(),
-                _ => presentation.title.clone(),
-            })
-            .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| extension.manifest.title.clone());
+        let label = activity_label(presentation, &extension.manifest.title).to_owned();
         let current = error.or_else(|| {
             presentation
                 .and_then(|presentation| presentation.lines.first())

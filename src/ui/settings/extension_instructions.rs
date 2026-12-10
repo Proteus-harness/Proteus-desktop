@@ -75,15 +75,10 @@ fn availability(id: &str, addons: Option<&AppAddonsSnapshot>, allowed: bool) -> 
             Availability::Disabled
         };
     }
-    if addons.catalogs.is_empty()
-        || addons
-            .catalogs
-            .iter()
-            .any(|catalog| catalog.error.is_some() || catalog.catalog.is_none())
-    {
-        Availability::Unknown
-    } else {
+    if crate::settings::addons::skill_catalogs_reported(addons) {
         Availability::Missing
+    } else {
+        Availability::Unknown
     }
 }
 

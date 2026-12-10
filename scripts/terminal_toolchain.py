@@ -116,11 +116,14 @@ def fingerprint(path: Path) -> list[int]:
     return [status.st_size, status.st_mtime_ns]
 
 
-def receipt_valid(receipt: dict, specification: dict) -> bool:
-    if receipt.get("specification") != specification or not receipt.get("files"):
+def receipt_valid(receipt: object, specification: dict) -> bool:
+    if not isinstance(receipt, dict) or receipt.get("specification") != specification:
+        return False
+    files = receipt.get("files")
+    if not isinstance(files, dict) or not files:
         return False
     try:
-        return all(fingerprint(Path(path)) == status for path, status in receipt["files"].items())
+        return all(fingerprint(Path(path)) == status for path, status in files.items())
     except (OSError, TypeError, ValueError):
         return False
 

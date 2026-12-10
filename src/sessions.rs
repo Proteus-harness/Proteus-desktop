@@ -201,23 +201,6 @@ impl SessionMarks {
                 })
                 .collect()
         };
-        let by_id: HashMap<_, _> = sessions
-            .iter()
-            .enumerate()
-            .map(|(i, summary)| (&summary.key, i))
-            .collect();
-        let mut parents: Vec<_> = sessions
-            .iter()
-            .enumerate()
-            .map(|(i, summary)| {
-                let parent = *by_id.get(summary.parent.as_ref()?)?;
-                // An explicit pin is its own root; archive never drags other
-                // sessions with it. Cross-folder children stay with their parent.
-                (parent != i && !marks[i].pinned && marks[i].archived == marks[parent].archived)
-                    .then_some(parent)
-            })
-            .collect();
-        break_cycles(&mut parents);
         let mut archived_count = 0;
         let mut included: Vec<_> = sessions
             .iter()
@@ -228,6 +211,34 @@ impl SessionMarks {
                 matches && (!mark.archived || view.archived || searching)
             })
             .collect();
+        // A search with no rows has neither visible ancestry nor an archive count.
+        if searching && !included.contains(&true) {
+            return Listing::default();
+        }
+        // A flat catalog never consults parent IDs or child adjacency.
+        let parents = if sessions.iter().any(|summary| summary.parent.is_some()) {
+            let by_id: HashMap<_, _> = sessions
+                .iter()
+                .enumerate()
+                .map(|(i, summary)| (&summary.key, i))
+                .collect();
+            let mut parents: Vec<_> = sessions
+                .iter()
+                .enumerate()
+                .map(|(i, summary)| {
+                    let parent = *by_id.get(summary.parent.as_ref()?)?;
+                    // An explicit pin is its own root; archive never drags other
+                    // sessions with it. Cross-folder children stay with their parent.
+                    (parent != i && !marks[i].pinned && marks[i].archived == marks[parent].archived)
+                        .then_some(parent)
+                })
+                .collect();
+            break_cycles(&mut parents);
+            parents
+        } else {
+            Vec::new()
+        };
+        let parent_at = |row: usize| parents.get(row).copied().flatten();
         // Searching a child reveals its ancestry without loading transcripts
         // or including unrelated siblings.
         if searching {
@@ -235,23 +246,23 @@ impl SessionMarks {
                 if !included[i] {
                     continue;
                 }
-                let mut parent = parents[i];
+                let mut parent = parent_at(i);
                 while let Some(i) = parent {
                     if included[i] {
                         break;
                     }
                     included[i] = true;
-                    parent = parents[i];
+                    parent = parent_at(i);
                 }
             }
         }
-        let mut children = vec![Vec::new(); sessions.len()];
+        let mut children = vec![Vec::new(); parents.len()];
         let mut roots = Vec::new();
         for i in 0..sessions.len() {
             if !included[i] {
                 continue;
             }
-            match parents[i].filter(|parent| included[*parent]) {
+            match parent_at(i).filter(|parent| included[*parent]) {
                 Some(parent) => children[parent].push(i),
                 None => roots.push(i),
             }
@@ -282,9 +293,9 @@ impl SessionMarks {
             // An iterative postorder keeps very deep imports stack-safe. Find
             // the latest included activity while walking this root to build it.
             let mut latest = sessions[root].updated_at_ms.unwrap_or(0);
-            if !children[root].is_empty() {
+            if let Some(direct) = children.get(root).filter(|children| !children.is_empty()) {
                 order.push(root);
-                pending.extend_from_slice(&children[root]);
+                pending.extend_from_slice(direct);
                 while let Some(i) = pending.pop() {
                     latest = latest.max(sessions[i].updated_at_ms.unwrap_or(0));
                     order.push(i);

@@ -13,18 +13,20 @@ use crate::tabs::{ChatKey, Edge, PaneId, TabLayout};
 fn catalog_target(
     summaries: &[crate::conversations::ConversationSummary],
     key: &ChatKey,
-    owner: String,
+    owner: impl FnOnce() -> String,
 ) -> Option<Target> {
-    let summary = summaries.iter().find(|summary| &summary.key == key)?;
     let ChatKey::Proteus(dir) = key else {
         return None;
     };
+    let summary = summaries.iter().find(|summary| &summary.key == key)?;
+    let parent = summary.parent.as_ref()?;
+    let session_id = summary.proteus_session_id?;
     Some(Target {
-        owner,
-        parent: summary.parent.as_ref()?.tab_id(),
+        owner: owner(),
+        parent: parent.tab_id(),
         child_thread_id: None,
         session: AppSubagentSession {
-            session_id: summary.proteus_session_id?,
+            session_id,
             session_dir: dir.clone(),
         },
     })
@@ -47,7 +49,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(target) = catalog_target(&self.sessions, key, self.chat_space_root(key)) else {
+        let Some(target) = catalog_target(&self.sessions, key, || self.chat_space_root(key)) else {
             return false;
         };
         if !self.begin_navigation(cx) {
@@ -505,14 +507,14 @@ mod tests {
         let summaries =
             crate::conversations::from_proteus(vec![summary(1, None), summary(2, Some(1))]);
         let root = summaries[0].key.tab_id();
-        let target = catalog_target(&summaries, &summaries[1].key, root.clone()).unwrap();
+        let target = catalog_target(&summaries, &summaries[1].key, || root.clone()).unwrap();
         assert_eq!(target.owner, root);
         assert_eq!(target.parent, root);
         assert_eq!(target.child_thread_id, None);
         assert_eq!(target.session.session_id, uuid::Uuid::from_u128(2));
         assert_eq!(target.session.session_dir, std::path::Path::new("/saved/2"));
         assert_eq!(Target::parse(&target.id()), Some(target));
-        assert!(catalog_target(&summaries, &summaries[0].key, root).is_none());
+        assert!(catalog_target(&summaries, &summaries[0].key, || root).is_none());
     }
     #[::core::prelude::v1::test]
     fn child_document_reuses_right_pane_and_keeps_parent_command_context() {

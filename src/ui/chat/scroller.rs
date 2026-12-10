@@ -730,9 +730,8 @@ impl ChatScroller {
         cx.notify();
     }
 
-    /// A following list stays at its end. In history, keep the reader's
-    /// relative position in the top row when its text reflows. Called before
-    /// the list lays out at `size`.
+    /// Keep a following list at the end and reserve a paused reader's tail
+    /// before native layout. Width remeasurement is handled by update_viewport.
     fn keep_end(&mut self, size: gpui_kit::Size<Pixels>) -> bool {
         self.scrollbar.set_viewport_width(size.width);
         let last = self.size.replace(size);
@@ -758,10 +757,6 @@ impl ChatScroller {
                 // Rows above are unmeasured now, so the offset reads lower
                 // without the user scrolling.
                 self.last_offset = None;
-            } else if last.is_some_and(|last| last.width != size.width) {
-                // Save the fraction before GPUI invalidates the old heights.
-                // An absolute offset can extend past the rewrapped row.
-                self.list.remeasure();
             }
         }
         retained
@@ -790,6 +785,11 @@ impl ChatScroller {
             self.renderer_generation = renderer_generation;
             self.remeasure(cx);
         } else if width_changed {
+            if old_width.is_some() && !self.following {
+                // Preserve the top row's fraction before native reflow.
+                // A renderer change above already remeasures the same rows.
+                self.list.remeasure();
+            }
             self.refresh_height_binding(cx);
         }
     }
@@ -901,9 +901,7 @@ impl ChatScroller {
     }
 
     fn step_frame(&mut self, now: Instant, window: &Window, cx: &mut Context<Self>) -> FrameStep {
-        let before = self.list.logical_scroll_top();
-        let step = self.step(now, motion::plays(cx));
-        let after = self.list.logical_scroll_top();
+        let (step, before, after) = self.advance_frame(now, motion::plays(cx));
         if let Some(owner) = &self.selection_owner
             && before != after
         {
@@ -933,8 +931,13 @@ impl ChatScroller {
         step
     }
 
-    /// Advance following by one frame and classify the work still to draw.
+    #[cfg(test)]
     fn step(&mut self, now: Instant, animate: bool) -> FrameStep {
+        self.advance_frame(now, animate).0
+    }
+
+    /// Advance following and report the same anchors to layout and selection.
+    fn advance_frame(&mut self, now: Instant, animate: bool) -> (FrameStep, ListOffset, ListOffset) {
         let before = self.list.logical_scroll_top();
         let positioning = self.scrollbar.settle();
         let forward_room = if self.dirty || positioning {
@@ -974,7 +977,7 @@ impl ChatScroller {
         let dirty = std::mem::take(&mut self.dirty);
         let had_hold = self.hold.is_some();
         if self.hold(now, offset) {
-            return FrameStep::Layout;
+            return (FrameStep::Layout, before, self.list.logical_scroll_top());
         }
         let tail_changed = self.settle_tail();
         let mut moved = wheeling;
@@ -994,7 +997,7 @@ impl ChatScroller {
                     self.list.scroll_to_end();
                     // The end anchor reads past the content until laid out.
                     self.last_offset = None;
-                    return FrameStep::Layout;
+                    return (FrameStep::Layout, before, self.list.logical_scroll_top());
                 }
                 let share = 1. - (-dt / GLIDE_SECONDS).exp();
                 self.list.scroll_by((gap * share).max(px(1.)).min(gap));
@@ -1012,17 +1015,19 @@ impl ChatScroller {
         } else {
             offset
         });
-        self.last_logical_offset = Some(self.list.logical_scroll_top());
-        if dirty || had_hold || tail_changed || positioning {
+        let after = self.list.logical_scroll_top();
+        self.last_logical_offset = Some(after);
+        let step = if dirty || had_hold || tail_changed || positioning {
             FrameStep::Layout
-        } else if moved || before != self.list.logical_scroll_top() {
+        } else if moved || before != after {
             // The last queued wheel step can move the list with no pixels
             // remaining. Draw that offset even after the queue is empty.
             FrameStep::Scroll
         } else {
             self.last_frame = None;
             FrameStep::Idle
-        }
+        };
+        (step, before, after)
     }
 }
 

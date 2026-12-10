@@ -253,8 +253,11 @@ impl Shortcuts {
     }
 
     fn set(&mut self, command: Command, chords: Vec<String>) {
-        let defaults: Vec<String> = command.defaults().iter().map(|it| it.to_string()).collect();
-        if chords == defaults {
+        if chords
+            .iter()
+            .map(String::as_str)
+            .eq(command.defaults().iter().copied())
+        {
             self.0.remove(command.id());
         } else {
             self.0.insert(command.id().to_string(), chords);

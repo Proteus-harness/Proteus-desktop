@@ -7,6 +7,7 @@ mod schedule;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -39,7 +40,8 @@ enum Stored {
 }
 
 struct Slot {
-    key: Key,
+    // Retained elements and their scene leases share the immutable view key.
+    key: Rc<Key>,
     ticket: u64,
     owner: Arc<()>,
     /// A reconnect permits one retry if this pre-existing attempt fails.
@@ -49,7 +51,7 @@ struct Slot {
 
 impl Slot {
     fn matches(&self, key: &Key, ticket: u64) -> bool {
-        self.key == *key && self.ticket == ticket && matches!(self.state, Stored::Loading)
+        self.key.as_ref() == key && self.ticket == ticket && matches!(self.state, Stored::Loading)
     }
 
     /// Called only after the completion's key/ticket/Loading check.
@@ -195,7 +197,7 @@ impl Chat {
             self.sent_images.by_id.insert(
                 id,
                 Slot {
-                    key,
+                    key: Rc::new(key),
                     ticket,
                     owner,
                     rearm_on_failure: false,
@@ -217,10 +219,25 @@ pub(super) fn thumbnail_edge(window: &Window, cx: &App) -> u32 {
 }
 
 fn sent_image_tooltip(name: &str, state: Option<&Stored>) -> Option<SharedString> {
-    match state {
-        Some(Stored::Failed(reason)) => Some(format!("{name}: {reason}").into()),
-        _ if name.is_empty() => None,
-        _ => Some(name.into()),
+    let detail = match state {
+        Some(Stored::Failed(reason)) if !reason.trim().is_empty() => Some(reason.as_ref()),
+        Some(Stored::Failed(_)) => Some("Не удалось загрузить миниатюру"),
+        Some(Stored::Loading | Stored::Waiting) => Some("Ожидание миниатюры"),
+        _ => None,
+    };
+    match (name.trim().is_empty(), detail) {
+        (true, None) => None,
+        (true, Some(detail)) => Some(detail.into()),
+        (false, None) => Some(name.into()),
+        (false, Some(detail)) => Some(format!("{name}: {detail}").into()),
+    }
+}
+
+fn sent_image_placeholder_icon(state: &Stored) -> Lucide {
+    if matches!(state, Stored::Failed(_)) {
+        Lucide::ImageOff
+    } else {
+        Lucide::LoaderCircle
     }
 }
 
@@ -233,10 +250,11 @@ pub(super) fn render_sent_images(
         return None;
     }
     let theme = cx.theme();
-    let thumbs = images.iter().map(|image| {
+    let thumbs = images.iter().enumerate().map(|(index, image)| {
         let slot = store.by_id.get(&image.id);
         let frame = div()
-            .id(ElementId::Name(image.id.clone().into()))
+            // Repeated bytes share a bitmap, not a hover/animation owner.
+            .id(ElementId::named_usize(image.id.clone(), index))
             .size(prefs::scaled(THUMB))
             .flex_none()
             .rounded(theme.radius)
@@ -264,12 +282,17 @@ pub(super) fn render_sent_images(
                     )
                 })
                 .into_any_element(),
-            Some((_, Stored::Failed(_))) => frame
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(Lucide::ImageOff).small().tone(IconTone::Muted))
-                .into_any_element(),
+            Some((_, state @ (Stored::Failed(_) | Stored::Loading | Stored::Waiting))) => {
+                // Waiting includes rearmed failures and requests not yet admitted.
+                // A static icon distinguishes waiting from failure without a ticker.
+                let icon = sent_image_placeholder_icon(state);
+                frame
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).small().tone(IconTone::Muted))
+                    .into_any_element()
+            }
             _ => frame.into_any_element(),
         }
     });

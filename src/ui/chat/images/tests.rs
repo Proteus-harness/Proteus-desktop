@@ -9,7 +9,7 @@ fn stale_completion_cannot_replace_a_rerequest_with_same_image_id() {
         edge: 96,
     };
     let slot = Slot {
-        key: key.clone(),
+        key: Rc::new(key.clone()),
         ticket: 10,
         owner: Arc::new(()),
         rearm_on_failure: false,
@@ -50,7 +50,7 @@ fn cache_eviction_invalidates_ready_before_render_even_when_old_arc_survives() {
     images.by_id.insert(
         key.id.clone(),
         Slot {
-            key: key.clone(),
+            key: Rc::new(key.clone()),
             ticket: 1,
             owner,
             rearm_on_failure: false,
@@ -129,12 +129,12 @@ fn retained_loader_cannot_reupload_evicted_bitmap_even_while_cleanup_holds_raw_i
 
 fn retry_slot(id: &str, state: Stored) -> Slot {
     Slot {
-        key: Key {
+        key: Rc::new(Key {
             connection: 41,
             dir: "retry-fixture".into(),
             id: id.into(),
             edge: 96,
-        },
+        }),
         ticket: 101,
         owner: Arc::new(()),
         rearm_on_failure: false,
@@ -160,7 +160,7 @@ fn real_owner_changes_release_thumbnails_without_a_text_row_sweep() {
     ] {
         let mut images = SentImages::default();
         let mut slot = retry_slot(id, Stored::Waiting);
-        let key = slot.key.clone();
+        let key = slot.key.as_ref().clone();
         let bitmap = SHARED.with(|shared| {
             let preview = decode::Preview {
                 image: Arc::new(RenderImage::new(vec![image::Frame::new(
@@ -202,7 +202,7 @@ fn failure_before_reconnect_is_rearmed_only_for_the_next_demanded_render() {
     let id = "rearm-existing-failure";
     let mut images = SentImages::default();
     let mut slot = retry_slot(id, Stored::Loading);
-    let key = slot.key.clone();
+    let key = slot.key.as_ref().clone();
     slot.complete(Err("temporary fixture error".into()));
     images.by_id.insert(id.into(), slot);
     for _ in 0..3 {
@@ -268,7 +268,7 @@ fn rearming_preserves_ready_waiting_and_current_attempt_identity() {
     ] {
         images.by_id.insert(id.into(), retry_slot(id, state));
     }
-    let key = images.by_id["rearm-loading"].key.clone();
+    let key = images.by_id["rearm-loading"].key.as_ref().clone();
     let owner = images.by_id["rearm-loading"].owner.clone();
     images.rearm_after_reconnect();
     assert!(matches!(

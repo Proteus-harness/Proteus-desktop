@@ -8,6 +8,7 @@ use std::time::Instant;
 use super::Chat;
 use super::row_layout::RowContext;
 use super::scroller::{ChatList, ChatScroller, FooterState};
+use crate::transcript::{ToolGroup, tool_chain, tool_chain_key, tool_group};
 use crate::ui::{motion, prefs};
 
 impl Render for Chat {
@@ -29,42 +30,40 @@ impl Render for Chat {
         self.prepare_tool_diffs(cx);
         let compact_tools = prefs::visual(cx).view.compact_tools;
         let last_visible = self.last_visible_row();
-        let tail_chain = last_visible.and_then(|row| self.chain_at(row, compact_tools));
-        let tail_row = tail_chain.as_ref().map(|rows| rows.start).or(last_visible);
+        let tail_group = last_visible
+            .filter(|_| compact_tools)
+            .and_then(|row| tool_group(self.display_transcript().entries(), row));
+        let tail_row = match &tail_group {
+            Some(ToolGroup::Folded(rows)) => Some(rows.start),
+            _ => last_visible,
+        };
         self.prepare_turn_stamp(tail_row, cx);
-        let activity_chain = tail_chain.or_else(|| {
-            // Streamed reasoning can briefly sit after a folded run while
-            // the model decides its next call. It should not shuttle the
-            // status into the footer and back for each reasoning segment.
-            let entries = self.display_transcript().entries();
-            let row = last_visible?;
-            if !compact_tools || entries[row].role != crate::transcript::Role::Reasoning {
-                return None;
-            }
-            let Some(crate::transcript::ToolGroup::Unfolded(rows)) =
-                crate::transcript::tool_group(entries, row)
-            else {
-                return None;
-            };
-            self.chain_at(rows.start.checked_sub(1)?, true)
-        });
         let live = !self.archived();
         let activity = live.then(|| self.session.activity()).flatten();
+        let activity_chain = activity.as_ref().and_then(|_| {
+            let entries = self.display_transcript().entries();
+            let rows = match tail_group? {
+                ToolGroup::Folded(rows) => rows,
+                ToolGroup::Unfolded(rows) => {
+                    // A live reasoning tail still belongs to the folded run
+                    // immediately before it for the activity label.
+                    if entries[last_visible?].role != crate::transcript::Role::Reasoning {
+                        return None;
+                    }
+                    tool_chain(entries, rows.start.checked_sub(1)?)?
+                }
+            };
+            let head = tool_chain_key(entries, &rows);
+            Some((entries[rows.start].key, self.chain_open(head)))
+        });
         let receipt = live
             .then(|| self.session.feedback.latest_receipt())
             .flatten()
             .map(|(send, previous)| (send.id.clone(), send.status(), previous));
-        let activity_head = activity_chain.as_ref()
-            .filter(|_| {
-                activity.is_some()
-                    && receipt.is_none()
-                    && self.history.at_live_tail(&self.session.transcript)
-            })
-            .and_then(|rows| {
-                let entries = self.display_transcript().entries();
-                let head = crate::transcript::tool_chain_key(entries, rows);
-                (!self.chain_open(head)).then_some(entries[rows.start].key)
-            });
+        let activity_head = activity_chain.and_then(|(key, open)| {
+            (!open && receipt.is_none() && self.history.at_live_tail(&self.session.transcript))
+                .then_some(key)
+        });
         let caption_changed = activity.as_ref().is_some_and(|activity| {
             self.thinking_caption.update(cx, |caption, cx| {
                 caption.set_caption(activity.text, activity.animated, cx)
@@ -84,9 +83,8 @@ impl Render for Chat {
             thinking: activity.is_some() && activity_head.is_none() && !tool_already_shown,
             receipt,
         };
-        let indent_activity = footer_state.thinking && activity_chain.as_ref().is_some_and(|rows| {
-            self.chain_open(crate::transcript::tool_chain_key(self.display_transcript().entries(), rows))
-        });
+        let indent_activity = footer_state.thinking
+            && activity_chain.is_some_and(|(_, open)| open);
         let running = self.session.connected && self.session.running();
         // The track spans the composer, while its handle measures the list.
         let scrollbar = Scrollbar::vertical(&self.scrollbar)

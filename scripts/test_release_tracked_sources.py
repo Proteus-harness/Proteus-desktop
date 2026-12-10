@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -73,8 +74,7 @@ class TrackedSourcesTests(unittest.TestCase):
         self.put(self.modules, f"{adapter}/untracked.txt", b"not for portable")
         self.git(self.core, "add", "--", sdk)
         self.git(self.modules, "add", "--", f"{adapter}/sdk-pin.json", f"{adapter}/inspect.mjs")
-        with patch.object(portable_modules, "require_node"):
-            portable_modules.assemble(self.core, self.modules, self.stage)
+        portable_modules.assemble(self.core, self.modules, self.stage)
         self.assertEqual((self.stage / "share/modules/hook-process/worker.mjs").read_bytes(), worker)
         self.assertEqual((self.stage / "share/modules/hook-process/LICENSE").read_text(), "core")
         self.assertEqual((self.stage / "share/modules/claude-command-hooks/LICENSE").read_text(), "modules")
@@ -82,17 +82,29 @@ class TrackedSourcesTests(unittest.TestCase):
         self.assertTrue((self.stage / "bin/proteus-hook-worker").stat().st_mode & 0o111)
 
         (self.core / sdk / "worker.mjs").write_bytes(b"pin mismatch")
-        with patch.object(portable_modules, "require_node"):
-            with self.assertRaisesRegex(SystemExit, "Portable hook SDK pin mismatch"):
-                portable_modules.assemble(self.core, self.modules, self.stage)
+        with self.assertRaisesRegex(SystemExit, "Portable hook SDK pin mismatch"):
+            portable_modules.assemble(self.core, self.modules, self.stage)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "raw Linux filesystem name")
+    def test_core_preserves_tracked_config_filename_bytes(self):
+        raw_name = b"profile-\xff.toml"
+        name = Path("configs") / os.fsdecode(raw_name)
+        contents = b"fixture config"
+        self.put(self.core, name, contents, mode=0o640)
+        self.git(self.core, "add", "--", name)
+        self.install_core()
+
+        installed, = (self.stage / "share/configs").iterdir()
+        self.assertEqual(os.fsencode(installed.name), raw_name)
+        self.assertEqual(installed.read_bytes(), contents)
+        self.assertEqual(installed.stat().st_mode & 0o777, 0o640)
 
     def test_core_may_have_no_configs_but_hook_inventory_is_required(self):
         self.install_core()
         self.assertTrue((self.stage / "bin/proteus").is_file())
         self.assertFalse((self.stage / "share/configs").exists())
-        with patch.object(portable_modules, "require_node"):
-            with self.assertRaisesRegex(SystemExit, "No tracked module sources"):
-                portable_modules.assemble(self.core, self.modules, self.stage)
+        with self.assertRaisesRegex(SystemExit, "No tracked module sources"):
+            portable_modules.assemble(self.core, self.modules, self.stage)
 
 
 if __name__ == "__main__":

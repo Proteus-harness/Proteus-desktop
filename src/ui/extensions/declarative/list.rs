@@ -125,8 +125,16 @@ impl Kind for ListRows {
                 && hint != row.label.trim()
                 && !row.meta.iter().any(|part| hint == part.trim())
         };
-        let hint = row.hint.clone().filter(|hint| additional(hint));
-        let detail = row.hint_detail.clone().filter(|hint| additional(hint));
+        let hint = row
+            .hint
+            .as_deref()
+            .filter(|hint| additional(hint))
+            .map(SharedString::from);
+        let detail = row
+            .hint_detail
+            .as_deref()
+            .filter(|hint| additional(hint))
+            .map(SharedString::from);
         v_flex()
             .id(("list-row", index))
             .tip_anchor(anchor)

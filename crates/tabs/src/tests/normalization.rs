@@ -300,3 +300,37 @@ fn alternating_axis_wrappers_collapse_in_one_settlement_without_tree_retry() {
         round_trip_and_settled(&mut layout);
     }
 }
+
+#[test]
+fn empty_placeholder_uses_leaf_size_then_focus_then_reading_order() {
+    let mut layout = layout(
+        vec![
+            split(
+                Axis::Row,
+                Size::Fixed(200.),
+                vec![
+                    leaf(3, &[], Size::Fixed(100.), true),
+                    leaf(2, &[], Size::Weight(1.), false),
+                ],
+            ),
+            leaf(1, &[], Size::Weight(1.), false),
+        ],
+        3,
+    );
+
+    // The outer fixed split does not make its weighted child fixed.
+    assert!(!layout.can_close(PaneId(2)));
+    assert!(layout.can_close(PaneId(1)));
+    assert!(layout.can_close(PaneId(3)));
+
+    // Focus selects the other weighted candidate.
+    layout.focused = PaneId(1);
+    assert!(layout.can_close(PaneId(2)));
+    assert!(!layout.can_close(PaneId(1)));
+
+    // A populated pane means there is no all-empty placeholder.
+    layout.open("files:a", |_| false);
+    assert!(layout.can_close(PaneId(2)));
+    assert!(layout.can_close(PaneId(1)));
+    assert!(layout.can_close(PaneId(3)));
+}

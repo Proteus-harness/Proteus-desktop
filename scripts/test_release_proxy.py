@@ -108,7 +108,7 @@ class PortableProxyTests(unittest.TestCase):
             tools = root / "launcher tools"
             tools.mkdir()
             for name in ("dirname", "readlink", "mkdir", "basename", "cp", "python3"):
-                (tools / name).symlink_to(shutil.which(name))
+                (tools / name).symlink_to(sys.executable if name == "python3" else shutil.which(name))
             env["PATH"] = str(tools)
             for key in ("PROTEUS_CODEX_EXECUTABLE", "npm_config_prefix", "NPM_CONFIG_PREFIX"):
                 env.pop(key, None)

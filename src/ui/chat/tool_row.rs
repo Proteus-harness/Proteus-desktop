@@ -118,7 +118,7 @@ pub(super) fn render_tool(
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let key = entry.key;
-    let diff = chat.tool_diffs.get(&key).map(|diff| diff.view.clone());
+    let diff = chat.tool_diffs.get(&key);
     let muted = cx.theme().chat_secondary_foreground;
     let fold = Fold {
         key,
@@ -373,7 +373,7 @@ fn clipped_surface(surface: Div, clip: bool, cx: &App) -> Div {
 fn tool_details(
     fold: &Fold<'_>,
     tool: &AppTranscriptTool,
-    diff: Option<Entity<crate::ui::diff::DiffView>>,
+    diff: Option<&super::thread::PreparedDiff>,
     cx: &App,
 ) -> Div {
     let key = fold.key;
@@ -388,6 +388,13 @@ fn tool_details(
         .into_iter()
         .flatten()
         .peekable();
+    let diff = patch
+        .and_then(|patch| diff?.view_for_patch(tool, patch, cx))
+        .filter(|view| view.read(cx).has_files());
+    let has_plan = plan.peek().is_some();
+    let failed = matches!(tool.status.as_str(), "failed" | "denied");
+    // A stale or empty preview cannot stand in for a real tool result.
+    let show_result = failed || (diff.is_none() && !has_plan);
     let details = match patch {
         Some(_) => details.children(diff.map(|diff| {
             clipped_surface(
@@ -401,16 +408,10 @@ fn tool_details(
                 cx,
             )
         })),
-        None if plan.peek().is_some() => details.child(plan_list(plan, cx)),
+        None if has_plan => details.child(plan_list(plan, cx)),
         None if code_mode => details,
         None => details.children(argument_details(fold, tool, cx)),
     };
-    let failed = matches!(tool.status.as_str(), "failed" | "denied");
-    let show_result = failed
-        || !matches!(
-            tool.name.as_str(),
-            tool_display::APPLY_PATCH | tool_display::UPDATE_PLAN
-        );
     let result = tool
         .result
         .as_deref()
@@ -488,7 +489,10 @@ fn argument_details<'a>(
                 .map(|text| code_block(row_id("tool-paths", key), text, cx).into_any_element())
         });
     let mono = theme.mono_font_family.clone();
-    let rows = tool_display::other_args(args, subject_key).map(move |(name, value)| {
+    // A headline subject is only excluded when the details actually show it.
+    // Non-text subjects without a dedicated preview still belong in the list.
+    let shown_subject = full_subject.as_ref().and(subject_key);
+    let rows = tool_display::other_args(args, shown_subject).map(move |(name, value)| {
         let part = BlockPart::Argument(name.to_owned().into());
         let value_id = part.id("argument", key);
         match value {

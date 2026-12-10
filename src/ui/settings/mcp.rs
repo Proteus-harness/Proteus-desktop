@@ -26,7 +26,7 @@ pub(super) fn mcp_key(server: &str) -> String {
 
 /// Disclosure key of the folded fields of a profile server.
 pub(super) fn mcp_advanced_key(server: &str) -> String {
-    format!("{}:advanced", mcp_key(server))
+    format!("mcp-advanced:{server}")
 }
 
 impl SettingsView {
@@ -105,9 +105,13 @@ impl SettingsView {
         };
         let mut chips = vec![chip(origin, Tone::Muted, cx)];
         let invalid = server.configured.is_some_and(|(ix, _)| {
-            mcp_problems(&self.draft, self.addons())
-                .iter()
-                .any(|problem| problem.index == ix)
+            self.editors
+                .mcp
+                .get(&ix)
+                .is_some_and(|form| form.has_errors())
+                || mcp_problems(&self.draft, self.addons())
+                    .iter()
+                    .any(|problem| problem.index == ix)
         });
         if invalid {
             chips.push(chip("нужно исправить", Tone::Danger, cx));
@@ -228,5 +232,19 @@ impl SettingsView {
             );
         }
         content.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mcp_advanced_key, mcp_key};
+
+    #[test]
+    fn advanced_fields_do_not_share_a_disclosure_with_a_named_server() {
+        assert_ne!(mcp_advanced_key("tools"), mcp_key("tools:advanced"));
+        assert_ne!(
+            mcp_advanced_key("package:tools"),
+            mcp_key("package:tools:advanced")
+        );
     }
 }

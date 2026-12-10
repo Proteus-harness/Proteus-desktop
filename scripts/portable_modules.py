@@ -28,8 +28,7 @@ def install_launcher(portable, name, entry):
 
 
 def assemble(core, modules, portable):
-    """Ship hook sources/SDK without installing or enabling any hook profile."""
-    require_node()
+    """Copy the hook SDK after portable's Node preflight, without enabling hooks."""
     adapter = portable / "share/modules/claude-command-hooks"
     sdk = portable / "share/modules/hook-process"
     copy_tracked(modules, "hook/claude-command-hooks", adapter)

@@ -31,6 +31,7 @@ other = []
 
     def test_effective_features_follow_defaults_aliases_and_cargo_boundary(self):
         for flags in ([], ["--features", "other"], ["--all-features"],
+                      ["--no-default-features", "--all-features"],
                       ["--no-default-features", "--features=ghostty-vt"],
                       ["--no-default-features", "--features", "other,terminal"],
                       ["--no-default-features", "-Fghostty-vt"],
@@ -48,6 +49,15 @@ other = []
                       ["--no-default-features", "--", "-F=ghostty-vt"],
                       ["--no-default-features", "--", "--features=ghostty-vt"]):
             with self.subTest(flags=flags):
+                self.assertFalse(desktop_toolchain.needs_ghostty(self.root, flags))
+
+    def test_no_feature_roots_never_reads_manifest_for_toolchain_selection(self):
+        for flags in (
+            ["--no-default-features"],
+            ["--release", "--no-default-features", "--", "--all-features", "-Fghostty-vt"],
+        ):
+            with self.subTest(flags=flags), patch.object(
+                    Path, "read_text", side_effect=AssertionError("unexpected Cargo.toml read")):
                 self.assertFalse(desktop_toolchain.needs_ghostty(self.root, flags))
 
     def test_disabled_engine_never_prepares_or_changes_supplied_environment(self):

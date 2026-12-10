@@ -11,6 +11,42 @@ import sources
 
 
 class SourceResolutionTests(unittest.TestCase):
+    def test_malformed_delivery_pin_does_not_touch_git_or_create_checkout(self):
+        for entry in ({"rev": "main"}, {"rev": "1234abcd"}, {"rev": "A" * 40},
+                      {"rev": "a" * 39 + "z"}, {"rev": 42}, {"rev": None}, {}):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "repositories.json").write_text(json.dumps({"extensions": {
+                    "env": "PROTEUS_TEST_EXTENSIONS", "local": "sibling",
+                    "marker": "Cargo.toml", "url": "file:///not-fetched", **entry,
+                }}))
+                with (
+                    patch.object(sources, "ROOT", root),
+                    patch.object(subprocess, "run", side_effect=AssertionError("Git called")) as git,
+                    patch.object(subprocess, "check_output", side_effect=AssertionError("Git status called")) as status,
+                    self.assertRaisesRegex(SystemExit, "extensions must pin a full commit SHA"),
+                ):
+                    sources.resolve("extensions", pinned=True)
+                git.assert_not_called()
+                status.assert_not_called()
+                self.assertFalse((root / "build").exists())
+
+    def test_unpinned_override_does_not_need_a_delivery_pin(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            local = root / "an ordinary worktree"
+            local.mkdir()
+            (local / "Cargo.toml").touch()
+            (root / "repositories.json").write_text(json.dumps({"extensions": {
+                "env": "PROTEUS_TEST_EXTENSIONS", "local": "sibling", "marker": "Cargo.toml",
+                "rev": "development-branch",
+            }}))
+            with (patch.object(sources, "ROOT", root),
+                  patch.dict(os.environ, {"PROTEUS_TEST_EXTENSIONS": str(local)}),
+                  patch.object(subprocess, "run") as git):
+                self.assertEqual(sources.resolve("extensions"), local)
+            git.assert_not_called()
+
     def test_pinned_cached_source_does_not_inspect_the_development_sibling(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

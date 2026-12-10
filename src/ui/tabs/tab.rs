@@ -122,10 +122,25 @@ impl Workspace {
                 tooltip: Some("Терминал команды агента".into()),
             };
         }
-        if super::super::chat::readonly::Target::parse(id).is_some() {
+        if let Some(target) = super::super::chat::readonly::Target::parse(id) {
+            // A reused path is not the same saved child.
+            let title = self
+                .sessions
+                .iter()
+                .find(|summary| {
+                    summary.proteus_session_id == Some(target.session.session_id)
+                        && summary.key.proteus_dir() == Some(target.session.session_dir.as_path())
+                })
+                .map(|summary| {
+                    prefs::current(cx)
+                        .sessions
+                        .title(&summary.key)
+                        .unwrap_or_else(|| crate::ui::format::session_title_text(summary))
+                })
+                .unwrap_or("Чат субагента");
             return TabLabel {
                 icon: Icon::new(Lucide::MessageSquare),
-                title: "Чат субагента".into(),
+                title: title.into(),
                 tooltip: Some("Сохранённая история · только просмотр".into()),
             };
         }

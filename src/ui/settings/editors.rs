@@ -2,7 +2,10 @@
 //! are created for the parameters visible on the current page and rebuilt
 //! whenever the draft changes from outside them.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    rc::Rc,
+};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::*;
@@ -68,7 +71,21 @@ pub(super) struct TextField {
     pub revision: EditorRevision,
     /// Tag search is raw pending input, not the array's rendered value.
     pending_only: bool,
+    default: Option<Rc<Value>>,
     _subscription: Subscription,
+}
+
+impl TextField {
+    fn needs_refresh(&self, inherits_default: bool, default: Option<&Value>) -> bool {
+        self.revision.needs_refresh()
+            || (inherits_default
+                && self.revision.last_edit == 0
+                && self.default.as_deref() != default)
+    }
+}
+
+fn text_default(field: &ConfigField) -> Option<&Value> {
+    field.default.as_ref().filter(|default| !default.is_null())
 }
 
 pub(super) struct JsonField {
@@ -116,15 +133,35 @@ impl Editors {
 
     pub fn has_errors(&self) -> bool {
         self.models.has_errors()
-            || self.fields.values().any(|field| field.error.is_some())
-            || self.json.values().any(|field| field.error.is_some())
+            || self.invalid_parameter_slots().next().is_some()
             || self.mcp.values().any(McpForm::has_errors)
     }
 
     pub(super) fn form_error(&self, slot: &str, module: &str) -> bool {
-        self.fields.iter().any(|(path, field)| {
-            path.slot == slot && path.module == module && field.error.is_some()
-        })
+        self.invalid_text_paths()
+            .any(|path| path.slot == slot && path.module == module)
+    }
+
+    pub(super) fn group_error(&self, prefix: &FieldPath) -> bool {
+        self.invalid_text_paths()
+            .any(|path| path.starts_with(prefix))
+    }
+
+    /// Raw invalid input has an owner even when no value reached the draft.
+    pub(super) fn invalid_parameter_slots(&self) -> impl Iterator<Item = &str> {
+        self.invalid_text_paths()
+            .map(|path| path.slot.as_str())
+            .chain(
+                self.json.iter().filter_map(|((slot, _), field)| {
+                    field.error.is_some().then_some(slot.as_str())
+                }),
+            )
+    }
+
+    fn invalid_text_paths(&self) -> impl Iterator<Item = &FieldPath> {
+        self.fields
+            .iter()
+            .filter_map(|(path, field)| field.error.is_some().then_some(path))
     }
 
     fn forget_form(&mut self, slot: &str, module: &str) {
@@ -305,9 +342,11 @@ impl SettingsView {
             else {
                 continue;
             };
-            let mut prepare = |path, format, field, tags| {
+            let mut prepare = |path, format, field, tags: bool| {
+                let inherits_default = !tags && self.draft.value(&path).is_none();
                 let entry = self.editors.fields.entry(path);
-                if matches!(&entry, Entry::Occupied(entry) if !entry.get().revision.needs_refresh())
+                if matches!(&entry, Entry::Occupied(entry)
+                    if !entry.get().needs_refresh(inherits_default, text_default(field)))
                 {
                     return;
                 }
@@ -335,6 +374,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> TextField {
         let key = path.clone();
+        let default = if tags {
+            None
+        } else {
+            text_default(field).cloned().map(Rc::new)
+        };
         let (input, subscription) = if tags {
             let field = field.clone();
             let state = cx
@@ -358,17 +402,19 @@ impl SettingsView {
             );
             (TextInput::Line(state), subscription)
         } else {
-            let default = field.default.clone().filter(|default| !default.is_null());
-            let placeholder = default
-                .as_ref()
-                .map(|value| format_value(format, value))
-                .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| "Не задано".to_string());
-            let text = draft
-                .value(path)
-                .or(default.as_ref())
+            let default_text = default
+                .as_deref()
                 .map(|value| format_value(format, value))
                 .unwrap_or_default();
+            let text = draft
+                .value(path)
+                .map_or_else(|| default_text.clone(), |value| format_value(format, value));
+            let placeholder = if default_text.is_empty() {
+                "Не задано".to_string()
+            } else {
+                default_text
+            };
+            let edit_default = default.clone();
             if format.is_multiline() {
                 let state = cx.new(|cx| {
                     TextareaState::new(window, cx)
@@ -381,7 +427,7 @@ impl SettingsView {
                         if matches!(event, InputEvent::Change) {
                             let text = state.read(cx).value();
                             this.grow_editor(&state, &text, cx);
-                            this.text_changed(&key, format, default.as_ref(), &text, cx);
+                            this.text_changed(&key, format, edit_default.as_deref(), &text, cx);
                         }
                     });
                 (TextInput::Area(state), subscription)
@@ -396,7 +442,7 @@ impl SettingsView {
                     cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
                         if matches!(event, InputEvent::Change) {
                             let text = state.read(cx).value();
-                            this.text_changed(&key, format, default.as_ref(), &text, cx);
+                            this.text_changed(&key, format, edit_default.as_deref(), &text, cx);
                         }
                     });
                 (TextInput::Line(state), subscription)
@@ -407,6 +453,7 @@ impl SettingsView {
             error: None,
             revision: EditorRevision::default(),
             pending_only: tags,
+            default,
             _subscription: subscription,
         }
     }

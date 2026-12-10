@@ -17,7 +17,7 @@ use super::widgets::changed_dot;
 use crate::declarative::manifest::Installed;
 use crate::settings::catalog::{
     CLIENT_PAGES, CONNECTION_PAGES, PROFILE_PAGES, PageId, SESSION_STORAGE_SLOT, area_page,
-    page_description, page_title, slot_pages,
+    page_description, page_title, slot_page, slot_pages,
 };
 use crate::ui::extensions;
 use crate::ui::fade::faded;
@@ -252,6 +252,7 @@ impl SettingsView {
                     .areas(&self.baseline)
                     .iter()
                     .map(area_page)
+                    .chain(self.editors.invalid_parameter_slots().map(slot_page))
                     .collect();
                 let item = |page| item(page, &changed);
                 self.nav_keys(v_flex().id("settings-pages"))

@@ -445,13 +445,14 @@ impl Runtime {
         }));
     }
 
+    /// Return whether the mounted content can keep showing the appended prefix.
     pub(super) fn set_content(
         &mut self,
         view: &str,
         content: Arc<Content>,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(attached) = self.views.get_mut(view) {
+    ) -> bool {
+        let append = if let Some(attached) = self.views.get_mut(view) {
             let append = attached.content.as_ref().is_some_and(|previous| {
                 previous.language == content.language
                     && previous.context == content.context
@@ -465,10 +466,14 @@ impl Runtime {
                 attached.queue.replace_source_line(content.source_revision);
             }
             attached.content = Some(content);
-        }
+            append
+        } else {
+            false
+        };
         if self.process.is_some() {
             self.render(view, cx);
         }
+        append
     }
 
     fn content_finished(&mut self, view: &str, revision: Option<u64>, cx: &mut Context<Self>) {

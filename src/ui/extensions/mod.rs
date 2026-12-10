@@ -240,13 +240,21 @@ pub(super) fn ids() -> Vec<&'static str> {
     catalog().iter().map(|entry| entry.id()).collect()
 }
 
-/// Ids of extensions with an icon, in catalog order.
-pub(super) fn badge_ids() -> Vec<&'static str> {
-    catalog()
+fn badge_ids_in(catalog: &[&'static Installed]) -> impl Iterator<Item = &'static str> {
+    catalog
         .iter()
         .filter(|entry| entry.manifest.surfaces.badge.is_some())
         .map(|entry| entry.id())
-        .collect()
+}
+
+/// Ids of extensions with an icon, in catalog order.
+pub(super) fn badge_ids() -> Vec<&'static str> {
+    declarative::with_catalog(|catalog| badge_ids_in(catalog).collect())
+}
+
+/// Resolve a single dragged badge without copying either catalog.
+pub(super) fn badge_id(id: &str) -> Option<&'static str> {
+    declarative::with_catalog(|catalog| badge_ids_in(catalog).find(|known| *known == id))
 }
 
 pub(super) fn badge_place(entry: &Installed, cx: &App) -> BadgePlace {
@@ -276,11 +284,7 @@ pub(super) fn fits(place: BadgePlace, entry: &Installed) -> bool {
 pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Installed)> {
     let catalog = catalog();
     let extensions = &prefs::visual(cx).extensions;
-    let known: Vec<_> = catalog
-        .iter()
-        .filter(|entry| entry.manifest.surfaces.badge.is_some())
-        .map(|entry| entry.id())
-        .collect();
+    let known: Vec<_> = badge_ids_in(&catalog).collect();
     extensions
         .badges_ordered(&known)
         .into_iter()

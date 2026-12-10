@@ -13,6 +13,7 @@ use crate::ui::tip::Tip;
 
 const ARGUMENTS: usize = 6;
 const PREVIEW_CHARS: usize = 600;
+const KEY_CHARS: usize = 64;
 
 pub(super) fn row(
     trigger: impl Tip + IntoElement + Styled,
@@ -24,11 +25,12 @@ pub(super) fn row(
     // subagent tool list). Do not let that container stretch its anchor.
     trigger.self_start().max_w_full().tip_element(move |_, cx| {
         chat.read_with(cx, |chat, cx| {
+            let entries = chat.display_transcript().entries();
             let tool = chat
-                .display_transcript()
-                .entries()
-                .iter()
-                .find(|entry| entry.key == key)
+                .row_of(key)
+                .map(|row| &entries[row])
+                // A history window can change before its row index has caught up.
+                .or_else(|| entries.iter().find(|entry| entry.key == key))
                 .and_then(|entry| {
                     entry
                         .tool
@@ -72,7 +74,7 @@ fn details(tool: &AppTranscriptTool, budget: usize, cx: &App) -> Div {
             .iter()
             .take(ARGUMENTS)
             .map(|(key, value)| {
-                let key = preview(&Value::String(key.chars().take(64).collect()), 64);
+                let key = preview_key(key);
                 let value = preview(value, remaining.min(220));
                 remaining = remaining.saturating_sub(key.chars().count() + value.chars().count());
                 (key.trim_matches('"').to_owned(), value)
@@ -119,87 +121,117 @@ fn details(tool: &AppTranscriptTool, budget: usize, cx: &App) -> Div {
 /// A bounded nested JSON preview, including actual values rather than only
 /// array/object lengths. Traversal stops as soon as its output budget ends.
 fn preview(value: &Value, limit: usize) -> String {
-    struct Preview {
-        text: String,
-        remaining: usize,
-        nodes: usize,
-    }
-    impl Preview {
-        fn push(&mut self, text: &str) {
-            for ch in text.chars().take(self.remaining) {
-                self.text.push(ch);
-                self.remaining -= 1;
-            }
+    Preview::build(limit, |out| out.value(value, 0))
+}
+
+fn preview_key(key: &str) -> String {
+    Preview::build(KEY_CHARS, |out| out.key(key, 0))
+}
+
+fn prefix_end(text: &str, chars: usize) -> usize {
+    text.char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+struct Preview {
+    text: String,
+    remaining: usize,
+    nodes: usize,
+}
+impl Preview {
+    fn build(limit: usize, write: impl FnOnce(&mut Self)) -> String {
+        let mut out = Self {
+            text: String::new(),
+            remaining: limit,
+            nodes: 24,
+        };
+        write(&mut out);
+        if out.remaining == 0 && limit > 0 {
+            out.text.pop();
+            out.text.push('…');
         }
-        fn value(&mut self, value: &Value, depth: usize) {
-            if self.remaining == 0 {
-                return;
-            }
-            if self.nodes == 0 || depth == 4 {
-                self.push("…");
-                return;
-            }
-            self.nodes -= 1;
-            match value {
-                Value::String(text) => {
-                    let end = text
-                        .char_indices()
-                        .nth(self.remaining)
-                        .map_or(text.len(), |(byte, _)| byte);
-                    self.push(&serde_json::to_string(&text[..end]).unwrap_or_default());
-                    if end < text.len() {
-                        self.push("…");
-                    }
-                }
-                Value::Array(values) => {
-                    self.push("[");
-                    for (index, value) in values.iter().take(3).enumerate() {
-                        if index > 0 {
-                            self.push(", ");
-                        }
-                        self.value(value, depth + 1);
-                        if self.remaining == 0 {
-                            break;
-                        }
-                    }
-                    if values.len() > 3 {
-                        self.push(", …");
-                    }
-                    self.push("]");
-                }
-                Value::Object(values) => {
-                    self.push("{");
-                    for (index, (key, value)) in values.iter().take(3).enumerate() {
-                        if index > 0 {
-                            self.push(", ");
-                        }
-                        self.value(&Value::String(key.chars().take(64).collect()), depth + 1);
-                        self.push(": ");
-                        self.value(value, depth + 1);
-                        if self.remaining == 0 {
-                            break;
-                        }
-                    }
-                    if values.len() > 3 {
-                        self.push(", …");
-                    }
-                    self.push("}");
-                }
-                _ => self.push(&value.to_string()),
-            }
+        out.text
+    }
+
+    fn push(&mut self, text: &str) {
+        for ch in text.chars().take(self.remaining) {
+            self.text.push(ch);
+            self.remaining -= 1;
         }
     }
-    let mut out = Preview {
-        text: String::new(),
-        remaining: limit,
-        nodes: 24,
-    };
-    out.value(value, 0);
-    if out.remaining == 0 && limit > 0 {
-        out.text.pop();
-        out.text.push('…');
+    fn node(&mut self, depth: usize) -> bool {
+        if self.remaining == 0 {
+            return false;
+        }
+        if self.nodes == 0 || depth == 4 {
+            self.push("…");
+            return false;
+        }
+        self.nodes -= 1;
+        true
     }
-    out.text
+
+    fn quoted(&mut self, text: &str) {
+        let end = prefix_end(text, self.remaining);
+        self.push(&serde_json::to_string(&text[..end]).unwrap_or_default());
+        if end < text.len() {
+            self.push("…");
+        }
+    }
+
+    fn key(&mut self, key: &str, depth: usize) {
+        if self.node(depth) {
+            self.quoted(&key[..prefix_end(key, KEY_CHARS)]);
+        }
+    }
+
+    fn value(&mut self, value: &Value, depth: usize) {
+        if !self.node(depth) {
+            return;
+        }
+        match value {
+            Value::String(text) => self.quoted(text),
+            Value::Array(values) => {
+                self.push("[");
+                for (index, value) in values.iter().take(3).enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.value(value, depth + 1);
+                    if self.remaining == 0 {
+                        break;
+                    }
+                }
+                if values.len() > 3 {
+                    self.push(", …");
+                }
+                self.push("]");
+            }
+            Value::Object(values) => {
+                self.push("{");
+                for (index, (key, value)) in values.iter().take(3).enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.key(key, depth + 1);
+                    self.push(": ");
+                    self.value(value, depth + 1);
+                    if self.remaining == 0 {
+                        break;
+                    }
+                }
+                if values.len() > 3 {
+                    self.push(", …");
+                }
+                self.push("}");
+            }
+            Value::Null => self.push("null"),
+            Value::Bool(true) => self.push("true"),
+            Value::Bool(false) => self.push("false"),
+            Value::Number(number) => self.push(&number.to_string()),
+        }
+    }
 }
 
 #[cfg(test)]

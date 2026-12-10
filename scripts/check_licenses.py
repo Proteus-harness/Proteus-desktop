@@ -70,7 +70,8 @@ def filtered_glob(root, pattern, excluded):
 
 
 def package_manifests(root):
-    excluded = {"build", "target"}
+    # Git administrative data is not part of the source checkout.
+    excluded = {"build", "target", ".git"}
     if not _PRUNED_WALK:
         yield from filtered_glob(root, "**/Cargo.toml", excluded)
         return
@@ -81,7 +82,7 @@ def package_manifests(root):
 
 def apache_sources(crate):
     # An Apache crate still checks source under build, but not under target.
-    excluded = {"target"}
+    excluded = {"target", ".git"}
     if not _PRUNED_WALK:
         yield from filtered_glob(crate, "**/*.rs", excluded)
         return

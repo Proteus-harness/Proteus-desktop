@@ -11,13 +11,17 @@ use super::super::{
 };
 use crate::packages::Contents;
 
-use crate::catalog::connections::ModuleManifest as Manifest;
+use crate::catalog::connections::{ModuleManifest as Manifest, model_templates_only};
 
 pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) -> Result<Target> {
     let manifest: Manifest =
         serde_json::from_str(files.text(&format!("share/modules/{}/module.json", entry.id))?)
             .context("Неверный module.json")?;
     manifest.validate_connections()?;
+    ensure!(
+        !model_templates_only(&manifest.exports) || !manifest.model_connections.is_empty(),
+        "Пакет model/* должен содержать хотя бы один шаблон подключения"
+    );
     ensure!(
         manifest.id == entry.id && manifest.version == entry.version,
         "id и версия module.json должны совпадать с каталогом"
@@ -37,6 +41,9 @@ pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) ->
         "Неверная контрольная сумма модуля"
     );
     let id = format!("{}-{}", entry.id, uuid::Uuid::new_v4());
+    // Validate the advertised command before publishing an immutable package.
+    let executable_path = locations.modules.join(&id).join(executable);
+    let installed_executable = executable_path.to_str().context("Путь модуля не в UTF-8")?;
     let path = files.install_checked(&locations.modules, &id, false, |dir| {
         let executable = dir.join(executable);
         let metadata = std::fs::metadata(&executable)?;
@@ -62,11 +69,7 @@ pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) ->
         Ok(())
     })?;
     let mut command = manifest.command;
-    command[0] = path
-        .join(&command[0])
-        .to_str()
-        .context("Путь модуля не в UTF-8")?
-        .to_owned();
+    command[0] = installed_executable.to_owned();
     Ok(Target::Component {
         icon: crate::catalog::connections::module_icon(
             manifest.icon.as_deref(),
@@ -161,9 +164,39 @@ mod tests {
         };
         assert_ne!(old, new);
         assert!(Path::new(&command[0]).is_absolute());
+        assert_eq!(Path::new(&command[0]), old.join("bin/demo"));
         assert_eq!(
             std::fs::read(old.join("bin/demo")).unwrap(),
             b"synthetic module"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_destination_keeps_existing_artifacts_without_publishing_a_new_package() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt as _};
+
+        let fixture = Fixture::new();
+        let (entry, files) = package(
+            &fixture,
+            &format!("{:x}", Sha256::digest(b"synthetic module")),
+        );
+        let mut locations = fixture.locations();
+        locations.modules = fixture.0.join(OsString::from_vec(b"modules-\xff".to_vec()));
+        let retained = locations.modules.join("retained-package");
+        std::fs::create_dir_all(&retained).unwrap();
+        std::fs::write(retained.join("sentinel"), b"keep previous artifact").unwrap();
+
+        let error = prepare(&locations, &entry, &files).unwrap_err();
+        assert!(error.to_string().contains("Путь модуля не в UTF-8"));
+        let entries: Vec<_> = std::fs::read_dir(&locations.modules)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries, [retained.clone()]);
+        assert_eq!(
+            std::fs::read(retained.join("sentinel")).unwrap(),
+            b"keep previous artifact"
         );
     }
 

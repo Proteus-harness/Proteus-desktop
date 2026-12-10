@@ -62,10 +62,16 @@ impl ModelTarget {
         if !snapshot.models_writable || !self.choice_writable(snapshot) {
             return;
         }
-        if model.as_ref() == self.configured(draft) {
+        let previous = self.alias(draft);
+        let unchanged = match &model {
+            Some(model) => self.configured(draft) == Some(model),
+            // An absent preset does not mean the choice was already cleared.
+            None => previous.is_none(),
+        };
+        if unchanged {
             return;
         }
-        let previous = self.alias(draft).map(str::to_owned);
+        let previous = previous.map(str::to_owned);
         let prefix = self.generated_alias_prefix();
         let choice = model.map(|model| {
             let original = self

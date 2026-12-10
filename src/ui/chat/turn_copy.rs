@@ -341,7 +341,7 @@ fn read_codex(
                 return Ok(());
             }
             ensure!(
-                items.insert(item.id.clone()),
+                items.insert(item.id),
                 "Страницы истории Codex перекрываются"
             );
             if let ItemKind::Assistant { text } | ItemKind::Plan { text } = item.kind {

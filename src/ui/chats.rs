@@ -517,8 +517,16 @@ impl Workspace {
                 status,
             } => self.refresh_subagent_lifecycle(tab, child_thread_id, status, cx),
             ChatEvent::SessionStateChanged(event_id)
-            | ChatEvent::SessionEntriesChanged(_, event_id) => {
-                self.refresh_subagent_documents(tab, false, cx);
+            | ChatEvent::SessionEntriesChanged { event_id, .. } => {
+                if !matches!(
+                    event,
+                    ChatEvent::SessionEntriesChanged {
+                        refresh_saved_children: false,
+                        ..
+                    }
+                ) {
+                    self.refresh_subagent_documents(tab, false, cx);
+                }
                 if self.active_chat_view() != Some(chat)
                     && self.space_root_chat_view() != Some(chat)
                     && !self.spaces.roots().any(|root| root == tab)
@@ -530,7 +538,7 @@ impl Workspace {
                 }
                 let session = &chat.read(cx).session;
                 let update = match event {
-                    ChatEvent::SessionEntriesChanged(change, _) => {
+                    ChatEvent::SessionEntriesChanged { change, .. } => {
                         session_projection::changed(session, *change)
                     }
                     _ => Some(crate::declarative::session::Update::State {
@@ -666,7 +674,8 @@ impl Workspace {
 
     /// Drops chats whose tabs closed and follows the layout to the active
     /// chat; extensions reread the session when it changes.
-    pub(super) fn sync_chats(&mut self, layout: &TabLayout, cx: &mut Context<Self>) {
+    /// Returns whether this already emitted SessionOpened.
+    pub(super) fn sync_chats(&mut self, layout: &TabLayout, cx: &mut Context<Self>) -> bool {
         self.chats.retain(|id, chat| {
             self.spaces.needs_chat(id)
                 || (self.spaces.owner_of_chat(id) == Some(id.as_str())
@@ -695,6 +704,9 @@ impl Workspace {
             self.active_chat = active;
             cx.emit(HostEvent::SessionOpened);
             cx.notify();
+            true
+        } else {
+            false
         }
     }
 

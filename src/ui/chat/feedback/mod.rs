@@ -20,9 +20,9 @@ pub(super) struct PendingSend {
     pub text: String,
     pub images: Vec<String>,
     accepted: bool,
-    observed: bool,
     message_id: Option<MessageId>,
-    queue_baseline: HashSet<MessageId>,
+    /// An observed send no longer needs to correlate queue snapshots.
+    queue_baseline: Option<HashSet<MessageId>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -64,14 +64,13 @@ impl Feedback {
             text,
             images,
             accepted: false,
-            observed: false,
             message_id: None,
-            queue_baseline: queued.iter().map(|message| message.message_id).collect(),
+            queue_baseline: Some(queued.iter().map(|message| message.message_id).collect()),
         });
     }
 
     pub fn visible_sends(&self) -> impl Iterator<Item = &PendingSend> {
-        self.sends.iter().filter(|send| !send.observed)
+        self.sends.iter().filter(|send| !send.observed())
     }
 
     /// A delayed connection may have many local sends. The footer shows only
@@ -90,18 +89,18 @@ impl Feedback {
         let Some(index) = self.sends.iter().position(|send| send.id == id) else {
             return false;
         };
-        if success && !self.sends[index].observed {
+        if success && !self.sends[index].observed() {
             self.sends[index].accepted = true;
             self.sends[index].message_id = message_id;
             return false;
         }
         let send = self.sends.remove(index);
-        !success && !send.observed
+        !success && !send.observed()
     }
 
     pub fn submitted(&mut self, text: &str, images: &[ImageRef]) {
         if let Some(send) = self.sends.iter_mut().find(|send| {
-            !send.observed
+            !send.observed()
                 && send.text == text
                 && send.images.len() == images.len()
                 && send
@@ -110,25 +109,35 @@ impl Feedback {
                     .zip(images)
                     .all(|(name, image)| *name == image.name)
         }) {
-            send.observed = true;
+            send.observe();
         }
         self.prune();
     }
 
     pub fn queued(&mut self, messages: &[AppQueuedUserMessage]) {
         for message in messages {
-            if let Some(send) = self.sends.iter_mut().find(|send| {
-                !send.observed
-                    && !send.queue_baseline.contains(&message.message_id)
+            let mut matched = false;
+            let mut waiting_for_echo = false;
+            for send in &mut self.sends {
+                let Some(baseline) = &mut send.queue_baseline else {
+                    continue;
+                };
+                // Record the ID in every still-unobserved send; an old snapshot
+                // cannot consume another identical send on its next appearance.
+                let fresh = baseline.insert(message.message_id);
+                if !matched
+                    && fresh
                     && send.text == message.text
                     && send.images.len() == message.image_count
-            }) {
-                send.observed = true;
+                {
+                    send.observe();
+                    matched = true;
+                } else {
+                    waiting_for_echo = true;
+                }
             }
-            // The same queued message in a later snapshot cannot consume a
-            // second identical local send.
-            for send in &mut self.sends {
-                send.queue_baseline.insert(message.message_id);
+            if !waiting_for_echo {
+                break;
             }
         }
         self.prune();
@@ -152,7 +161,7 @@ impl Feedback {
                 .any(|run| run.run_id == send.id)
                 || send.message_id.is_some_and(&mut has_message)
             {
-                send.observed = true;
+                send.observe();
             }
         }
         self.prune();
@@ -232,11 +241,20 @@ impl Feedback {
     }
 
     fn prune(&mut self) {
-        self.sends.retain(|send| !(send.accepted && send.observed));
+        self.sends
+            .retain(|send| !(send.accepted && send.observed()));
     }
 }
 
 impl PendingSend {
+    fn observed(&self) -> bool {
+        self.queue_baseline.is_none()
+    }
+
+    fn observe(&mut self) {
+        self.queue_baseline = None;
+    }
+
     pub fn preview(&self) -> &str {
         preview(&self.text)
     }

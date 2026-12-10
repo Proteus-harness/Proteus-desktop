@@ -92,9 +92,11 @@ impl Workspace {
             .unwrap_or_else(|| format::session_title(summary));
         let title: SharedString = title.into();
         let card = renaming.is_none().then(|| {
+            let full_preview = (!self.session_list.search.is_empty() && mark.title.is_none())
+                .then(|| crate::sessions::preview_title(summary));
             (
                 ElementId::Name(format!("session-hover-{tab_id}").into()),
-                title.clone(),
+                session_card_title(&title, full_preview),
                 summary.updated_at_ms,
                 details(summary, live),
             )
@@ -306,6 +308,18 @@ impl Workspace {
     }
 }
 
+// Search can match past the row's first line or its 80-character preview.
+fn session_card_title(label: &SharedString, full_preview: Option<&str>) -> SharedString {
+    let Some(full) = full_preview.filter(|text| *text != label.as_ref()) else {
+        return label.clone();
+    };
+    // Keep a foreign agent's preview bounded in the hover surface.
+    match full.char_indices().nth(600) {
+        Some((end, _)) => format!("{}…", &full[..end]).into(),
+        None => full.to_owned().into(),
+    }
+}
+
 /// Capture the painted row's facts, but format strings only if it is hovered.
 fn details(
     summary: &ConversationSummary,
@@ -330,14 +344,8 @@ fn details(
     let codex = matches!(summary.key, crate::tabs::ChatKey::Codex(_));
     move || {
         let mut lines = Vec::new();
-        if codex {
-            if let Some(ChatState::Busy(text) | ChatState::Trouble(text)) = &live {
-                lines.push(format!("Codex: {text}"));
-            }
-        } else {
-            if let Some(status) = status {
-                lines.push(format!("Состояние: {status}"));
-            }
+        append_activity_details(&mut lines, codex, status, live);
+        if !codex {
             lines.push(format!("Сообщений: {message_count}"));
         }
         if let Some(runs) = runs {
@@ -345,5 +353,33 @@ fn details(
         }
         lines.push(format!("Папка: {}", project.to_string_lossy()));
         lines
+    }
+}
+
+fn append_activity_details(
+    lines: &mut Vec<String>,
+    codex: bool,
+    catalog: Option<&str>,
+    live: Option<ChatState>,
+) {
+    if codex {
+        if let Some(ChatState::Busy(text) | ChatState::Trouble(text)) = live {
+            lines.push(format!("Codex: {text}"));
+        }
+        return;
+    }
+    let connection_problem = matches!(live, Some(ChatState::Trouble(_)));
+    match live {
+        Some(ChatState::Trouble(text)) => lines.push(format!("Клиент: {text}")),
+        Some(ChatState::Busy(text)) if catalog.is_none() => lines.push(format!("Клиент: {text}")),
+        _ => {}
+    }
+    if let Some(status) = catalog {
+        let source = if connection_problem {
+            "По каталогу"
+        } else {
+            "Состояние"
+        };
+        lines.push(format!("{source}: {status}"));
     }
 }

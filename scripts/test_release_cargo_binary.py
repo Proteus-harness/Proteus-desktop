@@ -1,6 +1,7 @@
 """Stdlib-only regression tests; no Cargo, npm, builds or product binaries run."""
 
 import contextlib
+from functools import cached_property
 import hashlib
 import importlib.util
 import io
@@ -231,15 +232,13 @@ class PortableSelectionTests(unittest.TestCase):
         self.portable.NATIVE = self.native
         self.portable.BUILD = self.native / "build"
         self.portable.PORTABLE = self.portable.BUILD / "Proteus"
-        self.base = self.root / "ready base"
-        self.seed(self.base)
         self.client = self.root / "desktop executable"
         self.client.write_text("new desktop")
         self.resolved = []
         self.built = []
         self.executed = []
         for name in ("resolve", "limit", "build_binary", "prepare_desktop", "run", "install_file",
-                     "install_component_notices", "assemble_modules", "source_record", "version"):
+                     "install_component_notices", "assemble_modules", "require_node", "source_record", "version"):
             patcher = patch.object(self.portable, name)
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
@@ -252,6 +251,12 @@ class PortableSelectionTests(unittest.TestCase):
         self.install_file.side_effect = self.copy_file
         self.version.return_value = "9.0.0"
         self.source_record.side_effect = lambda name, root: {"commit": "current-" + name}
+
+    @cached_property
+    def base(self):
+        ready = self.root / "ready base"
+        self.seed(ready)
+        return ready
 
     def seed(self, base):
         files = ("bin/proteus", "bin/proteus-native", "bin/old-module", "proteus-native",
@@ -268,7 +273,7 @@ class PortableSelectionTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text("old license " + name)
         self.write_json(base / "share/extensions/old/extension.json",
-                        {"protocol": 4, "command": ["bin/ext"]})
+                        {"id": "old", "protocol": 4, "command": ["bin/ext"]})
         self.write_json(base / "share/modules/old/module.json", {"command": ["bin/old-module"]})
         self.write_json(base / "share/release-sources.json", {
             "version": "1.2.3", "desktop_protocol": 4, "desktop_features": [], "sources": {name: {"commit": "old-" + name}
@@ -307,7 +312,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.executed.append((command, cwd))
         destination = Path(command[command.index("--bundle") + 1])
         if cwd.name == "extensions":
-            self.write_json(destination / "new/extension.json", {"protocol": 4, "command": ["bin/ext"]})
+            self.write_json(destination / "new/extension.json", {"id": "new", "protocol": 4, "command": ["bin/ext"]})
             path = destination / "new/bin/ext"
         else:
             self.write_json(destination / "share/modules/new/module.json", {"command": ["bin/new-module"]})
@@ -316,9 +321,10 @@ class PortableSelectionTests(unittest.TestCase):
         path.write_text("new selected binary")
         path.chmod(0o755)
 
-    def invoke(self, *args):
+    def invoke(self, *args, base=None):
+        base = self.base if base is None else base
         with contextlib.redirect_stdout(io.StringIO()):
-            self.portable.main(["--base", str(self.base), "--no-archive", *args])
+            self.portable.main(["--base", str(base), "--no-archive", *args])
 
     def record(self):
         return json.loads((self.portable.PORTABLE / "share/release-sources.json").read_text())
@@ -336,6 +342,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertEqual(self.resolved, [])
         self.run.assert_not_called()
         self.assemble_modules.assert_not_called()
+        self.require_node.assert_not_called()
         for name in ("bin/proteus", "share/extensions/old/bin/ext", "share/extensions/old/extension.json",
                      "share/configs/profile", "share/licenses/Proteus-core/LICENSE", "share/modules/old/module.json"):
             self.assertEqual((self.portable.PORTABLE / name).read_bytes(), (self.base / name).read_bytes())
@@ -385,10 +392,49 @@ class PortableSelectionTests(unittest.TestCase):
         self.build_binary.assert_not_called()
         self.assertEqual(self.resolved, ["harness", "modules"])
         self.assemble_modules.assert_called_once()
+        self.require_node.assert_called_once_with()
         self.assertEqual(self.record()["sources"]["Proteus-core"]["commit"], "old-Proteus-core")
         self.assertEqual(self.record()["module_sdk_source"]["commit"], "current-Proteus-core")
         self.assertFalse((self.portable.PORTABLE / "bin/old-module").exists())
         self.assertFalse((self.portable.PORTABLE / "share/modules/old").exists())
+
+    def test_modules_failure_log_distinguishes_workers_from_hook_sdk(self):
+        error = subprocess.CalledProcessError(23, ["synthetic"])
+        # Use the real command logger, but never spawn a build or hook.
+        run = portable_module().run
+        for phase in ("workers", "hook-sdk"):
+            with self.subTest(phase=phase):
+                output = io.StringIO()
+
+                with (patch.object(self.portable, "run", run),
+                      patch.object(subprocess, "run",
+                                   side_effect=error if phase == "workers" else None),
+                      patch.object(self.portable, "assemble_modules", side_effect=error),
+                      contextlib.redirect_stdout(output),
+                      self.assertRaises(subprocess.CalledProcessError) as failure):
+                    self.portable.main(["--base", str(self.base), "--components", "modules", "--no-archive"])
+
+                self.assertIs(failure.exception, error)
+                self.assertIn("package.py --profile release --bundle", output.getvalue())
+                self.assertEqual("Modules: staging hook SDK" in output.getvalue(), phase == "hook-sdk")
+                self.assertFalse(self.portable.PORTABLE.exists())
+
+    def test_modules_node_prerequisite_precedes_source_staging_and_build(self):
+        original = (self.base / "share/release-sources.json").read_bytes()
+        self.require_node.side_effect = SystemExit("Node version fixture")
+        self.resolve.side_effect = AssertionError("source resolution before Node prerequisite")
+        for selection in (("--components", "modules"), ("--full",)):
+            with self.subTest(selection=selection), patch.object(self.portable.shutil, "copytree") as stage:
+                with self.assertRaisesRegex(SystemExit, "Node version fixture"):
+                    self.invoke(*selection)
+                stage.assert_not_called()
+                self.assertFalse(list(self.portable.BUILD.glob("Proteus.next-*")))
+        self.assertEqual(self.require_node.call_count, 2)
+        self.resolve.assert_not_called()
+        self.run.assert_not_called()
+        self.build_binary.assert_not_called()
+        self.assertFalse(self.portable.PORTABLE.exists())
+        self.assertEqual((self.base / "share/release-sources.json").read_bytes(), original)
 
     def test_release_hashes_describe_the_final_stripped_module(self):
         def split(programs, _debug_root):
@@ -491,7 +537,8 @@ class PortableSelectionTests(unittest.TestCase):
 
     def test_reuse_is_exact_copy_no_resolve_build_or_metadata_rewrite(self):
         self.invoke("--reuse-binaries")
-        for mock in (self.build_binary, self.prepare_desktop, self.run, self.limit, self.resolve, self.source_record):
+        for mock in (self.build_binary, self.prepare_desktop, self.run, self.limit,
+                     self.resolve, self.source_record, self.require_node):
             mock.assert_not_called()
         for path in self.base.rglob("*"):
             if path.is_file():
@@ -499,8 +546,8 @@ class PortableSelectionTests(unittest.TestCase):
 
     def test_plan_has_no_source_resolution_build_limits_or_base_requirement(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            self.portable.main(["--plan", "--base", str(self.root / "absent")])
-        for mock in (self.build_binary, self.prepare_desktop, self.run, self.resolve, self.limit):
+            self.portable.main(["--plan", "--components", "modules", "--base", str(self.root / "absent")])
+        for mock in (self.build_binary, self.prepare_desktop, self.run, self.resolve, self.limit, self.require_node):
             mock.assert_not_called()
         self.assertFalse(self.portable.BUILD.exists())
 
@@ -568,7 +615,7 @@ class PortableSelectionTests(unittest.TestCase):
             path.write_text("fresh")
         with patch.object(self.portable, "install_core", side_effect=core), \
              patch.object(self.portable, "write_manifest", side_effect=metadata):
-            self.invoke("--full")
+            self.invoke("--full", base=self.root / "absent")
         self.assertEqual([name for name, flags in self.built], ["proteus-native", "proteus-core"])
         self.assertEqual(self.resolved, ["harness", "modules", "extensions"])
         self.assertEqual(len(self.executed), 2)
@@ -581,7 +628,7 @@ class PortableSelectionTests(unittest.TestCase):
                       ("--components", "desktop", "desktop")):
             with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()), \
                  self.assertRaises(SystemExit) as caught:
-                self.invoke(*flags)
+                self.invoke(*flags, base=self.root / "absent")
             self.assertEqual(caught.exception.code, 2)
         self.build_binary.assert_not_called()
 
@@ -601,6 +648,34 @@ class PortableSelectionTests(unittest.TestCase):
             publish(stage, destination)
         self.assertEqual((destination / "working").read_text(), "old")
         self.assertFalse(destination.with_name("published.previous").exists())
+
+
+    def test_offline_core_dependency_error_reaches_portable_cli(self):
+        script = self.native / "scripts/portable.py"
+        script.parent.mkdir()
+        script.write_bytes((SCRIPTS / "portable.py").read_bytes())
+        core = self.root / "core source"
+        manifest = core / "crates/proteus-core/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.touch()
+        tools = self.root / "inert tools"
+        tools.mkdir()
+        cargo = tools / "cargo"
+        error = "error: failed to resolve a Core dependency in offline mode"
+        cargo.write_text(f"#!/bin/sh\nprintf '%s\\n' '{error}' >&2\nexit 101\n")
+        cargo.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, script, "--components", "core", "--base", self.base],
+            cwd=self.root, capture_output=True, text=True, timeout=10,
+            env={"PATH": str(tools), "PYTHONPATH": str(SCRIPTS), "HOME": str(self.root),
+                 "PROTEUS_HARNESS_SOURCE": str(core), "PROTEUS_BUILD_SHARE": "100",
+                 "CARGO_NET_OFFLINE": "true", "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertEqual(result.returncode, 101, result.stderr)
+        self.assertIn(error, result.stderr)
+        self.assertNotIn("Portable:", result.stdout)
+        self.assertFalse(self.portable.PORTABLE.exists())
+        self.assertEqual(list(self.portable.BUILD.glob("Proteus.next-*")), [])
 
 
 class ExistingBinaryTests(unittest.TestCase):

@@ -323,3 +323,39 @@ fn tools_and_disabled_hooks_prepare_editors_without_visiting_modules() {
         });
     });
 }
+
+#[::core::prelude::v1::test]
+fn blocked_project_switch_exposes_the_profile_warning_on_client_settings_pages() {
+    let mut cx = context();
+    let window = cx.add_empty_window();
+    let workspace = window.update(|window, cx| cx.new(|cx| Workspace::test_empty(window, cx)));
+    window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_settings(window, cx);
+            let settings = workspace.settings.clone().unwrap();
+            settings.update(cx, |settings, cx| {
+                settings.accept(snapshot("initial"));
+                settings.update_draft(cx, |draft| draft.set_tool("unsaved-tool", true));
+                settings.page = PageId::Appearance;
+                assert!(settings.client_page_profile_error().is_none());
+            });
+
+            assert!(!workspace.begin_navigation(cx));
+            assert_eq!(workspace.settings.as_ref(), Some(&settings));
+            settings.update(cx, |settings, cx| {
+                let warning = settings.client_page_profile_error().unwrap().clone();
+                assert!(warning.contains("несохранённые изменения"));
+                settings.page = PageId::Extension("fixture".into());
+                assert_eq!(settings.client_page_profile_error(), Some(&warning));
+                settings.page = PageId::Tools;
+                assert!(settings.client_page_profile_error().is_none());
+                settings.page = PageId::Catalog;
+                assert!(settings.client_page_profile_error().is_none());
+                settings.discard(cx);
+                settings.page = PageId::Appearance;
+                assert!(settings.client_page_profile_error().is_none());
+            });
+            assert!(workspace.begin_navigation(cx));
+        });
+    });
+}

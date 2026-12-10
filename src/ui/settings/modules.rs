@@ -21,6 +21,7 @@ use super::widgets::{
     Tone, card, card_cell, chip, described, hashed_id, item_row, named, note,
     package_heading_with_icon,
 };
+use crate::settings::Draft;
 use crate::settings::catalog::{
     CONTEXT_PROVIDER_SLOT, HOOK_SLOT, PackState, PageId, TOOL_SLOT, export_selected, pack_summary,
     page_title, slot_page, slot_title,
@@ -252,8 +253,8 @@ impl SettingsView {
         let snapshot = self.snapshot().expect("modules page needs a snapshot");
         let mut trailing =
             vec![chip(slot_title(snapshot, &export.slot), Tone::Muted, cx).into_any_element()];
-        if export_selected(snapshot, &self.draft, export) {
-            trailing.push(chip("выбран", Tone::Success, cx).into_any_element());
+        if let Some(label) = export_badge(snapshot, &self.draft, export) {
+            trailing.push(chip(label, Tone::Success, cx).into_any_element());
         }
         let page = slot_page(&export.slot);
         let key = if export.slot == CONTEXT_PROVIDER_SLOT {
@@ -276,6 +277,20 @@ impl SettingsView {
             cx,
         )
     }
+}
+
+fn export_badge(
+    snapshot: &ConfigBuilderSnapshot,
+    draft: &Draft,
+    export: &ConfigBuilderPluginExport,
+) -> Option<&'static str> {
+    // Context providers are registered independently of the context module's
+    // configured sources. Registration alone does not select one for a turn.
+    export_selected(snapshot, draft, export).then_some(if export.slot == CONTEXT_PROVIDER_SLOT {
+        "подключён"
+    } else {
+        "выбран"
+    })
 }
 
 fn type_icon(slot: &str, id: &str, cx: &App) -> Stateful<Div> {

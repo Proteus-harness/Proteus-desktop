@@ -1,5 +1,6 @@
 """Vendor test harnesses compile the exact checkout without editing manifests."""
 import contextlib
+from functools import partial
 import io
 import json
 import os
@@ -129,6 +130,59 @@ path = "src/lib.rs"
         host.write_text(host.read_text().replace("opt-level = 2", "opt-level = 3"))
         manifest("gpui-fast-wgpu", root)
         self.assertEqual(tomllib.loads(target.read_text())["profile"]["dev"]["opt-level"], 3)
+
+    def test_batch_projection_reads_host_once_and_next_invocation_refreshes_it(self):
+        root = self.temporary()
+        packages = ("gpui-component", "gpui-fast-wgpu")
+        for name in packages:
+            source = root / "vendor" / name
+            source.mkdir(parents=True)
+            (source / "Cargo.toml").write_text(
+                f'[package]\nname = "{name}"\nversion = "0.0.0"\n[lib]\npath = "src/lib.rs"\n'
+            )
+        (root / "Cargo.lock").write_text("fixture lock")
+        host = root / "Cargo.toml"
+        reads = []
+        real_read_text = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if path == host:
+                reads.append(path)
+            return real_read_text(path, *args, **kwargs)
+
+        def write_host(level):
+            host.write_text(f'[profile.dev]\nopt-level = {level}\n[patch.crates-io]\n'
+                            'gpui-base = { path = "vendor/gpui-base" }\n')
+
+        with (
+            patch("test_vendor.ROOT", root),
+            patch("test_vendor.manifest", new=partial(manifest, root=root)),
+            patch.object(Path, "read_text", read_text),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with patch("test_vendor.subprocess.run", side_effect=AssertionError("unexpected Cargo")):
+                for index, level in enumerate((1, 3), start=1):
+                    write_host(level)
+                    self.assertEqual(main([*packages, "--full", "--prepare-only"]), 0)
+                    self.assertEqual(len(reads), index)
+                    for name in packages:
+                        projected = root / "build/verification/vendor" / name / "Cargo.toml"
+                        self.assertEqual(tomllib.loads(projected.read_text())["profile"]["dev"]["opt-level"], level)
+
+            # With real Cargo requested, a settings edit during the first
+            # invocation must still be visible in the next package.
+            selected_levels = []
+
+            def fake_cargo(command, **kwargs):
+                projected = Path(command[command.index("--manifest-path") + 1])
+                selected_levels.append(tomllib.loads(projected.read_text())["profile"]["dev"]["opt-level"])
+                write_host(5)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch("test_vendor.subprocess.run", side_effect=fake_cargo):
+                self.assertEqual(main([*packages, "--full"]), 0)
+            self.assertEqual(selected_levels, [3, 5])
+            self.assertEqual(len(reads), 4)
 
     def test_offline_cargo_reuses_warm_build_and_observes_original_inputs(self):
         root = self.temporary()

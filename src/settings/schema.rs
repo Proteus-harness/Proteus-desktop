@@ -162,6 +162,11 @@ pub fn choice_title<'a>(options: &'a [ConfigChoice], value: &Value) -> Option<&'
 }
 
 pub fn format_value(format: TextFormat, value: &Value) -> String {
+    if let (TextFormat::Lines, Value::Array(items)) = (format, value)
+        && let Some(lines) = format_lines(items)
+    {
+        return lines;
+    }
     match (format, value) {
         // Leave strings bare only when re-reading them preserves their value.
         (TextFormat::Value, Value::String(text))
@@ -179,11 +184,6 @@ pub fn format_value(format: TextFormat, value: &Value) -> String {
         {
             text.clone()
         }
-        (TextFormat::Lines, Value::Array(items)) if items.iter().all(Value::is_string) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n"),
         (TextFormat::Integer { .. } | TextFormat::Number, Value::Number(number)) => {
             number.to_string()
         }
@@ -196,6 +196,24 @@ pub fn format_value(format: TextFormat, value: &Value) -> String {
         ) => serde_json::to_string_pretty(value).unwrap_or_default(),
         _ => serde_json::to_string(value).unwrap_or_default(),
     }
+}
+
+fn format_lines(items: &[Value]) -> Option<String> {
+    // Reject mixed arrays before allocating text. Count separators as part
+    // of the exact size to avoid collecting a separate vector of slices.
+    let bytes = items
+        .iter()
+        .try_fold(items.len().saturating_sub(1), |len, item| {
+            len.checked_add(item.as_str()?.len())
+        })?;
+    let mut text = String::with_capacity(bytes);
+    for (index, item) in items.iter().enumerate() {
+        if index != 0 {
+            text.push('\n');
+        }
+        text.push_str(item.as_str().expect("validated string array"));
+    }
+    Some(text)
 }
 
 /// Parses control text into a config value. Blank text means "not set", so

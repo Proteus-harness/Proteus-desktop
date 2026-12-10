@@ -204,21 +204,38 @@ impl Geometry {
         if self.range != Some(range) {
             let old = self.range;
             let cache = self.cache.clone();
-            let heights = cache.read(|map| {
-                (range.start..range.start + range.rows)
-                    .map(|row| {
-                        old.and_then(|old| row.checked_sub(old.start))
-                            .and_then(|ix| self.heights.get(ix))
-                            .copied()
-                            .flatten()
-                            .or_else(|| map.lookup(row).map(|(height, _)| px(height as f32)))
-                    })
-                    .collect()
+            cache.read(|map| {
+                let rows = range.start..range.start + range.rows;
+                let estimate = |row| map.lookup(row).map(|(height, _)| px(height as f32));
+                if old.is_some_and(|old| old.start == range.start)
+                    && self.heights.len() == range.rows
+                {
+                    // The live tail can grow while the same archive page is open.
+                    // Keep existing resident scalars, but fill new cached facts.
+                    for (row, height) in rows.zip(&mut self.heights) {
+                        if height.is_none() {
+                            *height = estimate(row);
+                        }
+                    }
+                } else {
+                    self.heights = rows
+                        .map(|row| {
+                            old.and_then(|old| row.checked_sub(old.start))
+                                .and_then(|ix| self.heights.get(ix))
+                                .copied()
+                                .flatten()
+                                .or_else(|| estimate(row))
+                        })
+                        .collect();
+                }
             });
             // A remounted cached row still waits for native layout before a
             // fractional seek can use it. Scalars do not keep widgets alive.
-            self.stale = vec![true; range.rows];
-            self.heights = heights;
+            if self.stale.len() == range.rows {
+                self.stale.fill(true);
+            } else {
+                self.stale = vec![true; range.rows];
+            }
             self.range = Some(range);
             self.prefix_dirty = true;
         }

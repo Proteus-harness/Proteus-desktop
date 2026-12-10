@@ -24,10 +24,28 @@ use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
 
 pub(super) struct PreparedDiff {
-    pub(super) view: Entity<crate::ui::diff::DiffView>,
+    view: Entity<crate::ui::diff::DiffView>,
     // Transcript updates go through Arc::make_mut. A weak reference detects a
     // changed payload without keeping its arguments and result alive.
     source: Weak<AppTranscriptTool>,
+}
+
+impl PreparedDiff {
+    fn matches_source(&self, tool: &AppTranscriptTool) -> bool {
+        std::ptr::eq(self.source.as_ptr(), tool)
+    }
+
+    pub(super) fn view_for_patch(
+        &self,
+        tool: &AppTranscriptTool,
+        patch: &str,
+        cx: &App,
+    ) -> Option<Entity<crate::ui::diff::DiffView>> {
+        // A closing disclosure still renders, but is no longer prepared.
+        // Keep its old view only when it represents the current patch.
+        (self.matches_source(tool) || self.view.read(cx).matches_patch_source(patch))
+            .then(|| self.view.clone())
+    }
 }
 
 enum ChainRender {
@@ -99,10 +117,13 @@ pub(super) fn thread_renderer(
 
 impl Chat {
     fn complete_stamp_tail(&self) -> bool {
-        self.codex
-            .as_ref()
-            .is_some_and(|binding| binding.archive.is_some())
-            || self.history.at_live_tail(&self.session.transcript) && !self.session.running()
+        if let Some(binding) = &self.codex
+            && binding.archive.is_some()
+        {
+            // A resident archive may have dropped the page containing the end.
+            return binding.newest_page == 0;
+        }
+        self.history.at_live_tail(&self.session.transcript) && !self.session.running()
     }
 
     /// Tail settlement can change without a transcript splice (execution or
@@ -210,13 +231,12 @@ impl Chat {
             reply_routes,
             progress,
         } = pass;
-        let mut is_hidden = |entry: &Entry| {
+        let mut is_hidden = |row, entry: &Entry| {
             entry.tool.as_ref().is_some_and(|tool| {
-                progress.row(entries, tool).is_some()
-                    || self.row_of(entry.key).is_some_and(|row| self.nested_tool_hidden(entries, row))
+                progress.row(entries, tool).is_some() || self.nested_tool_hidden(entries, row)
             })
         };
-        let Some(entry) = entries.get(ix).filter(|entry| !is_hidden(entry)) else {
+        let Some(entry) = entries.get(ix).filter(|entry| !is_hidden(ix, entry)) else {
             return div().w_full().min_w_0().into_any_element();
         };
         if !last_chain
@@ -418,14 +438,15 @@ impl Chat {
     ) -> AnyElement {
         let entries = self.display_transcript().entries();
         let mut block = v_flex().pl_4();
-        let visible = run.filter(|&row| !self.nested_tool_hidden(entries, row));
-        for (row, first, last) in run_member_edges(visible) {
+        let visible = run.filter_map(|row| {
+            self.nested_tool_depth(entries, row).map(|depth| (row, depth))
+        });
+        for ((row, depth), first, last) in run_member_edges(visible) {
             let entry = &entries[row];
             let expanded = self.expanded.contains(&entry.key);
             let body = if let Some(tool) = &entry.tool {
-                nesting::row(
-                    entries,
-                    row,
+                nesting::indent(
+                    depth,
                     render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
                 )
             } else {
@@ -481,7 +502,7 @@ impl Chat {
                     || self
                         .tool_diffs
                         .get(&key)
-                        .is_some_and(|diff| diff.source.as_ptr() == Arc::as_ptr(tool))
+                        .is_some_and(|diff| diff.matches_source(tool))
                 {
                     return None;
                 }
@@ -587,9 +608,7 @@ fn row_spacing(entry: &Entry) -> Spacing {
 
 /// Hidden descendants do not reserve spacing. Only the outer row owns
 /// the final padding, so mark the edges of the visible projection.
-fn run_member_edges(
-    visible: impl Iterator<Item = usize>,
-) -> impl Iterator<Item = (usize, bool, bool)> {
+fn run_member_edges<T>(visible: impl Iterator<Item = T>) -> impl Iterator<Item = (T, bool, bool)> {
     let mut visible = visible.enumerate().peekable();
     std::iter::from_fn(move || {
         let (position, row) = visible.next()?;

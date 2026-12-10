@@ -34,18 +34,18 @@ impl Palette {
     }
 
     pub(super) fn apply(&self, theme: &mut Theme) {
-        self.resolve(theme, |_| {});
+        self.resolve(theme, None);
     }
 
     pub(super) fn issues(&self, config: &Rc<ThemeConfig>) -> Vec<ContrastIssue> {
         let mut theme = Theme::default();
         theme.apply_config(config);
         let mut issues = Vec::new();
-        self.resolve(&mut theme, |issue| issues.push(issue));
+        self.resolve(&mut theme, Some(&mut issues));
         issues
     }
 
-    fn resolve(&self, theme: &mut Theme, mut report: impl FnMut(ContrastIssue)) {
+    fn resolve(&self, theme: &mut Theme, mut issues: Option<&mut Vec<ContrastIssue>>) {
         let (config, highlight, default) = if theme.is_dark() {
             (&theme.dark_theme, &self.dark_highlight, ThemeColor::dark())
         } else {
@@ -112,13 +112,15 @@ impl Palette {
                 let surfaces = $surfaces;
                 let authored = theme.$name;
                 let ink = readable_on(authored, surfaces, $preferred, TEXT_CONTRAST);
-                let ratio = lowest_ratio(authored, surfaces);
-                if ratio < TEXT_CONTRAST {
-                    report(ContrastIssue {
-                        role: $role,
-                        ratio,
-                        repaired: lowest_ratio(ink, surfaces) >= TEXT_CONTRAST,
-                    });
+                if let Some(issues) = issues.as_deref_mut() {
+                    let ratio = lowest_ratio(authored, surfaces);
+                    if ratio < TEXT_CONTRAST {
+                        issues.push(ContrastIssue {
+                            role: $role,
+                            ratio,
+                            repaired: lowest_ratio(ink, surfaces) >= TEXT_CONTRAST,
+                        });
+                    }
                 }
                 theme.colors.$name = ink;
                 theme.tokens.$name = ink.into();
@@ -198,14 +200,16 @@ impl Palette {
                 ];
                 let (ink, [normal, hover, pressed]) =
                     button_colors(source_ink, source_fills, &surfaces, foreground);
-                let fills = [normal, hover, pressed];
-                let ratio = lowest_button_ratio(source_ink, source_fills, &surfaces);
-                if ratio < TEXT_CONTRAST {
-                    report(ContrastIssue {
-                        role: $role,
-                        ratio,
-                        repaired: lowest_button_ratio(ink, fills, &surfaces) >= TEXT_CONTRAST,
-                    });
+                if let Some(issues) = issues.as_deref_mut() {
+                    let ratio = lowest_button_ratio(source_ink, source_fills, &surfaces);
+                    if ratio < TEXT_CONTRAST {
+                        issues.push(ContrastIssue {
+                            role: $role,
+                            ratio,
+                            repaired: lowest_button_ratio(ink, [normal, hover, pressed], &surfaces)
+                                >= TEXT_CONTRAST,
+                        });
+                    }
                 }
                 theme.colors.$ink = ink;
                 theme.tokens.$ink = ink.into();

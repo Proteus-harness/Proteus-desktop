@@ -35,12 +35,18 @@ impl SettingsView {
             return;
         }
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Например, work-api"));
-        let changes = cx.subscribe(&name, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
+        let generation = uuid::Uuid::new_v4();
+        let changes = cx.subscribe(&name, move |this, _, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(state) = this
+                    .provider_creation
+                    .as_mut()
+                    .filter(|state| state.generation == generation)
+            {
+                state.error = None;
                 cx.notify();
             }
         });
-        let generation = uuid::Uuid::new_v4();
         self.provider_creation = Some(Creation {
             generation,
             name,

@@ -6,6 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 import xml.etree.ElementTree as ET
@@ -71,11 +72,36 @@ class CorpusTests(unittest.TestCase):
                 self.assertEqual([node["type"] for node in nodes], ["svg", "svg"])
                 self.assertEqual([node["source"] for node in nodes], svgs(stage))
             self.assertNotIn("not-in-receipt", receipts.read_text())
-            rows = read_receipts(Path(directory))
+            expected_stages = manifest()["stages"]
+            rows = read_receipts(Path(directory), expected_stages)
             self.assertEqual([row["stage"] for row in rows], [0, 1, 15])
             with receipts.open("a") as file:
                 file.write('{"partial":')
-            self.assertEqual(read_receipts(Path(directory)), rows)
+            self.assertEqual(read_receipts(Path(directory), expected_stages), rows)
+
+    def test_receipt_polls_reuse_prepared_corpus_and_still_validate_every_row(self):
+        with (TemporaryDirectory() as directory,
+              patch("run.SvgFixture"),
+              patch("run.manifest", wraps=manifest) as build):
+            output = Path(directory) / "fixture"
+            _, _, expected_stages = prepare(Namespace(output=output))
+            receipts = output / "rendered.jsonl"
+            row = {"stage": 0, "svg_sha256": hashes(0)}
+            valid = json.dumps(row) + "\n"
+            receipts.write_text(valid)
+            for _ in range(8):
+                self.assertEqual(read_receipts(output, expected_stages), [row])
+            # A replaced report file and a new invalid receipt do not redefine
+            # the deterministic corpus or let earlier valid rows mask the error.
+            invalid = {"stage": 0, "svg_sha256": ["different"]}
+            (output / "corpus.json").write_text(json.dumps({"stages": [invalid]}))
+            receipts.write_text(valid + json.dumps(invalid) + "\n")
+            with self.assertRaisesRegex(RuntimeError, "differs from deterministic corpus"):
+                read_receipts(output, expected_stages)
+            receipts.write_text(valid * 513)
+            with self.assertRaisesRegex(RuntimeError, "receipt count exceeds bound"):
+                read_receipts(output, expected_stages)
+            build.assert_called_once_with()
 
     def test_outer_markdown_format_routes_exact_fence_to_real_svg(self):
         for stage in range(STAGES):
@@ -161,7 +187,7 @@ class WireTests(unittest.TestCase):
 
     def test_prepare_isolated_single_package_and_corpus_hash_stable(self):
         output = self.root / "prepared"
-        fixture, env = prepare(Namespace(output=output))
+        fixture, env, expected_stages = prepare(Namespace(output=output))
         try:
             package = output / "extensions/memory-svg"
             config = json.loads((package / "extension.json").read_text())
@@ -171,7 +197,9 @@ class WireTests(unittest.TestCase):
             self.assertEqual(config["command"], [str(Path(sys.executable).resolve()), "renderer.py",
                                                 str(output / "rendered.jsonl")])
             self.assertEqual(list((output / "extensions").iterdir()), [package])
-            self.assertEqual(json.loads((output / "corpus.json").read_text()), manifest())
+            recorded = json.loads((output / "corpus.json").read_text())
+            self.assertEqual(recorded, manifest())
+            self.assertEqual(recorded["stages"], expected_stages)
             for key in ("HOME", "XDG_CONFIG_HOME", "PROTEUS_HOME", "PROTEUS_EXTENSIONS_DIR"):
                 self.assertTrue(Path(env[key]).is_relative_to(output))
             for filename in ("renderer.py", "corpus.py"):

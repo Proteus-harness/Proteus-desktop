@@ -5,6 +5,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from run import ROOT, tree_memory
 
@@ -18,6 +19,36 @@ class RunnerTests(unittest.TestCase):
         self.temporary = TemporaryDirectory(prefix='terminal-runner-', dir=VERIFY)
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+
+    def test_memory_sample_splits_each_rollup_once_without_changing_counters(self):
+        root = self.root / 'proc'
+        first = ('Pss_Anon: 500 kB\nPss: 7 kB\nPss: 999 kB\n'
+                 'SwapPss: 500 kB\nSwap: 2 kB\nSwap: 999 kB\n')
+        second = 'Pss_Anon: 100 kB\nSwap: 3 kB\n'
+        for pid, rss, rollup, children in ((42, 8, first, '43'), (43, 5, second, '')):
+            proc = root / str(pid)
+            task = proc / 'task' / str(pid)
+            task.mkdir(parents=True)
+            (proc / 'stat').write_text(f'{pid} (synthetic) S')
+            (proc / 'status').write_text(f'VmRSS: {rss} kB\n')
+            (proc / 'smaps_rollup').write_text(rollup)
+            (task / 'children').write_text(children)
+
+        splits = []
+        read_text = Path.read_text
+
+        class CountedRollup(str):
+            def splitlines(self, *args, **kwargs):
+                splits.append(1)
+                return super().splitlines(*args, **kwargs)
+
+        def read(path, *args, **kwargs):
+            value = read_text(path, *args, **kwargs)
+            return CountedRollup(value) if path.name == 'smaps_rollup' else value
+
+        with patch.object(Path, 'read_text', read):
+            self.assertEqual(tree_memory(42, root), (13, 7, 5, []))
+        self.assertEqual(len(splits), 2)
 
     def test_live_memory_read_failure_is_not_a_zero_complete_sample(self):
         proc = self.root / 'proc/42'

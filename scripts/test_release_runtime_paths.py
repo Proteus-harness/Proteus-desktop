@@ -91,8 +91,10 @@ class ReadyTests(unittest.TestCase):
         source = native / "src/declarative/protocol.rs"
         source.parent.mkdir(parents=True)
         source.write_text('pub const PROTOCOL: u32 = 5;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        folder = package(self.root)
+        (folder / "extension.json").write_text(json.dumps({"command": ["bin/sample"], "protocol": 4}))
         with self.assertRaisesRegex(SystemExit, "protocol differs"):
-            runtime.require_extensions(package(self.root).parent, hint="explicit setup", native=native)
+            runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
 
     def test_equal_protocol_still_rejects_missing_additive_features(self):
         native = self.root / "native"
@@ -102,7 +104,7 @@ class ReadyTests(unittest.TestCase):
         folder = package(self.root)
         binary(folder / "bin/sample")
         manifest = folder / "extension.json"
-        spec = {"command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"]}
+        spec = {"id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"]}
         manifest.write_text(json.dumps(spec))
         with self.assertRaisesRegex(SystemExit, "unsupported.*future.v1"):
             runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
@@ -123,7 +125,7 @@ class ReadyTests(unittest.TestCase):
         folder = package(self.root)
         binary(folder / "bin/sample")
         (folder / "extension.json").write_text(json.dumps({
-            "command": ["bin/sample"], "protocol": 4,
+            "id": folder.name, "command": ["bin/sample"], "protocol": 4,
             "required_features": ["surfaces.panel.visibility.v1"],
         }))
         runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
@@ -141,7 +143,7 @@ class ReadyTests(unittest.TestCase):
         second.mkdir()
         for folder in (first, second):
             (folder / "extension.json").write_text(json.dumps({
-                "command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"],
+                "id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"],
             }))
             binary(folder / "bin/sample")
         expected = [first / "extension.json", second / "extension.json"]
@@ -161,7 +163,7 @@ class ReadyTests(unittest.TestCase):
             self.assertEqual(reads, expected)
         (first / "bin/sample").unlink()
         (second / "extension.json").write_text(json.dumps({
-            "command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"],
+            "id": second.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"],
         }))
         with self.assertRaisesRegex(SystemExit, "z-last.*unsupported.*future.v1"):
             runtime.require_extensions(first.parent, hint="fixture", native=native)
@@ -174,7 +176,7 @@ class ReadyTests(unittest.TestCase):
         folder = package(self.root)
         binary(folder / "bin/sample")
         manifest = folder / "extension.json"
-        spec = {"command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"]}
+        spec = {"id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"]}
         manifest.write_text(json.dumps(spec))
         with patch.dict(sys.modules, {"portable_state": None}):
             self.assertEqual(
@@ -271,6 +273,12 @@ class RunTests(unittest.TestCase):
         self.run.assert_called_once()
         self.assertEqual(self.call.call_args.kwargs["env"]["PROTEUS_EXTENSIONS_DIR"], "/synthetic/extensions/packages")
 
+    def test_version_does_not_drop_an_explicit_extension_build(self):
+        self.runner.main(["--build-extensions", "--version"])
+        self.sources.resolve.assert_called_once_with("extensions")
+        self.run.assert_called_once()
+        self.assertEqual(self.call.call_args.args[0][-2:], ["--", "--version"])
+
     def test_missing_ready_runtime_never_runs_cargo(self):
         self.runtime.executable.return_value = None
         with self.assertRaisesRegex(SystemExit, "ready backend"):
@@ -344,11 +352,13 @@ class RunCliTests(unittest.TestCase):
         extension = package(self.root, "extensions")
         binary(extension / "bin/sample")
         self.extension_manifest = extension / "extension.json"
-        self.extension_manifest.write_text(json.dumps({"protocol": self.protocol, "command": ["bin/sample"]}))
+        self.extension_manifest.write_text(json.dumps({
+            "id": extension.name, "protocol": self.protocol, "command": ["bin/sample"],
+        }))
         cargo = binary(self.commands / "cargo")
         cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$PROTEUS_BIN" "$PROTEUS_EXTENSIONS_DIR" "$PATH" "$@" > "$TRACE"\n')
 
-    def invoke(self, override=None, args=()):
+    def invoke(self, override=None, args=(), *, extensions_dir=None):
         self.trace.unlink(missing_ok=True)
         environment = {
             "HOME": str(self.root),
@@ -357,6 +367,8 @@ class RunCliTests(unittest.TestCase):
             "PYTHONDONTWRITEBYTECODE": "1",
             "PROTEUS_EXTENSIONS_DIR": str(self.root / "extensions"),
         }
+        if extensions_dir is not None:
+            environment["PROTEUS_EXTENSIONS_DIR"] = extensions_dir
         if override is not None:
             environment["PROTEUS_BIN"] = str(override)
         return subprocess.run([sys.executable, self.launcher, "--base", self.base, *args],
@@ -375,6 +387,31 @@ class RunCliTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
         self.assertFalse(self.trace.exists())
+
+    def test_empty_extensions_override_does_not_select_the_current_directory(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        package = self.extension_manifest.parent
+        shutil.copytree(package, self.root / package.name)
+
+        explicit = self.invoke(backend, extensions_dir=".")
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(self.trace.read_text().splitlines()[1], str(self.root))
+        self.assert_blocked(self.invoke(backend, extensions_dir=""), "PROTEUS_EXTENSIONS_DIR is empty")
+
+    def test_standalone_native_version_does_not_require_a_ready_runtime(self):
+        self.extension_manifest.unlink()
+        missing = self.root / "unavailable backend"
+        for arguments in (("--version",), ("--", "-V")):
+            with self.subTest(arguments=arguments):
+                result = self.invoke(missing, arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.trace.read_text().splitlines(), [
+                    str(missing), str(self.root / "extensions"), str(self.commands),
+                    "run", "--locked", "-p", "proteus-native", "--", arguments[-1],
+                ])
+        for arguments in (("/workspace", "--version"), ("--config", "-V"), ("-V", "--version")):
+            with self.subTest(arguments=arguments):
+                self.assert_blocked(self.invoke(missing, arguments), "Ready Proteus backend not found")
 
     def test_explicit_backend_checks_only_its_own_packaged_modules(self):
         package(self.base, "share/modules", "module.json", "bin/missing-base-module")
@@ -471,6 +508,33 @@ class RunCliTests(unittest.TestCase):
         arguments = ("--agent", "proteus", "--agent", "codex")
         self.assert_reached_cargo(self.invoke(missing, arguments), missing, *arguments)
 
+    def test_duplicate_required_feature_blocks_development_launcher(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        feature = "widgets.steps.state.v1"
+        spec = {
+            "id": self.extension_manifest.parent.name, "protocol": self.protocol,
+            "command": ["bin/sample"], "required_features": [feature],
+        }
+        self.extension_manifest.write_text(json.dumps(spec))
+        self.assert_reached_cargo(self.invoke(backend), backend)
+        spec["required_features"].append(feature)
+        self.extension_manifest.write_text(json.dumps(spec))
+        self.assert_blocked(self.invoke(backend), "Extension sample: required_features must not contain duplicate entries")
+
+    def test_catalog_manifest_requires_its_installed_id_directory(self):
+        example = HERE.parent / "examples/catalog/client/demo/extension.json"
+        raw = example.read_bytes()
+        identity = json.loads(raw)["id"]
+        backend = binary(self.root / "installed/bin/proteus")
+        binary(self.commands / "python3")
+        prepared = self.extension_manifest.parent.with_name(example.parent.name)
+        self.extension_manifest.parent.rename(prepared)
+        (prepared / "extension.json").write_bytes(raw)
+        runtime.require_extensions(prepared.parent, hint="prepared fixture", path=str(self.commands))
+        self.assert_blocked(self.invoke(backend), f"manifest id {identity!r} does not match installed folder {prepared.name!r}")
+        prepared.rename(prepared.with_name(identity))
+        self.assert_reached_cargo(self.invoke(backend), backend)
+
     def test_malformed_extension_is_reported_before_cargo_with_package_name(self):
         backend = binary(self.root / "installed/bin/proteus")
         for contents in ("{", "[]", '{"required_features":[[]]}'):
@@ -486,6 +550,26 @@ class RunCliTests(unittest.TestCase):
             "protocol": self.protocol + 1, "command": ["bin/sample"],
         }))
         self.assert_blocked(self.invoke(backend), "protocol differs")
+
+    def test_malformed_extension_protocol_is_rejected_before_build(self):
+        backend = binary(self.root / "installed/bin/proteus")
+        for value in ("4.0", "4e0", "true", "null", "-1", "4294967296", '"4"'):
+            with self.subTest(protocol=value):
+                self.extension_manifest.write_text(
+                    '{"protocol":' + value + ',"command":["bin/sample"]}',
+                )
+                self.assert_blocked(self.invoke(backend), "Extension sample: protocol must be an unsigned 32-bit JSON integer")
+        for value in (0, 4294967295):
+            with self.subTest(valid_but_incompatible=value):
+                self.extension_manifest.write_text(json.dumps({
+                    "protocol": value, "command": ["bin/sample"],
+                }))
+                self.assert_blocked(self.invoke(backend), "protocol differs")
+        self.extension_manifest.write_text(json.dumps({
+            "id": self.extension_manifest.parent.name, "protocol": self.protocol, "command": ["bin/sample"],
+        }))
+        self.assert_reached_cargo(self.invoke(backend), backend)
+
 
 
 if __name__ == "__main__":

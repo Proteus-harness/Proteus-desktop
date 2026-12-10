@@ -13,12 +13,9 @@ def needs_ghostty(root, flags=()):
     """
     flags = list(flags)
     flags = flags[:flags.index("--")] if "--" in flags else flags
-    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text())
-    features = manifest.get("features", {})
-    package = manifest.get("package", {}).get("name", "proteus-native")
     selected = [] if "--no-default-features" in flags else ["default"]
-    if "--all-features" in flags:
-        selected.extend(features)
+    explicit_offset = len(selected)
+    all_features = "--all-features" in flags
     for index, flag in enumerate(flags):
         if flag in ("--features", "-F") and index + 1 < len(flags):
             selected.extend(re.split(r"[\s,]+", flags[index + 1]))
@@ -26,6 +23,14 @@ def needs_ghostty(root, flags=()):
             selected.extend(re.split(r"[\s,]+", flag.partition("=")[2]))
         elif flag.startswith("-F") and len(flag) > 2:
             selected.extend(re.split(r"[\s,]+", flag[2:].removeprefix("=")))
+    if not selected and not all_features:
+        return False
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text())
+    features = manifest.get("features", {})
+    package = manifest.get("package", {}).get("name", "proteus-native")
+    if all_features:
+        # Keep the explicit flags ahead of the other roots when popped.
+        selected[explicit_offset:explicit_offset] = features
     seen = set()
     while selected:
         feature = selected.pop()

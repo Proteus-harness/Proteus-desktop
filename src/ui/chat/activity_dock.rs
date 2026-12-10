@@ -23,12 +23,12 @@ pub(super) enum ActivityId {
 
 impl ActivityId {
     fn key(&self, chat: EntityId) -> SharedString {
-        let suffix = match self {
-            Self::Approval(id) => format!("approval-{id}"),
-            Self::Question(id) => format!("question-{id}"),
-            Self::Extension(id) => format!("extension-{id}"),
+        let (kind, id) = match self {
+            Self::Approval(id) => ("approval", id.as_str()),
+            Self::Question(id) => ("question", id.as_str()),
+            Self::Extension(id) => ("extension", *id),
         };
-        format!("composer-activity-{chat}-{suffix}").into()
+        format!("composer-activity-{chat}-{kind}-{id}").into()
     }
 
     fn pending(&self) -> bool {
@@ -60,18 +60,17 @@ impl DockState {
     /// An arriving request opens without replacing the answer being edited.
     /// Explicitly collapsing an existing request remains retained.
     fn sync(&mut self, live: Vec<ActivityId>) {
-        let fresh = live
-            .iter()
-            .find(|id| id.pending() && !self.live.contains(id));
-        let selected_pending = self
-            .selected
-            .as_ref()
-            .is_some_and(|id| id.pending() && live.contains(id));
-        let vanished = self.selected.as_ref().is_some_and(|id| !live.contains(id));
-        if !selected_pending && fresh.is_some() {
-            self.selected = fresh.cloned();
-        } else if vanished {
-            self.selected = live.iter().find(|id| id.pending()).cloned();
+        let selected_live = self.selected.as_ref().filter(|id| live.contains(id));
+        // Nothing can displace a still-open request.
+        if !selected_live.is_some_and(ActivityId::pending) {
+            let fresh = live
+                .iter()
+                .find(|id| id.pending() && !self.live.contains(id));
+            if let Some(fresh) = fresh {
+                self.selected = Some(fresh.clone());
+            } else if selected_live.is_none() && self.selected.is_some() {
+                self.selected = live.iter().find(|id| id.pending()).cloned();
+            }
         }
         self.live = live;
     }

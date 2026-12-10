@@ -81,7 +81,7 @@ impl SettingsView {
         };
         sections.extend(self.overview_kinds(items, columns(200., 4), cx));
         sections.push(
-            self.overview_sources(items, columns(280., 3), cx)
+            self.overview_sources(columns(280., 3), cx)
                 .into_any_element(),
         );
         div()
@@ -161,20 +161,10 @@ impl SettingsView {
         )
     }
 
-    fn overview_sources(
-        &self,
-        items: &[Item],
-        columns: u16,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn overview_sources(&self, columns: u16, cx: &Context<Self>) -> impl IntoElement + use<> {
         let columns = usize::from(columns).min(self.catalogs.loaded.len()).max(1) as u16;
         let cards = self.catalogs.loaded.iter().map(|(source, catalog)| {
-            let count = plural(
-                items.iter().filter(|item| item.source == source).count(),
-                "запись",
-                "записи",
-                "записей",
-            );
+            let count = plural(catalog.entries.len(), "запись", "записи", "записей");
             let name = source.name();
             // A repository without an index is titled by its name already.
             let about = if catalog.title == name {

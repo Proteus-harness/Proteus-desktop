@@ -83,8 +83,13 @@ impl Chat {
                 for change in outcome.layout_changes() {
                     self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
                 }
-                for change in outcome.event_changes() {
-                    cx.emit(ChatEvent::entries_changed(change));
+                for (position, change) in outcome.event_changes().enumerate() {
+                    // All deltas already share the final parent transcript.
+                    // Keep each extension effect, but resolve child status once.
+                    cx.emit(ChatEvent::entries_changed_with_child_refresh(
+                        change,
+                        position == 0,
+                    ));
                 }
                 shown |= outcome.shown();
             }
@@ -450,13 +455,18 @@ impl Chat {
             let compact = super::prefs::visual(cx).view.compact_tools;
             self.scroller.update(cx, |scroller, cx| {
                 scroller.splice(start..start + removed, inserted, cx);
-                if compact {
-                    for rows in spliced_tool_runs(entries, start, inserted)
-                        .into_iter()
-                        .flatten()
-                    {
-                        scroller.remeasure_splice_rows(rows);
-                    }
+                let [left, mut right] = if compact {
+                    spliced_tool_runs(entries, start, inserted)
+                } else {
+                    [None, None]
+                };
+                // Prepending or trimming the front changes which retained
+                // row has the first-row padding, even outside a tool run.
+                if start == 0 && (removed == 0) != (inserted == 0) && right.is_none() {
+                    right = Some(inserted..inserted + 1);
+                }
+                for rows in [left, right].into_iter().flatten() {
+                    scroller.remeasure_splice_rows(rows);
                 }
             });
         }

@@ -11,60 +11,74 @@ use super::Chat;
 /// question of a request on screen at a time.
 #[derive(Default)]
 pub(super) struct UserInputDrafts {
-    selected: HashMap<String, HashMap<String, Vec<String>>>,
-    texts: HashMap<(String, String), (Entity<InputState>, Subscription)>,
-    pages: HashMap<String, usize>,
+    requests: HashMap<String, RequestDraft>,
+}
+
+#[derive(Default)]
+struct RequestDraft {
+    page: usize,
+    questions: HashMap<String, QuestionDraft>,
+}
+
+#[derive(Default)]
+struct QuestionDraft {
+    selected: Vec<String>,
+    text: Option<(Entity<InputState>, Subscription)>,
 }
 
 impl UserInputDrafts {
     /// Drops drafts of requests the server no longer waits for.
     pub fn retain(&mut self, pending: &AppPendingRequests) {
-        let live = |id: &str| {
+        self.requests.retain(|id, _| {
             pending
                 .user_inputs
                 .iter()
-                .any(|request| request.request_id == id)
-        };
-        self.selected.retain(|request, _| live(request));
-        self.texts.retain(|(request, _), _| live(request));
-        self.pages.retain(|request, _| live(request));
+                .any(|request| request.request_id == *id)
+        });
     }
 
     /// The question of `request` on screen.
     pub fn page(&self, request: &UserInputRequest) -> usize {
         let last = request.questions.len().saturating_sub(1);
-        self.pages
+        self.requests
             .get(&request.request_id)
-            .copied()
-            .unwrap_or(0)
-            .min(last)
+            .map_or(0, |draft| draft.page.min(last))
     }
 
     pub fn set_page(&mut self, request: &str, page: usize) {
-        self.pages.insert(request.to_owned(), page);
+        if let Some(draft) = self.requests.get_mut(request) {
+            draft.page = page;
+        } else {
+            self.requests.insert(
+                request.to_owned(),
+                RequestDraft {
+                    page,
+                    ..Default::default()
+                },
+            );
+        }
     }
 
-    fn selected_labels(&self, request: &str, question: &str) -> &[String] {
-        self.selected
-            .get(request)
-            .and_then(|answers| answers.get(question))
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+    fn question(&self, request: &str, question: &str) -> Option<&QuestionDraft> {
+        self.requests.get(request)?.questions.get(question)
+    }
+
+    fn question_entry(&mut self, request: &str, question: &str) -> &mut QuestionDraft {
+        self.requests
+            .entry(request.to_owned())
+            .or_default()
+            .questions
+            .entry(question.to_owned())
+            .or_default()
     }
 
     pub fn is_selected(&self, request: &str, question: &str, label: &str) -> bool {
-        self.selected_labels(request, question)
-            .iter()
-            .any(|selected| selected == label)
+        self.question(request, question)
+            .is_some_and(|draft| draft.selected.iter().any(|selected| selected == label))
     }
 
     pub fn toggle(&mut self, request: &str, question: &str, label: &str, multi_select: bool) {
-        let labels = self
-            .selected
-            .entry(request.to_owned())
-            .or_default()
-            .entry(question.to_owned())
-            .or_default();
+        let labels = &mut self.question_entry(request, question).selected;
         match labels.iter().position(|selected| selected == label) {
             Some(index) => {
                 labels.remove(index);
@@ -76,11 +90,20 @@ impl UserInputDrafts {
 
     /// Forgets the answer to one question, e.g. when it is skipped.
     pub fn clear(&mut self, request: &str, question: &str, window: &mut Window, cx: &mut App) {
-        if let Some(answers) = self.selected.get_mut(request) {
-            answers.remove(question);
-        }
-        if let Some(input) = self.text_field(request, question) {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+        let Some(questions) = self
+            .requests
+            .get_mut(request)
+            .map(|draft| &mut draft.questions)
+        else {
+            return;
+        };
+        if let Some(draft) = questions.get_mut(question) {
+            if let Some((input, _)) = &draft.text {
+                draft.selected = Vec::new();
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            } else {
+                questions.remove(question);
+            }
         }
     }
 
@@ -93,39 +116,37 @@ impl UserInputDrafts {
         window: &mut Window,
         cx: &mut Context<Chat>,
     ) -> Entity<InputState> {
-        self.texts
-            .entry((request.to_owned(), question.to_owned()))
-            .or_insert_with(|| {
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("Или напишите свой ответ")
-                        .masked(secret)
-                });
-                let request = request.to_owned();
-                let subscription = cx.subscribe_in(
-                    &input,
-                    window,
-                    move |chat, _, event: &InputEvent, window, cx| match event {
-                        InputEvent::Change => cx.notify(),
-                        InputEvent::PressEnter { .. } => chat.next_question(&request, window, cx),
-                        _ => {}
-                    },
-                );
-                (input, subscription)
-            })
-            .0
-            .clone()
-    }
-
-    fn text_field(&self, request: &str, question: &str) -> Option<&Entity<InputState>> {
-        self.texts
-            .get(&(request.to_owned(), question.to_owned()))
-            .map(|(input, _)| input)
+        if let Some((input, _)) = self
+            .question(request, question)
+            .and_then(|draft| draft.text.as_ref())
+        {
+            return input.clone();
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Или напишите свой ответ")
+                .masked(secret)
+        });
+        let request_id = request.to_owned();
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |chat, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => chat.next_question(&request_id, window, cx),
+                _ => {}
+            },
+        );
+        self.question_entry(request, question).text = Some((input.clone(), subscription));
+        input
     }
 
     fn values(&self, request: &str, question: &str, cx: &App) -> Vec<String> {
-        let mut values = self.selected_labels(request, question).to_vec();
-        if let Some(input) = self.text_field(request, question) {
+        let Some(draft) = self.question(request, question) else {
+            return Vec::new();
+        };
+        let mut values = draft.selected.clone();
+        if let Some((input, _)) = &draft.text {
             let text = input.read(cx).value().trim().to_owned();
             if !text.is_empty() {
                 values.push(text);
@@ -135,10 +156,13 @@ impl UserInputDrafts {
     }
 
     pub fn is_answered(&self, request: &str, question: &str, cx: &App) -> bool {
-        !self.selected_labels(request, question).is_empty()
-            || self
-                .text_field(request, question)
-                .is_some_and(|input| !input.read(cx).is_blank())
+        self.question(request, question).is_some_and(|draft| {
+            !draft.selected.is_empty()
+                || draft
+                    .text
+                    .as_ref()
+                    .is_some_and(|(input, _)| !input.read(cx).is_blank())
+        })
     }
 
     /// The answered questions; skipped ones are left out.

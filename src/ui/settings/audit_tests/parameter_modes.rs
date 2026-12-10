@@ -1,6 +1,9 @@
 use super::*;
+use crate::settings::catalog::CONTEXT_SLOT;
 use crate::ui::settings::SettingsContext;
-use proteus_contracts::app_protocol::config_builder::{ConfigBuilderModule, ConfigBuilderSnapshot};
+use proteus_contracts::app_protocol::config_builder::{
+    ConfigBuilderModule, ConfigBuilderModuleSelection, ConfigBuilderSlot, ConfigBuilderSnapshot,
+};
 use proteus_contracts::domain::{ConfigValueSchema, ModuleConfigSchema};
 use serde_json::json;
 
@@ -134,5 +137,94 @@ fn raw_parameter_search_targets_the_rendered_json_editor() {
             Some(super::super::spot::params_json("model", "fixture"))
         );
         assert!(raw_hits[0].target.open.is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn returning_to_group_reads_the_new_default_without_overwriting_a_draft() {
+    with_view(|view, window, cx| {
+        let snapshot = |limit| ConfigBuilderSnapshot {
+            writable: true,
+            active_modules: vec![ConfigBuilderModuleSelection {
+                slot: CONTEXT_SLOT.into(),
+                id: "fixture".into(),
+            }],
+            slots: vec![ConfigBuilderSlot {
+                id: CONTEXT_SLOT.into(),
+                active_module: Some("fixture".into()),
+                modules: vec![ConfigBuilderModule {
+                    id: "fixture".into(),
+                    slot: CONTEXT_SLOT.into(),
+                    active: true,
+                    config_schema: Some(ModuleConfigSchema {
+                        fields: vec![ConfigField::new(
+                            "group",
+                            "Group",
+                            "",
+                            ConfigValueSchema::Object {
+                                fields: vec![
+                                    ConfigField::new(
+                                        "limit",
+                                        "Limit",
+                                        "",
+                                        ConfigValueSchema::integer(0),
+                                    )
+                                    .with_default(limit),
+                                    ConfigField::new(
+                                        "other",
+                                        "Other",
+                                        "",
+                                        ConfigValueSchema::integer(0),
+                                    )
+                                    .with_default(limit),
+                                ],
+                            },
+                        )],
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let path = FieldPath::new(CONTEXT_SLOT, "fixture", "group");
+        let limit = path.child("limit");
+        let other = path.child("other");
+        let text = |view: &SettingsView, path: &FieldPath, cx: &App| match &view.editors.fields
+            [path]
+            .input
+        {
+            TextInput::Line(input) => input.read(cx).value().to_string(),
+            TextInput::Area(_) => panic!("expected a numeric line"),
+        };
+        view.accept(snapshot(30));
+        view.page = PageId::Slot(CONTEXT_SLOT.into());
+        view.prepare_editors(window, cx);
+        assert_eq!(text(view, &limit, cx), "30");
+        let submitted = view.edit_revision;
+        let TextInput::Line(input) = &view.editors.fields[&other].input else {
+            panic!("expected a numeric line");
+        };
+        input
+            .clone()
+            .update(cx, |input, cx| input.set_value("35", window, cx));
+        view.text_changed(
+            &other,
+            TextFormat::Integer {
+                minimum: Some(0),
+                maximum: None,
+            },
+            Some(&json!(30)),
+            "35",
+            cx,
+        );
+        view.page = PageId::Chat;
+        view.accept_save(snapshot(40), submitted);
+        view.page = PageId::Slot(CONTEXT_SLOT.into());
+        view.prepare_editors(window, cx);
+        assert_eq!(text(view, &limit, cx), "40");
+        assert_eq!(view.draft.value(&limit), None);
+        assert_eq!(text(view, &other, cx), "35");
+        assert_eq!(view.draft.value(&other), Some(&json!(35)));
     });
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Chat, ComposerExtras, Session};
 use crate::api::Api;
-use crate::ui::kit::{self, ButtonLabel as _};
+use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
 use crate::ui::workspace::Workspace;
 
 const PREFIX: &str = "subagent:";
@@ -349,8 +349,15 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let binding = self.readonly.as_ref()?;
-        let status = binding.error.clone().unwrap_or_else(|| {
-            if self.history.request_pending() || binding.inflight.is_some() {
+        let reading = self.history.request_pending() || binding.inflight.is_some();
+        // A fresh tail read supersedes the previous attempt's failure in the
+        // header. Keep that error available if this read is canceled.
+        let error = binding
+            .error
+            .as_ref()
+            .filter(|_| !matches!(binding.inflight, Some((_, true))));
+        let status = error.cloned().unwrap_or_else(|| {
+            if reading {
                 "Чтение сохранённой истории…"
             } else if !binding.loaded {
                 "История ещё не загружена"
@@ -361,15 +368,24 @@ impl Chat {
             }
             .into()
         });
-        let retry = (binding.error.is_some()
-            && binding.inflight.is_none()
-            && !self.history.request_pending()
-            && !self.history.archived())
-        .then(|| {
-            let button = kit::button("readonly-history-retry")
-                .quiet(cx)
-                .small()
+        let retry = (error.is_some() && !reading).then(|| {
+            let archived = self.history.archived();
+            let button = kit::button(if archived {
+                "readonly-history-retry-at-tail"
+            } else {
+                "readonly-history-retry"
+            })
+            .quiet(cx)
+            .small();
+            if archived {
+                return button
+                    .faded_label("Повтор доступен в конце чата")
+                    .hint("Для повтора выберите «К последним сообщениям»", cx)
+                    .disabled(true);
+            }
+            let button = button
                 .faded_label("Повторить")
+                .hint("Повторить чтение сохранённой истории", cx)
                 .on_click(cx.listener(|chat, _, _, cx| chat.retry_failed_readonly_history(cx)));
             #[cfg(test)]
             let button = button.on_prepaint(retry_tests::capture_retry);
@@ -380,7 +396,7 @@ impl Chat {
             .flex_initial()
             .max_w_full()
             .min_w_0()
-            .text_color(if binding.error.is_some() {
+            .text_color(if error.is_some() {
                 cx.theme().muted_foreground
             } else {
                 cx.theme().chat_secondary_foreground

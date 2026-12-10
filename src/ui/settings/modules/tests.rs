@@ -130,3 +130,29 @@ fn module_summary_names_distinct_slots_instead_of_counting_exports() {
     );
     assert_eq!(slot_page("model"), PageId::Providers);
 }
+
+#[::core::prelude::v1::test]
+fn module_badge_distinguishes_a_connected_provider_from_a_selected_workflow() {
+    let mut draft = Draft::default();
+    draft.set_module("workflow", "fixture");
+    let snapshot = ConfigBuilderSnapshot::default();
+    let export = |slot: &str, active| ConfigBuilderPluginExport {
+        slot: slot.into(),
+        id: "fixture".into(),
+        active,
+        description: None,
+        config_schema: None,
+    };
+    assert_eq!(
+        export_badge(&snapshot, &draft, &export(CONTEXT_PROVIDER_SLOT, true)),
+        Some("подключён")
+    );
+    assert_eq!(
+        export_badge(&snapshot, &draft, &export(CONTEXT_PROVIDER_SLOT, false)),
+        None
+    );
+    assert_eq!(
+        export_badge(&snapshot, &draft, &export("workflow", false)),
+        Some("выбран")
+    );
+}

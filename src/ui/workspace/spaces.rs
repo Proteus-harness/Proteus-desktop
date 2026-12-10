@@ -138,10 +138,14 @@ impl Workspace {
         self.restore_space_views(Some(root.to_owned()));
         let notice = self.notice.take();
         let layout = self.layout.clone();
-        self.sync_chats(&layout, cx);
+        let session_opened = self.sync_chats(&layout, cx);
         self.notice = notice;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
-        cx.emit(HostEvent::SessionOpened);
+        // An area switch still changes extension context when the tab ID stays
+        // the same, but a changed active tab has already announced the session.
+        if !session_opened {
+            cx.emit(HostEvent::SessionOpened);
+        }
         cx.emit(HostEvent::NavigationChanged);
         cx.notify();
         true

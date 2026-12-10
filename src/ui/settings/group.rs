@@ -189,7 +189,9 @@ impl SettingsView {
         let open = self.is_open(&key);
         let value = self.draft.value(path);
         let changed = value != self.baseline.value(path);
-        let reset = changed.then(|| {
+        // Invalid input leaves the parsed draft unchanged, but reset_field
+        // already clears the editors of this whole group.
+        let reset = (changed || self.editors.group_error(path)).then(|| {
             let (view, path) = (cx.weak_entity(), path.clone());
             reset_mark(
                 hashed_id("group-reset", &path),
@@ -221,6 +223,7 @@ impl SettingsView {
             cx,
         ))
         .children(reset)
+        .children(self.required_field_hint(path, field, value, cx))
         .when(changed, |title| title.child(changed_dot(cx)))
         .on_click(move |_, _, cx| {
             let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));

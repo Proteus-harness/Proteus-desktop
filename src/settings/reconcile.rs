@@ -2,7 +2,10 @@
 //! moving. Rebase just that addon delta; unrelated profile fields and editor
 //! buffers belong to the newer local draft.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use proteus_contracts::app_protocol::addons::AppAddonsUpdate;
 
@@ -142,21 +145,25 @@ impl CatalogChange {
                 &mut current.addons.plugins,
                 &self.before.addons.plugins,
                 &accepted.addons.plugins,
-                |entry| entry.path.clone(),
+                |entry| entry.path.as_path(),
                 |key| skip_plugins.contains(key),
                 |_| false,
             )
             .into_iter()
             .map(|key| format!("пакет {}", key.display())),
         );
-        conflicted_mcp.extend(merge_entries(
-            &mut current.mcp_servers,
-            &self.before.mcp_servers,
-            &accepted.mcp_servers,
-            |entry| entry.name.clone(),
-            |key| skip_mcp.contains(key),
-            |key| protected_mcp.contains(key),
-        ));
+        conflicted_mcp.extend(
+            merge_entries(
+                &mut current.mcp_servers,
+                &self.before.mcp_servers,
+                &accepted.mcp_servers,
+                |entry| entry.name.as_str(),
+                |key| skip_mcp.contains(key),
+                |key| protected_mcp.contains(key),
+            )
+            .into_iter()
+            .map(str::to_owned),
+        );
         conflicts.extend(
             conflicted_mcp
                 .iter()
@@ -182,22 +189,36 @@ impl CatalogChange {
 
 /// Lists retain the local order. A saved replacement stays in place, a new
 /// entry is appended, and changes to other entries survive a delayed ACK.
-fn merge_entries<T: Clone + PartialEq, K: Clone + Ord>(
+fn merge_entries<'a, T: Clone + PartialEq, K: Ord + ?Sized + 'a>(
     current: &mut Vec<T>,
-    before: &[T],
-    accepted: &[T],
-    key: impl Fn(&T) -> K,
+    before: &'a [T],
+    accepted: &'a [T],
+    key: impl Fn(&T) -> &K,
     skip: impl Fn(&K) -> bool,
     protected: impl Fn(&K) -> bool,
-) -> Vec<K> {
+) -> Vec<&'a K> {
     let mut conflicts = Vec::new();
-    let keys: BTreeSet<K> = before.iter().chain(accepted).map(&key).collect();
-    for name in keys {
-        if skip(&name) {
+    // Sorted keys keep warning and append order stable. Retain
+    // the first occurrence of each key in both snapshots.
+    let mut entries = BTreeMap::<_, (Option<&T>, Option<&T>)>::new();
+    for entry in before {
+        entries
+            .entry(key(entry))
+            .or_default()
+            .0
+            .get_or_insert(entry);
+    }
+    for entry in accepted {
+        entries
+            .entry(key(entry))
+            .or_default()
+            .1
+            .get_or_insert(entry);
+    }
+    for (name, (old, saved)) in entries {
+        if skip(name) {
             continue;
         }
-        let old = before.iter().find(|entry| key(entry) == name);
-        let saved = accepted.iter().find(|entry| key(entry) == name);
         if old == saved {
             continue;
         }
@@ -206,7 +227,7 @@ fn merge_entries<T: Clone + PartialEq, K: Clone + Ord>(
         if local == saved {
             continue;
         }
-        if local != old || protected(&name) {
+        if local != old || protected(name) {
             conflicts.push(name);
             continue;
         }

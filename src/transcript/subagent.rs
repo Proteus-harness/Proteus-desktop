@@ -124,10 +124,11 @@ pub fn task_status(tool: &AppTranscriptTool) -> &str {
     }
 }
 
-/// Human captions from the known tool schema. They never identify a session.
+/// Human captions from the resolved tool call. They never identify a session.
 pub fn task_caption(tool: &AppTranscriptTool) -> (&str, Option<&str>) {
+    let args = tool.effective_args.as_ref().unwrap_or(&tool.args);
     let text = |key| {
-        tool.args
+        args
             .get(key)
             .and_then(|value| value.as_str())
             .filter(|text| !text.is_empty())
@@ -313,5 +314,49 @@ mod tests {
         tool.args = json!({"agent_type":"coder","description":"fix history"});
         assert_eq!(task_caption(&tool), ("coder", Some("fix history")));
         assert_eq!(task_status(&tool), "completed");
+    }
+
+    #[test]
+    fn task_caption_prefers_the_resolved_call_without_mixing_arguments() {
+        let mut tool = AppTranscriptTool {
+            parent_call_id: None,
+            terminal: None,
+            call_id: "call".into(),
+            name: "task".into(),
+            args: json!({
+                "agent_type": "draft",
+                "task_name": "old name",
+                "description": "old description",
+                "target": "draft target",
+                "message": "old message",
+            }),
+            effective_args: None,
+            status: "done".into(),
+            result: None,
+            metadata: json!({"tool": "task", "child_thread_id": "exact"}),
+        };
+        assert_eq!(task_caption(&tool), ("draft", Some("old description")));
+        for (kind, args, caption) in [
+            (
+                "task",
+                json!({"role":"writer","prompt":"resolved text"}),
+                ("writer", Some("resolved text")),
+            ),
+            (
+                "spawn_agent",
+                json!({"task_name":"resolved name"}),
+                ("Субагент", Some("resolved name")),
+            ),
+            (
+                "followup_task",
+                json!({"target":"resolved target"}),
+                ("resolved target", None),
+            ),
+        ] {
+            tool.metadata["tool"] = json!(kind);
+            tool.effective_args = Some(args);
+            assert_eq!(task_caption(&tool), caption);
+            assert_eq!(task_child(&tool), Some("exact"));
+        }
     }
 }

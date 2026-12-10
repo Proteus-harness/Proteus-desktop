@@ -144,6 +144,10 @@ impl DiffView {
         !self.files.is_empty()
     }
 
+    pub(in crate::ui) fn matches_patch_source(&self, patch: &str) -> bool {
+        self.patch.as_str() == patch
+    }
+
     pub fn set_patch(&mut self, patch: &str, info: &[FileInfo], cx: &mut Context<Self>) {
         self.update_patch(patch, info, || PatchSource::Embedded(patch.into()), cx);
     }
@@ -169,7 +173,7 @@ impl DiffView {
         keep_source: impl FnOnce() -> PatchSource,
         cx: &mut Context<Self>,
     ) {
-        if self.patch.as_str() == patch && self.info == info {
+        if self.matches_patch_source(patch) && self.info == info {
             return;
         }
         self.patch = keep_source();

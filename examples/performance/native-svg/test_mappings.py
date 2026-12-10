@@ -33,6 +33,10 @@ class MappingIdentity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'recorded launch'):
                 mappings.collect(root, root / 'proc')
             state['root_start_ticks'] = 123
+            (root / 'state.json').write_text(json.dumps({**state, 'executable_sha256': '0' * 64}))
+            # A wrong ELF digest must still fail before opening smaps.
+            with self.assertRaisesRegex(ValueError, 'Native executable changed'):
+                mappings.collect(root, root / 'proc')
             (root / 'state.json').write_text(json.dumps(state))
             (proc / 'smaps').write_text(f'1000-2000 r-xp 00000000 00:00 1 {executable}\nRss: 4 kB\nPss: 3 kB\n')
             result = mappings.collect(root, root / 'proc')

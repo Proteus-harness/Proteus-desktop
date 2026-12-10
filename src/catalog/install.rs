@@ -150,9 +150,12 @@ pub fn prepare(
             // An existing immutable plugin version may only be reused by its receipt.
             if !(entry.kind == Kind::AgentPlugin && managed && path.exists()) {
                 if entry.kind == Kind::ClientExtension {
-                    files.install_checked(root, &id, managed, |dir| {
-                        crate::declarative::manifest::load(dir).map(|_| ())
-                    })?;
+                    files.install_checked(
+                        root,
+                        &id,
+                        managed,
+                        crate::declarative::package::validate_staged,
+                    )?;
                 } else {
                     files.install(root, &id, managed)?;
                 }

@@ -73,7 +73,7 @@ pub(in crate::ui::settings) fn render(
             .children(
                 spec.values
                     .iter()
-                    .map(|value| tag_pill(tag_label(value), cx)),
+                    .map(|value| tag_pill(tag_label(&spec.field, value), cx)),
             )
             .into_any_element();
     };
@@ -83,9 +83,13 @@ pub(in crate::ui::settings) fn render(
         .iter()
         .enumerate()
         .map(|(index, value)| {
-            let label = tag_label(value);
-            reorder::Row::new(ids[index].clone(), label.clone(), tag_row(&spec, index, cx))
-                .preview(move |cx| Some(tag_pill(label.clone(), cx).into_any_element()))
+            let label: SharedString = tag_label(&spec.field, value).into();
+            reorder::Row::new(
+                ids[index].clone(),
+                label.clone(),
+                tag_row(&spec, index, label.clone(), cx),
+            )
+            .preview(move |cx| Some(tag_pill(label.clone(), cx).into_any_element()))
         })
         .collect();
     let move_spec = spec.clone();
@@ -247,10 +251,9 @@ fn suggestion(
     button
 }
 
-fn tag_row(spec: &Rc<TagEditor>, index: usize, cx: &App) -> AnyElement {
+fn tag_row(spec: &Rc<TagEditor>, index: usize, label: SharedString, cx: &App) -> AnyElement {
     let remove = spec.clone();
-    let row =
-        tag_pill(tag_label(&spec.values[index]), cx).id(hashed_id("tag", &(&spec.key, index)));
+    let row = tag_pill(label, cx).id(hashed_id("tag", &(&spec.key, index)));
     #[cfg(test)]
     let row = row.on_prepaint(reorder::ObservedBounds::capture(format!(
         "tag-row:{}:{index}",
@@ -267,7 +270,7 @@ fn tag_row(spec: &Rc<TagEditor>, index: usize, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-fn tag_pill(label: String, cx: &App) -> Div {
+fn tag_pill(label: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex().min_w_0().max_w_full().child(
         h_flex()

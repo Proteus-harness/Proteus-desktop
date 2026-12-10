@@ -29,29 +29,35 @@ impl Syntax {
     }
 }
 
-fn language(path: &str) -> String {
+fn language(path: &str) -> Cow<'_, str> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    match name {
-        "Cargo.lock" | "Pipfile" => "toml".into(),
-        "Makefile" | "Dockerfile" | ".bashrc" | ".zshrc" | ".profile" => "bash".into(),
-        _ => match name
-            .rsplit_once('.')
-            .map(|(_, s)| s.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("js" | "jsx" | "mjs" | "cjs") => "javascript".into(),
-            Some("rs") => "rust".into(),
-            Some("py" | "pyi") => "python".into(),
-            Some("sh" | "zsh") => "bash".into(),
-            Some("md" | "mdx") => "markdown".into(),
-            Some("yml") => "yaml".into(),
-            Some("jsonc") => "json".into(),
-            Some("ts" | "mts" | "cts") => "typescript".into(),
-            Some("h" | "hpp" | "cc" | "cxx" | "hh") => "cpp".into(),
-            Some("htm") => "html".into(),
-            Some(suffix) => suffix.to_owned(),
-            None => "text".into(),
+    let suffix = match name {
+        "Cargo.lock" | "Pipfile" => return Cow::Borrowed("toml"),
+        "Makefile" | "Dockerfile" | ".bashrc" | ".zshrc" | ".profile" => {
+            return Cow::Borrowed("bash");
+        }
+        _ => match name.rsplit_once('.') {
+            Some((_, suffix)) => suffix,
+            None => return Cow::Borrowed("text"),
         },
+    };
+    let suffix = if suffix.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(suffix.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(suffix)
+    };
+    match suffix.as_ref() {
+        "js" | "jsx" | "mjs" | "cjs" => Cow::Borrowed("javascript"),
+        "rs" => Cow::Borrowed("rust"),
+        "py" | "pyi" => Cow::Borrowed("python"),
+        "sh" | "zsh" => Cow::Borrowed("bash"),
+        "md" | "mdx" => Cow::Borrowed("markdown"),
+        "yml" => Cow::Borrowed("yaml"),
+        "jsonc" => Cow::Borrowed("json"),
+        "ts" | "mts" | "cts" => Cow::Borrowed("typescript"),
+        "h" | "hpp" | "cc" | "cxx" | "hh" => Cow::Borrowed("cpp"),
+        "htm" => Cow::Borrowed("html"),
+        _ => suffix,
     }
 }
 
@@ -153,6 +159,21 @@ pub(super) fn code(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diff_language_preserves_aliases_and_unknown_suffixes() {
+        for (path, expected) in [
+            ("src/main.Rs", "rust"),
+            ("dir.with.dot/Cargo.lock", "toml"),
+            ("dir.with.dot/Makefile", "bash"),
+            ("doc/Readme", "text"),
+            ("plot.ÄBC", "Äbc"),
+            (".lower", "lower"),
+            ("file.", ""),
+        ] {
+            assert_eq!(language(path), expected);
+        }
+    }
+
     #[test]
     fn visible_text_and_highlighter_agree_on_tabs_and_unicode() {
         for raw in ["", "    e\u{301}🦀", "\tначало\tтекст", "a\t\t🦀\t", "\t"] {

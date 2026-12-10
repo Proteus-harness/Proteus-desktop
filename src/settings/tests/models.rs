@@ -185,3 +185,64 @@ fn inheriting_a_model_discards_only_an_uncommitted_role_definition() {
     assert!(existing_role.configured(&draft).is_none());
     assert_eq!(draft.models, baseline.models);
 }
+
+#[test]
+fn explicit_clear_removes_a_dangling_choice_after_registration_rebase() {
+    use super::super::models::ModelTarget;
+
+    let mut initial = snapshot();
+    initial.models_writable = false;
+    initial.models.insert("retired".into(), preset("old-model"));
+    let submitted = Draft::from_snapshot(&initial);
+
+    // Another writer replaces an inherited catalogue with a local one before
+    // the provider operation returns. Both snapshots have valid selections.
+    let mut registered = initial;
+    registered.models_writable = true;
+    registered.models.remove("retired");
+    let accepted = Draft::from_snapshot(&registered);
+
+    for target in [ModelTarget::Root, ModelTarget::Role("review".into())] {
+        let mut draft = submitted.clone();
+        // The read-only catalogue menu can still select an existing preset
+        // while a provider write is in flight.
+        target.set_choice(&mut draft, Some("retired".into()));
+        draft.rebase_registration(&submitted, &accepted);
+        assert_eq!(target.alias(&draft), Some("retired"));
+        assert!(target.configured(&draft).is_none());
+        assert_eq!(draft.models, accepted.models);
+        assert_eq!(model_problems(&draft, &registered).len(), 1);
+
+        let mut read_only = registered.clone();
+        read_only.writable = false;
+        let unresolved = draft.clone();
+        target.set_model(&mut draft, &accepted, &read_only, None);
+        assert_eq!(draft, unresolved);
+
+        target.set_model(&mut draft, &accepted, &registered, None);
+        assert_eq!(target.alias(&draft), None);
+        assert!(model_problems(&draft, &registered).is_empty());
+        let mut expected = accepted.clone();
+        target.set_choice(&mut expected, None);
+        assert_eq!(draft, expected);
+
+        let request = draft.changes(&accepted);
+        assert!(request.models.is_none());
+        match &target {
+            ModelTarget::Root => {
+                assert_eq!(request.model, Some(None));
+                assert!(request.role_models.is_none());
+            }
+            ModelTarget::Role(role) => {
+                assert!(request.model.is_none());
+                assert_eq!(
+                    request.role_models,
+                    Some(BTreeMap::from([(role.clone(), None)]))
+                );
+            }
+        }
+
+        target.set_model(&mut draft, &accepted, &registered, None);
+        assert_eq!(draft, expected);
+    }
+}

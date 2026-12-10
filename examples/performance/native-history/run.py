@@ -46,8 +46,9 @@ def seeded_journal(config, seed, rows):
 def canonical_files(root):
     """Re-enumerate the complete durable set, including new/deleted blobs."""
     root = Path(root)
+    root_depth = len(root.parts)
     return {str(path.relative_to(root)): sha(path) for path in root.rglob('*')
-            if path.is_file() and (path.name == 'journal.jsonl' or 'blobs' in path.relative_to(root).parts)}
+            if (path.name == 'journal.jsonl' or 'blobs' in path.parts[root_depth:]) and path.is_file()}
 
 
 def validate_canonical(root, expected):
@@ -143,15 +144,17 @@ def traces(path):
     result = {}
     windows = []
     prefix = 'PROTEUS_HISTORY '
-    for line in path.read_text(errors='replace').splitlines():
-        record = startup_record(line)
-        if record is not None:
-            result.setdefault(*record)
-        if prefix in line:
-            try:
-                windows.append(json.loads(line.split(prefix, 1)[1]))
-            except ValueError:
-                pass
+    with path.open(errors='replace') as log:
+        # Preserve splitlines' extra separators without materializing the file.
+        for line in (part for raw in log for part in raw.splitlines()):
+            record = startup_record(line)
+            if record is not None:
+                result.setdefault(*record)
+            if prefix in line:
+                try:
+                    windows.append(json.loads(line.split(prefix, 1)[1]))
+                except ValueError:
+                    pass
     return result, windows
 
 

@@ -309,6 +309,16 @@ mod tool_origin_tests {
     }
 }
 
+/// An empty result is only conclusive once at least one provider reported
+/// a catalog and none of the reported providers failed or omitted theirs.
+pub fn skill_catalogs_reported(addons: &AppAddonsSnapshot) -> bool {
+    !addons.catalogs.is_empty()
+        && addons
+            .catalogs
+            .iter()
+            .all(|catalog| catalog.error.is_none() && catalog.catalog.is_some())
+}
+
 /// Every skill of the providers' catalogs with the provider that found it.
 pub fn skills(addons: &AppAddonsSnapshot) -> Vec<(&str, &SkillDescriptor)> {
     addons

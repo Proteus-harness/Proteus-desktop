@@ -7,8 +7,40 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import release_symbols
 
 from release_symbols import binary_paths, build_id, debug_file, split_symbols
+
+
+class ELFMetadataTests(unittest.TestCase):
+    def test_note_and_section_rows_have_independent_shapes(self):
+        original = Path("fixture-elf")
+        output = (
+            "Section Headers:\n"
+            "  [ 1] .debug_info.dwo PROGBITS more columns\n"
+            "  [12] .zdebug_info PROGBITS more columns\n"
+            "Other header data Build ID: c3d4\n"
+            "Displaying notes found in: .note.gnu.build-id\n"
+            "  Owner                 Data size Description\n"
+            "  GNU                   0x00000014 NT_GNU_BUILD_ID (unique build ID bitstring)\t"
+            "    Build ID: A1B2\n"
+            "  [13] .gnu_debuglink not a section\n"
+        )
+        with patch.object(release_symbols, "_binutils", return_value=output) as readelf:
+            self.assertEqual(release_symbols._original_metadata(original),
+                             ("a1b2", {".debug_info.dwo", ".zdebug_info"}))
+            readelf.assert_called_once_with("readelf", "-nSW", original)
+
+    def test_combined_output_still_rejects_missing_or_ambiguous_id(self):
+        for identifiers in ("", "  Build ID: abcde\n", "  Build ID: a1b2\n  Build ID: c3d4\n"):
+            with self.subTest(identifiers=identifiers):
+                output = ("  [ 3] .symtab SYMTAB more columns\n"
+                          "Displaying notes found in: .note.gnu.build-id\n" + identifiers)
+                with patch.object(release_symbols, "_binutils", return_value=output):
+                    with self.assertRaisesRegex(SystemExit, "No unique GNU build ID"):
+                        release_symbols._original_metadata(Path("fixture-elf"))
 
 
 @unittest.skipUnless(

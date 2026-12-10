@@ -134,6 +134,31 @@ class TerminalToolchainTests(unittest.TestCase):
             "files": {str(zig): tools.fingerprint(zig)},
         }))
 
+    def test_malformed_receipt_is_rebuilt_then_reused(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(tools, "PACKAGES", []):
+            root = Path(directory).resolve()
+            zig = root / "bin/zig"
+            environment = {"ZIG": str(zig)}
+            self.warm_toolchain(root, zig, environment)
+            report = root / "build/tools/ghostty-toolchain.json"
+            original = json.loads(report.read_text())
+            for broken in ([], {**original, "files": ["legacy fingerprint list"]}):
+                with self.subTest(broken=broken):
+                    report.write_text(json.dumps(broken))
+                    replies = [
+                        SimpleNamespace(stdout=tools.ZIG_VERSION),
+                        SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(root / 'cache'))},"),
+                        SimpleNamespace(stdout=tools.ZIG_VERSION),
+                    ]
+                    with patch.object(tools.subprocess, "run", side_effect=replies) as command, \
+                         patch.object(tools, "download") as download:
+                        self.assertEqual(tools.prepare(root, environment), environment)
+                        self.assertEqual(tools.prepare(root, environment), environment)
+                    self.assertEqual([call.args[0][1] for call in command.call_args_list],
+                                     ["version", "env", "version"])
+                    download.assert_not_called()
+                    self.assertEqual(json.loads(report.read_text())["files"], original["files"])
+
     def test_already_absolute_candidate_needs_one_version_process(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
