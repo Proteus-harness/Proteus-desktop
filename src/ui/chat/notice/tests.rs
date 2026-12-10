@@ -10,6 +10,19 @@ use super::*;
 use crate::connection::PumpItem;
 use crate::ui::chat::Session;
 
+#[::core::prelude::v1::test]
+fn info_deadline_counts_scalars_and_saturates_for_long_text() {
+    assert_eq!(notice_duration(""), SHOWN);
+    for symbol in ["a", "я", "文", "🌿"] {
+        for count in [1, 199, 200, 201, 800] {
+            assert_eq!(
+                notice_duration(&symbol.repeat(count)),
+                Duration::from_millis(4000 + 40 * count.min(200) as u64)
+            );
+        }
+    }
+}
+
 fn test_chat() -> (TestAppContext, Entity<Chat>) {
     let mut cx = TestAppContext::single();
     cx.update(|cx| {
@@ -101,7 +114,8 @@ fn persistent_notice_keeps_root_error_through_child_error_and_info_timeout() {
             chat.notice.error.as_ref().unwrap().text.as_ref(),
             "root failure"
         );
-        chat.dismiss_notice(Kind::Error, cx);
+        let sequence = chat.notice.error.as_ref().unwrap().sequence;
+        chat.dismiss_notice(Kind::Error, sequence, cx);
         assert!(chat.notice.error.is_none());
     });
 }
@@ -167,5 +181,23 @@ fn delayed_cancel_notice_tracks_the_same_authoritative_run_until_settlement() {
             chat.notice.error.as_ref().unwrap().text.as_ref(),
             "provider failed"
         );
+    });
+}
+
+#[::core::prelude::v1::test]
+fn close_from_an_old_row_keeps_the_new_notice_of_the_same_kind() {
+    let (mut app, chat) = test_chat();
+    chat.update(&mut app, |chat, cx| {
+        chat.show_error("first error", cx);
+        let previous = chat.notice.current(Kind::Error).unwrap().sequence;
+        chat.show_error("next error", cx);
+        let current = chat.notice.current(Kind::Error).unwrap().sequence;
+        // The other row may change independently; do not compare against the global count.
+        chat.show_notice("background update", cx);
+        chat.dismiss_notice(Kind::Error, previous, cx);
+        assert_eq!(chat.notice.current(Kind::Error).unwrap().sequence, current);
+        chat.dismiss_notice(Kind::Error, current, cx);
+        assert!(chat.notice.current(Kind::Error).is_none());
+        assert!(chat.notice.current(Kind::Info).is_some());
     });
 }

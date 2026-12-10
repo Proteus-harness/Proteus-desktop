@@ -63,7 +63,7 @@ def load_portable():
     return portable, state
 
 
-def read_fixture(base, *, verify_compatibility=False, desktop_update=None):
+def read_fixture(base, *, verify_compatibility=False, desktop_update=None, retain_desktop=False):
     return json.loads((base / 'share/release-sources.json').read_text())
 
 
@@ -372,6 +372,32 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertEqual((previous / 'core.txt').read_text(), 'recoverable')
         self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'current')
 
+    def test_regular_file_at_destination_is_not_built_over_or_moved(self):
+        portable, _ = configure(self.root)
+        portable.BUILD.mkdir()
+        portable.PORTABLE.write_text('keep this file')
+        portable.read_record = portable.resolve = portable.assemble = portable.limit = forbidden
+        for args in ([], ['--full'], ['--reuse-binaries']):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, 'Expected package directory'):
+                portable.main(args)
+            self.assertFalse(is_locked(portable.PORTABLE))
+        self.assertEqual(portable.PORTABLE.read_text(), 'keep this file')
+        self.assertFalse(portable.PORTABLE.with_suffix('.previous').exists())
+
+    def test_file_appearing_during_assembly_aborts_before_publication(self):
+        portable, _ = configure(self.root)
+
+        def assemble(*args):
+            assemble_fixture(*args)
+            portable.PORTABLE.write_text('appeared after preflight')
+
+        portable.assemble = assemble
+        with self.assertRaisesRegex(SystemExit, 'Expected package directory'):
+            portable.main(['--full', '--no-archive'])
+        self.assertEqual(portable.PORTABLE.read_text(), 'appeared after preflight')
+        self.assertFalse(portable.PORTABLE.with_suffix('.previous').exists())
+        self.assertFalse(is_locked(portable.PORTABLE))
+
     def test_backup_appearing_during_assembly_is_still_preserved(self):
         portable, _ = configure(self.root)
         seed(portable.PORTABLE, 'current')
@@ -386,6 +412,30 @@ class PortableSerializationTests(unittest.TestCase):
             portable.main(['--full', '--no-archive'])
         self.assertEqual((previous / 'core.txt').read_text(), 'recoverable')
         self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'current')
+
+    def test_unavailable_backup_target_still_reserves_the_previous_name(self):
+        for installed in (False, True):
+            with self.subTest(installed=installed):
+                portable, _ = configure(self.root / str(installed))
+                if installed:
+                    seed(portable.PORTABLE, 'current')
+                previous = portable.PORTABLE.with_suffix('.previous')
+
+                def introduce(*args):
+                    assemble_fixture(*args)
+                    previous.symlink_to('temporarily-offline')
+
+                # Arriving during staging must block publication; the next
+                # attempt must stop before even beginning another build.
+                for builder in (introduce, forbidden):
+                    portable.assemble = builder
+                    with self.assertRaisesRegex(SystemExit, 'Unresolved previous'):
+                        portable.main(['--full', '--no-archive'])
+                    self.assertEqual(previous.readlink(), Path('temporarily-offline'))
+                    self.assertFalse(is_locked(portable.PORTABLE))
+                self.assertEqual(portable.PORTABLE.exists(), installed)
+                if installed:
+                    self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'current')
 
     def test_build_failure_releases_lock_and_preserves_base(self):
         portable, _ = configure(self.root)

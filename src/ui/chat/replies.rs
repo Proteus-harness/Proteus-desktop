@@ -105,6 +105,10 @@ impl Reply {
 }
 
 impl Replies {
+    pub(super) fn discard(&mut self, key: u64) {
+        self.0.remove(&key);
+    }
+
     pub(super) fn part(
         &mut self,
         entry: &Entry,
@@ -123,7 +127,7 @@ impl Replies {
                 .map(|renderer| (media_type, renderer))
         });
         let Some((media_type, renderer)) = selected else {
-            self.0.remove(&key);
+            self.discard(key);
             return Part::Plain(text.clone());
         };
         let languages = &routes.languages;

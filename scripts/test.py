@@ -3,6 +3,8 @@
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from sources import ROOT, resolve
 from limits import limit
 from check_licenses import check
@@ -14,6 +16,12 @@ HEADLESS_PACKAGES = {
     "proteus-client-common", "proteus-diff", "proteus-tabs", "proteus-codex-client",
     "proteus-terminal",
 }
+# These take a value but do not select packages, targets or tests.
+BUILD_OUTPUT_OPTIONS = {"--target-dir", "--profile", "--color", "--message-format"}
+
+
+# Cargo's flag-only reports do not alter selected packages, features or tests.
+CARGO_REPORT_FLAGS = {"--timings", "--future-incompat-report"}
 
 
 def short_package_tail(arg):
@@ -30,10 +38,10 @@ def headless_only(args):
     Unknown options and any broader/foreign selection retain the full gate.
     This is a package check, not a replacement for workspace qualification.
     """
-    flags = {"--lib", "--doc", "--no-run", "--no-fail-fast", "--locked",
+    flags = {*CARGO_REPORT_FLAGS, "--lib", "--doc", "--no-run", "--no-fail-fast", "--locked",
              "--frozen", "--offline", "-q", "--quiet", "-v", "-vv", "--verbose",
              "-r", "--release"}
-    valued = {"-j", "--jobs", "--color", "--message-format", "--profile"}
+    valued = {"-j", "--jobs"} | BUILD_OUTPUT_OPTIONS
     packages = []
     filters = 0
     index = 0
@@ -103,13 +111,22 @@ def conformance_args(args):
     Explicit Cargo scopes and libtest arguments remain entirely caller-owned.
     The default release gate reuses its built Native target for this one test.
     """
-    build_flags = {"-r", "--release", "--locked", "--offline", "--frozen", "-q", "--quiet",
+    build_flags = {*CARGO_REPORT_FLAGS, "-r", "--release", "--locked", "--offline", "--frozen", "-q", "--quiet",
                    "-v", "-vv", "--verbose"}
     arguments = iter(args)
     for arg in arguments:
         if arg in build_flags:
             continue
-        option, separator, jobs = arg.partition("=")
+        option, separator, value = arg.partition("=")
+        if option in BUILD_OUTPUT_OPTIONS:
+            # These configure the build/output, not the selected tests. Forward
+            # the original args to both invocations; Cargo validates the value.
+            if not separator:
+                value = next(arguments, "")
+            if not value or value.startswith("-"):
+                return None
+            continue
+        jobs = value
         if option in ("-j", "--jobs"):
             if not separator:
                 jobs = next(arguments, "")
@@ -117,8 +134,12 @@ def conformance_args(args):
             jobs = arg[2:]
         else:
             return None
-        # A positive job count affects execution, not which tests are selected.
-        if not jobs.isascii() or not jobs.isdecimal() or not jobs.lstrip("0"):
+        # Cargo also accepts "default" and signed nonzero job counts. These
+        # change parallelism, never the set of tests selected.
+        if jobs == "default":
+            continue
+        digits = jobs[1:] if jobs.startswith(("+", "-")) else jobs
+        if not digits.isascii() or not digits.isdecimal() or not digits.lstrip("0"):
             return None
     return [*args, "-p", "proteus-native", "--bin", "proteus-native",
             CONFORMANCE, "--", "--ignored", "--exact"]
@@ -142,6 +163,7 @@ def main(args):
     conformance = conformance_args(args) if extensions_enabled else None
     limit()
     env = os.environ.copy()
+    env.pop("PROTEUS_TEST_WIRE_COMPLETED", None)
     headless = headless_only(args)
     env.setdefault("RUST_TEST_THREADS", "4")
     problems = check(ROOT)
@@ -172,7 +194,16 @@ def main(args):
     command = ["cargo", "test"] if "--locked" in cargo_args else ["cargo", "test", "--locked"]
     result = subprocess.call([*command, *selection, *args], cwd=ROOT, env=env)
     if result == 0 and conformance is not None:
-        return subprocess.call([*command, *conformance], cwd=ROOT, env=env)
+        # libtest exits successfully even if a moved/renamed exact filter ran
+        # zero tests. Only the completed wire test may confirm this gate.
+        with tempfile.TemporaryDirectory(prefix="proteus-wire-test-") as temporary:
+            marker = Path(temporary) / "passed"
+            wire_env = {**env, "PROTEUS_TEST_WIRE_COMPLETED": str(marker)}
+            status = subprocess.call([*command, *conformance], cwd=ROOT, env=wire_env)
+            if status or marker.is_file():
+                return status
+            print(f"Extension wire test did not complete: {CONFORMANCE}", file=sys.stderr)
+            return 1
     return result
 
 

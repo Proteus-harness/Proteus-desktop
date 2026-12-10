@@ -94,12 +94,16 @@ impl Iterator for Batches {
             BatchItem::Text(run) => run,
             barrier => return Some(barrier),
         };
-        while matches!(self.items.peek(), Some(PumpItem::Event(event)) if run.accepts(event)) {
-            let Some(PumpItem::Event(event)) = self.items.next() else {
-                unreachable!("peeked text event");
-            };
-            run.push(event);
-        }
+        // next_if_map leaves the first rejected item at the front of the
+        // iterator, without testing a compatible event again to append it.
+        while self
+            .items
+            .next_if_map(|item| match item {
+                PumpItem::Event(event) => run.try_push(event).map_err(PumpItem::Event),
+                barrier => Err(barrier),
+            })
+            .is_some()
+        {}
         Some(BatchItem::Text(run))
     }
 }

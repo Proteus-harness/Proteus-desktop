@@ -147,7 +147,10 @@ fn a_small_page_matches_only_its_identities_in_a_large_live_tail() {
         first,
     ];
 
-    assert_eq!(page_overlap(&page, live.entries()).len(), 2);
+    assert_eq!(
+        matching_rows(&page, live.entries().iter(), |entry| entry).len(),
+        2
+    );
     assert_eq!(
         window.append_page(page, &live),
         Change::Spliced {
@@ -163,4 +166,27 @@ fn a_small_page_matches_only_its_identities_in_a_large_live_tail() {
     assert_eq!(rows[3].time, Some(11));
     assert!(Arc::ptr_eq(&rows[0].text, &live.entries()[0].text));
     assert_eq!(&*rows[2].text, "not live");
+}
+
+#[test]
+fn small_snapshot_consumes_only_the_last_matching_old_duplicate() {
+    let mut live = Transcript::default();
+    let mut first = row("assistant", Some(7), "old");
+    first.timestamp_ms = Some(11);
+    let incoming = row("assistant", Some(7), "latest");
+    let mut last = incoming.clone();
+    last.timestamp_ms = Some(22);
+    live.prepend(
+        [first]
+            .into_iter()
+            .chain((10..100).map(|id| row("assistant", Some(id), "other")))
+            .chain([last])
+            .collect(),
+    );
+    let winner = live.entries().last().unwrap().clone();
+    live.reset(vec![incoming.clone(), incoming]);
+    assert_eq!(live.entries()[0].key, winner.key);
+    assert_eq!(live.entries()[0].time, Some(22));
+    assert!(Arc::ptr_eq(&live.entries()[0].text, &winner.text));
+    assert_ne!(live.entries()[1].key, winner.key);
 }

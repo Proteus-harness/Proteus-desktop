@@ -162,17 +162,13 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let requests = self.codex.as_ref().unwrap().pending.clone();
-        requests
-            .into_iter()
+        let binding = self.codex.as_mut().unwrap();
+        binding
+            .pending
+            .iter()
             .map(|request| {
                 let rid = request.id.to_string();
-                let responding = self
-                    .codex
-                    .as_ref()
-                    .unwrap()
-                    .responding
-                    .contains(&request.id);
+                let responding = binding.responding.contains(&request.id);
                 let title = match request.method.as_str() {
                     "item/commandExecution/requestApproval" => "Codex · запуск команды",
                     "item/fileChange/requestApproval" => "Codex · изменение файлов",
@@ -192,20 +188,15 @@ impl Chat {
                         .params
                         .get("questions")
                         .and_then(Value::as_array)
-                        .cloned()
+                        .map(Vec::as_slice)
                         .unwrap_or_default();
+                    // Submit rereads live answers; the button only needs the displayed IDs.
+                    let mut question_ids = Vec::with_capacity(questions.len());
                     let mut answered = true;
-                    for question in &questions {
-                        let qid = question
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        let key = (rid.clone(), qid.clone());
-                        let input = self
-                            .codex
-                            .as_mut()
-                            .unwrap()
+                    for question in questions {
+                        let qid = question.get("id").and_then(Value::as_str).unwrap_or("");
+                        let key = (rid.clone(), qid.to_owned());
+                        let input = binding
                             .answers
                             .entry(key.clone())
                             .or_insert_with(|| {
@@ -223,7 +214,7 @@ impl Chat {
                                 input
                             })
                             .clone();
-                        let selected = self.codex.as_ref().unwrap().selected.get(&key).cloned();
+                        let selected = binding.selected.get(&key);
                         answered &= !input.read(cx).is_blank() || selected.is_some();
                         let mut body = v_flex().gap_1().child(
                             div().text_sm().child(
@@ -256,7 +247,7 @@ impl Chat {
                                     .hint(&description, cx)
                                     .quiet(cx)
                                     .small()
-                                    .selected(selected.as_ref() == Some(&label))
+                                    .selected(selected == Some(&label))
                                     .disabled(responding)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let binding = this.codex.as_mut().unwrap();
@@ -282,9 +273,9 @@ impl Chat {
                             body = body.child(kit::input(&input).small());
                         }
                         card = card.child(body);
+                        question_ids.push(key.1);
                     }
                     let id = request.id.clone();
-                    let questions_for_send = questions.clone();
                     let rid_for_send = rid.clone();
                     card = card.child(
                         kit::button(SharedString::from(format!("codex-answer-{rid}")))
@@ -295,14 +286,12 @@ impl Chat {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let binding = this.codex.as_ref().unwrap();
                                 let mut answers = serde_json::Map::new();
-                                for question in &questions_for_send {
-                                    let qid =
-                                        question.get("id").and_then(Value::as_str).unwrap_or("");
-                                    let key = (rid_for_send.clone(), qid.to_owned());
+                                for qid in &question_ids {
+                                    let key = (rid_for_send.clone(), qid.clone());
                                     let free = binding
                                         .answers
                                         .get(&key)
-                                        .map(|input| input.read(cx).value().trim().to_owned())
+                                        .map(|input| kit::trimmed_input(input.read(cx)))
                                         .unwrap_or_default();
                                     let answer = if free.is_empty() {
                                         binding.selected.get(&key).cloned().unwrap_or_default()
@@ -310,7 +299,7 @@ impl Chat {
                                         free
                                     };
                                     if !answer.is_empty() {
-                                        answers.insert(qid.into(), json!({"answers":[answer]}));
+                                        answers.insert(key.1, json!({"answers":[answer]}));
                                     }
                                 }
                                 this.respond_codex(id.clone(), Ok(json!({"answers":answers})), cx);
@@ -356,7 +345,7 @@ impl Chat {
                                 .child(reason.to_owned()),
                         );
                     }
-                    let choices = choices(&request);
+                    let choices = choices(request);
                     let mut actions = h_flex().gap_2().flex_wrap();
                     for (index, (label, response)) in choices.iter().enumerate() {
                         let id = request.id.clone();

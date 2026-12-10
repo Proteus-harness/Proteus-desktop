@@ -90,12 +90,9 @@ impl Transcript {
     /// splice from the first differing row instead of a full reset.
     pub fn reset(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {
         let old = std::mem::take(&mut self.entries);
-        // The index borrows old row IDs. Consume each winner exactly once,
-        // including when the incoming snapshot contains duplicate identities.
-        let previous: HashMap<_, _> = old
-            .iter()
-            .filter_map(|entry| Some((identity_of(entry)?, Cell::new(Some(entry)))))
-            .collect();
+        // A snapshot consumes the last old duplicate once; a page can reuse
+        // its first match repeatedly. Both index just what a short input needs.
+        let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
         let mut entries = Vec::with_capacity(messages.len());
         let mut local_rows = old.as_slice();
         for (index, message) in messages.into_iter().enumerate() {
@@ -192,7 +189,7 @@ impl Transcript {
     /// Insert a page, sharing identities with the live tail where they overlap.
     pub fn append_page(&mut self, messages: Vec<AppTranscriptMessage>, known: &Self) -> Change {
         let start = self.entries.len();
-        let live = page_overlap(&messages, &known.entries);
+        let live = matching_rows(&messages, known.entries.iter(), |entry| entry);
         for message in messages {
             let role = role_of(&message.role);
             let old = wire_identity(&message, role).and_then(|id| live.get(&id).copied());
@@ -677,18 +674,17 @@ fn role_of(role: &str) -> Role {
     }
 }
 
-/// Index only a small page's identities rather than every row of a large
-/// live tail. With comparable inputs a single direct index costs less.
-fn page_overlap<'a>(
+/// Keep the first identity in the caller's priority order. For a small
+/// incoming window index only requested rows, not the whole old transcript.
+fn matching_rows<'a, V>(
     messages: &[AppTranscriptMessage],
-    known: &'a [Entry],
-) -> HashMap<Identity<'a>, &'a Entry> {
+    known: impl DoubleEndedIterator<Item = &'a Entry> + ExactSizeIterator,
+    value: impl Fn(&'a Entry) -> V,
+) -> HashMap<Identity<'a>, V> {
     if messages.len().saturating_mul(2) >= known.len() {
-        // The first live row still wins when an identity occurs more than once.
         return known
-            .iter()
             .rev()
-            .filter_map(|entry| Some((identity_of(entry)?, entry)))
+            .filter_map(|entry| Some((identity_of(entry)?, value(entry))))
             .collect();
     }
 
@@ -704,7 +700,7 @@ fn page_overlap<'a>(
         if let Some(id) = identity_of(entry)
             && wanted.remove(&id)
         {
-            overlap.insert(id, entry);
+            overlap.insert(id, value(entry));
         }
     }
     overlap

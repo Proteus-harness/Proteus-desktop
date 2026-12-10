@@ -50,9 +50,10 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
     print("+", " ".join(command), flush=True)
     # stderr stays attached for Cargo progress/errors. Buffer only its JSON
     # stdout so failed builds can still have all rendered diagnostics forwarded.
+    # Cargo emits UTF-8 JSON regardless of the calling shell's locale.
     environment = {} if environ is None else {"env": environ}
     result = subprocess.run(
-        command, cwd=cwd, stdout=subprocess.PIPE, text=True, check=False,
+        command, cwd=cwd, stdout=subprocess.PIPE, encoding="utf-8", check=False,
         **environment,
     )
     outputs = []

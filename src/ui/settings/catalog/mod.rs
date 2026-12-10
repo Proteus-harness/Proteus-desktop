@@ -228,7 +228,7 @@ mod tests {
     use super::*;
     use crate::ui::settings::SettingsContext;
 
-    fn catalog(ids: &[&str]) -> Catalog {
+    pub(super) fn catalog(ids: &[&str]) -> Catalog {
         Catalog {
             root: "/fixture/catalog".into(),
             revision: None,

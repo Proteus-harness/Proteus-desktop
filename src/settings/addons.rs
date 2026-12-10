@@ -320,13 +320,12 @@ pub fn skill_catalogs_reported(addons: &AppAddonsSnapshot) -> bool {
 }
 
 /// Every skill of the providers' catalogs with the provider that found it.
-pub fn skills(addons: &AppAddonsSnapshot) -> Vec<(&str, &SkillDescriptor)> {
+pub fn skills(addons: &AppAddonsSnapshot) -> impl Iterator<Item = (&str, &SkillDescriptor)> {
     addons
         .catalogs
         .iter()
         .filter_map(|catalog| Some((catalog.provider.as_str(), catalog.catalog.as_ref()?)))
         .flat_map(|(provider, catalog)| catalog.skills.iter().map(move |skill| (provider, skill)))
-        .collect()
 }
 
 /// Load state of a package of the saved profile, matched by its entry.
@@ -350,10 +349,7 @@ pub fn package_contents(addons: &AppAddonsSnapshot, package: &str) -> (usize, us
             .is_some_and(|(prefix, _)| prefix == package)
     };
     (
-        skills(addons)
-            .iter()
-            .filter(|(_, skill)| owned(&skill.id))
-            .count(),
+        skills(addons).filter(|(_, skill)| owned(&skill.id)).count(),
         addons
             .mcp_servers
             .iter()

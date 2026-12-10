@@ -6,6 +6,7 @@ use super::tree::{Layout, Tree};
 use super::widget_action::WidgetAction;
 use super::{terminal::TerminalView, view::DeclarativeView};
 use crate::declarative::widget::Node;
+use crate::ui::format::editor_needs_preview;
 use crate::ui::layout_readiness::Token;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Rope, TextareaState};
 use gpui_kit::*;
@@ -76,10 +77,10 @@ pub(super) struct TextInput {
 }
 
 impl TextInput {
-    fn action_for(&self, text: &str, event: &InputEvent) -> Option<&str> {
+    fn action_for(&self, text: &Rope, event: &InputEvent) -> Option<&str> {
         match event {
             InputEvent::Change => {
-                let differs = self.value != text;
+                let differs = text != self.value.as_str();
                 let reverted = self.settings && self.reported_change.replace(differs);
                 (differs || reverted).then_some(self.action.as_str())
             }
@@ -321,6 +322,40 @@ impl DeclarativeView {
                 }
             }
 
+            Node::Steps {
+                id,
+                options,
+                selected,
+                empty_label,
+                disabled,
+                action,
+            } => {
+                if let Some(stepper) = self.steps.get(id) {
+                    stepper.update(cx, |stepper, cx| {
+                        if stepper.sync_options(
+                            options,
+                            *selected,
+                            empty_label.as_deref(),
+                            *disabled,
+                            action,
+                        ) {
+                            cx.notify();
+                        }
+                    });
+                } else {
+                    let send = self.widget_action(action, cx);
+                    let stepper = cx.new(|_| {
+                        super::steps::Stepper::new(
+                            options.clone(),
+                            *selected,
+                            empty_label.clone(),
+                            *disabled,
+                            send,
+                        )
+                    });
+                    self.steps.insert(id.clone(), stepper);
+                }
+            }
             Node::Picker {
                 id,
                 title,
@@ -481,19 +516,19 @@ impl DeclarativeView {
                     let identity = id.clone();
                     let handle =
                         move |this: &mut DeclarativeView,
-                              text: SharedString,
                               event: &InputEvent,
                               cx: &mut Context<DeclarativeView>| {
                             let Some(input) = this.fields.inputs.get(&identity) else {
                                 return;
                             };
-                            let action = input.action_for(&text, event);
+                            let text = input.state.text(cx);
+                            let action = input.action_for(text, event);
                             if let Some(action) = action {
                                 let settings_edit =
                                     input.settings && matches!(event, InputEvent::Change);
                                 let sequence = this.send_action(
                                     action.to_owned(),
-                                    Some(serde_json::json!(text.to_string())),
+                                    Some(serde_json::Value::String(String::from(text))),
                                     cx,
                                 );
                                 if settings_edit
@@ -519,12 +554,11 @@ impl DeclarativeView {
                             {
                                 let (min_rows, grow) = (input.lines, input.grow);
                                 textarea::resize(&state, min_rows, grow, cx);
-                                if grow && textarea::needs_preview(state.read(cx).text()) {
+                                if grow && editor_needs_preview(state.read(cx).text()) {
                                     this.fields.set_input_preview(&input_id, true);
                                 }
                             }
-                            let text = state.read(cx).value();
-                            handle(this, text, event, cx)
+                            handle(this, event, cx)
                         });
                         (Text::Area(state), subscription)
                     } else {
@@ -534,10 +568,8 @@ impl DeclarativeView {
                             input.set_value(value.clone(), window, cx);
                             input
                         });
-                        let subscription = cx.subscribe(&state, move |this, state, event, cx| {
-                            let text = state.read(cx).value();
-                            handle(this, text, event, cx)
-                        });
+                        let subscription =
+                            cx.subscribe(&state, move |this, _, event, cx| handle(this, event, cx));
                         (Text::Line(state), subscription)
                     };
                     self.fields.inputs.insert(

@@ -27,7 +27,7 @@ impl TextRun {
         })
     }
 
-    pub fn accepts(&self, event: &AppServerEvent) -> bool {
+    fn accepts(&self, event: &AppServerEvent) -> bool {
         let Some(first) = self.events().first().and_then(|event| delta(event)) else {
             return false;
         };
@@ -42,8 +42,11 @@ impl TextRun {
             && first.phase == next.phase
     }
 
-    pub fn push(&mut self, event: Box<AppServerEvent>) {
-        assert!(self.accepts(&event), "incompatible text run event");
+    /// A mismatch belongs to the next run or barrier; return its exact envelope.
+    pub fn try_push(&mut self, event: Box<AppServerEvent>) -> Result<(), Box<AppServerEvent>> {
+        if !self.accepts(&event) {
+            return Err(event);
+        }
         match &mut self.storage {
             Storage::One(first) => {
                 let mut events = Vec::with_capacity(4);
@@ -53,6 +56,7 @@ impl TextRun {
             }
             Storage::Many(events) => events.push(event),
         }
+        Ok(())
     }
 
     #[cfg(test)]

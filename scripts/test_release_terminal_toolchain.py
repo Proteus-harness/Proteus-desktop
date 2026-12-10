@@ -3,6 +3,7 @@ from contextlib import chdir
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -36,6 +37,40 @@ class TerminalToolchainTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unsafe source archive"):
                 tools.flatten_archive(source, Path(directory) / "flat.tar.gz")
 
+    def test_interrupted_copy_releases_partial_download_and_can_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "source", root / "archive"
+            source.write_bytes(bytes(range(256)) * 2048)
+            expected = hashlib.sha256(source.read_bytes()).hexdigest()
+
+            def interrupted(stream, output):
+                output.write(stream.read(256 * 1024))
+                raise OSError("interrupted transfer")
+
+            with patch.object(tools.shutil, "copyfileobj", side_effect=interrupted):
+                with self.assertRaisesRegex(OSError, "interrupted transfer"):
+                    tools.download(source.as_uri(), target, expected)
+            self.assertFalse(target.exists())
+            self.assertFalse(target.with_name(target.name + ".download").exists())
+            self.assertEqual(tools.download(source.as_uri(), target, expected), expected)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    def test_failed_normalization_releases_partial_without_removing_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = (Path(directory) / name for name in ("source.tar.gz", "flat.tar.gz"))
+            with tarfile.open(source, "w:gz") as archive:
+                for name in ("pkg/text", "other/text"):
+                    item = tarfile.TarInfo(name)
+                    item.size = 4
+                    archive.addfile(item, io.BytesIO(b"data"))
+            original = source.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "multiple roots"):
+                tools.flatten_archive(source, target)
+            self.assertFalse(target.exists())
+            self.assertFalse(target.with_name(target.name + ".partial").exists())
+            self.assertEqual(source.read_bytes(), original)
+
     def test_download_hash_failure_never_installs_an_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
@@ -57,7 +92,11 @@ class TerminalToolchainTests(unittest.TestCase):
             for pin in (expected, None):
                 with self.subTest(pinned=pin is not None):
                     destination = root / f"archive-{pin is not None}"
-                    self.assertEqual(tools.download(url, destination, pin), expected)
+                    with patch.object(tools, "_archive_sha256", wraps=tools._archive_sha256) as digest:
+                        self.assertEqual(tools.download(url, destination, pin), expected)
+                    hashed = [call.args[0] for call in digest.call_args_list]
+                    temporary = destination.with_name(destination.name + ".download")
+                    self.assertEqual(hashed, [temporary, destination] if pin else [destination])
                     self.assertEqual(destination.read_bytes(), content)
                     self.assertFalse(destination.with_suffix(".download").exists())
                     with patch("urllib.request.urlopen") as open_url:
@@ -111,6 +150,16 @@ class TerminalToolchainTests(unittest.TestCase):
             specification = {"version": "fixture"}
             receipt = {"specification": specification, "files": {str(cached): tools.fingerprint(cached)}}
             self.assertTrue(tools.receipt_valid(receipt, specification))
+            stamp = cached.stat()
+            restored = cached.with_name("restored-package")
+            restored.write_bytes(b"restored content")
+            self.assertEqual(restored.stat().st_size, stamp.st_size)
+            os.utime(restored, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            restored.replace(cached)
+            self.assertEqual(cached.stat().st_mtime_ns, stamp.st_mtime_ns)
+            self.assertFalse(tools.receipt_valid(receipt, specification))
+            receipt["files"][str(cached)] = tools.fingerprint(cached)
+            self.assertTrue(tools.receipt_valid(receipt, specification))
             cached.write_bytes(b"changed content length")
             self.assertFalse(tools.receipt_valid(receipt, specification))
             cached.unlink()
@@ -124,6 +173,7 @@ class TerminalToolchainTests(unittest.TestCase):
         report.parent.mkdir(parents=True, exist_ok=True)
         specification = {
             "zig": str(zig), "version": tools.ZIG_VERSION, "packages": tools.PACKAGES,
+            "input_layout": "transient-flat-v1",
             "cache_context": {
                 key: environment.get(key)
                 for key in ("ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_PKG_DIR", "XDG_CACHE_HOME", "HOME")
@@ -171,6 +221,60 @@ class TerminalToolchainTests(unittest.TestCase):
                     prepared = tools.prepare(root, environment | selection)
                     self.assertEqual(prepared["ZIG"], str(zig))
                 self.assertEqual([call.args[0] for call in version.call_args_list], [str(zig)])
+
+    def test_restored_raw_archive_cannot_inherit_an_old_flat_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            zig = root / "zig"
+            zig.touch()
+            env = {"ZIG": str(zig)}
+            cache = root / "cache"
+            source = root / "fixture.tar.gz"
+
+            def pack(path, payload):
+                with tarfile.open(path, "w:gz") as archive:
+                    info = tarfile.TarInfo("pkg/input")
+                    info.size = len(payload)
+                    archive.addfile(info, io.BytesIO(payload))
+
+            pack(source, b"first")
+            expected = hashlib.sha256(b"first").hexdigest()
+            def run(args, **_):
+                if args[1] == "version":
+                    return SimpleNamespace(stdout=tools.ZIG_VERSION)
+                if args[1] == "env":
+                    return SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(cache))},")
+                self.assertEqual(args[1], "fetch")
+                with tarfile.open(args[2]) as archive:
+                    payload = archive.extractfile("input").read()
+                tag = hashlib.sha256(payload).hexdigest()
+                cached = cache / "p" / (tag + ".tar.gz")
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(payload)
+                return SimpleNamespace(stdout=tag)
+
+            with (patch.object(tools, "PACKAGES", [("fixture", source.as_uri(), expected)]),
+                  patch.object(tools.subprocess, "run", side_effect=run)):
+                tools.prepare(root, env)
+                report = root / "build/tools/ghostty-toolchain.json"
+                original = report.read_bytes()
+                raw, = (root / "build/tools/ghostty-deps").rglob("fixture.tar.gz")
+                flat = raw.with_name("fixture-flat.tar.gz")
+                self.assertFalse(flat.exists())
+                # Simulate a stale normalized file from an older interrupted
+                # run, followed by an ordinary raw input replacement.
+                tools.flatten_archive(raw, flat)
+                pack(raw, b"changed source payload")
+                with self.assertRaisesRegex(RuntimeError, "expected Zig hash"):
+                    tools.prepare(root, env)
+                self.assertEqual(report.read_bytes(), original)
+                self.assertFalse(flat.exists())
+                self.assertTrue(raw.is_file())
+                raw.write_bytes(source.read_bytes())
+                tools.prepare(root, env)
+                self.assertFalse(flat.exists())
+                with patch.object(tools, "flatten_archive", side_effect=AssertionError("unexpected warm work")):
+                    tools.prepare(root, env)
 
     def test_symlink_candidate_still_validates_the_selected_absolute_binary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -267,6 +371,50 @@ class TerminalToolchainTests(unittest.TestCase):
                         tools.prepare(tool_root, environment)
                         self.assertEqual(fetches, [*expected, current])
                         self.assertEqual(current.read_bytes(), b"verified package")
+
+    def test_updated_package_pin_does_not_reuse_previous_archive_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            zig = root / "zig"
+            zig.touch()
+            env = {"ZIG": str(zig)}
+            cache = root / "cache"
+            package = "same-name"
+            pins = []
+            digests = {}
+            # The mirror has identical Zig content but different archive metadata.
+            for label, version in (("one", b"first"), ("two", b"second"), ("mirror", b"first")):
+                source = root / f"{label}.tar.gz"
+                with tarfile.open(source, "w:gz") as archive:
+                    entry = tarfile.TarInfo("project/file")
+                    entry.size = len(version)
+                    entry.mtime = len(pins)
+                    archive.addfile(entry, io.BytesIO(version))
+                digests[source.as_uri()] = hashlib.sha256(source.read_bytes()).hexdigest()
+                pins.append((package, source.as_uri(), hashlib.sha256(version).hexdigest()))
+
+            def run(args, **_):
+                if args[1] == "version":
+                    return SimpleNamespace(stdout=tools.ZIG_VERSION)
+                if args[1] == "env":
+                    return SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(cache))},")
+                self.assertEqual(args[1], "fetch")
+                with tarfile.open(args[2]) as archive:
+                    payload = archive.extractfile("file").read()
+                tag = hashlib.sha256(payload).hexdigest()
+                cached = cache / "p" / f"{tag}.tar.gz"
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(payload)
+                return SimpleNamespace(stdout=tag)
+
+            with patch.object(tools.subprocess, "run", side_effect=run):
+                for pin in [*pins, pins[0]]:
+                    with patch.object(tools, "PACKAGES", [pin]):
+                        tools.prepare(root, env)
+                    report = json.loads((root / "build/tools/ghostty-toolchain.json").read_text())
+                    self.assertEqual(report["packages"][0]["zig_hash"], pin[2])
+                    self.assertEqual(report["packages"][0]["url"], pin[1])
+                    self.assertEqual(report["packages"][0]["sha256"], digests[pin[1]])
 
     def test_explicit_toolchain_is_authoritative(self):
         with (

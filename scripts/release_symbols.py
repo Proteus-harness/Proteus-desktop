@@ -61,11 +61,10 @@ def _reported_build_id(output, path):
     return matches[0].lower()
 
 
-def build_id(path):
-    return _reported_build_id(_binutils("readelf", "-nW", path), path)
+_SYMBOL_SECTIONS = frozenset((".symtab", ".debug_info", ".zdebug_info"))
 
 
-def _original_metadata(path):
+def _elf_metadata(path):
     # GNU readelf -W puts each numbered section header on one line.
     # A section name starts after the index, not anywhere in a note.
     output = _binutils("readelf", "-nSW", path)
@@ -73,6 +72,15 @@ def _original_metadata(path):
     identifier = _reported_build_id(notes, path)
     sections = set(re.findall(r"^[ \t]*\[[ \t]*[0-9]+\][ \t]+(\.\S+)[ \t]", headers, re.M))
     return identifier, sections
+
+
+def build_id(path, *, require_symbols=False):
+    if not require_symbols:
+        return _reported_build_id(_binutils("readelf", "-nW", path), path)
+    identifier, sections = _elf_metadata(path)
+    if sections.isdisjoint(_SYMBOL_SECTIONS):
+        raise SystemExit(f"Separate debug file has no symbols: {path}; regenerate it from the unstripped binary")
+    return identifier
 
 
 def debug_file(debug_root, identifier):
@@ -85,13 +93,13 @@ def split_symbols(programs, debug_root):
     for program in programs:
         if not is_elf(program):
             continue
-        identifier, sections = _original_metadata(program)
+        identifier, sections = _elf_metadata(program)
         debug = debug_file(debug_root, identifier)
         if ".gnu_debuglink" in sections:
-            if not is_elf(debug) or build_id(debug) != identifier:
+            if not is_elf(debug) or build_id(debug, require_symbols=True) != identifier:
                 raise SystemExit(f"Missing or mismatched separate symbols for {program}: {debug}")
             continue
-        if sections.isdisjoint((".symtab", ".debug_info", ".zdebug_info")):
+        if sections.isdisjoint(_SYMBOL_SECTIONS):
             raise SystemExit(f"{program} has no symbols to extract; rebuild with Cargo strip = \"none\"")
 
         mode = stat.S_IMODE(program.stat().st_mode)
@@ -102,7 +110,7 @@ def split_symbols(programs, debug_root):
             stripped = Path(binary_work) / program.name
             _binutils("objcopy", "--only-keep-debug", program, companion)
             _binutils("objcopy", "--strip-all", f"--add-gnu-debuglink={companion}", program, stripped)
-            if build_id(companion) != identifier or build_id(stripped) != identifier:
+            if build_id(companion, require_symbols=True) != identifier or build_id(stripped) != identifier:
                 raise SystemExit(f"GNU build ID changed while separating symbols for {program}")
             companion.chmod(mode & 0o666)
             stripped.chmod(mode)

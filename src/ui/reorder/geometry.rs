@@ -1,6 +1,7 @@
 //! Insertion and animation geometry, independent of widgets or packages.
 use crate::ui::motion;
 use gpui_kit::{Pixels, SharedString};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -80,17 +81,24 @@ pub(super) struct Arrangement {
 }
 
 impl Arrangement {
-    pub fn layout(
+    pub fn layout<'a>(
         &mut self,
-        order: Vec<SharedString>,
+        order: impl Into<Cow<'a, [SharedString]>>,
         heights: &HashMap<SharedString, Pixels>,
         gap: Pixels,
         now: Instant,
         animate: bool,
     ) -> (HashMap<SharedString, Pixels>, bool) {
-        let reordered = self.order != order && retained_order_changed(&self.order, &order);
+        // Stable layout frames reuse the retained order. A drag preview is
+        // already owned; authoritative and pending orders only need copying
+        // when they actually replace the retained sequence.
+        let order = order.into();
+        let changed = self.order.as_slice() != order.as_ref();
+        let reordered = changed && animate && retained_order_changed(&self.order, &order);
+        if changed {
+            self.order = order.into_owned();
+        }
         self.positions.retain(|id, _| heights.contains_key(id));
-        self.order = order;
         let mut top = Pixels::default();
         let mut shown = HashMap::with_capacity(self.order.len());
         let mut moving = false;

@@ -113,8 +113,7 @@ fn anchor() -> Anchor {
     Anchor {
         turn: "turn/opaque".into(),
         item: "anchor:opaque".into(),
-        role: Role::Assistant,
-        text: "tail".into(),
+        answer: Some("tail".into()),
     }
 }
 
@@ -207,6 +206,31 @@ fn codex_rejects_missing_changed_anchor_and_cursor_cycles() {
         );
         assert!(result.is_err(), "accepted {failure}");
     }
+}
+
+#[test]
+fn codex_non_answer_anchor_does_not_contribute_text() {
+    let mut parts = Parts::default();
+    parts.push("tail".into()).unwrap();
+    let mut anchor = anchor();
+    anchor.answer = None;
+    read_codex(&mut parts, "turn/opaque", anchor, None, seen(), |_| {
+        Ok(Page {
+            data: vec![
+                assistant("turn/opaque", "prior", "part"),
+                item(
+                    "turn/opaque",
+                    "anchor:opaque",
+                    ItemKind::Reasoning {
+                        text: "note".into(),
+                    },
+                ),
+            ],
+            next_cursor: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(parts.finish().unwrap(), "part\n\ntail");
 }
 
 #[test]

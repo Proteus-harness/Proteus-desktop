@@ -1,7 +1,7 @@
 //! Page-owned multiline fields share the page's scroll area. Long values keep
 //! a bounded preview and the same editor entity behind the common disclosure.
 
-use gpui_kit::component::input::{Rope, RopeExt as _, TextareaState};
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,11 +9,7 @@ use gpui_kit::*;
 use super::super::view::{DeclarativeView, WillResize};
 use crate::ui::kit::Frame as _;
 use crate::ui::kit::Pressable as _;
-use crate::ui::{
-    fade::faded,
-    format::{editor_needs_preview, editor_preview},
-    motion,
-};
+use crate::ui::{fade::faded, format::editor_preview, motion};
 
 /// This limits measured display rows, rather than allocating a fixed height.
 pub(super) fn max_rows(value: &str, min_rows: usize, grow: bool) -> usize {
@@ -38,10 +34,6 @@ pub(super) fn resize(state: &Entity<TextareaState>, min_rows: usize, grow: bool,
     state.update(cx, |state, cx| state.set_auto_grow(min_rows, max, cx));
 }
 
-pub(super) fn needs_preview(text: &Rope) -> bool {
-    editor_needs_preview(text.len_chars(), text.lines_len())
-}
-
 pub(in crate::ui::extensions::declarative) fn render(
     view: &DeclarativeView,
     id: &str,
@@ -51,7 +43,7 @@ pub(in crate::ui::extensions::declarative) fn render(
     cx: &Context<DeclarativeView>,
 ) -> AnyElement {
     let Some(preview) = grow
-        .then(|| editor_preview(state.read(cx).text().chars()))
+        .then(|| editor_preview(state.read(cx).text()))
         .flatten()
     else {
         // The editor propagates wheel events when it fits, or at its edge.
@@ -137,7 +129,8 @@ pub(in crate::ui::extensions::declarative) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rope, editor_preview, max_rows, needs_preview};
+    use super::{editor_preview, max_rows};
+    use gpui_kit::component::input::Rope;
 
     #[test]
     fn settings_growth_does_not_change_fixed_panel_height() {
@@ -147,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn rope_metrics_match_streamed_preview_limits() {
+    fn rope_preview_matches_scalar_and_lf_limits() {
         for text in [
             String::new(),
             "a \t\u{3000}".into(),
@@ -162,7 +155,10 @@ mod tests {
             format!("{}\r\n", "я".repeat(1_999)),
         ] {
             let rope = Rope::from(text.as_str());
-            assert_eq!(needs_preview(&rope), editor_preview(text.chars()).is_some());
+            assert_eq!(
+                editor_preview(&rope).is_some(),
+                text.chars().count() > 2_000 || text.bytes().filter(|&b| b == b'\n').count() >= 8
+            );
         }
     }
 }

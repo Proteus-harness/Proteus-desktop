@@ -1,11 +1,13 @@
 """Final portable compatibility gate with inert files and synthetic builders."""
 import contextlib
 import errno
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import types
@@ -69,6 +71,7 @@ def desktop_files(stage):
     for name in ("bin/proteus-native", "proteus-native", "install-shortcut"):
         put(stage / name, executable=True)
     put(stage / "share/system_proxy.py")
+    put(stage / "share/settings-migration.py")
     put(stage / "share/icons/icon.png")
 
 
@@ -227,6 +230,24 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.archive.assert_not_called()
         self.assertEqual(list(self.portable.BUILD.glob("Proteus.next-*")), [])
         self.assertFalse(self.portable.PORTABLE.with_suffix(".previous").exists())
+
+    def test_core_refresh_cannot_publish_only_empty_config_directories(self):
+        def install(stage, core, flags):
+            core_files(stage)
+            config = stage / "share/configs/default.config.toml"
+            config.unlink()
+            nested = config.parent / "profile.d/fragments"
+            nested.mkdir(parents=True)
+            if include_file:
+                put(nested / "user-profile", "# valid nested profile")
+
+        include_file = False
+        self.portable.install_core.side_effect = install
+        self.assert_rejected_unchanged(["--components", "core"], "empty runtime assets")
+        include_file = True
+        self.run_main(["--components", "core"])
+        self.portable.publish.assert_called_once()
+        self.assertTrue((self.portable.PORTABLE / "share/configs/profile.d/fragments/user-profile").is_file())
 
     def test_catalog_manifest_identity_is_checked_only_in_installed_layout(self):
         example = HERE.parent / "examples/catalog/client/demo/extension.json"
@@ -394,11 +415,47 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.run_main(["--components", "core"])
         self.assertNotIn("module_sdk_source", self.state.read_record(self.portable.PORTABLE))
 
+    def test_reuse_requires_a_root_license_file_but_rebuild_can_restore_it(self):
+        notices = self.portable.PORTABLE / "share/licenses/Proteus-core"
+        primary = notices / "LICENSE"
+        primary.unlink()
+        (notices / "LICENSE.old").write_text("not a shipped license name")
+        primary.mkdir()
+        self.assert_rejected_unchanged(["--reuse-binaries"], "missing notices for Proteus-core")
+        primary.rmdir()
+        self.assert_rejected_unchanged(["--reuse-binaries"], "missing notices for Proteus-core")
+
+        self.run_main(["--components", "core"])
+        self.assertTrue(primary.is_file())
+        self.portable.publish.assert_called_once()
+
     def test_joint_update_repairs_incompatible_base(self):
         extension_files(self.portable.PORTABLE / "share/extensions", 5, [FEATURE])
         self.run_main(["--components", "desktop", "extensions"])
         self.portable.publish.assert_called_once()
         self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
+
+    def test_incomplete_settings_helper_blocks_publish_but_desktop_update_repairs_it(self):
+        helper = self.portable.PORTABLE / "share/settings-migration.py"
+        for kind in ("absent", "empty"):
+            with self.subTest(kind=kind):
+                helper.unlink(missing_ok=True)
+                if kind == "empty":
+                    helper.touch()
+                self.assert_rejected_unchanged(["--components", "core"], "settings-migration.py")
+                self.portable.install_core.assert_not_called()
+                self.portable.resolve.assert_not_called()
+                self.run_main(["--components", "desktop"])
+                self.assertTrue(helper.read_bytes())
+                self.portable.publish.reset_mock()
+
+    def test_incomplete_desktop_assembly_preserves_working_settings_helper(self):
+        def broken(stage, flags):
+            desktop_files(stage)
+            (stage / "share/settings-migration.py").unlink()
+
+        self.portable.install_desktop.side_effect = broken
+        self.assert_rejected_unchanged(["--components", "desktop"], "settings-migration.py")
 
     def test_desktop_rebuild_restores_missing_provenance(self):
         path = self.portable.PORTABLE / "share/release-sources.json"
@@ -479,6 +536,36 @@ class PortableCompatibilityTests(unittest.TestCase):
                     path.write_text(json.dumps(old))
                     self.assert_rejected_unchanged(args, message)
 
+    def test_reused_desktop_requires_typed_compatibility_provenance(self):
+        base = self.portable.PORTABLE
+        source_extensions = self.source["extensions"] / "packages"
+        path = base / "share/release-sources.json"
+        original = json.loads(path.read_text())
+        for key, value, requirement, error in (
+            ("desktop_protocol", 4.0, FEATURE, "unsigned 32-bit JSON integer"),
+            ("desktop_protocol", [4], FEATURE, "unsigned 32-bit JSON integer"),
+            ("desktop_features", {FEATURE: False}, FEATURE, "string array"),
+            ("desktop_features", "xyz", "x", "string array"),
+            ("desktop_features", [FEATURE, False], FEATURE, "string array"),
+        ):
+            for args in (["--reuse-binaries"], ["--components", "extensions"]):
+                with self.subTest(key=key, value=value, args=args):
+                    extension_files(base / "share/extensions", required=[requirement])
+                    extension_files(source_extensions, required=[requirement])
+                    path.write_text(json.dumps({**original, "desktop_features": [FEATURE], key: value}))
+                    self.assert_rejected_unchanged(args, error)
+                    self.portable.run.assert_not_called()
+
+        # Only a retained Desktop consumes the old evidence. Rebuilding it
+        # replaces both damaged fields and still verifies the retained package.
+        path.write_text(json.dumps({**original, "desktop_protocol": [4], "desktop_features": FEATURE}))
+        self.features = [FEATURE]
+        self.set_native()
+        self.run_main(["--components", "desktop"])
+        saved = self.state.read_record(base, verify_compatibility=True)
+        self.assertIs(type(saved["desktop_protocol"]), int)
+        self.assertEqual(saved["desktop_features"], [FEATURE])
+
     def test_reuse_checks_shipped_metadata_not_checkout(self):
         self.protocol = 9
         self.features = [FEATURE]
@@ -490,6 +577,26 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.run.assert_not_called()
         self.portable.publish.assert_called_once()
         self.assertEqual(self.state.read_record(self.portable.PORTABLE)["desktop_protocol"], 4)
+
+    def test_invalid_command_tail_cannot_be_published_but_its_component_can_be_repaired(self):
+        for component, path in (("modules", "modules/sample/module.json"),
+                                ("extensions", "extensions/sample/extension.json")):
+            with self.subTest(component=component):
+                base = shutil.copytree(self.portable.PORTABLE, self.root / f"bad-{component}")
+                manifest = base / "share" / path
+                spec = json.loads(manifest.read_text())
+                spec["command"].append(42)
+                manifest.write_text(json.dumps(spec))
+                self.portable.publish.reset_mock()
+                error = "command must be a nonempty string array"
+                self.assert_rejected_unchanged(["--reuse-binaries", "--base", str(base)], error)
+                if component == "extensions":
+                    self.assert_rejected_unchanged(["--components", "desktop", "--base", str(base)], error)
+                    self.portable.install_desktop.assert_not_called()
+                self.run_main(["--components", component, "--debug", "--base", str(base)])
+                installed = self.portable.PORTABLE / "share" / path
+                self.assertEqual(json.loads(installed.read_text())["command"], spec["command"][:1])
+                self.portable.publish.assert_called_once()
 
     def test_reuse_checks_each_staged_extension_manifest_once(self):
         original = Path.read_text
@@ -567,6 +674,34 @@ class PortableCompatibilityTests(unittest.TestCase):
         manifest.write_text(json.dumps(spec))
         with self.assertRaisesRegex(SystemExit, "another protocol"):
             self.state.read_record(base, verify_compatibility=True)
+
+    def test_incomplete_bundled_extension_cannot_reserve_id_in_published_stage(self):
+        original = self.portable.run.side_effect
+
+        def incomplete(command, cwd, *, env=None):
+            original(command, cwd, env=env)
+            target = Path(command[command.index("--bundle") + 1])
+            put(target / "quota/bin/worker", executable=True)
+
+        self.portable.run.side_effect = incomplete
+        # One valid sibling is not evidence that the bundle is complete.
+        self.assert_rejected_unchanged(["--components", "extensions"], r"quota/extension\.json")
+        self.portable.run.assert_called_once()
+
+    def test_retained_incomplete_extension_blocks_desktop_only_but_can_be_replaced(self):
+        folder = self.portable.PORTABLE / "share/extensions"
+        (folder / "quota").mkdir()
+        (folder / ".unfinished").mkdir()
+        put(folder / "README.txt")
+        self.assert_rejected_unchanged(["--components", "desktop"], r"quota/extension\.json")
+        self.portable.install_desktop.assert_not_called()
+        (folder / "quota").rmdir()
+        self.state.read_record(self.portable.PORTABLE, verify_compatibility=True)
+        (folder / "quota").mkdir()
+        self.run_main(["--components", "extensions"])
+        self.portable.publish.assert_called_once()
+        self.assertFalse((folder / "quota").exists())
+        self.assertTrue((folder / "sample/extension.json").is_file())
 
     def test_extensions_output_is_checked_after_successful_preflight(self):
         self.shipped_required = [FEATURE]
@@ -703,6 +838,32 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.install_desktop.assert_not_called()
         self.portable.install_core.assert_not_called()
         self.portable.publish.assert_called_once()
+
+    def test_partial_release_hashes_stripped_worker_once_for_both_records(self):
+        p = self.portable
+        final_bytes = b"stripped worker bytes"
+        reads = []
+        file_digest = hashlib.file_digest
+
+        def split(programs, debug):
+            binary, = programs
+            binary.write_bytes(final_bytes)
+            return {binary}
+
+        def observe(file, algorithm):
+            reads.append(Path(file.name).name)
+            return file_digest(file, algorithm)
+
+        with patch.object(p, "split_symbols", side_effect=split), patch.object(
+                hashlib, "file_digest", side_effect=observe):
+            self.run_main(["--components", "modules"])
+        expected = hashlib.sha256(final_bytes).hexdigest()
+        module = json.loads((p.PORTABLE / "share/modules/sample/module.json").read_text())
+        saved = self.state.read_record(p.PORTABLE)
+        self.assertEqual(module["sha256"], expected)
+        self.assertEqual(saved["binary_sha256"]["module"], expected)
+        self.assertEqual(reads.count("module"), 1)
+        self.assertEqual(reads.count("proteus-native"), 1)
 
     def test_modules_only_skips_old_workers_without_changing_the_result(self):
         base = self.root / "ready-base"

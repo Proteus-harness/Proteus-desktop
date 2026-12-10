@@ -20,8 +20,7 @@ fn footer_row(cx: &App) -> Div {
         .text_color(cx.theme().chat_secondary_foreground)
 }
 
-pub(super) fn user_footer(entry: &Entry, cx: &App) -> Option<AnyElement> {
-    let copyable = !entry.text.trim().is_empty();
+pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<AnyElement> {
     let time = stamp::message_time(entry.time, true);
     (copyable || time.is_some()).then(|| {
         footer_row(cx)

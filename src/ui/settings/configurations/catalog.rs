@@ -141,7 +141,7 @@ fn scan(
     if directories.contains(&physical) {
         return;
     }
-    if directories.len() >= MAX_DIRECTORIES || catalog.files.len() >= MAX_CONFIGS {
+    if directories.len() >= MAX_DIRECTORIES {
         catalog
             .problem
             .get_or_insert_with(|| "Список ограничен; другой файл можно выбрать вручную".into());
@@ -233,12 +233,13 @@ fn scan(
                 duplicate_name: false,
                 path,
             });
-            if catalog.files.len() >= MAX_CONFIGS {
-                catalog.problem.get_or_insert_with(|| {
-                    "Список ограничен; другой файл можно выбрать вручную".into()
-                });
-                break;
-            }
+        }
+        // A child directory may have filled the same catalog.
+        if catalog.files.len() >= MAX_CONFIGS {
+            catalog.problem.get_or_insert_with(|| {
+                "Список ограничен; другой файл можно выбрать вручную".into()
+            });
+            break;
         }
     }
 }

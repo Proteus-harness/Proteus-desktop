@@ -149,6 +149,31 @@ fn trim_range(
     }
 }
 
+/// A disclosure can change earlier rows (folded reasoning, a tool's peer).
+/// Visit disclosures in row order, but merge every span they reach backwards.
+fn disclosed_ranges(
+    entries: &[crate::transcript::Entry],
+    is_disclosed: impl Fn(u64) -> bool,
+) -> Vec<Range<usize>> {
+    let mut excluded: Vec<Range<usize>> = Vec::new();
+    for (row, entry) in entries.iter().enumerate() {
+        if is_disclosed(entry.key) {
+            let mut rows = crate::transcript::affected_rows(entries, row);
+            // Each span contains its visited row: only the suffix can intersect.
+            while let Some(previous) = excluded.pop_if(|last| last.end >= rows.start) {
+                rows.start = rows.start.min(previous.start);
+                rows.end = rows.end.max(previous.end);
+            }
+            excluded.push(rows);
+        }
+    }
+    excluded
+}
+
+fn seek_page_end(row: usize, live_start: usize) -> usize {
+    row.saturating_add(PAGE_ROWS / 2).min(live_start)
+}
+
 impl History {
     fn take_height_rebase(&mut self) -> Option<Option<usize>> {
         self.height_rebase.take()
@@ -314,16 +339,17 @@ impl History {
     }
 
     fn request(&self, direction: Direction, live: &Transcript) -> Option<AppTranscriptCursor> {
-        let mut cursor = self.cursor.clone()?;
-        match direction {
+        let cursor = self.cursor.as_ref()?;
+        let before = match direction {
             Direction::Older => {
-                cursor.before = self
+                let start = self
                     .archive
                     .as_ref()
                     .map_or(cursor.before, |window| window.start);
-                if cursor.before == 0 {
+                if start == 0 {
                     return None;
                 }
+                start
             }
             Direction::Newer => {
                 let end = self.archive.as_ref()?.end();
@@ -331,10 +357,13 @@ impl History {
                 if end >= cursor.before {
                     return None;
                 }
-                cursor.before = (end + PAGE_ROWS).min(cursor.before + live.entries().len());
+                (end + PAGE_ROWS).min(cursor.before + live.entries().len())
             }
-        }
-        Some(cursor)
+        };
+        Some(AppTranscriptCursor {
+            before,
+            ..cursor.clone()
+        })
     }
 
     fn can_fill_startup_tail(&self, live: &Transcript) -> bool {
@@ -538,8 +567,19 @@ impl History {
     fn seek_cursor(&self) -> Option<AppTranscriptCursor> {
         let target = self.seek?;
         let mut cursor = self.cursor.clone()?;
-        cursor.before = target.row.saturating_add(PAGE_ROWS / 2).min(cursor.before);
+        cursor.before = seek_page_end(target.row, cursor.before);
         Some(cursor)
+    }
+
+    /// Follow a moved pointer only when its page is missing and its next
+    /// request differs. A short reply cannot repair itself by being reread.
+    fn needs_new_seek_page(&self, requested_before: usize, page: &AppTranscriptPage) -> bool {
+        let (Some(target), Some(head)) = (self.seek, &self.cursor) else {
+            return false;
+        };
+        let end = page.start.saturating_add(page.messages.len());
+        !(page.start..end).contains(&target.row)
+            && seek_page_end(target.row, head.before) != requested_before
     }
 
     fn cancel_seek(&mut self) -> bool {
@@ -580,7 +620,30 @@ impl History {
     }
 }
 
+// The UI needs the exact request again when it validates a reply. Move it
+// through the worker, instead of retaining a second copy while the read runs.
+fn read_history_page(
+    executor: &BackgroundExecutor,
+    api: crate::api::Api,
+    dir: std::path::PathBuf,
+    cursor: AppTranscriptCursor,
+) -> Task<(AppTranscriptCursor, anyhow::Result<AppTranscriptPage>)> {
+    executor.spawn(async move {
+        let page = api.history_page(&dir, &cursor);
+        (cursor, page)
+    })
+}
+
 impl Chat {
+    /// A saved page is still a preview until the first authoritative snapshot,
+    /// even when it starts at row zero and there is nothing older to fetch.
+    pub(super) fn showing_saved_history(&self) -> bool {
+        self.codex.is_none()
+            && self.session.durable_id().is_none()
+            && self.history.cursor.is_some()
+            && !self.session.transcript.entries().is_empty()
+    }
+
     pub(in crate::ui) fn apply_saved_tail(
         &mut self,
         page: AppTranscriptPage,
@@ -665,7 +728,10 @@ impl Chat {
             // A cached preview can render before there is a backend to page.
             // Wait for the authoritative SSE baseline to spend the budget.
             if self.session.durable_id().is_some() {
-                state.start_tail_fill(self.history.can_fill_startup_tail(&self.session.transcript), cx);
+                state.start_tail_fill(
+                    self.history.can_fill_startup_tail(&self.session.transcript),
+                    cx,
+                );
             }
         });
     }
@@ -715,27 +781,12 @@ impl Chat {
         {
             return Vec::new();
         }
-        let entries = self.display_transcript().entries();
-        let mut excluded: Vec<Range<usize>> = Vec::new();
-        for (row, entry) in entries.iter().enumerate() {
-            let key = entry.key;
-            if self.expanded.contains(&key)
+        disclosed_ranges(self.display_transcript().entries(), |key| {
+            self.expanded.contains(&key)
                 || self.full_blocks.contains_key(&key)
                 || self.open_chains.contains(&key)
                 || self.tool_diffs.contains_key(&key)
-            {
-                let rows = crate::transcript::affected_rows(entries, row);
-                if let Some(previous) = excluded
-                    .last_mut()
-                    .filter(|previous| previous.end >= rows.start)
-                {
-                    previous.end = previous.end.max(rows.end);
-                } else {
-                    excluded.push(rows);
-                }
-            }
-        }
-        excluded
+        })
     }
 
     pub(super) fn seek_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
@@ -788,22 +839,15 @@ impl Chat {
         };
         let dir = self.session.dir.clone();
         cx.spawn(async move |this, cx| {
-            let requested = cursor.clone();
-            let page = cx
-                .background_executor()
-                .spawn(async move { api.history_page(&dir, &requested) })
-                .await;
+            let (cursor, page) =
+                read_history_page(cx.background_executor(), api, dir, cursor).await;
             this.update(cx, |this, cx| {
                 if !this.finish_history_request(request, cx) {
                     return;
                 }
                 match page {
                     Ok(page) => {
-                        // A drag can outrun this request. Reuse its page only
-                        // when it contains the newest requested position.
-                        if this.history.seek.is_some_and(|target| {
-                            !(page.start..page.start + page.messages.len()).contains(&target.row)
-                        }) {
+                        if this.history.needs_new_seek_page(cursor.before, &page) {
                             this.load_history_seek(cx);
                             return;
                         }
@@ -891,11 +935,8 @@ impl Chat {
         let request = self.begin_history_request(false)?;
         let dir = self.session.dir.clone();
         cx.spawn(async move |this, cx| {
-            let requested = cursor.clone();
-            let page = cx
-                .background_executor()
-                .spawn(async move { api.history_page(&dir, &requested) })
-                .await;
+            let (cursor, page) =
+                read_history_page(cx.background_executor(), api, dir, cursor).await;
             this.update(cx, |this, cx| {
                 if !this.finish_history_request(request, cx) {
                     return;
@@ -962,8 +1003,9 @@ impl Chat {
 
     fn finish_startup_tail(&mut self, applied: bool, cx: &mut Context<Self>) {
         let can_fill = self.history.can_fill_startup_tail(&self.session.transcript);
-        self.scroller
-            .update(cx, |state, cx| state.finish_tail_fill(applied, can_fill, cx));
+        self.scroller.update(cx, |state, cx| {
+            state.finish_tail_fill(applied, can_fill, cx)
+        });
     }
 
     fn history_changed(&mut self, cx: &mut Context<Self>) {

@@ -76,6 +76,20 @@ fn pins_travel_with_their_tabs() {
 }
 
 #[test]
+fn closing_an_unfocused_pane_merges_each_pin_group_in_order() {
+    let mut layout = five();
+    layout.split("d", PaneId(0), Edge::Right);
+    layout.open("x", |_| false);
+    layout.open("y", |_| false);
+    for id in ["b", "x", "d"] {
+        layout.set_pinned(id, true);
+    }
+    layout.focus(PaneId(0));
+    layout.close_pane(PaneId(1));
+    assert_eq!(shape(&layout), "0[b^, x^, d^, a, c*, e, y]");
+}
+
+#[test]
 fn validation_checks_pins() {
     let mut layout = five();
     layout.root.pane_mut(PaneId(0)).unwrap().pinned = 6;

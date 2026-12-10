@@ -24,7 +24,10 @@ use crate::settings::{
     Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text,
 };
 use crate::ui::kit::Frame as _;
-use crate::ui::{format::editor_preview, kit, motion};
+use crate::ui::{
+    format::{editor_needs_preview, editor_preview},
+    kit, motion,
+};
 
 /// Auto-grow still measures actual wrapped display rows. This is only an
 /// upper bound, derived once from the edited value rather than usize::MAX.
@@ -190,7 +193,7 @@ impl SettingsView {
         input: &Entity<TextareaState>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let Some(preview) = editor_preview(input.read(cx).text().chars()) else {
+        let Some(preview) = editor_preview(input.read(cx).text()) else {
             return Self::text_keys(kit::textarea(input, cx).small().w_full());
         };
         let key = editor_key(input);
@@ -245,16 +248,15 @@ impl SettingsView {
     }
 
     /// A growing edit stays mounted when it first crosses the preview limit.
-    pub(super) fn grow_editor(
-        &mut self,
-        input: &Entity<TextareaState>,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        input.update(cx, |state, cx| {
-            state.set_auto_grow(2, editor_max_rows(text), cx)
+    pub(super) fn grow_editor(&mut self, input: &Entity<TextareaState>, cx: &mut Context<Self>) {
+        let long = input.update(cx, |state, cx| {
+            let text = state.text();
+            let long = editor_needs_preview(text);
+            let max_rows = text.len_chars().saturating_add(1).max(2);
+            state.set_auto_grow(2, max_rows, cx);
+            long
         });
-        if editor_preview(text.chars()).is_some() {
+        if long {
             self.open.insert(editor_key(input));
         }
     }
@@ -426,7 +428,7 @@ impl SettingsView {
                     cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
                         if matches!(event, InputEvent::Change) {
                             let text = state.read(cx).value();
-                            this.grow_editor(&state, &text, cx);
+                            this.grow_editor(&state, cx);
                             this.text_changed(&key, format, edit_default.as_deref(), &text, cx);
                         }
                     });
@@ -513,7 +515,7 @@ impl SettingsView {
         let subscription = cx.subscribe_in(&input, window, move |this, state, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = state.read(cx).value();
-                this.grow_editor(&state, &text, cx);
+                this.grow_editor(&state, cx);
                 this.json_changed(&target, &text, cx);
             }
         });

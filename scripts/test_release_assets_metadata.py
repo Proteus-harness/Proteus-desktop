@@ -16,7 +16,9 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
             build = Path(temporary)
             share = build / "Proteus/share"
             (share / "licenses").mkdir(parents=True)
-            (share / "licenses/README.txt").write_text("fixture notices")
+            summary = share / "licenses/README.txt"
+            original_summary = b"fixture notices\r\n"
+            summary.write_bytes(original_summary)
             record = {"version": "0.1.0", "sources": {"Proteus-desktop": {"dirty": False}}}
             original = (json.dumps(record, separators=(",", ":")) + "\r\n").encode()
             provenance = share / "release-sources.json"
@@ -33,11 +35,13 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
             smoke.parent.mkdir()
             smoke_record = {
                 "status": "passed", "source_manifest": record, "archive_sha256": digest,
+                "license_summary_sha256": hashlib.sha256(original_summary).hexdigest(),
                 "elf_build_ids": {"bin/proteus": identifier},
             }
 
             def export(_sources, target, _records):
                 provenance.write_text("{}\n")
+                summary.write_bytes(b"later build")
                 target.write_bytes(b"fixture source archive")
 
             with (
@@ -54,11 +58,22 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
                 export_sources.assert_not_called()
                 self.assertFalse((build / "release").exists())
 
+                legacy = {k: v for k, v in smoke_record.items() if k != "license_summary_sha256"}
+                smoke.write_text(json.dumps(legacy))
+                with self.assertRaisesRegex(SystemExit, "rerun release smoke"):
+                    release.assets()
                 smoke.write_text(json.dumps(smoke_record))
+                summary.write_bytes(b"stale notices")
+                with self.assertRaisesRegex(SystemExit, "License summary differs"):
+                    release.assets()
+                export_sources.assert_not_called()
+                self.assertFalse((build / "release").exists())
+                summary.write_bytes(original_summary)
                 release.assets()
 
             distribution = build / "release"
             self.assertEqual((distribution / provenance.name).read_bytes(), original)
+            self.assertEqual((distribution / "LICENSES.txt").read_bytes(), original_summary)
             checksums = (distribution / "SHA256SUMS").read_text().splitlines()
             self.assertIn(f"{hashlib.sha256(original).hexdigest()}  {provenance.name}", checksums)
 

@@ -182,6 +182,34 @@ pub(crate) fn input(state: &gpui_kit::Entity<InputState>) -> Input {
         .border_color(gpui_kit::transparent_black())
 }
 
+/// Own the Unicode-trimmed field value, not a flattened copy of the whole editor.
+pub(crate) fn trimmed_input(input: &InputState) -> String {
+    let text = input.text();
+    if let Some(text) = text.as_str() {
+        return text.trim().to_owned();
+    }
+    fn padding<'a>(chunks: impl Iterator<Item = &'a str>, trim: fn(&str) -> &str) -> usize {
+        let mut bytes = 0;
+        for chunk in chunks {
+            let kept = trim(chunk);
+            bytes += chunk.len() - kept.len();
+            if !kept.is_empty() {
+                break;
+            }
+        }
+        bytes
+    }
+    let start = padding(text.chunks(), str::trim_start);
+    if start == text.len() {
+        return String::new();
+    }
+    let trailing = padding(text.chunks_at(text.len()).0.reversed(), str::trim_end);
+    if start == 0 && trailing == 0 {
+        return text.into();
+    }
+    text.slice(start..text.len() - trailing).into()
+}
+
 /// Flat surface with clipped child paint for menus and popovers.
 pub(crate) fn popup_surface(cx: &App) -> gpui_kit::Div {
     popup_text(cx)

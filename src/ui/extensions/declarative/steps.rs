@@ -9,17 +9,19 @@ use gpui_kit::component::{black, white, *};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::widget_action::WidgetAction;
 use crate::ui::{motion, prefs};
 
 pub(super) struct Stepper {
     options: Vec<String>,
+    options_revision: u64,
     selected: Option<usize>,
     empty_label: Option<String>,
     disabled: bool,
     scrub: Option<usize>,
     track: Rc<Cell<Bounds<Pixels>>>,
     thumb: Rc<Cell<Option<f32>>>,
-    changed: Rc<dyn Fn(usize, &mut App)>,
+    action: WidgetAction,
 }
 
 impl Stepper {
@@ -45,17 +47,18 @@ impl Stepper {
         selected: Option<usize>,
         empty_label: Option<String>,
         disabled: bool,
-        changed: impl Fn(usize, &mut App) + 'static,
+        action: WidgetAction,
     ) -> Self {
         Self {
             options,
+            options_revision: 0,
             selected,
             empty_label,
             disabled,
             scrub: None,
             track: Rc::default(),
             thumb: Rc::default(),
-            changed: Rc::new(changed),
+            action,
         }
     }
     /// A pending pointer position refers to the option list on which it was chosen.
@@ -65,23 +68,35 @@ impl Stepper {
         selected: Option<usize>,
         empty_label: Option<&str>,
         disabled: bool,
+        action: &str,
     ) -> bool {
+        // A drag belongs to the action that was active when it began.
+        let canceled_drag = self.action.rebind(action) && self.scrub.take().is_some();
         let label_changed = self.empty_label.as_deref() != empty_label;
         if label_changed {
             self.empty_label = empty_label.map(str::to_owned);
         }
         if self.options != options {
+            self.options_revision = self.options_revision.wrapping_add(1);
             self.scrub = None;
             self.thumb.set(None);
             self.options = options.to_vec();
         } else if self.disabled != disabled {
             self.scrub = None;
         } else if self.selected == selected {
-            return label_changed;
+            return label_changed || canceled_drag;
         }
         self.selected = selected;
         self.disabled = disabled;
         true
+    }
+    // A listener from the previous frame must not pick a position in a
+    // replacement list, even when its length is unchanged.
+    fn scrub_at(&mut self, revision: u64, x: Pixels, cx: &mut Context<Self>) {
+        if self.options_revision == revision {
+            let step = nearest(self.track.get(), self.options.len(), x);
+            self.scrub_to(step, cx);
+        }
     }
     fn scrub_to(&mut self, position: usize, cx: &mut Context<Self>) {
         if self.disabled {
@@ -95,7 +110,7 @@ impl Stepper {
             && !self.disabled
         {
             self.selected = Some(position);
-            (self.changed)(position, cx);
+            self.action.emit(serde_json::json!(position), cx);
             cx.notify();
         }
     }
@@ -150,6 +165,7 @@ impl Stepper {
         let this = cx.entity().downgrade();
         let press = this.clone();
         let release = this.clone();
+        let revision = self.options_revision;
         let paint = canvas(
             move |bounds, _, _| track.set(bounds),
             move |bounds, _, window, cx| {
@@ -167,8 +183,7 @@ impl Stepper {
                     }
                     let _ = this.update(cx, |this, cx| {
                         if this.scrub.is_some() {
-                            let step = nearest(this.track.get(), count, event.position.x);
-                            this.scrub_to(step, cx);
+                            this.scrub_at(revision, event.position.x, cx);
                         }
                     });
                 });
@@ -177,7 +192,11 @@ impl Stepper {
         .absolute()
         .size_full();
         let finish = move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
-            let _ = release.update(cx, |this, cx| this.finish_scrub(cx));
+            let _ = release.update(cx, |this, cx| {
+                if this.options_revision == revision {
+                    this.finish_scrub(cx);
+                }
+            });
         };
         div()
             .id("effort-pill")
@@ -188,8 +207,7 @@ impl Stepper {
             .child(paint)
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 let _ = press.update(cx, |this, cx| {
-                    let step = nearest(this.track.get(), count, event.position.x);
-                    this.scrub_to(step, cx);
+                    this.scrub_at(revision, event.position.x, cx);
                 });
             })
             .on_mouse_up(MouseButton::Left, finish.clone())
@@ -350,16 +368,22 @@ mod tests {
     #[::core::prelude::v1::test]
     fn refreshed_options_invalidate_a_pending_position_but_selection_alone_does_not() {
         let options = ["Low", "Medium", "High"].map(str::to_owned);
-        let mut stepper = Stepper::new(options.to_vec(), Some(0), None, false, |_, _| {});
+        let mut stepper = Stepper::new(
+            options.to_vec(),
+            Some(0),
+            None,
+            false,
+            WidgetAction::new("step", |_, _, _| {}),
+        );
         stepper.scrub = Some(2);
-        assert!(!stepper.sync_options(&options, Some(0), None, false));
-        assert!(stepper.sync_options(&options, Some(1), None, false));
+        assert!(!stepper.sync_options(&options, Some(0), None, false, "step"));
+        assert!(stepper.sync_options(&options, Some(1), None, false, "step"));
         assert_eq!(stepper.scrub, Some(2));
         let reordered = [options[2].clone(), options[0].clone(), options[1].clone()];
-        assert!(stepper.sync_options(&reordered, Some(1), None, false));
+        assert!(stepper.sync_options(&reordered, Some(1), None, false, "step"));
         assert_eq!(stepper.scrub, None);
         stepper.scrub = Some(2);
-        assert!(stepper.sync_options(&reordered, None, None, true));
+        assert!(stepper.sync_options(&reordered, None, None, true, "step"));
         assert_eq!(stepper.scrub, None);
         assert!(stepper.disabled());
         assert_eq!(stepper.selected, None);
@@ -368,11 +392,17 @@ mod tests {
     #[::core::prelude::v1::test]
     fn refreshing_the_empty_label_updates_an_unselected_stepper() {
         let options = ["Low", "High"].map(str::to_owned);
-        let mut stepper = Stepper::new(options.to_vec(), None, None, false, |_, _| {});
-        assert!(stepper.sync_options(&options, None, Some("Use preset"), false));
+        let mut stepper = Stepper::new(
+            options.to_vec(),
+            None,
+            None,
+            false,
+            WidgetAction::new("step", |_, _, _| {}),
+        );
+        assert!(stepper.sync_options(&options, None, Some("Use preset"), false, "step"));
         assert_eq!(stepper.empty_label.as_deref(), Some("Use preset"));
-        assert!(!stepper.sync_options(&options, None, Some("Use preset"), false));
-        assert!(stepper.sync_options(&options, None, None, false));
+        assert!(!stepper.sync_options(&options, None, Some("Use preset"), false, "step"));
+        assert!(stepper.sync_options(&options, None, None, false, "step"));
     }
 
     #[::core::prelude::v1::test]
@@ -419,5 +449,37 @@ mod tests {
             assert_eq!(thumb.bounds.top(), bounds.top() + px(INSET));
             assert_eq!(thumb.bounds.bottom(), bounds.bottom() - px(INSET));
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn changing_action_cancels_old_drag_and_routes_new_steps() {
+        let app = ::gpui::TestAppContext::single();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = sent.clone();
+        let options = ["Low", "High"].map(str::to_owned);
+        app.update(|cx| {
+            let control = cx.new(|_| {
+                Stepper::new(
+                    options.to_vec(),
+                    Some(0),
+                    None,
+                    false,
+                    WidgetAction::new("original", move |name, value, _| {
+                        events.borrow_mut().push((name, value))
+                    }),
+                )
+            });
+            control.update(cx, |control, cx| {
+                control.scrub_to(1, cx);
+                assert!(control.sync_options(&options, Some(0), None, false, "current"));
+                control.finish_scrub(cx);
+                assert!(sent.borrow().is_empty());
+                control.step(1, cx);
+                assert_eq!(
+                    &*sent.borrow(),
+                    &[("current".to_owned(), serde_json::json!(1))]
+                );
+            });
+        });
     }
 }

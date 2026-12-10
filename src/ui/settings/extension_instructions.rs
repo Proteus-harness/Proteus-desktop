@@ -60,20 +60,21 @@ fn availability(id: &str, addons: Option<&AppAddonsSnapshot>, allowed: bool) -> 
     let Some(addons) = addons else {
         return Availability::Unknown;
     };
-    let mut found = false;
-    let mut enabled = false;
+    let mut found_disabled = false;
     for (_, skill) in crate::settings::addons::skills(addons) {
         if skill.id == id {
-            found = true;
-            enabled |= skill.enabled;
+            if !allowed {
+                return Availability::Disabled;
+            }
+            if skill.enabled {
+                return Availability::Found;
+            }
+            // Another provider may report the same ID enabled.
+            found_disabled = true;
         }
     }
-    if found {
-        return if allowed && enabled {
-            Availability::Found
-        } else {
-            Availability::Disabled
-        };
+    if found_disabled {
+        return Availability::Disabled;
     }
     if crate::settings::addons::skill_catalogs_reported(addons) {
         Availability::Missing
@@ -316,6 +317,22 @@ mod tests {
         addons.catalogs[0].catalog.as_mut().unwrap().skills[0].enabled = false;
         assert_eq!(
             availability("team:visualize", Some(&addons), true),
+            Availability::Disabled
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn later_enabled_duplicate_can_supply_an_instruction_skill() {
+        let mut addons = snapshot("team:visualize", false);
+        let mut other = snapshot("team:visualize", true);
+        other.catalogs[0].provider = "another".into();
+        addons.catalogs.extend(other.catalogs);
+        assert_eq!(
+            availability("team:visualize", Some(&addons), true),
+            Availability::Found
+        );
+        assert_eq!(
+            availability("team:visualize", Some(&addons), false),
             Availability::Disabled
         );
     }

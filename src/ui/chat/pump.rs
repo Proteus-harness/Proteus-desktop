@@ -440,7 +440,7 @@ impl Chat {
                         let rows = layout.chain.unwrap_or(row..row + 1);
                         match update {
                             // TextRun can only update an existing Assistant row.
-                            RowUpdate::AssistantDelta => scroller.remeasure_text(rows, cx),
+                            RowUpdate::AssistantDelta => scroller.remeasure_geometry(rows, cx),
                             RowUpdate::General => scroller.remeasure_items(rows, cx),
                         }
                     }

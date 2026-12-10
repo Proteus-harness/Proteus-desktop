@@ -66,6 +66,20 @@ impl Queue {
     }
 }
 
+/// A queued row can disappear while its worker waits or reads. Do not keep
+/// its owner alive across either boundary just to produce a discarded bitmap.
+fn fetch_preview(
+    owner: &Weak<()>,
+    edge: u32,
+    read: impl FnOnce() -> anyhow::Result<Vec<u8>>,
+) -> Option<anyhow::Result<super::decode::Preview>> {
+    if owner.strong_count() == 0 {
+        return None;
+    }
+    let bytes = read();
+    (owner.strong_count() != 0).then(|| bytes.and_then(|bytes| super::decode::prepare(bytes, edge)))
+}
+
 pub(super) fn drain(cx: &mut App) {
     loop {
         let Some(request) = SHARED.with(|shared| shared.borrow_mut().queue.next()) else {
@@ -93,29 +107,31 @@ pub(super) fn drain(cx: &mut App) {
             continue;
         };
         cx.spawn(async move |cx| {
-            let key = request.key.clone();
-            let result = cx
+            let key = request.key;
+            let owner = request.owner;
+            let (key, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    api.image(&key.dir, &key.id)
-                        .and_then(|bytes| super::decode::prepare(bytes, key.edge))
+                    let result = fetch_preview(&owner, key.edge, || api.image(&key.dir, &key.id));
+                    (key, result)
                 })
                 .await;
             cx.update(|cx| {
                 request
                     .chat
                     .update(cx, |chat, cx| {
-                        let Some(slot) = chat.sent_images.by_id.get_mut(&request.key.id) else {
+                        let Some(result) = result else { return };
+                        let Some(slot) = chat.sent_images.by_id.get_mut(&key.id) else {
                             return;
                         };
-                        if !slot.matches(&request.key, request.ticket) {
+                        if !slot.matches(&key, request.ticket) {
                             return;
                         }
                         let result = result
                             .map(|preview| {
                                 let image = SHARED.with(|shared| {
                                     shared.borrow_mut().cache.insert(
-                                        request.key,
+                                        key,
                                         preview,
                                         &slot.owner,
                                         Some(cx),
@@ -147,6 +163,27 @@ pub(super) fn drain(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn abandoned_previews_do_not_fetch_or_decode_after_the_owner_goes_away() {
+        let owner = std::sync::Arc::new(());
+        let weak = std::sync::Arc::downgrade(&owner);
+        // An abandoned request ignores these invalid bytes instead of decoding.
+        assert!(
+            fetch_preview(&weak, 96, || {
+                drop(owner);
+                Ok(vec![0])
+            })
+            .is_none()
+        );
+        assert!(fetch_preview(&weak, 96, || panic!("fetch after removal")).is_none());
+        let live = std::sync::Arc::new(());
+        assert!(
+            fetch_preview(&std::sync::Arc::downgrade(&live), 96, || Ok(vec![0]))
+                .expect("live owner gets its decoder error")
+                .is_err()
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn one_global_budget_covers_owners_and_stale_active_results() {

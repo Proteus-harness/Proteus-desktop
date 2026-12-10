@@ -671,37 +671,36 @@ fn rich_html<'de, D: serde::Deserializer<'de>>(
 
 impl Node {
     pub fn visit<'a>(&'a self, each: &mut impl FnMut(&'a Node)) {
-        each(self);
+        self.any(&mut |node| {
+            each(node);
+            false
+        });
+    }
+
+    /// Test the root first, then children in stored order, stopping on the first match.
+    pub(crate) fn any<'a>(&'a self, matches: &mut impl FnMut(&'a Node) -> bool) -> bool {
+        if matches(self) {
+            return true;
+        }
         match self {
-            Node::SettingRow { control, .. } => control.visit(each),
+            Node::SettingRow { control, .. } => control.any(matches),
             Node::Stack { children, .. }
             | Node::Card { children, .. }
             | Node::Fill { children }
             | Node::Disclosure { children, .. }
             | Node::Bar { children, .. }
             | Node::PanelEditor { children }
-            | Node::Split { children, .. } => {
-                for child in children {
-                    child.visit(each);
-                }
-            }
-            Node::Sortable { items, .. } => {
-                for item in items {
-                    for child in &item.children {
-                        child.visit(each);
-                    }
-                }
-            }
-            Node::Tabs { tabs, .. } => {
-                for tab in tabs {
-                    for child in &tab.children {
-                        child.visit(each);
-                    }
-                }
-            }
-            _ => {}
+            | Node::Split { children, .. } => children.iter().any(|child| child.any(matches)),
+            Node::Sortable { items, .. } => items
+                .iter()
+                .any(|item| item.children.iter().any(|child| child.any(matches))),
+            Node::Tabs { tabs, .. } => tabs
+                .iter()
+                .any(|tab| tab.children.iter().any(|child| child.any(matches))),
+            _ => false,
         }
     }
+
     /// Rejects trees the renderer must not try: too deep or too large, rows
     /// that do not match the columns, non-finite numbers.
     pub fn validate(&self) -> Result<()> {

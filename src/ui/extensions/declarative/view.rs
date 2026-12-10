@@ -544,21 +544,18 @@ impl DeclarativeView {
         if self.source_revision.is_some() && self.accepted_source_revision.is_none() {
             return false;
         }
-        let mut pending = false;
-        if let Some(root) = &self.root {
-            root.visit(&mut |node| match node {
-                Node::Unknown => pending = true,
-                Node::RichText { id, .. } => {
-                    pending |= self
+        self.root.as_ref().is_some_and(|root| {
+            !self.empty_root()
+                && !root.any(&mut |node| match node {
+                    Node::Unknown => true,
+                    Node::RichText { id, .. } => self
                         .fields
                         .rich_text
                         .get(id)
-                        .is_none_or(|text| !text.ready(cx));
-                }
-                _ => {}
-            });
-        }
-        !pending && self.root.is_some() && !self.empty_root()
+                        .is_none_or(|text| !text.ready(cx)),
+                    _ => false,
+                })
+        })
     }
 
     fn empty_root(&self) -> bool {
@@ -582,7 +579,6 @@ impl DeclarativeView {
         }
         if changed.fields {
             self.prune_fields(&root);
-            self.prepare_steps(&root, cx);
             self.prepare_fields(&root, window, cx);
         }
     }
@@ -797,19 +793,16 @@ impl Render for DeclarativeView {
                     return;
                 }
                 if !event.keystroke.modifiers.modified() && event.keystroke.key == "escape" {
-                    let mut search_focused = false;
-                    if let Some(root) = &this.root {
-                        root.visit(&mut |node| {
-                            if let Node::Input {
+                    let search_focused = this.root.as_ref().is_some_and(|root| {
+                        root.any(&mut |node| match node {
+                            Node::Input {
                                 id, search: true, ..
-                            } = node
-                            {
-                                search_focused |= this.fields.inputs.get(id).is_some_and(|input| {
-                                    input.state.focus_handle(cx).is_focused(window)
-                                });
-                            }
-                        });
-                    }
+                            } => this.fields.inputs.get(id).is_some_and(|input| {
+                                input.state.focus_handle(cx).is_focused(window)
+                            }),
+                            _ => false,
+                        })
+                    });
                     if search_focused {
                         // The shared search clears/collapses before an outer
                         // extension or popup Escape action may dismiss it.
@@ -891,77 +884,6 @@ impl Render for DeclarativeView {
                     format!("declarative-scroll-{}", self.view).into(),
                 ))
                 .into_any_element()
-        }
-    }
-}
-
-impl DeclarativeView {
-    fn prepare_steps(&mut self, node: &Node, cx: &mut Context<Self>) {
-        match node {
-            Node::Sortable { items, .. } => {
-                for item in items {
-                    for child in &item.children {
-                        self.prepare_steps(child, cx);
-                    }
-                }
-            }
-
-            Node::Steps {
-                id,
-                options,
-                selected,
-                empty_label,
-                disabled,
-                action,
-            } => {
-                if let Some(stepper) = self.steps.get(id) {
-                    stepper.update(cx, |stepper, cx| {
-                        if stepper.sync_options(
-                            options,
-                            *selected,
-                            empty_label.as_deref(),
-                            *disabled,
-                        ) {
-                            cx.notify();
-                        }
-                    });
-                } else {
-                    let (this, action) = (cx.weak_entity(), action.clone());
-                    let stepper = cx.new(|_| {
-                        super::steps::Stepper::new(
-                            options.clone(),
-                            *selected,
-                            empty_label.clone(),
-                            *disabled,
-                            move |index, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.act(action.clone(), Some(serde_json::json!(index)), cx)
-                                });
-                            },
-                        )
-                    });
-                    self.steps.insert(id.clone(), stepper);
-                }
-            }
-            Node::Stack { children, .. }
-            | Node::Card { children, .. }
-            | Node::Fill { children }
-            | Node::Disclosure { children, .. }
-            | Node::Bar { children, .. }
-            | Node::PanelEditor { children }
-            | Node::Split { children, .. } => {
-                for child in children {
-                    self.prepare_steps(child, cx);
-                }
-            }
-            Node::Tabs { tabs, .. } => {
-                for tab in tabs {
-                    for child in &tab.children {
-                        self.prepare_steps(child, cx);
-                    }
-                }
-            }
-            _ => {}
         }
     }
 }

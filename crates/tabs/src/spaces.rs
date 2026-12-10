@@ -94,13 +94,14 @@ impl ChatSpaces {
     /// A document or child tab can still use its area's root chat as context.
     /// Empty areas retain their layout and reopen history without a live chat.
     pub fn needs_chat(&self, id: &str) -> bool {
-        self.contains(id)
-            || self.roots.get(id).is_some_and(|layout| {
-                layout
-                    .root
-                    .find_pane(&|pane| !pane.tabs.is_empty())
-                    .is_some()
-            })
+        // A populated root is needed even when its own tab is detached. Answer
+        // that from the keyed area before searching the other areas.
+        self.roots.get(id).is_some_and(|layout| {
+            layout
+                .root
+                .find_pane(&|pane| !pane.tabs.is_empty())
+                .is_some()
+        }) || self.contains(id)
     }
 
     pub fn roots(&self) -> impl Iterator<Item = &str> {

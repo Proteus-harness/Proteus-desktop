@@ -262,8 +262,10 @@ impl Workspace {
         if self.settings.is_some() {
             return;
         }
-        let layout = self.tab_layout(cx);
-        let available: std::collections::HashSet<String> = layout
+        // Filtering open tabs and applying a split resize do not modify the
+        // closed-tab history. Read it directly before the normal layout update.
+        let available: std::collections::HashSet<String> = self
+            .layout
             .closed_ids()
             .filter(|id| {
                 tab_available(id, cx)

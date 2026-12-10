@@ -51,6 +51,15 @@ other = []
             with self.subTest(flags=flags):
                 self.assertFalse(desktop_toolchain.needs_ghostty(self.root, flags))
 
+    def test_clustered_feature_switches_match_cargo_without_consuming_foreign_values(self):
+        for flags in (["-vvFghostty-vt"], ["-qF=ghostty-vt"], ["-rF", "terminal"],
+                      ["-vF", "proteus-native/ghostty-vt"], ["-qFother,terminal"]):
+            with self.subTest(flags=flags):
+                self.assertTrue(desktop_toolchain.needs_ghostty(self.root, ["--no-default-features", *flags]))
+        for flags in (["-qFother"], ["-pFoo"], ["-vpFghostty-vt"], ["--", "-rFghostty-vt"]):
+            with self.subTest(flags=flags):
+                self.assertFalse(desktop_toolchain.needs_ghostty(self.root, ["--no-default-features", *flags]))
+
     def test_no_feature_roots_never_reads_manifest_for_toolchain_selection(self):
         for flags in (
             ["--no-default-features"],

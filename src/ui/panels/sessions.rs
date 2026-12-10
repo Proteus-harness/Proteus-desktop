@@ -2,7 +2,7 @@
 //! folder of its own, with a filter by title.
 
 use proteus_tabs::ChatKey;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -616,17 +616,17 @@ impl Workspace {
     fn render_project(
         &self,
         gi: usize,
-        path: &Path,
+        path: &Rc<Path>,
         collapsed: bool,
         animate: bool,
         count: ProjectCount,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let path = path.to_path_buf();
+        let path = Rc::clone(path);
         let project = path.clone();
         let workspace = cx.weak_entity();
-        let pinned = prefs::current(cx).pinned_projects.contains(&path);
+        let pinned = prefs::current(cx).pinned_projects.contains(path.as_ref());
         let card_path = path.clone();
         let row = h_flex()
             .id(("session-project", gi))
@@ -679,16 +679,16 @@ impl Workspace {
                                 let path = path.clone();
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.new_chat_in(path.clone(), window, cx);
+                                    this.new_chat_in(path.to_path_buf(), window, cx);
                                 }
                             })),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let collapsed = &mut this.session_list.collapsed;
-                let open = collapsed.remove(&path);
+                let open = collapsed.remove(path.as_ref());
                 if !open {
-                    collapsed.insert(path.clone());
+                    collapsed.insert(path.to_path_buf());
                 }
                 if animate {
                     motion::toggled(fold_key(&path), open, cx);
@@ -700,13 +700,13 @@ impl Workspace {
                 menu.item(PopupMenuItem::new("Открыть последний чат").on_click(
                     move |_, window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
-                            workspace.open_project(project.clone(), window, cx);
+                            workspace.open_project(project.to_path_buf(), window, cx);
                         });
                     },
                 ))
             })
             .trigger_style(StyleRefinement::default().w_full());
-        hover_card::row(ElementId::Path(Arc::from(card_path.as_path())), row, cx)
+        hover_card::row(ElementId::Path(Arc::from(card_path.as_ref())), row, cx)
             .mt_1()
             .content(move |_, window, cx| project_card(&card_path, count, window, cx))
     }
@@ -714,14 +714,14 @@ impl Workspace {
     fn render_more(
         &self,
         gi: usize,
-        path: &Path,
+        path: &Rc<Path>,
         hidden: usize,
         expanded: bool,
         animate: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let path: PathBuf = path.to_path_buf();
+        let path = Rc::clone(path);
         div()
             .id(("session-more", gi))
             .pl_7()
@@ -741,10 +741,10 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let expanded = &mut this.session_list.expanded;
-                let all = !expanded.remove(&path);
+                let all = !expanded.remove(path.as_ref());
                 if all {
-                    expanded.insert(path.clone());
-                    this.more_codex_sessions(path.clone(), cx);
+                    expanded.insert(path.to_path_buf());
+                    this.more_codex_sessions(path.to_path_buf(), cx);
                 }
                 if animate {
                     motion::toggled(more_key(&path), all, cx);
@@ -788,14 +788,9 @@ impl Workspace {
     }
 }
 
-fn project_card(
-    path: &Path,
-    count: ProjectCount,
-    window: &Window,
-    cx: &App,
-) -> Stateful<Div> {
+fn project_card(path: &Rc<Path>, count: ProjectCount, window: &Window, cx: &App) -> Stateful<Div> {
     let preferences = prefs::current(cx);
-    let pinned = preferences.pinned_projects.contains(path);
+    let pinned = preferences.pinned_projects.contains(path.as_ref());
     let pin = kit::button("pin-session-project")
         .icon(if pinned { Lucide::PinOff } else { Lucide::Pin })
         .quiet(cx)
@@ -806,14 +801,14 @@ fn project_card(
             "Закрепить проект"
         })
         .on_click({
-            let path = path.to_path_buf();
+            let path = Rc::clone(path);
             move |_, _, cx| {
                 cx.stop_propagation();
                 prefs::update(cx, |preferences| {
                     if pinned {
-                        preferences.pinned_projects.remove(&path);
+                        preferences.pinned_projects.remove(path.as_ref());
                     } else {
-                        preferences.pinned_projects.insert(path.clone());
+                        preferences.pinned_projects.insert(path.to_path_buf());
                     }
                 });
                 cx.refresh_windows();

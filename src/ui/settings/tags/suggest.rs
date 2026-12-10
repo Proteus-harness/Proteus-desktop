@@ -19,16 +19,20 @@ pub(super) fn visible(
     selected: &[Value],
     query: &str,
 ) -> Vec<Suggestion> {
+    let mut candidates = candidates(field, snapshot).peekable();
+    if candidates.peek().is_none() {
+        return Vec::new();
+    }
     let query = query.to_lowercase();
-    let mut seen = HashSet::new();
-    candidates(field, snapshot)
-        // Keep the first title for a value even if its title does not match.
+    // Selected values and earlier candidates both exclude a value. Preserve
+    // the first title even when it doesn't match the query.
+    let mut seen: HashSet<&str> = selected.iter().filter_map(Value::as_str).collect();
+    candidates
         .filter(|&(value, _)| seen.insert(value))
         .filter(|&(value, title)| {
-            !selected.iter().any(|item| item.as_str() == Some(value))
-                && (query.is_empty()
-                    || value.to_lowercase().contains(&query)
-                    || (title != value && title.to_lowercase().contains(&query)))
+            query.is_empty()
+                || value.to_lowercase().contains(&query)
+                || (title != value && title.to_lowercase().contains(&query))
         })
         .take(8)
         .map(|(value, title)| Suggestion {

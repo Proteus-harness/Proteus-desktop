@@ -334,3 +334,25 @@ fn empty_placeholder_uses_leaf_size_then_focus_then_reading_order() {
     assert!(layout.can_close(PaneId(1)));
     assert!(layout.can_close(PaneId(3)));
 }
+
+#[test]
+fn discarding_a_whole_split_keeps_its_first_nested_pane_id() {
+    let mut tree = split(
+        Axis::Row,
+        Size::Weight(1.),
+        vec![
+            split(
+                Axis::Column,
+                Size::Weight(1.),
+                vec![
+                    leaf(7, &[], Size::Weight(1.), false),
+                    leaf(3, &[], Size::Weight(1.), false),
+                ],
+            ),
+            leaf(1, &[], Size::Weight(1.), false),
+        ],
+    )
+    .node;
+    tree.normalize(None);
+    assert_eq!(tree, Node::Pane(Pane::new(PaneId(7))));
+}

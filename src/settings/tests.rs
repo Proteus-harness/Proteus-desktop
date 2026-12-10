@@ -410,7 +410,6 @@ fn addons_snapshot_links_servers_tools_skills_and_packages() {
     );
     assert_eq!(tool_server(&addons, "x_run"), Some("team:x"));
     let listed: Vec<_> = skills(&addons)
-        .into_iter()
         .map(|(_, skill)| (skill.id.as_str(), draft.skill_enabled(&skill.id)))
         .collect();
     assert_eq!(listed, [("review", false), ("team:deploy", true)]);

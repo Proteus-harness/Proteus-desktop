@@ -88,3 +88,19 @@ fn keyboard_close_protects_pins_and_moves_to_an_unpinned_page() {
     layout.close_active();
     assert_eq!(shape(&layout), "0[a^*]");
 }
+
+#[test]
+fn keyboard_close_prefers_the_focused_pane_then_uses_reading_order() {
+    let mut layout = five();
+    layout.split("e", PaneId(0), Edge::Right);
+    layout.set_pinned("e", true);
+    layout.open("local", |_| false);
+    layout.activate(PaneId(1), "e");
+    layout.close_active();
+    assert_eq!(layout.active(PaneId(1)), Some("local"));
+    layout.close_active(); // Close the local tab, exposing the pin again.
+    layout.close_active(); // Only the first pane has ordinary tabs now.
+    assert_eq!(layout.focused, PaneId(0));
+    assert_eq!(layout.active(PaneId(0)), Some("a"));
+    assert!(layout.is_pinned("e"));
+}

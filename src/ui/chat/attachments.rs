@@ -4,6 +4,7 @@
 use crate::ui::kit::Frame as _;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -20,6 +21,8 @@ const THUMB: f32 = 56.;
 /// One immutable raw image for the preview, failed draft and send worker.
 #[derive(Clone)]
 pub(super) struct Attachment {
+    /// Local occurrence, not the content hash: identical files can coexist.
+    id: u64,
     name: String,
     preview: Arc<Image>,
 }
@@ -60,10 +63,12 @@ impl Attachments {
         }
     }
 
-    fn remove(&mut self, index: usize) {
-        if index < self.items.len() {
-            self.items.remove(index);
-        }
+    fn remove(&mut self, id: u64) -> bool {
+        let Some(index) = self.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        self.items.remove(index);
+        true
     }
 
     /// Adds an image the host accepts; the error says why it would not.
@@ -89,7 +94,9 @@ impl Attachments {
         if total + bytes.len() > MAX_IMAGE_BYTES {
             return Err(format!("{name}: изображения сообщения вместе больше 5 МиБ"));
         }
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         self.items.push(Attachment {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name,
             preview: Arc::new(Image::from_bytes(format, bytes)),
         });
@@ -98,7 +105,15 @@ impl Attachments {
 }
 
 impl Chat {
-    pub(super) fn attach_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    pub(super) fn can_pick_images(&self) -> bool {
+        self.supports_core() && self.session.connected && !self.attachments_loading
+    }
+
+    pub(super) fn attach_files<P: Into<PathBuf>>(
+        &mut self,
+        paths: impl IntoIterator<Item = P>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.supports_core() {
             self.show_notice(
                 "В этом подключении Codex пока поддерживается только текст",
@@ -107,7 +122,7 @@ impl Chat {
             return;
         }
         self.load_attachments(
-            paths.iter().cloned().map(Source::File).collect(),
+            paths.into_iter().map(|path| Source::File(path.into())),
             vec![],
             cx,
         );
@@ -163,7 +178,7 @@ impl Chat {
     }
 
     pub(super) fn choose_images(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.attachments_loading {
+        if !self.can_pick_images() {
             return;
         }
         let generation = self.attachment_generation;
@@ -179,7 +194,7 @@ impl Chat {
             };
             this.update(cx, |this, cx| {
                 if this.attachment_generation == generation {
-                    this.attach_files(&paths, cx);
+                    this.attach_files(paths, cx);
                 } else {
                     this.show_notice("Черновик изменился; прикрепите изображения ещё раз", cx);
                 }
@@ -191,7 +206,7 @@ impl Chat {
 
     fn load_attachments(
         &mut self,
-        sources: Vec<Source>,
+        sources: impl IntoIterator<Item = Source>,
         errors: Vec<String>,
         cx: &mut Context<Self>,
     ) {
@@ -199,6 +214,7 @@ impl Chat {
             self.show_notice("Дождитесь загрузки изображений", cx);
             return;
         }
+        let sources: Vec<_> = sources.into_iter().collect();
         if sources.is_empty() {
             if !errors.is_empty() {
                 self.show_notice(errors.join("\n"), cx);
@@ -244,44 +260,41 @@ impl Chat {
             return None;
         }
         let theme = cx.theme();
-        let thumbs = self
-            .attachments
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                div()
-                    .id(("attachment", index))
-                    .group("attachment")
-                    .relative()
-                    .size(prefs::scaled(THUMB))
-                    .frame(cx)
-                    .tip_text(item.name.as_str())
-                    .child(
-                        img(item.preview.clone())
-                            .size_full()
-                            .rounded(theme.radius)
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0p5()
-                            .right_0p5()
-                            .invisible()
-                            .group_hover("attachment", |style| style.visible())
-                            .child(
-                                kit::button(("attachment-remove", index))
-                                    .icon(IconName::Close)
-                                    .hint("Убрать", cx)
-                                    .xsmall()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.attachments.remove(index);
+        let thumbs = self.attachments.items.iter().map(|item| {
+            let id = item.id;
+            div()
+                .id(("attachment", id))
+                .group("attachment")
+                .relative()
+                .size(prefs::scaled(THUMB))
+                .frame(cx)
+                .tip_text(item.name.as_str())
+                .child(
+                    img(item.preview.clone())
+                        .size_full()
+                        .rounded(theme.radius)
+                        .object_fit(ObjectFit::Cover),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0p5()
+                        .right_0p5()
+                        .invisible()
+                        .group_hover("attachment", |style| style.visible())
+                        .child(
+                            kit::button(("attachment-remove", id))
+                                .icon(IconName::Close)
+                                .hint("Убрать", cx)
+                                .xsmall()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.attachments.remove(id) {
                                         cx.notify();
-                                    })),
-                            ),
-                    )
-            });
+                                    }
+                                })),
+                        ),
+                )
+        });
         Some(
             h_flex()
                 .flex_wrap()
@@ -322,7 +335,7 @@ mod tests {
         assert_eq!(saved.image_names(), [name, name]);
 
         draft = saved;
-        draft.remove(0);
+        assert!(draft.remove(draft.items[0].id));
         assert_eq!(draft.len(), 1);
         assert_eq!(draft.items[0].preview.bytes, png(24));
         assert_eq!(tooltip.as_str(), name);
@@ -338,6 +351,25 @@ mod tests {
     }
 
     #[test]
+    fn delayed_remove_targets_an_occurrence_not_its_old_slot_or_contents() {
+        let mut draft = Attachments::default();
+        for _ in 0..3 {
+            draft.add("same.png".into(), png(16)).unwrap();
+        }
+        let clicked = draft.items[1].id;
+        let last = draft.items[2].id;
+        assert!(draft.remove(draft.items[0].id));
+        assert!(draft.remove(clicked));
+        assert_eq!(draft.items[0].id, last);
+        assert!(!draft.remove(clicked));
+
+        let _sent = std::mem::take(&mut draft);
+        draft.add("same.png".into(), png(16)).unwrap();
+        assert!(!draft.remove(last));
+        assert_eq!(draft.len(), 1);
+    }
+
+    #[test]
     fn draft_takes_what_the_host_accepts() {
         let mut draft = Attachments::default();
         assert!(draft.add("notes.txt".into(), b"plain".to_vec()).is_err());
@@ -346,7 +378,7 @@ mod tests {
         }
         assert!(draft.add("extra.png".into(), png(16)).is_err());
 
-        draft.remove(0);
+        assert!(draft.remove(draft.items[0].id));
         assert!(draft.add("big.png".into(), png(MAX_IMAGE_BYTES)).is_err());
         draft
             .add("fits.png".into(), png(MAX_IMAGE_BYTES - 48))

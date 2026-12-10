@@ -1,5 +1,6 @@
 """Resolve build sources and copy tracked slices of their worktrees."""
 from contextlib import contextmanager
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,24 @@ def require_source_pin(name, spec):
     return revision
 
 
+def _commit_available(path, revision, *, pinned):
+    # A local development ref may peel a tag; a release manifest records the
+    # exact commit ID and must not silently use a different object's name.
+    ref = revision if pinned else revision + "^{commit}"
+    result = subprocess.run(["git", "cat-file", "-t", ref], cwd=path,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        return False
+    if pinned and result.stdout != b"commit\n":
+        raise SystemExit(f"Pinned revision {revision} is not a commit object: {path}")
+    return True
+
+
+def require_fetched_commit(path, revision):
+    if not _commit_available(path, revision, pinned=True):
+        raise SystemExit(f"Missing pinned commit {revision}: {path}")
+
+
 def resolve(name, *, pinned=False):
     spec = json.loads((ROOT / "repositories.json").read_text())[name]
     override = os.environ.get(spec["env"])
@@ -58,12 +77,19 @@ def resolve(name, *, pinned=False):
     if not path.exists():
         with staged_checkout(path, spec["url"]) as staged:
             _run_git(["git", "fetch", "--depth=1", "origin", revision], staged)
+            if pinned:
+                require_fetched_commit(staged, revision)
             _detach(staged, revision)
         return path
-    present = subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=path,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    if not present:
-        _run_git(["git", "fetch", "origin", revision], path)
+    if not _commit_available(path, revision, pinned=pinned):
+        # Keep release checkouts shallow while preserving full development clones.
+        shallow = pinned and subprocess.check_output(
+            ["git", "rev-parse", "--is-shallow-repository"], cwd=path,
+        ).strip() == b"true"
+        depth = ["--depth=1"] if shallow else []
+        _run_git(["git", "fetch", *depth, "origin", revision], path)
+        if pinned:
+            require_fetched_commit(path, revision)
     if pinned and subprocess.check_output(
         ["git", "status", "--porcelain", "--untracked-files=no"], cwd=path, text=True,
     ).strip():
@@ -81,7 +107,8 @@ def copy_tracked(repository, source, target, *, required=True):
     if required and not tracked:
         raise SystemExit(f"No tracked module sources found in {repository / source}")
     previous_parent = None
-    for name in tracked.split(b"\0"):
+    # Unmerged index stages are adjacent names for the same worktree file.
+    for name, _ in groupby(tracked.split(b"\0")):
         if name:
             relative = Path(os.fsdecode(name))
             destination = target / relative.relative_to(source)

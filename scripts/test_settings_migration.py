@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name('settings-migration.py')
@@ -159,6 +160,21 @@ class SettingsMigrationTests(unittest.TestCase):
         (installed / opted_out).write_bytes(opted_out_bytes)
         for path in (Path('config.toml'), named, fragment, custom, opted_out):
             (bundled / path).write_bytes(after)
+        # The stock-policy migration operates on a whole config root, unlike
+        # upgrade-startup/upgrade-storage which can take a single profile.
+        old_named, old_fragment = (installed / named).read_bytes(), (installed / fragment).read_bytes()
+        for flags in ([], ['--dry-run']):
+            result = subprocess.run(
+                [sys.executable, str(share / SCRIPT.name), 'upgrade-stock-tool-policies',
+                 str(installed / named), '--home', str(self.source), *flags],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('does not accept a profile', result.stderr)
+            self.assertFalse(marker.exists())
+            self.assertEqual((installed / named).read_bytes(), old_named)
+            self.assertEqual((installed / fragment).read_bytes(), old_fragment)
+            self.assertFalse((self.source / '.local/state/Proteus-settings-backups').exists())
         upgrade()
         self.assertTrue(legacy_marker.is_file())
         self.assertTrue(marker.is_file())
@@ -236,6 +252,27 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Restored 0', result.stdout)
 
+    def test_conflicting_relocated_json_keys_abort_before_writing_any_settings(self):
+        old = str(self.source / 'project')
+        new = str(self.target / 'project')
+        bindings = [(old, 'first binding'), (new, 'other binding')]
+        existing = self.target / '.config/dev.proteus.native/preferences.json'
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b'{"theme": "local"}')
+        for items in (bindings, bindings[::-1]):
+            with self.subTest(first=items[0]):
+                self.preference.write_text(json.dumps({'visual_configs': [{'bindings': dict(items)}]}))
+                self.archive.unlink(missing_ok=True)
+                result = self.run_script('export')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.run_script('restore', home=self.target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('keys map to the same path', result.stderr)
+                self.assertIn(new, result.stderr)
+                self.assertEqual(existing.read_bytes(), b'{"theme": "local"}')
+                self.assertFalse((self.target / '.config/Proteus-harness').exists())
+                self.assertFalse((self.target / '.local/state/Proteus-settings-backups').exists())
+
     def test_backup_manifest_failure_rolls_back_replaced_and_new_settings(self):
         apply_settings = migration_helpers()['apply_settings']
         existing = self.root / 'destination/existing.toml'
@@ -298,6 +335,34 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual({path.name: path.read_bytes() for path in backups},
                          {'0': previous[first], '2': previous[last]})
         self.assertTrue(all(path.stat().st_mode & 0o777 == 0o600 for path in previous))
+
+    def test_export_and_restore_agree_on_transformed_member_and_manifest_limits(self):
+        helpers = migration_helpers()
+        export, read = helpers['export_archive'], helpers['read_archive']
+        args = SimpleNamespace(home=self.source, agent_config=None, desktop_config=None, archive=self.archive)
+        export(args)
+        with tarfile.open(self.archive) as archive:
+            total = sum(member.size for member in archive)
+            manifest_size = archive.getmember('manifest.json').size
+        self.archive.unlink()
+        for limits in ({'MAX_TOTAL': total - 1}, {'MAX_FILE': manifest_size - 1}):
+            with self.subTest(limits=limits), patch.dict(export.__globals__, limits):
+                with self.assertRaises(ValueError):
+                    export(args)
+                self.assertFalse(self.archive.exists())
+            self.archive.unlink(missing_ok=True)  # isolate the cases if an export wrongly succeeds
+        with patch.dict(export.__globals__, {'MAX_TOTAL': total, 'MAX_FILE': manifest_size}):
+            export(args)
+            self.assertTrue(read(self.archive)[1])
+        self.archive.unlink()
+
+        # This preferences file is small on disk, but pretty-printing makes
+        # the actual tar member larger than the importer can accept.
+        self.preference.write_text(json.dumps({'samples': [1] * 512}, separators=(',', ':')))
+        with patch.dict(export.__globals__, {'MAX_FILE': self.preference.stat().st_size}):
+            with self.assertRaises(ValueError):
+                export(args)
+            self.assertFalse(self.archive.exists())
 
     def test_export_preferences_removes_window_state_and_preserves_portable_json(self):
         self.preference.write_text(
@@ -378,6 +443,25 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertIn('preferences', result.stderr)
         self.assertEqual(destination.read_bytes(), b'null')
         self.assertFalse((self.target / '.config/Proteus-harness').exists())
+
+    def test_storage_upgrade_reuses_root_but_reads_current_include_and_checks_output(self):
+        upgrade = migration_helpers()['with_session_storage']
+        root = 'include = "part.toml"\n[modules] # keep formatting\ncontext = "simple"\n'
+        source = {self.profile: root.encode()}
+        child = self.profile.with_name('part.toml')
+        child.write_text('label = "first"\n')
+        with patch.object(tomllib, 'loads', wraps=tomllib.loads) as parse:
+            result = upgrade(self.profile, source, self.source)
+        inputs = [call.args[0] for call in parse.call_args_list]
+        self.assertEqual(inputs.count(root), 1)
+        self.assertIn(result.decode(), inputs)
+        self.assertIn(b'[modules] # keep formatting\nsession_storage = "jsonl"\n', result)
+
+        child.write_text('[modules]\nsession_storage = "sqlite"\n')
+        self.assertEqual(upgrade(self.profile, source, self.source), root.encode())
+        child.write_text('include = "config.toml"\n')
+        with self.assertRaisesRegex(ValueError, 'Circular config include'):
+            upgrade(self.profile, source, self.source)
 
     def test_upgrade_storage_preserves_an_existing_included_storage_selection(self):
         shared = self.agent / 'configs/fragments/storage.toml'

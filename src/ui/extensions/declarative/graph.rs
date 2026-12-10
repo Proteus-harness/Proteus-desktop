@@ -120,17 +120,19 @@ impl Graph {
         let Some(area) = self.area.get() else {
             return;
         };
-        let positions: Vec<_> = self.nodes.iter().map(|node| self.position(node)).collect();
-        if positions.is_empty() {
+        if self.nodes.is_empty() {
             self.fit = false;
             return;
         }
-        let (left, top) = positions.iter().fold((f32::MAX, f32::MAX), |(x, y), at| {
-            (x.min(at.x), y.min(at.y))
-        });
-        let (right, bottom) = positions.iter().fold((f32::MIN, f32::MIN), |(x, y), at| {
-            (x.max(at.x + NODE_WIDTH), y.max(at.y + NODE_HEIGHT))
-        });
+        let (mut left, mut top) = (f32::MAX, f32::MAX);
+        let (mut right, mut bottom) = (f32::MIN, f32::MIN);
+        for node in self.nodes.iter() {
+            let at = self.position(node);
+            left = left.min(at.x);
+            top = top.min(at.y);
+            right = right.max(at.x + NODE_WIDTH);
+            bottom = bottom.max(at.y + NODE_HEIGHT);
+        }
         let (width, height) = (right - left + 64., bottom - top + 64.);
         let size = (f32::from(area.size.width), f32::from(area.size.height));
         self.zoom = (size.0 / width).min(size.1 / height).clamp(0.15, 1.);
@@ -465,6 +467,9 @@ mod fit_tests {
                 assert!(Arc::ptr_eq(&nodes, &graph.nodes));
                 assert!(Arc::ptr_eq(&edges, &graph.edges));
                 assert_eq!(graph.position(&nodes[0]), point(10., 20.));
+                graph.fit();
+                assert_eq!(graph.zoom, 1.);
+                assert_eq!(graph.offset, point(px(150.), px(148.)));
 
                 graph.set_data(Arc::default(), Arc::default(), cx);
                 assert!(graph.positions.is_empty());

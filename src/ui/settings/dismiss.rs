@@ -32,7 +32,7 @@ impl SettingsView {
         if self.page == PageId::Catalog && self.catalog_back(window, cx) {
             return;
         }
-        if !self.search.read(cx).value().is_empty() {
+        if self.search.read(cx).text().len() != 0 {
             self.search
                 .update(cx, |search, cx| search.set_value("", window, cx));
             self.query.clear();
@@ -92,7 +92,7 @@ impl SettingsView {
 /// Empties a search field that holds the keys and some text.
 fn clear_focused(input: &Entity<InputState>, window: &mut Window, cx: &mut App) -> bool {
     let state = input.read(cx);
-    if state.value().is_empty() || !state.focus_handle(cx).is_focused(window) {
+    if state.text().len() == 0 || !state.focus_handle(cx).is_focused(window) {
         return false;
     }
     input.update(cx, |input, cx| input.set_value("", window, cx));

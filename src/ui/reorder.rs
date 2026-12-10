@@ -6,6 +6,7 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
@@ -879,11 +880,15 @@ impl Element for Arrange {
                 .collect();
             state.focus.retain(|id, _| heights.contains_key(id));
             let order = if state.active.is_some() && state.over {
-                preview_order(&self.ids, state.active.as_ref(), state.before.as_ref())
+                Cow::Owned(preview_order(
+                    &self.ids,
+                    state.active.as_ref(),
+                    state.before.as_ref(),
+                ))
             } else if let Some(pending) = &state.pending {
-                pending.order.clone()
+                Cow::Borrowed(pending.order.as_slice())
             } else {
-                self.ids.clone()
+                Cow::Borrowed(self.ids.as_slice())
             };
             let (shown, moving) = state.motion.layout(order, &heights, self.gap, now, animate);
             if moving {

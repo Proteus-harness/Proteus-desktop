@@ -8,6 +8,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// What a control asks before it sends its action.
 #[derive(Clone, Copy)]
@@ -47,8 +49,10 @@ pub(super) fn send(
         }
         Ask::Confirm(confirm) => confirm.clone(),
     };
+    // The dialog builder runs on each draw; its pending action is consumed only on OK.
+    let pending = Rc::new(Cell::new(Some((action, value))));
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let (view, action, value) = (view.clone(), action.clone(), value.clone());
+        let (view, pending) = (view.clone(), pending.clone());
         alert
             .title(confirm.title.clone())
             .when_some(confirm.message.clone(), |alert, message| {
@@ -63,8 +67,9 @@ pub(super) fn send(
             .show_cancel(true)
             .cancel_text("Отмена")
             .on_ok(move |_, _, cx| {
-                let (action, value) = (action.clone(), value.clone());
-                view.update(cx, |view, cx| view.act(action, value, cx)).ok();
+                if let Some((action, value)) = pending.take() {
+                    view.update(cx, |view, cx| view.act(action, value, cx)).ok();
+                }
                 true
             })
     });

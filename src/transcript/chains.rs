@@ -93,21 +93,25 @@ pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
                 rows.end = next.end;
             }
         }
-        let peer = if let Some(tool) = &entry.tool {
-            super::subagent::progress_row(entries, tool)
+        if let Some(tool) = &entry.tool {
+            if let Some(peer) = super::subagent::progress_row(entries, tool) {
+                rows.start = rows.start.min(peer);
+                rows.end = rows.end.max(peer + 1);
+            }
         } else if let Some(agent) = &entry.subagent {
-            entries.iter().position(|entry| {
-                entry.tool.as_ref().is_some_and(|tool| {
-                    super::subagent::task_child(tool) == Some(agent.child_thread_id.as_str())
-                        && super::subagent::progress_row(entries, tool) == Some(ix)
-                })
-            })
-        } else {
-            None
-        };
-        if let Some(peer) = peer {
-            rows.start = rows.start.min(peer);
-            rows.end = rows.end.max(peer + 1);
+            // Several saved tool rows may refer to the same child. A new
+            // binding can also expose a row which no longer matches this
+            // overlay; its previously measured height was zero.
+            let refers_to_child = |entry: &Entry| {
+                entry.tool.as_deref().and_then(super::subagent::task_child)
+                    == Some(agent.child_thread_id.as_str())
+            };
+            if let Some(first) = entries[..rows.start].iter().position(refers_to_child) {
+                rows.start = first;
+            }
+            if let Some(last) = entries[rows.end..].iter().rposition(refers_to_child) {
+                rows.end += last + 1;
+            }
         }
     }
     rows
@@ -310,6 +314,12 @@ mod tests {
         );
         assert_eq!(affected_rows(&rows, 2), 0..6);
         assert_eq!(affected_rows(&rows, 5), 2..6);
+        let mut later = rows[2].clone();
+        later.key = 6;
+        Arc::make_mut(later.tool.as_mut().unwrap()).call_id = "later-call".into();
+        rows.push(later);
+        rows.push(entry(7, false));
+        assert_eq!(affected_rows(&rows, 5), 2..7, "aliases on both sides");
         Arc::make_mut(rows[5].subagent.as_mut().unwrap())
             .session
             .as_mut()
@@ -318,6 +328,11 @@ mod tests {
         assert_eq!(
             super::super::subagent::progress_row(&rows, rows[2].tool.as_ref().unwrap()),
             None
+        );
+        assert_eq!(
+            affected_rows(&rows, 5),
+            2..7,
+            "reveal both formerly hidden rows"
         );
     }
     /// The preparation walk asks once per group, not once per tool member.

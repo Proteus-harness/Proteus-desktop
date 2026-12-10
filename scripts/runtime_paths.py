@@ -6,6 +6,11 @@ from pathlib import Path
 import shutil
 
 
+def portable_destination(ordinary, *, forge):
+    """Choose the output bundle; an explicit --base only selects input."""
+    return ordinary.with_name("Proteus-Forge") if forge else ordinary
+
+
 def desktop_compatibility(native):
     """Capture protocol and features from the same Desktop source read."""
     source = (native / "src/declarative/protocol.rs").read_text()
@@ -41,6 +46,8 @@ def validate_extension_protocol(protocol):
 def verify_feature_requirements(requirements, supported):
     if supported is None:
         raise SystemExit("Ready Desktop has no supported-feature provenance; explicitly rebuild Desktop first")
+    if not isinstance(supported, list) or not all(isinstance(feature, str) for feature in supported):
+        raise SystemExit("Ready Desktop provenance: desktop_features must be a string array; explicitly rebuild Desktop first")
     supported = set(supported)
     for path, required in requirements:
         if not isinstance(required, list) or not all(isinstance(feature, str) for feature in required):
@@ -56,6 +63,11 @@ def verify_installed_extension_id(path, declared_id):
     folder = path.parent.name
     if declared_id != folder:
         raise SystemExit(f"Extension {folder}: manifest id {declared_id!r} does not match installed folder {folder!r}.")
+
+
+def validate_command(command, manifest):
+    if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
+        raise ValueError(f"{manifest}: command must be a nonempty string array")
 
 
 def _find_executable(command, *, cwd=None, path=None):
@@ -76,6 +88,17 @@ def executable(command, *, cwd=None, path=None):
     """Return the canonical executable when the caller needs the backend path."""
     found = _find_executable(command, cwd=cwd, path=path)
     return found.resolve() if found is not None else None
+
+
+def _extension_program_available(command, directory, path):
+    # Process::spawn runs in the package directory, including during PATH
+    # lookup. Keep entries separate: the package location may itself contain ':'.
+    if "/" in command:
+        candidates = (os.path.join(directory, command),)
+    else:
+        entries = os.get_exec_path() if path is None else path.split(os.pathsep)
+        candidates = (os.path.join(directory, entry, command) for entry in entries)
+    return any(os.path.isfile(file) and os.access(file, os.X_OK) for file in candidates)
 
 
 def require_extensions(directory, *, hint, path=None, native=None):
@@ -105,14 +128,13 @@ def require_extensions(directory, *, hint, path=None, native=None):
     for manifest, spec in specs:
         try:
             command = spec["command"]
-            if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
-                raise ValueError("command must be a nonempty string array")
+            validate_command(command, manifest)
             if desktop is not None:
                 protocol = validate_extension_protocol(spec.get("protocol"))
                 if protocol != desktop["desktop_protocol"]:
                     raise ValueError(f"protocol differs from Desktop {desktop['desktop_protocol']}. Select compatible ready extensions or --build-extensions explicitly")
                 verify_installed_extension_id(manifest, spec.get("id"))
-            if _find_executable(command[0], cwd=manifest.parent, path=path) is None:
+            if not _extension_program_available(command[0], manifest.parent, path):
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"Extension {manifest.parent.name}: {error}. {hint}") from error
@@ -129,8 +151,7 @@ def require_modules(base, *, path=None):
     for manifest in manifests:
         try:
             command = json.loads(manifest.read_text())["command"]
-            if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
-                raise ValueError("command must be a nonempty string array")
+            validate_command(command, manifest)
             if _find_executable(command[0], cwd=base, path=path) is None:
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:

@@ -41,7 +41,7 @@ impl SettingsView {
         if !problems.is_empty() {
             parts.push(card(problems, cx).into_any_element());
         }
-        let skills = skills(addons);
+        let skills: Vec<_> = skills(addons).collect();
         let providers: BTreeSet<&str> = skills.iter().map(|(provider, _)| *provider).collect();
         let enabled = skills
             .iter()

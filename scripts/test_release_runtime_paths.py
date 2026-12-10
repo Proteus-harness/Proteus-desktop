@@ -79,6 +79,28 @@ class ReadyTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Extension sample: missing executable"):
                     runtime.require_extensions(folder.parent, hint="fixture")
 
+    def test_bare_extension_command_uses_package_cwd_for_relative_path_entries(self):
+        folder = package(self.root, program="witness")
+        caller = self.root / "runner"
+        caller.mkdir()
+        binary(caller / "only-caller/witness")
+        binary(folder / "only-package/witness")
+        binary(folder / "witness")
+        absolute = binary(self.root / "absolute/witness").parent
+        with contextlib.chdir(caller):
+            for search, expected in (("only-package", True), ("only-caller", False),
+                                     ("", True), ("absent:", True), (str(absolute), True),
+                                     ("absent", False)):
+                with self.subTest(search=search):
+                    if expected:
+                        subprocess.run(["witness"], cwd=folder, env={"PATH": search}, check=True)
+                        runtime.require_extensions(folder.parent, hint="fixture", path=search)
+                    else:
+                        with self.assertRaises(FileNotFoundError):
+                            subprocess.run(["witness"], cwd=folder, env={"PATH": search}, check=True)
+                        with self.assertRaisesRegex(SystemExit, "missing executable"):
+                            runtime.require_extensions(folder.parent, hint="fixture", path=search)
+
     def test_modules_use_runtime_root_relative_paths(self):
         package(self.root, "share/modules", "module.json", "bin/module")
         with self.assertRaisesRegex(SystemExit, "Module sample.*missing executable"):

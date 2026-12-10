@@ -9,6 +9,26 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn source_revision() -> Option<String> {
+    let revision = git(&["rev-parse", "--short=12", "HEAD"])?;
+    // Git also walks into the parent of an unpacked source archive. Only
+    // attribute a nested build to that commit if it actually contains this crate.
+    if !Path::new(".git").exists() {
+        let files = git(&[
+            "ls-tree",
+            "--name-only",
+            &revision,
+            "--",
+            "Cargo.toml",
+            "build.rs",
+        ])?;
+        if !files.lines().eq(["Cargo.toml", "build.rs"]) {
+            return None;
+        }
+    }
+    Some(revision)
+}
+
 fn main() {
     let reference = git(&["symbolic-ref", "-q", "HEAD"]);
     for name in [Some("HEAD"), reference.as_deref()].into_iter().flatten() {
@@ -48,7 +68,6 @@ fn main() {
             }
         }
     }
-    let revision =
-        git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+    let revision = source_revision().unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=PROTEUS_BUILD_COMMIT={revision}");
 }

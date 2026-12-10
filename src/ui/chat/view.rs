@@ -83,8 +83,7 @@ impl Render for Chat {
             thinking: activity.is_some() && activity_head.is_none() && !tool_already_shown,
             receipt,
         };
-        let indent_activity = footer_state.thinking
-            && activity_chain.is_some_and(|(_, open)| open);
+        let indent_activity = footer_state.thinking && activity_chain.is_some_and(|(_, open)| open);
         let running = self.session.connected && self.session.running();
         // The track spans the composer, while its handle measures the list.
         let scrollbar = Scrollbar::vertical(&self.scrollbar)
@@ -139,7 +138,9 @@ impl Render for Chat {
             .when(cx.theme().background.a >= 1., |chat| {
                 chat.bg(cx.theme().background)
             })
-            .drag_over::<ExternalPaths>(|chat, _, _, cx| chat.bg(cx.theme().drop_target))
+            .when(self.can_pick_images(), |chat| {
+                chat.drag_over::<ExternalPaths>(|chat, _, _, cx| chat.bg(cx.theme().drop_target))
+            })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if this.readonly.is_none() && this.session.connected {
                     this.attach_files(paths.paths(), cx)
@@ -306,7 +307,12 @@ impl Render for ChatListView {
 impl Chat {
     /// A local send receipt is visible in the first frame after Enter. The
     /// canonical thread stays server-owned and replaces it on its own echo.
-    fn render_feedback(&self, thinking: bool, indent_activity: bool, cx: &App) -> Option<AnyElement> {
+    fn render_feedback(
+        &self,
+        thinking: bool,
+        indent_activity: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
         if self.archived() {
             return None;
         }
@@ -510,7 +516,14 @@ mod tests {
             caption.right() < header.right(),
             "leave the chevron visible"
         );
-        assert!(header.contains(&visual.debug_bounds("chat-tool-chain-count").unwrap().center()));
+        assert!(
+            header.contains(
+                &visual
+                    .debug_bounds("chat-tool-chain-count")
+                    .unwrap()
+                    .center()
+            )
+        );
         assert!(visual.debug_bounds("chat-activity-tail").is_none());
 
         chat.update(visual, |chat, cx| {
@@ -537,7 +550,10 @@ mod tests {
         assert!(tail.contains(&visual.debug_bounds("chat-status-caption").unwrap().center()));
         assert!(visual.debug_bounds("chat-nested-tool").is_none());
         let code_mode = visual.debug_bounds("chat-code-mode-header").unwrap();
-        assert_eq!(visual.debug_bounds("chat-status-caption").unwrap().left(), code_mode.left());
+        assert_eq!(
+            visual.debug_bounds("chat-status-caption").unwrap().left(),
+            code_mode.left()
+        );
         visual.simulate_click(code_mode.center(), Default::default());
         draw(visual);
         let nested = visual.debug_bounds("chat-nested-tool").unwrap();

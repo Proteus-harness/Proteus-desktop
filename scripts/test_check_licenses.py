@@ -1,6 +1,8 @@
 """Проверки лицензий на локальных синтетических крейтах, без Cargo."""
 import importlib.util
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,6 +75,8 @@ class CheckLicensesTests(unittest.TestCase):
         crate = self.crate("vendor/third-party")
         invalid_notices = (
             None, "", "MIT License\nCopyright (c) 2026 Example\n",
+            MIT_LICENSE.split(" IN NO EVENT SHALL", 1)[0],
+            MIT_LICENSE.replace("ACTION OF CONTRACT, TORT OR OTHERWISE", "ACTION"),
             MIT_LICENSE.replace("Copyright (c) 2026 Example contributors", ""),
             MIT_LICENSE.replace(
                 "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell", "",
@@ -118,6 +122,23 @@ class CheckLicensesTests(unittest.TestCase):
                 self.assertEqual([error.split(": license must be one of", 1)[0] for error in errors],
                                  [str(first), str(later)])
 
+    def test_license_inheritance_requires_literal_true(self):
+        workspace_license = "Apache-2.0"
+        (self.root / "Cargo.toml").write_text(f'[workspace.package]\nlicense = "{workspace_license}"\n')
+        crate = self.crate("crates/fixture")
+        self.link_license(crate, workspace_license)
+        manifest = crate / "Cargo.toml"
+        template = manifest.read_text()
+        for flag in ('true', '"true"', '1', '["yes"]', 'false'):
+            with self.subTest(flag=flag):
+                manifest.write_text(template.replace('license = "MIT"', f'license.workspace = {flag}'))
+                errors = check_licenses.check(self.root)
+                if flag == 'true':
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{manifest}: license must be one of", errors[0])
+
     def test_gpl_and_apache_links_still_required_including_vendor(self):
         for path, license in (("crates/app", "GPL-3.0-or-later"),
                               ("vendor/apache-library", "Apache-2.0")):
@@ -155,10 +176,8 @@ class CheckLicensesTests(unittest.TestCase):
         (crate / "alias.rs").symlink_to(crate / "build/lib.rs")
 
         expected = [crate / name for name in (".hidden/lib.rs", "alias.rs", "build/lib.rs")]
-        for pruned in {False, check_licenses._PRUNED_WALK}:
-            with self.subTest(pruned=pruned), patch.object(check_licenses, "_PRUNED_WALK", pruned):
-                errors = check_licenses.check(self.root)
-            self.assertEqual([error.split(": GPL", 1)[0] for error in errors], list(map(str, expected)))
+        errors = check_licenses.check(self.root)
+        self.assertEqual([error.split(": GPL", 1)[0] for error in errors], list(map(str, expected)))
 
     def test_git_admin_paths_are_not_license_sources(self):
         crate = self.crate("crates/library", "Apache-2.0")
@@ -177,15 +196,44 @@ class CheckLicensesTests(unittest.TestCase):
         alias.symlink_to(".git/hooks/generated.rs")
         actual_package = self.crate(".hidden/untracked-package", "unknown") / "Cargo.toml"
 
-        for pruned in {False, check_licenses._PRUNED_WALK}:
-            with self.subTest(pruned=pruned), patch.object(check_licenses, "_PRUNED_WALK", pruned):
-                errors = check_licenses.check(self.root)
-                self.assertEqual(len(errors), 3, errors)
-                self.assertIn(f"{actual_package}: license must be one of", errors[0])
-                self.assertIn(f"{dot_source / 'source.rs'}: GPL", errors[1])
-                self.assertIn(f"{alias}: GPL", errors[2])
+        errors = check_licenses.check(self.root)
+        self.assertEqual(len(errors), 3, errors)
+        self.assertIn(f"{actual_package}: license must be one of", errors[0])
+        self.assertIn(f"{dot_source / 'source.rs'}: GPL", errors[1])
+        self.assertIn(f"{alias}: GPL", errors[2])
 
-    @unittest.skipUnless(check_licenses._PRUNED_WALK, "needs POSIX Path.walk")
+    @unittest.skipUnless(os.name == "posix", "fixture uses POSIX directory modes")
+    def test_cli_refuses_incomplete_scan_but_ignores_excluded_build_artifacts(self):
+        crate = self.crate("crates/lib", "Apache-2.0")
+        self.link_license(crate, "Apache-2.0")
+        # A package under build is excluded, but Rust sources under an
+        # Apache crate's build directory are within the separate source scan.
+        ignored = self.root / "target"
+        unreadable = self.root / "more-crates"
+        apache_build = crate / "build"
+        for directory in (ignored, unreadable, apache_build):
+            directory.mkdir()
+
+        def run():
+            return subprocess.run([sys.executable, check_licenses.__file__, self.root],
+                                  text=True, capture_output=True, timeout=10)
+
+        for directory in (ignored, unreadable, apache_build):
+            directory.chmod(0)
+            try:
+                if os.access(directory, os.R_OK):
+                    self.skipTest("test user can read mode-000 directories")
+                result = run()
+                if directory == ignored:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "licenses ok")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(str(directory), result.stderr)
+                    self.assertNotIn("licenses ok", result.stdout)
+            finally:
+                directory.chmod(0o700)
+
     def test_scanner_does_not_open_git_admin_directories(self):
         for index in range(256):
             (self.root / f".git/objects/{index:02x}").mkdir(parents=True)

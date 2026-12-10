@@ -66,7 +66,7 @@ pub(in crate::ui) fn focus(input: &Entity<InputState>, window: &mut Window, cx: 
 
 fn active(input: &Entity<InputState>, window: &Window, cx: &App) -> bool {
     let input = input.read(cx);
-    input.focus_handle(cx).is_focused(window) || !input.value().is_empty()
+    input.focus_handle(cx).is_focused(window) || input.text().len() != 0
 }
 
 impl RenderOnce for Search {
@@ -123,7 +123,7 @@ impl RenderOnce for Search {
                         ),
                 )
                 .on_action(move |_: &Escape, window, cx| {
-                    if !input.read(cx).value().is_empty() {
+                    if input.read(cx).text().len() != 0 {
                         input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                             cx.emit(InputEvent::Change);

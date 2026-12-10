@@ -23,6 +23,28 @@ struct Key {
     limit: Pixels,
 }
 
+// None selects the declared limit, both for an unmeasurable child and when
+// no remaining sibling can affect the fitted width.
+fn stack_width(
+    direction: Direction,
+    gap: Pixels,
+    limit: Pixels,
+    widths: impl Iterator<Item = Option<Pixels>>,
+) -> Option<Pixels> {
+    let mut width = px(0.);
+    for (index, child) in widths.enumerate() {
+        let child = child?;
+        width = match direction {
+            Direction::Row => width + child + if index == 0 { px(0.) } else { gap },
+            Direction::Column => width.max(child),
+        };
+        if width >= limit {
+            return None;
+        }
+    }
+    Some(width)
+}
+
 fn uses_declared_width(root: &Node) -> bool {
     match root {
         Node::Stack {
@@ -91,6 +113,11 @@ struct Measure<'a> {
     key: &'a Key,
 }
 
+// An untitled picker shows its placeholder only when it renders a search control.
+fn picker_caption<'a>(title: Option<&'a str>, hint: &'a str, search: bool) -> Option<&'a str> {
+    title.or_else(|| search.then_some(hint))
+}
+
 impl Measure<'_> {
     fn units(&self, value: f32) -> Pixels {
         prefs::scaled(value).to_pixels(self.key.rem)
@@ -149,16 +176,12 @@ impl Measure<'_> {
                         Gap::Medium => 0.75,
                         Gap::Large => 1.25,
                     };
-                children
-                    .iter()
-                    .enumerate()
-                    .try_fold(px(0.), |width, (index, child)| {
-                        let child = self.node(child)?;
-                        Some(match direction {
-                            Direction::Row => width + child + if index == 0 { px(0.) } else { gap },
-                            Direction::Column => width.max(child),
-                        })
-                    })?
+                stack_width(
+                    *direction,
+                    gap,
+                    self.key.limit,
+                    children.iter().map(|child| self.node(child)),
+                )?
             }
             Node::Picker {
                 title,
@@ -169,12 +192,10 @@ impl Measure<'_> {
                 empty,
                 ..
             } => {
-                let title = self.label(
-                    title.as_deref().unwrap_or(placeholder),
-                    TextSize::Normal,
-                    false,
-                    true,
-                );
+                let title = picker_caption(title.as_deref(), placeholder, *search)
+                    .map_or(px(0.), |caption| {
+                        self.label(caption, TextSize::Normal, false, *search)
+                    });
                 let buttons = usize::from(*search) + usize::from(back_action.is_some());
                 let header = title + self.units(28.) * buttons;
                 let mut rows = if options.is_empty() {
@@ -246,6 +267,21 @@ mod tests {
     use serde_json::json;
 
     #[::core::prelude::v1::test]
+    fn saturated_stacks_do_not_measure_remaining_siblings() {
+        for (direction, limit) in [(Direction::Row, 35.), (Direction::Column, 20.)] {
+            let widths = [Some(px(10.)), Some(px(20.))]
+                .into_iter()
+                .chain(std::iter::once_with(|| panic!("already at the limit")));
+            assert_eq!(stack_width(direction, px(5.), px(limit), widths), None);
+        }
+        let widths = [Some(px(10.)), Some(px(20.))];
+        assert_eq!(
+            stack_width(Direction::Row, px(5.), px(36.), widths.into_iter()),
+            Some(px(35.))
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn text_and_legendless_grids_fit_without_control_slack() {
         let mut wire = json!({"type":"stack", "children":[
             {"type":"text", "text":"Caption"},
@@ -256,6 +292,14 @@ mod tests {
         ));
         wire["children"][1] = json!({"type":"button", "label":"Refresh", "action":"refresh"});
         assert!(needs_caption_slack(&serde_json::from_value(wire).unwrap()));
+    }
+
+    #[::core::prelude::v1::test]
+    fn picker_width_only_measures_its_visible_caption() {
+        assert_eq!(picker_caption(None, "search", false), None);
+        assert_eq!(picker_caption(None, "search", true), Some("search"));
+        assert_eq!(picker_caption(Some("page"), "search", false), Some("page"));
+        assert_eq!(picker_caption(Some("page"), "search", true), Some("page"));
     }
 
     #[::core::prelude::v1::test]

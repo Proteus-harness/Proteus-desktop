@@ -152,6 +152,30 @@ fn reference(id: &str) -> ImageRef {
 }
 
 #[::core::prelude::v1::test]
+fn duplicate_references_do_not_hide_an_absent_preview_owner() {
+    let mut images = SentImages::default();
+    for id in ["a", "b", "removed"] {
+        images
+            .by_id
+            .insert(id.into(), retry_slot(id, Stored::Waiting));
+    }
+    let removed = Arc::downgrade(&images.by_id["removed"].owner);
+    let a = Arc::downgrade(&images.by_id["a"].owner);
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.push_user(
+        None,
+        "",
+        vec![reference("a"), reference("a"), reference("untracked")],
+    );
+    transcript.push_user(None, "", vec![reference("b"), reference("a")]);
+    images.retain(transcript.entries());
+    assert_eq!(images.by_id.len(), 2);
+    assert!(Arc::ptr_eq(&images.by_id["a"].owner, &a.upgrade().unwrap()));
+    assert!(images.by_id.contains_key("b"));
+    assert!(removed.upgrade().is_none());
+}
+
+#[::core::prelude::v1::test]
 fn real_owner_changes_release_thumbnails_without_a_text_row_sweep() {
     for (mode, id) in [
         (0, "cleared-owner"),

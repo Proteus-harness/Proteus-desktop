@@ -85,7 +85,13 @@ impl SettingsView {
         override_list: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.modes_writable() {
+        if !self.modes_writable()
+            || self
+                .draft
+                .modes
+                .get(id)
+                .is_none_or(|mode| kind.values(mode).is_some() == override_list)
+        {
             return;
         }
         let inherited = override_list.then(|| {
@@ -99,9 +105,6 @@ impl SettingsView {
         let Some(mode) = self.draft.modes.get_mut(id) else {
             return;
         };
-        if override_list && kind.values(mode).is_some() {
-            return;
-        }
         kind.set(mode, inherited);
         self.draft_changed(cx);
     }

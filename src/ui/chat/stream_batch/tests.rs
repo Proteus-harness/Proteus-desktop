@@ -125,7 +125,7 @@ fn run(events: Vec<Box<AppServerEvent>>) -> TextRun {
     let mut events = events.into_iter();
     let mut run = TextRun::new(events.next().unwrap()).unwrap();
     for event in events {
-        run.push(event);
+        run.try_push(event).unwrap();
     }
     run
 }
@@ -281,7 +281,7 @@ fn only_equal_context_and_phase_join_but_seq_and_timestamp_are_not_rewritten() {
             }
             _ => unreachable!(),
         }
-        assert!(!TextRun::new(first).unwrap().accepts(&second));
+        let second = TextRun::new(first).unwrap().try_push(second).unwrap_err();
         assert_eq!(
             batches(vec![PumpItem::Event(text(11)), PumpItem::Event(second)]).count(),
             2,

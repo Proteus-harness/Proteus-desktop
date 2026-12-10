@@ -112,6 +112,16 @@ def _export_data(path, preferences_source):
     return data
 
 
+def checked_archive_total(total, name, size):
+    """Bound the bytes actually stored, including the manifest itself."""
+    if size > MAX_FILE:
+        raise ValueError(f'Invalid archive member: {name}')
+    total += size
+    if total > MAX_TOTAL:
+        raise ValueError('Archive exceeds the settings size limit')
+    return total
+
+
 def export_archive(args):
     import hashlib
     import io
@@ -120,6 +130,7 @@ def export_archive(args):
 
     home, locations = roots(args)
     files = {}
+    total = 0
     for kind, items in SECTIONS.items():
         for item in items:
             source = locations[kind] / item
@@ -136,17 +147,19 @@ def export_archive(args):
                 if path.is_dir() or EXCLUDED.intersection(relative.parts):
                     continue
                 name = f'files/{kind}/{path.relative_to(locations[kind]).as_posix()}'
-                files[name] = _export_data(path, preferences_source)
+                data = _export_data(path, preferences_source)
+                total = checked_archive_total(total, name, len(data))
+                files[name] = data
     if not files:
         raise ValueError('No Proteus settings found')
-    if sum(map(len, files.values())) > MAX_TOTAL:
-        raise ValueError('Settings exceed the archive size limit')
     manifest = {
         'schema': SCHEMA,
         'home': str(home),
         'roots': {key: str(value) for key, value in locations.items()},
         'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
     }
+    manifest_data = (json.dumps(manifest, indent=2) + '\n').encode()
+    checked_archive_total(total, 'manifest.json', len(manifest_data))
     destination = args.archive.expanduser().absolute()
     regular_path(destination)
     if destination.exists():
@@ -156,7 +169,7 @@ def export_archive(args):
     os.close(descriptor)
     try:
         with tarfile.open(temporary, 'w:gz') as archive:
-            for name, data in [('manifest.json', (json.dumps(manifest, indent=2) + '\n').encode()), *files.items()]:
+            for name, data in [('manifest.json', manifest_data), *files.items()]:
                 entry = tarfile.TarInfo(name)
                 entry.mode = 0o600
                 entry.size = len(data)
@@ -175,13 +188,11 @@ def read_archive(path):
     total = 0
     with tarfile.open(path, 'r:gz') as archive:
         for member in archive:
-            if not member.isfile() or member.name in files or member.size > MAX_FILE:
+            if not member.isfile() or member.name in files:
                 raise ValueError(f'Invalid archive member: {member.name}')
             if member.name != 'manifest.json' and not allowed(member.name):
                 raise ValueError(f'Unexpected archive path: {member.name}')
-            total += member.size
-            if total > MAX_TOTAL:
-                raise ValueError('Archive exceeds the settings size limit')
+            total = checked_archive_total(total, member.name, member.size)
             files[member.name] = archive.extractfile(member).read()
     manifest = json.loads(files.pop('manifest.json'))
     if manifest['schema'] != SCHEMA or set(manifest['roots']) != set(SECTIONS):
@@ -217,7 +228,13 @@ def relocate(data, suffix, mappings, *, preferences_at=None):
 
     def visit(value):
         if isinstance(value, dict):
-            return {path_value(key): visit(child) for key, child in value.items()}
+            moved = {}
+            for key, child in value.items():
+                target = path_value(key)
+                if target in moved:
+                    raise ValueError(f'Cannot relocate settings: multiple keys map to the same path {target!r}')
+                moved[target] = visit(child)
+            return moved
         if isinstance(value, list):
             return [visit(child) for child in value]
         return path_value(value) if isinstance(value, str) else value
@@ -258,11 +275,12 @@ def is_named_profile(path, agent):
     )
 
 
-def profile_storage(path, data_by_path, home, parents=frozenset()):
+def profile_storage(path, data_by_path, home, parents=frozenset(), *, doc=None):
     if path in parents:
         raise ValueError(f'Circular config include: {path}')
-    data = data_by_path[path] if path in data_by_path else read_settings(path)
-    doc = structured(data, path.suffix)
+    if doc is None:
+        data = data_by_path[path] if path in data_by_path else read_settings(path)
+        doc = structured(data, path.suffix)
     selected = 'session_storage' in doc.get('modules', {})
     components = doc.get('components', {})
     declared = 'session-storage' in components or any(
@@ -283,13 +301,13 @@ def profile_storage(path, data_by_path, home, parents=frozenset()):
 
 def with_session_storage(path, data_by_path, home):
     data = data_by_path[path]
-    selected, declared = profile_storage(path, data_by_path, home)
+    expected = structured(data, path.suffix)
+    selected, declared = profile_storage(path, data_by_path, home, doc=expected)
     if selected:
         return data
     if declared:
         raise ValueError(f'{path}: choose an existing storage export in modules.session_storage')
     text = data.decode('utf-8')
-    expected = tomllib.loads(text)
     modules = expected.setdefault('modules', {})
     had_modules = bool(modules)
     modules['session_storage'] = 'jsonl'
@@ -648,6 +666,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.operation in ('export', 'restore') and args.archive is None:
         parser.error('export and restore require an archive path')
+    if args.operation == 'upgrade-stock-tool-policies' and args.archive is not None:
+        parser.error('upgrade-stock-tool-policies updates the config root and does not accept a profile; use --agent-config DIR')
     if args.dry_run and args.operation == 'export':
         parser.error('--dry-run applies to restore and upgrade-storage')
     errors = (OSError, ValueError, KeyError)

@@ -151,17 +151,15 @@ impl HistoryScrollbar {
     pub fn set_range(&self, range: Option<HistoryRange>, seeking: bool) -> bool {
         let mut state = self.state.get();
         let changed = state.range != range;
-        if state
+        // Both a shorter snapshot and an empty one discard the old scroll
+        // extent. A native list splice does not release its frozen drag.
+        let lost_extent = state
             .range
-            .zip(range)
-            .is_some_and(|(old, new)| new.total < old.total)
-        {
-            // A replacement/rewritten snapshot can remove rows. Its ordinal
-            // space no longer owns the old correction or seek anchors; the
-            // native splice retains the surviving physical reading position.
-            if state.drag_height.is_some() {
-                self.list.scrollbar_drag_ended();
-            }
+            .is_some_and(|old| range.is_none_or(|new| new.total < old.total));
+        if lost_extent && self.list.is_scrollbar_dragging() {
+            self.list.scrollbar_drag_ended();
+        }
+        if lost_extent && range.is_some() {
             let mut geometry = self.geometry.borrow_mut();
             if state.range.is_some_and(|old| geometry.represents(old)) {
                 geometry.rebase(None);

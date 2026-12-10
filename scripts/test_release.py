@@ -1,6 +1,7 @@
 """Synthetic repositories prove release guards and exact-source export behavior."""
-from contextlib import chdir
+from contextlib import chdir, redirect_stderr
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -93,6 +94,43 @@ class ReleaseSourcesTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Release Test", "-c", "user.email=test@example.invalid",
                         "commit", "-qm", "synthetic fixture"], cwd=root, check=True)
 
+    def test_dirty_late_checkout_keeps_all_prepared_heads_and_env_unchanged(self):
+        build = self.desktop / "build"
+        env_file = build / "github.env"
+        for name, origin in self.source.items():
+            self.specs[name]["url"] = origin.as_uri()
+        with patch.dict(os.environ, {"GITHUB_ENV": str(env_file)}):
+            release.prepare()
+            original_env = env_file.read_bytes()
+            for name, origin in self.source.items():
+                (origin / "new-input").write_text("next pin")
+                self.commit(origin)
+                self.specs[name]["rev"] = release.git(origin, "rev-parse", "HEAD")
+
+            last = build / "sources/extensions"
+            for filename in ("LICENSE", "local-note"):
+                with self.subTest(filename=filename):
+                    edit = last / filename
+                    old = edit.read_bytes() if edit.exists() else None
+                    edit.write_bytes(b"keep local work")
+                    with self.assertRaisesRegex(SystemExit, "dirty: extensions"):
+                        release.prepare()
+                    self.assertEqual(edit.read_bytes(), b"keep local work")
+                    self.assertEqual(env_file.read_bytes(), original_env)
+                    for name in self.source:
+                        checkout = build / "sources" / name
+                        self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), self.revisions[name])
+                        self.assertEqual(release.git(checkout, "rev-parse", "FETCH_HEAD"), self.revisions[name])
+                    if old is None:
+                        edit.unlink()
+                    else:
+                        edit.write_bytes(old)
+
+            (last / "ignored-secret.txt").write_text("ignored build scratch")
+            release.prepare()
+            for name, spec in self.specs.items():
+                self.assertEqual(release.git(build / "sources" / name, "rev-parse", "HEAD"), spec["rev"])
+
     def initial_source_records(self):
         # These fixtures describe the committed template each test starts from.
         return {
@@ -131,6 +169,46 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertEqual(set(release.check_sources()), set(self.specs))
             release.prepare()
         self.assertEqual({path.name for path in (build / "sources").iterdir()}, set(self.specs))
+
+    def test_annotated_tag_object_is_not_a_commit_pin(self):
+        name = "harness"
+        spec, origin = self.specs[name], self.source[name]
+        for key, source in self.source.items():
+            self.specs[key].update(url=source.as_uri(), local="absent-development-sibling")
+        release.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                     "tag", "-a", "fixture-tag", "-m", "ordinary annotated tag"], origin)
+        tag = release.git(origin, "rev-parse", "refs/tags/fixture-tag")
+        self.assertNotEqual(tag, self.revisions[name])
+        spec["rev"] = tag
+        env_file = self.desktop / "release.env"
+        checkout = self.desktop / "build/sources" / name
+        (self.desktop / "repositories.json").write_text(json.dumps(self.specs))
+        with patch.dict(os.environ, {"GITHUB_ENV": str(env_file)}), patch.object(sources, "ROOT", self.desktop):
+            for attempt in (release.prepare, lambda: sources.resolve(name, pinned=True)):
+                with self.assertRaisesRegex(SystemExit, "not a commit object"):
+                    attempt()
+                self.assertFalse(checkout.exists())
+                self.assertFalse(env_file.exists())
+
+            # Development mode can still check out the tagged tree. The
+            # pinned path must refuse that same tag from its warm object store.
+            with patch.dict(os.environ, {spec["env"]: ""}):
+                self.assertEqual(sources.resolve(name), checkout)
+            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), self.revisions[name])
+            (origin / "new.txt").write_text("later revision")
+            self.commit(origin)
+            valid = release.git(origin, "rev-parse", "HEAD")
+            spec["rev"] = valid
+            (self.desktop / "repositories.json").write_text(json.dumps(self.specs))
+            self.assertEqual(sources.resolve(name, pinned=True), checkout)
+            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), valid)
+            spec["rev"] = tag
+            (self.desktop / "repositories.json").write_text(json.dumps(self.specs))
+            for attempt in (release.prepare, lambda: sources.resolve(name, pinned=True)):
+                with self.assertRaisesRegex(SystemExit, "not a commit object"):
+                    attempt()
+                self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), valid)
+                self.assertFalse(env_file.exists())
 
     def test_prepare_preflights_all_revision_shapes_before_git_or_env_publication(self):
         env_file = self.desktop / "github.env"
@@ -232,6 +310,42 @@ class ReleaseSourcesTests(unittest.TestCase):
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
         self.assertEqual(release.check_sources("v0.1.0-alpha.2"), self.source)
 
+    def test_refreshing_missing_release_pin_preserves_the_cached_checkout_depth(self):
+        name = "harness"
+        origin = self.source[name]
+        spec = dict(self.specs[name], local="no-sibling", url=origin.as_uri())
+        roots = [self.desktop / name for name in ("shallow", "full")]
+
+        def select(root, rev):
+            (root / "repositories.json").write_text(json.dumps({name: dict(spec, rev=rev)}))
+            with patch.object(sources, "ROOT", root):
+                return sources.resolve(name, pinned=True)
+
+        old = spec["rev"]
+        for root in roots:
+            root.mkdir()
+        select(roots[0], old)
+        full = roots[1] / "build/sources" / name
+        full.parent.mkdir(parents=True)
+        release.run(["git", "clone", "--quiet", origin.as_uri(), full], roots[1])
+        revisions = []
+        for text in ("intermediate", "new release"):
+            (origin / "input.txt").write_text(text)
+            self.commit(origin)
+            revisions.append(release.git(origin, "rev-parse", "HEAD"))
+        intermediate, new = revisions
+        for root, expected_count in zip(roots, ("1", "3")):
+            checkout = select(root, new)
+            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), new)
+            self.assertEqual((checkout / "input.txt").read_text(), "new release")
+            self.assertEqual(release.git(checkout, "rev-list", "--count", "HEAD"), expected_count)
+            present = subprocess.run(["git", "cat-file", "-e", intermediate], cwd=checkout,
+                                     stderr=subprocess.DEVNULL).returncode == 0
+            self.assertEqual(present, expected_count == "3")
+            with patch.object(sources, "_run_git", side_effect=AssertionError("unexpected fetch")):
+                self.assertEqual(select(root, old), checkout)
+                self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), old)
+
     def test_explicit_source_home_path_matches_absolute_checkout(self):
         checkout = self.source["harness"].with_name("Core checkout with spaces")
         self.source["harness"].rename(checkout)
@@ -253,6 +367,24 @@ class ReleaseSourcesTests(unittest.TestCase):
             os.environ[key] = ""
             with self.assertRaisesRegex(SystemExit, f"{key} is empty"):
                 release.check_sources()
+
+    def test_gates_reject_desktop_changing_to_another_clean_commit(self):
+        old = release.git(self.desktop, "rev-parse", "HEAD")
+        moved = []
+
+        def move_once(*args, **kwargs):
+            if not moved:
+                (self.desktop / "changed-after-first-check").write_text("different release inputs")
+                self.commit(self.desktop)
+                moved.append(release.git(self.desktop, "rev-parse", "HEAD"))
+
+        with patch.object(release, "run", side_effect=move_once), \
+             self.assertRaisesRegex(SystemExit, f"Release source changed during gates: desktop; started at {old}") as error:
+            release.gates("extensions")
+        self.assertIn(moved[0], str(error.exception))
+        self.assertEqual(release.git(self.desktop, "status", "--porcelain"), "")
+        with patch.object(release, "run"):
+            release.gates("extensions")
 
     def test_changed_commit_is_rejected_even_when_checkout_is_clean(self):
         root = self.source["modules"]
@@ -333,12 +465,23 @@ class ReleaseSourcesTests(unittest.TestCase):
             finally:
                 os.umask(previous)
 
-        export(target, 123456789, 0o022)
+        scratch_payloads = []
+        extractall = tarfile.TarFile.extractall
+
+        def observe_tree(archive, directory, **kwargs):
+            extractall(archive, directory, **kwargs)
+            scratch_payloads.append(len(list(directory.glob("*/fixture.bin"))))
+
+        with patch.object(tarfile.TarFile, "extractall", observe_tree):
+            export(target, 123456789, 0o022)
+        self.assertEqual(scratch_payloads, [1] * len(expected_roots))
         second = target.with_name("another-sources.tar.gz")
         export(second, 987654321, 0o077)
         self.assertEqual(target.read_bytes(), second.read_bytes())
         with tarfile.open(target) as archive:
             names = archive.getnames()
+            self.assertEqual([name for name in names if name.count("/") == 1],
+                             [f"sources/{name}" for name in sorted(expected_roots)])
             self.assertTrue(all((m.mtime, m.uid, m.gid, m.uname, m.gname) ==
                                 (0, 0, 0, "", "") for m in archive))
             self.assertEqual(archive.getmember("sources").mode, 0o755)
@@ -365,6 +508,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             release.source_archive({**self.source, "extensions": missing_head}, target, self.initial_source_records())
         self.assertEqual(target.read_bytes(), b"existing archive")
+        self.assertEqual(list(target.parent.glob(".source-archive.*")), [])
 
     def release_assets_fixture(self):
         self.symbols, self.symbol_id = self.debug_fixture()
@@ -382,6 +526,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         (build / "verification/release-smoke.json").write_text(json.dumps({
             "status": "passed", "source_manifest": record,
             "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "license_summary_sha256": hashlib.sha256(b"licenses").hexdigest(),
             "elf_build_ids": {"bin/proteus": self.symbol_id, "bin/proteus-native": self.symbol_id},
         }))
         return archive, record
@@ -450,6 +595,11 @@ class ReleaseSourcesTests(unittest.TestCase):
         with patch.object(release, "manifest", return_value=record), \
              patch.object(release, "source_archive") as export:
             with self.assertRaisesRegex(SystemExit, "Missing or mismatched symbols"):
+                release.assets()
+            shutil.copy2(self.symbols, symbol)
+            subprocess.run(["objcopy", "--strip-all", symbol], check=True, capture_output=True)
+            self.assertEqual(release.build_id(symbol), self.symbol_id)
+            with self.assertRaisesRegex(SystemExit, "Separate debug file has no symbols"):
                 release.assets()
             other_id = "0" * 40
             mismatched_symbol = release.debug_file(build / "debug", other_id)
@@ -533,7 +683,7 @@ class MetadataTests(unittest.TestCase):
         artifacts = []
         for package, binary, manifest in (
             ("proteus-rust-tool-example", "proteus-rust-tool-example", "examples/modules/rust-tool/Cargo.toml"),
-            ("proteus-module-protocol", "proteus-component-conformance", "crates/proteus-module-protocol/Cargo.toml"),
+            ("proteus-module-sdk", "proteus-component-conformance", "crates/proteus-module-sdk/Cargo.toml"),
         ):
             manifest = core / manifest
             manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -583,7 +733,7 @@ class MetadataTests(unittest.TestCase):
                 ])
                 self.assertEqual(build_cli.args[0], [
                     "cargo", "build", "--locked", "--features", "conformance-cli",
-                    "-p", "proteus-module-protocol", "--bin", "proteus-component-conformance",
+                    "-p", "proteus-module-sdk", "--bin", "proteus-component-conformance",
                     "--message-format=json-render-diagnostics",
                 ])
                 for call in run.call_args_list:
@@ -674,28 +824,72 @@ class MetadataTests(unittest.TestCase):
 
 
 class SmokeJournalTests(unittest.TestCase):
-    journal = (
-        br'{"instructions":"SYNTHETIC_RELEASE_INSTRUCTION\u0053"}' + b"\r\n"
-        b'{"event":"hook_invoked","hook":"codex_compact"}\n'
-        b'{"event":"hook_invoked","hook":"release_script"}\n'
-        b'{"result":"RELOCATED_SCRIPT_HOOK"}\n'
-    )
+    @staticmethod
+    def hook_row(hook, *, kind="hook_invoked", status="accepted", encoding=None):
+        trace = {"steps": [{"module_id": hook, "outcome": {"status": status}}]}
+        if encoding is not None:
+            trace = {"encoding": encoding, "trace": trace}
+        return json.dumps({"kind": kind, "payload": {"storage": "inline", "value": trace}}).encode() + b"\n"
+
+    markers = (br'{"instructions":"SYNTHETIC_RELEASE_INSTRUCTION\u0053"}' + b"\r\n"
+               b'{"result":"RELOCATED_SCRIPT_HOOK"}\n')
+
+    def setUp(self):
+        self.journal = self.markers + self.hook_row("codex_compact") + self.hook_row("release_script")
 
     def test_evidence_accepts_markers_in_decoded_records(self):
-        smoke_portable.check_journal_evidence(self.journal)
+        for encoding in (None, "shared_hook_messages_v1", "shared_hook_input_v2"):
+            with self.subTest(encoding=encoding):
+                smoke_portable.check_journal_evidence(self.markers +
+                    self.hook_row("codex_compact", encoding=encoding) + self.hook_row("release_script"))
 
     def test_hook_names_must_be_in_invocation_records(self):
-        journal = self.journal.replace(
-            b'"event":"hook_invoked","hook":"release_script"',
-            b'"event":"metadata","hook":"release_script"',
+        prefix = self.markers + self.hook_row("codex_compact")
+        wrong = (
+            self.hook_row("release_script", kind="turn_opened"),
+            b'{"kind":"model_message_recorded","text":"hook_invoked release_script"}\n',
+            self.hook_row("release_script_extra"),
+            self.hook_row("release_script", status="failed"),
+            self.hook_row("other").replace(b'"steps":', b'"input":"release_script","steps":'),
         )
-        with self.assertRaises(AssertionError):
-            smoke_portable.check_journal_evidence(journal)
+        for row in wrong:
+            with self.subTest(row=row), self.assertRaises(AssertionError):
+                smoke_portable.check_journal_evidence(prefix + row)
 
     def test_malformed_tail_fails_after_all_markers_were_seen(self):
         with self.assertRaises(json.JSONDecodeError):
             smoke_portable.check_journal_evidence(self.journal + b"not JSON\n")
 
+
+class ReleaseOptionTests(unittest.TestCase):
+    def test_reject_options_unread_by_the_selected_operation(self):
+        options = (("--tag", "v9.9.9", "check"), ("--section", "desktop", "gates"))
+        for flag, value, owner in options:
+            for operation in ("prepare", "check", "gates", "smoke", "assets"):
+                if operation == owner:
+                    continue
+                with self.subTest(operation=operation, flag=flag):
+                    with (patch.object(sys, "argv", ["release.py", operation, flag, value]),
+                          patch.multiple(release, prepare=DEFAULT, check_sources=DEFAULT, gates=DEFAULT,
+                                         assets=DEFAULT, run=DEFAULT, version=DEFAULT) as actions,
+                          redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as caught):
+                        release.main()
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn(f"{flag} is only valid with {owner}", error.getvalue())
+                    for action in actions.values():
+                        action.assert_not_called()
+
+    def test_release_options_keep_their_working_scope_and_defaults(self):
+        for args, action, value in (
+            (["gates"], "gates", "all"),
+            (["--section", "desktop", "gates"], "gates", "desktop"),
+            (["check", "--tag", "v1.0.0"], "check_sources", "v1.0.0"),
+            (["check", "--tag", ""], "check_sources", ""),
+        ):
+            with self.subTest(args=args), patch.object(sys, "argv", ["release.py", *args]), \
+                 patch.object(release, action) as run:
+                release.main()
+                run.assert_called_once_with(value)
 
 class GateScopeTests(unittest.TestCase):
     def test_release_desktop_gate_explicitly_prepares_extensions(self):
@@ -706,43 +900,43 @@ class GateScopeTests(unittest.TestCase):
         self.assertIn([sys.executable, 'scripts/test.py', '--build-extensions'], calls)
         self.assertFalse(any('cargo' == str(arg) and 'build' in call for call in calls for arg in call))
 
-    def test_release_serialization_precedes_desktop_builds_once(self):
+    def test_release_script_tests_precede_desktop_builds_once(self):
         sources = {name: Path('/synthetic') / name for name in ('harness', 'modules', 'extensions')}
-        serialization = [sys.executable, '-m', 'unittest', 'test_portable_serialization']
+        suite = [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']
         for section in ('desktop', 'all', 'core', 'modules', 'extensions'):
             with self.subTest(section=section):
                 with patch.object(release, 'check_sources', return_value=sources) as check, \
                      patch.object(release, 'run') as run, patch.object(release, 'sdk_gate'):
                     def record(command, *_args, **_settings):
-                        if command == serialization:
+                        if command == suite:
                             self.assertEqual(check.call_count, 1)
                     run.side_effect = record
                     release.gates(section)
                 self.assertEqual(check.call_count, 2)
-                self.assertEqual(sum(call.args[0] == serialization for call in run.call_args_list),
+                self.assertEqual(sum(call.args[0] == suite for call in run.call_args_list),
                                  int(section in ('desktop', 'all')))
                 if section in ('desktop', 'all'):
                     first = run.call_args_list[0]
-                    self.assertEqual(first.args, (serialization, release.ROOT / 'scripts'))
+                    self.assertEqual(first.args, (suite, release.ROOT))
 
-    def test_failed_release_serialization_stops_before_builds(self):
+    def test_failed_release_script_tests_stop_before_builds(self):
         sources = {name: Path('/synthetic') / name for name in ('harness', 'modules', 'extensions')}
-        serialization = [sys.executable, '-m', 'unittest', 'test_portable_serialization']
-        failure = subprocess.CalledProcessError(1, serialization)
+        suite = [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']
+        failure = subprocess.CalledProcessError(1, suite)
 
-        def fail_serialization(command, *_args):
-            if command == serialization:
+        def fail_suite(command, *_args):
+            if command == suite:
                 raise failure
 
         for section in ('desktop', 'all'):
             with self.subTest(section=section):
                 with patch.object(release, 'check_sources', return_value=sources) as check, \
-                     patch.object(release, 'run', side_effect=fail_serialization) as run, \
+                     patch.object(release, 'run', side_effect=fail_suite) as run, \
                      patch.object(release, 'sdk_gate') as sdk, self.assertRaises(subprocess.CalledProcessError) as error:
                     release.gates(section)
                 self.assertIs(error.exception, failure)
                 check.assert_called_once()
-                run.assert_called_once_with(serialization, release.ROOT / 'scripts')
+                run.assert_called_once_with(suite, release.ROOT)
                 sdk.assert_not_called()
 
     def test_partial_portable_is_rejected_by_release_provenance(self):

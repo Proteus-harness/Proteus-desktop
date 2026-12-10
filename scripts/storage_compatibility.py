@@ -1,5 +1,6 @@
 """Check storage compatibility using the exact binaries about to ship."""
 
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -65,12 +66,13 @@ def _set_mode(command, mode, root, env):
     result = subprocess.run(
         [*command, "server", "stdio"],
         input="".join(json.dumps(request) + "\n" for request in requests),
-        capture_output=True, text=True, cwd=root, env=env, timeout=15,
+        capture_output=True, encoding="utf-8", cwd=root, env=env, timeout=15,
     )
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or f"Core exited with code {result.returncode}")
     replies = {}
-    for line in result.stdout.splitlines():
+    # JSONL uses LF: Unicode line and paragraph separators can be session-path data.
+    for line in StringIO(result.stdout):
         message = json.loads(line)
         if message.get("type") == "response" and message.get("id") in {"mode", "config"}:
             if not message.get("ok"):

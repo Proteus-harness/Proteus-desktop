@@ -2,13 +2,17 @@
 """Measure ordinary portable release builds without deleting incremental caches."""
 import argparse
 import hashlib
+import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -16,7 +20,19 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def save(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    # A failed later run must not truncate an earlier, complete checkpoint.
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        staged = Path(work) / path.name
+        with staged.open('w') as output:
+            json.dump(value, output, ensure_ascii=False, indent=2)
+            output.write('\n')
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:  # First checkpoint in this new output directory.
+            pass
+        else:
+            staged.chmod(mode & 0o777)
+        staged.replace(path)
 
 
 def capture(command, cwd):
@@ -47,9 +63,27 @@ def complexity(path):
 
 
 def artifact(path):
-    files = [item for item in path.rglob('*') if item.is_file() and not item.is_symlink()]
-    return {'files': len(files), 'bytes': sum(item.stat().st_size for item in files),
+    files = size = 0
+    for item in path.rglob('*'):
+        try:
+            entry = item.lstat()  # Count regular file entries, not symlink targets.
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if stat.S_ISREG(entry.st_mode):
+            files += 1
+            size += entry.st_size
+    # Unlike the payload totals, the binary list intentionally follows aliases.
+    return {'files': files, 'bytes': size,
             'binaries': {item.name: item.stat().st_size for item in (path / 'bin').iterdir() if item.is_file()}}
+
+
+def sampler_record(core_source):
+    expected = core_source / 'examples/performance/common/proc_sampler.py'
+    spec = importlib.util.find_spec('proc_sampler')
+    if not expected.is_file() or spec is None or not spec.origin or Path(spec.origin).resolve() != expected.resolve():
+        raise SystemExit(f'Missing or shadowed process sampler at {expected}; check --core-source')
+    with expected.open('rb') as source:
+        return {'path': str(expected), 'source_sha256': hashlib.file_digest(source, 'sha256').hexdigest()}
 
 
 def build_log_summary(lines):
@@ -66,6 +100,17 @@ def build_log_summary(lines):
     return summary
 
 
+def sample_build(process, recorder, interval):
+    while process.poll() is None:
+        recorder.sample()
+        try:
+            process.wait(timeout=interval)
+        except subprocess.TimeoutExpired:
+            continue
+        break
+    recorder.sample()
+
+
 def measure(args, index, environment):
     from proc_sampler import Tree, Recorder
     target = args.output / f'run-{index:02}'
@@ -78,14 +123,11 @@ def measure(args, index, environment):
     with (target / 'build.log').open('w') as log:
         process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
-        tree = Tree(process.pid, root_group='other', classifier=lambda _: 'other')
         try:
+            tree = Tree(process.pid, root_group='other', classifier=lambda _: 'other')
             with Recorder(tree, target / 'samples.jsonl') as recorder:
                 recorder.mark('portable-release', jobs=args.jobs)
-                while process.poll() is None:
-                    recorder.sample()
-                    time.sleep(args.interval)
-                recorder.sample()
+                sample_build(process, recorder, args.interval)
         except BaseException:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -95,6 +137,7 @@ def measure(args, index, environment):
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                process.wait()  # Reap the launcher after SIGKILL or an already-exited group.
             raise
     wall_seconds = time.monotonic() - started
     with (target / 'build.log').open(errors='replace') as log:
@@ -106,7 +149,9 @@ def measure(args, index, environment):
         **summary,
     }
     if process.returncode == 0:
-        result['portable'] = artifact(ROOT / 'build/Proteus')
+        from runtime_paths import portable_destination
+        bundle = portable_destination(ROOT / 'build/Proteus', forge=bool(environment.get('PROTEUS_FORGE_BINARY')))
+        result['portable'] = {'root': str(bundle), **artifact(bundle)}
     save(target / 'report.json', result)
     return result
 
@@ -127,13 +172,14 @@ def main():
     args.portable_flags = ['--full'] if args.full else ['--components', *args.components]
     if args.base is not None:
         args.portable_flags += ['--base', str(args.base.resolve())]
-    if args.jobs < 1 or args.runs < 1 or args.interval <= 0:
-        parser.error('jobs/runs/interval must be positive')
+    if args.jobs < 1 or args.runs < 1 or not math.isfinite(args.interval) or args.interval <= 0:
+        parser.error('jobs/runs must be positive; interval must be finite and positive')
     args.output = args.output.resolve()
-    args.output.mkdir(parents=True, exist_ok=False)
     args.core_source = args.core_source.resolve()
     sys.path.insert(0, str(args.core_source / 'examples/performance/common'))
     sys.path.insert(0, str(ROOT / 'scripts'))
+    sampler = sampler_record(args.core_source)
+    args.output.mkdir(parents=True, exist_ok=False)
     from sources import resolve
     keys = {'core': 'harness', 'modules': 'modules', 'extensions': 'extensions'}
     sources = {name: resolve(keys[name]) for name in args.components if name != 'desktop'}
@@ -141,14 +187,20 @@ def main():
         sources['desktop'] = ROOT
     environment = os.environ.copy()
     environment['CARGO_BUILD_JOBS'] = str(args.jobs)
+    source_revisions = {key: revision(path) for key, path in sources.items()}
+    if 'modules' in sources and 'core' not in sources:
+        # Portable copies the hook SDK from Core even on modules-only updates.
+        # This source is read-only: it is not a Cargo graph for this build.
+        source_revisions['core'] = revision(resolve('harness'))
     record = {
+        'process_sampler': sampler,
         'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         'profile': 'ordinary release per selected workspace Cargo configuration; no archive',
         'components': args.components, 'portable_flags': args.portable_flags,
         'cache': 'existing Cargo/OS caches preserved; later runs have no intentional source changes',
         'jobs': args.jobs, 'interval_seconds': args.interval,
         'cargo_target_dir': environment.get('CARGO_TARGET_DIR'),
-        'sources': {key: revision(path) for key, path in sources.items()}, 'runs': [],
+        'sources': source_revisions, 'runs': [],
         'measurement_scope': 'wall/CPU from GNU time; max_process_rss is one process, sampled PSS/RSS peaks sum the owned tree',
     }
     save(args.output / 'report.json', record)

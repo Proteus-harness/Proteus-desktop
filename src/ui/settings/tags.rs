@@ -82,32 +82,48 @@ pub(super) enum Edit {
 }
 
 pub(super) fn edited(values: &[Value], edit: Edit) -> Option<Vec<Value>> {
-    let mut next = values.to_vec();
+    let append = |value| {
+        values
+            .iter()
+            .cloned()
+            .chain(std::iter::once(value))
+            .collect()
+    };
     match edit {
-        Edit::Add(value) if value.is_string() => next.push(value),
+        Edit::Add(value) if value.is_string() => Some(append(value)),
         Edit::AddSuggestion(value)
             if !values
                 .iter()
                 .any(|item| item.as_str() == Some(value.as_str())) =>
         {
-            next.push(Value::String(value));
+            Some(append(Value::String(value)))
         }
-        Edit::Remove(index) if index < next.len() => {
-            next.remove(index);
+        Edit::Remove(index) if index < values.len() => {
+            Some([&values[..index], &values[index + 1..]].concat())
         }
         Edit::MoveBefore { from, before }
-            if from < next.len() && before.is_none_or(|index| index < next.len()) =>
+            if from < values.len() && before.is_none_or(|index| index < values.len()) =>
         {
-            if before == Some(from) {
+            let before = before.unwrap_or(values.len());
+            let to = if from < before { before - 1 } else { before };
+            let span = from.min(to)..=from.max(to);
+            // Rotating equal occurrences changes no persisted value.
+            if values[span.clone()]
+                .windows(2)
+                .all(|pair| pair[0] == pair[1])
+            {
                 return None;
             }
-            let target = before.unwrap_or(next.len());
-            let value = next.remove(from);
-            next.insert(if from < target { target - 1 } else { target }, value);
+            let mut next = values.to_vec();
+            if from < to {
+                next[span].rotate_left(1);
+            } else {
+                next[span].rotate_right(1);
+            }
+            Some(next)
         }
-        _ => return None,
+        _ => None,
     }
-    (next != values).then_some(next)
 }
 
 fn added_value(field: &ConfigField, text: &str) -> Option<Value> {

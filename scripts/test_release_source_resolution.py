@@ -64,7 +64,7 @@ class SourceResolutionTests(unittest.TestCase):
             with (
                 patch.object(sources, "ROOT", root),
                 patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve,
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as git,
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=b"commit\n")) as git,
                 patch.object(subprocess, "check_output", return_value="") as status,
                 patch.dict(os.environ, {"PROTEUS_TEST_EXTENSIONS": str(root / "override")}),
             ):
@@ -74,8 +74,8 @@ class SourceResolutionTests(unittest.TestCase):
         status.assert_called_once_with(
             ["git", "status", "--porcelain", "--untracked-files=no"], cwd=checkout, text=True)
         self.assertEqual(git.call_args_list, [
-            call(["git", "cat-file", "-e", revision + "^{commit}"], cwd=checkout,
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+            call(["git", "cat-file", "-t", revision], cwd=checkout,
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL),
             call(["git", "checkout", "--detach", revision], cwd=checkout,
                  check=True, stdout=subprocess.DEVNULL),
         ])

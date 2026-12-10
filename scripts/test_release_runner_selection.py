@@ -9,7 +9,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 from _fixture_source import fixture_code
 from runtime_paths import require_extensions
@@ -30,7 +30,12 @@ def load_runner():
     licenses.check = Mock(return_value=[])
     subprocess = types.ModuleType("subprocess")
     subprocess.run = Mock()
-    subprocess.call = Mock(return_value=0)
+    def cargo_fixture(command, **kwargs):
+        if command[-1] == "--exact" and (marker := kwargs.get("env", {}).get("PROTEUS_TEST_WIRE_COMPLETED")):
+            Path(marker).touch(exist_ok=False)
+        return DEFAULT
+
+    subprocess.call = Mock(return_value=0, side_effect=cargo_fixture)
     runtime = types.ModuleType("runtime_paths")
     runtime.require_extensions = Mock()
     toolchain = types.ModuleType("desktop_toolchain")
@@ -73,6 +78,7 @@ class SelectionTests(unittest.TestCase):
             ["--quiet"], ["--verbose"], ["--jobs", "2"], ["-j", "2"],
             ["-j2"], ["--jobs=2"], ["--color", "never"],
             ["--message-format=json"], ["--message-format", "json"],
+            ["--target-dir", "local cache"], ["--target-dir=out"],
             ["--release"], ["-r"], ["--profile", "release"], ["--profile=release"],
         ):
             with self.subTest(extra=extra):
@@ -147,6 +153,23 @@ class RunnerTests(unittest.TestCase):
         redirect = contextlib.redirect_stderr(self.stderr)
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
+
+    def test_cargo_reports_do_not_select_the_desktop_or_filter_wire_conformance(self):
+        for flag in ("--timings", "--future-incompat-report"):
+            with self.subTest(flag=flag):
+                runner = load_runner()
+                args = ["-p", "proteus-tabs", flag, "--lib"]
+                runner.main(args)
+                runner.prepare_desktop.assert_not_called()
+                runner.check.assert_called_once_with(ROOT)
+                self.assertEqual(runner.subprocess.call.call_args.args[0], ["cargo", "test", "--locked", *args])
+                self.assertEqual(runner.conformance_args([flag]), [
+                    flag, "-p", "proteus-native", "--bin", "proteus-native",
+                    runner.CONFORMANCE, "--", "--ignored", "--exact",
+                ])
+                for broad in ("--workspace", "--all-features", "--unknown"):
+                    self.assertFalse(runner.headless_only([*args, broad]))
+                self.assertIsNone(runner.conformance_args([flag, "--", "--exact"]))
 
     def test_import_has_no_execution_side_effects(self):
         self.runner.prepare_desktop.assert_not_called()
@@ -242,6 +265,7 @@ class RunnerTests(unittest.TestCase):
         env = self.runner.subprocess.call.call_args.kwargs["env"]
         extensions_env = dict(env)
         extensions_env.pop("ZIG")
+        extensions_env.pop("PROTEUS_TEST_WIRE_COMPLETED")
         self.runner.subprocess.run.assert_called_once_with(
             [sys.executable, str(EXTENSIONS / "package.py"), "--dev"], check=True, env=extensions_env)
         self.assertEqual(self.runner.subprocess.call.call_args.args[0][-3:], ["--", "--ignored", "--exact"])
@@ -268,7 +292,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.subprocess.call.call_args.args[0][-3:], ["--", "--extensions", "--build-extensions"])
 
     def test_job_cap_does_not_skip_unfiltered_extension_conformance(self):
-        for jobs in (["-j6"], ["-j=6"], ["-j", "6"], ["--jobs", "6"], ["--jobs=6"]):
+        for jobs in (["-j6"], ["-j=6"], ["-j", "6"], ["--jobs", "6"], ["--jobs=6"],
+                     ["--jobs=default"], ["-j", "default"], ["--jobs=-1"], ["--jobs", "-2"],
+                     ["-j-1"], ["-j=-3"], ["-j+2"]):
             for extension in ("--extensions", "--build-extensions"):
                 with self.subTest(jobs=jobs, extension=extension):
                     runner = load_runner()
@@ -283,7 +309,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_job_cap_does_not_widen_explicit_or_ambiguous_test_scope(self):
         for args in (["-j"], ["--jobs", "--release"], ["--jobs=foreign"],
-                     ["--jobs=0"], ["-j6", "--no-run"], ["-j6", "tests::history"],
+                     ["--jobs=0"], ["--jobs=-0"], ["--jobs=+0"], ["-j--1"],
+                     ["-j6", "--no-run"], ["-j6", "tests::history"],
                      ["-j6", "--test=transport"], ["-j6", "-p", "proteus-tabs"],
                      ["-j6", "--manifest-path", "/synthetic/other/Cargo.toml"],
                      ["-j6", "--", "--ignored"], ["--", "-j6"]):
@@ -292,6 +319,26 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(runner.main(["--extensions", *args]), 0)
                 runner.subprocess.call.assert_called_once()
 
+    def test_output_and_profile_options_do_not_skip_extension_conformance(self):
+        for flags in (["--target-dir", "target with spaces"], ["--profile=dev"],
+                      ["--color", "never"], ["--message-format=json"], [
+                          "--profile", "release", "--target-dir=temp", "--message-format", "human", "--color=auto"]):
+            with self.subTest(flags=flags):
+                runner = load_runner()
+                runner.subprocess.call.side_effect = [0, 101]
+                self.assertEqual(runner.main(["--extensions", *flags]), 101)
+                self.assertEqual([item.args[0] for item in runner.subprocess.call.call_args_list], [
+                    ["cargo", "test", "--locked", "--workspace", *flags],
+                    ["cargo", "test", "--locked", *flags, "-p", "proteus-native", "--bin", "proteus-native",
+                     runner.CONFORMANCE, "--", "--ignored", "--exact"],
+                ])
+
+        for flags in (["--target-dir"], ["--target-dir="], ["--profile", "--lib"],
+                      ["--profile=dev", "-p", "proteus-tabs"], ["--color=auto", "some_test"],
+                      ["--target-dir=out", "--", "--ignored"], ["--message-format=json", "--no-run"]):
+            with self.subTest(flags=flags):
+                self.assertIsNone(self.runner.conformance_args(flags))
+
     def test_workspace_failure_prevents_conformance_and_its_failure_is_reported(self):
         self.runner.subprocess.call.return_value = 101
         self.assertEqual(self.runner.main(["--extensions"]), 101)
@@ -299,6 +346,22 @@ class RunnerTests(unittest.TestCase):
         runner = load_runner()
         runner.subprocess.call.side_effect = [0, 102]
         self.assertEqual(runner.main(["--extensions"]), 102)
+
+    def test_successful_cargo_without_a_completed_wire_test_fails(self):
+        # Zero selected/ignored tests is a successful Cargo/libtest exit too.
+        self.runner.subprocess.call.side_effect = [0, 0]
+        with tempfile.TemporaryDirectory() as directory:
+            stale = Path(directory) / "passed"
+            stale.touch()
+            key = "PROTEUS_TEST_WIRE_COMPLETED"
+            with patch.dict(os.environ, {key: str(stale)}):
+                self.assertEqual(self.runner.main(["--extensions"]), 1)
+            first, second = self.runner.subprocess.call.call_args_list
+            self.assertNotIn(key, first.kwargs["env"])
+            self.assertNotEqual(second.kwargs["env"][key], str(stale))
+            self.assertFalse(Path(second.kwargs["env"][key]).parent.exists())
+            self.assertTrue(stale.is_file())
+            self.assertIn(self.runner.CONFORMANCE, self.stderr.getvalue())
 
     def test_extension_conformance_preflights_the_desktop_contract(self):
         with tempfile.TemporaryDirectory() as temporary:

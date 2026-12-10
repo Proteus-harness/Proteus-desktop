@@ -168,6 +168,25 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         self.build(fresh=False, revision=revision)
         self.build(fresh=True, revision=revision)
 
+    def test_unpacked_source_does_not_claim_an_unrelated_parent_commit(self):
+        outer = self.root / "container"
+        outer.mkdir()
+        nested = outer / "unpacked"
+        self.checkout.rename(nested)
+        self.checkout = outer
+        self.git("init", "--template=", "--initial-branch", "main")
+        (outer / "README").write_text("unrelated repository")
+        self.git("add", "README")
+        self.write_commit("-m", "parent only")
+
+        self.checkout = nested
+        self.git("add", "Cargo.toml", "build.rs")  # still absent from the parent's HEAD
+        self.build(fresh=False, revision="unknown")
+        self.build(fresh=True, revision="unknown")
+        self.write_commit("-m", "track vendored crate")
+        self.build(fresh=False, revision=self.git("rev-parse", "--short=12", "HEAD"))
+        self.build(fresh=True)
+
     def test_source_without_git_keeps_unknown_revision(self):
         self.build(fresh=False, revision="unknown")
         self.build(fresh=True, revision="unknown")

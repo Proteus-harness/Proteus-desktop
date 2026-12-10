@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -14,7 +15,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from component_names import SOURCE_NAMES
+from component_names import SOURCE_NAMES, primary_license_files
 from release_symbols import binary_paths, build_id, is_elf
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,19 +38,51 @@ def requests_to(origin, token):
     return request
 
 
+def check_release_version(output, expected):
+    # Core and Native print "<label> <version> (<build revision>)".
+    # Compare the version field, not the product name or the build metadata.
+    first_line = output.strip().partition("\n")[0]
+    fields = first_line.partition(" (")[0].split()
+    assert fields[-1:] == [expected], f"Expected release {expected!r}; --version reported {output!r}"
+
+
+def matches_journal(journal, snapshot, *, appended):
+    """Require the original bytes to be intact, with exactly the expected growth."""
+    chunk = 64 * 1024
+    with journal.open("rb") as stream:
+        start = 0
+        while start < len(snapshot):
+            piece = stream.read(min(chunk, len(snapshot) - start))
+            if not piece or not snapshot.startswith(piece, start):
+                return False
+            start += len(piece)
+        extra = bool(stream.read(1))
+        if extra and appended:
+            # A later read error must still fail the smoke, even in the new tail.
+            while stream.read(chunk):
+                pass
+        return extra == appended
+
+
 def check_journal_evidence(journal):
     instructions = script_result = False
     hooks = ("codex_compact", "release_script")
     invoked = set()
     lines = iter(journal.splitlines())
     for line in lines:
-        # Search the same decoded, re-encoded text as the smoke checks did
-        # previously. Each hook name must occur on an invocation row.
-        record = json.dumps(json.loads(line))
+        row = json.loads(line)
+        record = json.dumps(row)
         instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
         script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
-        if len(invoked) < len(hooks) and "hook_invoked" in record:
-            invoked.update(hook for hook in hooks if hook in record)
+        if len(invoked) < len(hooks) and isinstance(row, dict) and row.get("kind") == "hook_invoked":
+            payload = row["payload"]
+            if payload["storage"] == "inline":
+                trace = payload["value"]
+                # Both compact hook encodings wrap the same steps under "trace".
+                if trace.get("encoding") in ("shared_hook_messages_v1", "shared_hook_input_v2"):
+                    trace = trace["trace"]
+                invoked.update(step["module_id"] for step in trace["steps"]
+                               if step["module_id"] in hooks and step["outcome"]["status"] == "accepted")
         if instructions and script_result and len(invoked) == len(hooks):
             break
     # The tail still has to parse, but there are no remaining markers to find.
@@ -58,7 +91,39 @@ def check_journal_evidence(journal):
     assert instructions
     assert script_result
     for hook in hooks:
-        assert hook in invoked
+        assert hook in invoked, f"Missing accepted hook step in the relocated journal: {hook}"
+
+
+def verify_extension_inventory(extensions, installed):
+    # Match package.py's full bundle selection, not just whichever packages
+    # survived archive assembly. The wire gate still exercises their binaries.
+    def names(root):
+        return {path.parent.name for path in root.glob("*/extension.json")}
+
+    expected = names(extensions / "packages")
+    if not expected:
+        raise SystemExit(f"No release extension manifests under {extensions / 'packages'}")
+    delivered = names(installed)
+    if delivered != expected:
+        raise SystemExit(f"Release extension inventory differs: "
+                         f"missing={sorted(expected - delivered)}, extra={sorted(delivered - expected)}")
+
+
+def relocated_settings(portable, work, command):
+    """Exercise the shipped transfer tool, independently of the launcher's best-effort migration."""
+    source, destination = work / "settings-source", work / "settings-destination"
+    preferences = Path(".config/dev.proteus.native/preferences.json")
+    for home, theme, tab in ((source, "light", "source-tab"), (destination, "dark", "local-tab")):
+        path = home / preferences
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"theme": theme, "tabs": [tab]}))
+    helper = portable / "share/settings-migration.py"
+    archive = work / "settings.tar.gz"
+    command(["python3", helper, "export", archive, "--home", source])
+    command(["python3", helper, "restore", archive, "--home", destination])
+    assert json.loads((destination / preferences).read_text()) == {
+        "theme": "light", "tabs": ["local-tab"],
+    }, "relocated settings transfer did not restore preferences and keep destination tabs"
 
 
 def probe(archive, extensions):
@@ -73,8 +138,11 @@ def probe(archive, extensions):
         with tarfile.open(archive, fileobj=stream) as bundle:
             bundle.extractall(relocated, filter="data")
         portable = relocated / "Proteus"
+        verify_extension_inventory(extensions, portable / "share/extensions")
         source_manifest = json.loads((portable / "share/release-sources.json").read_text())
         portable_root = portable.resolve()
+        # The separately downloadable LICENSES.txt must match this archive, not a later build.
+        license_summary_digest = hashlib.sha256((portable / "share/licenses/README.txt").read_bytes()).hexdigest()
         elf_build_ids = {
             path.relative_to(portable_root).as_posix(): build_id(path)
             for path in binary_paths(portable_root) if is_elf(path)
@@ -89,6 +157,7 @@ def probe(archive, extensions):
             "PROTEUS_CONFIG_HOME": str(work / "config"),
             "XDG_CONFIG_HOME": str(work / "xdg-config"),
             "XDG_DATA_HOME": str(work / "xdg-data"),
+            "XDG_CACHE_HOME": str(work / "xdg-cache"),
             "XDG_STATE_HOME": str(work / "xdg-state"),
             "NO_PROXY": "localhost,127.0.0.1,::1", "no_proxy": "localhost,127.0.0.1,::1",
         })
@@ -107,20 +176,38 @@ def probe(archive, extensions):
             return result.stdout
 
         checks = []
+        # Test the delivered installer and assets, not their checkout copies.
+        # Only this private XDG home is populated; no menu or GUI is launched.
+        installer = portable / "install-shortcut"
+        data = Path(env["XDG_DATA_HOME"])
+        app_id = "dev.proteus.native"
+        entry = data / "applications" / f"{app_id}.desktop"
+        icon = data / "icons/hicolor/scalable/apps" / f"{app_id}.svg"
+        command([installer])
+        fields = entry.read_text().splitlines()
+        assert f"TryExec={portable / 'proteus-native'}" in fields and f"Icon={app_id}" in fields, (
+            f"Wrong TryExec or Icon in relocated menu entry: {entry}")
+        shipped_icon = (portable / "share/icons/proteus-native.svg").read_bytes()
+        assert shipped_icon and icon.read_bytes() == shipped_icon, f"Installed menu icon differs: {icon}"
+        command([installer, "--remove"])
+        assert not entry.exists() and not icon.exists(), "relocated shortcut was not removed"
+        checks.append("relocated_menu_shortcut_install_remove")
         for executable in ("proteus", "proteus-native"):
             output = command([portable / "bin" / executable, "--version"])
-            assert source_manifest["version"] in output, output
+            check_release_version(output, source_manifest["version"])
         # The real launcher installs profiles under an isolated configuration home;
         # --version exits before opening a window or starting a server.
-        assert source_manifest["version"] in command([portable / "proteus-native", "--version"])
+        check_release_version(command([portable / "proteus-native", "--version"]), source_manifest["version"])
         checks.append("relocated_cli_desktop_launcher_versions")
         for component in ("core", "modules", "desktop", "extensions"):
             name = SOURCE_NAMES[component]
-            assert list((portable / "share/licenses" / name).glob("LICENSE*")), name
+            assert any(primary_license_files(portable / "share/licenses" / name)), name
         for relative in ("tool/codex-patch", "hook/codex-context-preparation/src/upstream"):
             for notice in ("LICENSE", "NOTICE"):
                 assert (portable / "share/licenses/Proteus-modules" / relative / notice).is_file()
         checks.append("root_and_vendored_notices")
+        relocated_settings(portable, work, command)
+        checks.append("relocated_settings_transfer")
         assert not (portable / "bin/proteus-dcp").exists()
         assert not (portable / "share/modules/dcp").exists()
         checks.append("experimental_dcp_excluded")
@@ -209,7 +296,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
                 history_path = "/history?" + urllib.parse.urlencode({"session_dir": session})
                 first_history = json.dumps(request(history_path))
                 assert first_task in first_history and "smoke.txt" in first_history
-                assert journal.read_bytes() == before
+                assert matches_journal(journal, before, appended=False)
                 checks.append("authenticated_http_cold_history_preserves_journal")
                 second_task = "release HTTP smoke after cold resume"
                 answer = request("/send", {
@@ -218,8 +305,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
                 assert answer["ok"] and "Fake final answer." in json.dumps(answer["output"]), answer
                 history = json.dumps(request(history_path))
                 assert first_task in history and second_task in history
-                after = journal.read_bytes()
-                assert len(after) > len(before) and after.startswith(before)
+                assert matches_journal(journal, before, appended=True)
                 assert (workspace / "smoke.txt").read_text() == "smoke\n"
                 request("/shutdown", {})
                 assert process.wait(timeout=15) == 0
@@ -236,8 +322,30 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return {"status": "passed", "checks": checks, "source_manifest": source_manifest,
                 "archive": archive.name, "archive_sha256": digest,
-                "elf_build_ids": elf_build_ids,
+                "license_summary_sha256": license_summary_digest, "elf_build_ids": elf_build_ids,
                 "scope": "synthetic headless; native window and live provider not exercised"}
+
+
+def publish_report(path, report):
+    """Readers of the regular report path see either complete receipt, never half of one."""
+    data = json.dumps(report, indent=2) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        info = None
+    # Explicit pipes, device outputs, hard-linked files and write errors retain
+    # the normal write semantics of --report instead of replacing their inode.
+    if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or not os.access(path, os.W_OK)):
+        path.write_text(data)
+        return
+    path = path.resolve()  # publish to the target, without replacing a caller's symlink
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        staged = Path(work) / "report.json"
+        staged.write_text(data)
+        if info:
+            staged.chmod(info.st_mode & 0o777)
+        staged.replace(path)
 
 
 def main():
@@ -248,8 +356,7 @@ def main():
     parser.add_argument("--report", type=Path, default=ROOT / "build/verification/release-smoke.json")
     args = parser.parse_args()
     report = probe(args.archive.resolve(), args.extensions_source.resolve())
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(report, indent=2) + "\n")
+    publish_report(args.report, report)
     print(f"PASS: {len(report['checks'])} relocated portable checks "
           f"({report['scope']}); {args.report}")
 

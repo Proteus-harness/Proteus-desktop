@@ -81,6 +81,11 @@ impl Node {
         panes
     }
 
+    /// First pane in reading order, for the identity of an emptied subtree.
+    fn first_pane_id(&self) -> PaneId {
+        self.find_pane(&|_| true).expect("subtree has a pane").id
+    }
+
     fn collect<'a>(&'a self, panes: &mut Vec<&'a Pane>) {
         match self {
             Node::Pane(pane) => panes.push(pane),
@@ -232,7 +237,7 @@ impl Node {
     /// so that they keep their pixels. A tree left without panes keeps its
     /// first one, empty.
     pub(super) fn normalize(&mut self, keep: Option<PaneId>) {
-        let first = self.panes()[0].id;
+        let first = self.first_pane_id();
         let tree = std::mem::replace(self, Node::Pane(Pane::new(first)));
         if let Some(tree) = tree.normalized(keep) {
             *self = tree;
@@ -251,7 +256,7 @@ impl Node {
         let mut vacated = None;
         let mut entries: Vec<(Size, Option<Node>)> = Vec::with_capacity(split.children.len());
         for (ix, child) in split.children.into_iter().enumerate() {
-            let first = child.node.panes()[0].id;
+            let first = child.node.first_pane_id();
             let node = child.node.normalized(keep);
             if node.is_none() && !child.size.is_fixed() && vacated.is_none() {
                 vacated = Some((ix, child.size, first));

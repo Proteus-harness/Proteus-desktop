@@ -3,6 +3,16 @@
 # moving the folder; `--remove` takes the shortcut away.
 set -eu
 
+usage() {
+  printf 'Usage: %s [--remove]\n' "${0##*/}"
+}
+
+case "$#:${1-}" in
+  0:|1:--remove) ;;
+  1:-h|1:--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
 here=$(dirname "$(readlink -f "$0")")
 data=${XDG_DATA_HOME:-"${HOME}/.local/share"}
 app_id=dev.proteus.native
@@ -15,6 +25,12 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
+# Exec expands field codes; TryExec is a literal path. GLib looks up the
+# first Exec word before expanding %%: pass such a path as env's argument.
+exec_line="\"${here}/proteus-native\""
+case "${here}" in
+  *%*) exec_line="/usr/bin/env $(printf '%s' "${exec_line}" | sed 's/%/%%/g')" ;;
+esac
 mkdir -p "$(dirname "${entry}")" "$(dirname "${icon}")"
 cp "${here}/share/icons/proteus-native.svg" "${icon}"
 cat > "${entry}" <<EOF
@@ -23,7 +39,7 @@ Type=Application
 Name=Proteus
 Comment=Native client of the Proteus agent
 Comment[ru]=Приложение агента Proteus
-Exec="${here}/proteus-native"
+Exec=${exec_line}
 TryExec=${here}/proteus-native
 Icon=${app_id}
 Terminal=false

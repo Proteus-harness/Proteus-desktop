@@ -44,6 +44,33 @@ class VendorHarnessTests(unittest.TestCase):
         manifest("gpui-fast-wgpu", root)
         self.assertEqual(private_lock.read_text(), "resolved dev dependency graph")
 
+        # Editing the production pin must replace a valid but stale private graph,
+        # even after restoring its size and mtime (for example on a checkout).
+        seed = root / "Cargo.lock"
+        original_mtime = seed.stat().st_mtime_ns
+        seed.write_text("synthetic production LOCK")
+        os.utime(seed, ns=(original_mtime, original_mtime))
+        manifest("gpui-fast-wgpu", root)
+        self.assertEqual(private_lock.read_bytes(), seed.read_bytes())
+        private_lock.write_text("new resolved dev graph")
+        manifest("gpui-fast-wgpu", root)
+        self.assertEqual(private_lock.read_text(), "new resolved dev graph")
+
+    def test_projected_cargo_paths_round_trip_non_bmp_checkout_name(self):
+        root = self.temporary() / "Проверка 🦀"
+        source = root / "vendor/gpui-fast-wgpu"
+        source.mkdir(parents=True)
+        (source / "Cargo.toml").write_text(
+            '[package]\nname = "gpui-fast-wgpu"\nversion = "0.1.0"\nbuild = "build.rs"\n'
+            '[lib]\npath = "src/lib.rs"\n'
+        )
+        (root / "Cargo.toml").write_text('[patch.crates-io]\ngpui-base = { path = "vendor/gpui-base" }\n')
+        (root / "Cargo.lock").write_text("synthetic lock")
+        parsed = tomllib.loads(manifest("gpui-fast-wgpu", root).read_text())
+        self.assertEqual(parsed["lib"]["path"], str(source / "src/lib.rs"))
+        self.assertEqual(parsed["package"]["build"], str(source / "build.rs"))
+        self.assertEqual(parsed["patch"]["crates-io"]["gpui-base"]["path"], str(root / "vendor/gpui-base"))
+
     def test_source_inputs_and_host_development_profiles_remain_stable(self):
         root = self.temporary()
         source = root / "vendor/gpui-component"
@@ -93,6 +120,24 @@ lto = "thin"
         (source / "GHOSTTY.lock").unlink()
         manifest("gpui-component", root)
         self.assertFalse(links["GHOSTTY.lock"].is_symlink())
+
+    def test_implicit_library_keeps_default_source_and_unrelated_path(self):
+        root = self.temporary()
+        source = root / "vendor/gpui-fast-wgpu"
+        (source / "src").mkdir(parents=True)
+        (source / "src/lib.rs").touch()
+        (root / "Cargo.toml").write_text("[patch.crates-io]\n")
+        (root / "Cargo.lock").write_text("version = 4\n")
+        for library in ("", '[lib]\nname = "custom_lib"\n'):
+            with self.subTest(library=library):
+                original = ('[package]\nname = "gpui-fast-wgpu"\nversion = "0.1.0"\n'
+                            '[package.metadata.demo]\npath = "src/lib.rs"\n' + library)
+                (source / "Cargo.toml").write_text(original)
+                target = manifest("gpui-fast-wgpu", root)
+                parsed = tomllib.loads(target.read_text())
+                self.assertEqual(parsed["package"]["metadata"]["demo"]["path"], "src/lib.rs")
+                self.assertEqual(parsed.get("lib"), tomllib.loads(original).get("lib"))
+                self.assertTrue((target.parent / "src/lib.rs").samefile(source / "src/lib.rs"))
 
     def test_reordering_host_tables_keeps_the_private_manifest_untouched(self):
         root = self.temporary()

@@ -91,6 +91,11 @@ impl Finder {
             .iter()
             .filter(|term| !title.contains(term.as_str()));
         let rank = if let Some(first) = missing.next() {
+            // Only a description match is still possible. Its rank is last,
+            // so it cannot displace any of the first LIMIT retained hits.
+            if self.hits.len() >= LIMIT {
+                return;
+            }
             let rest = match texts {
                 [] => return,
                 [only] => Cow::Owned(only.to_lowercase()),
@@ -410,9 +415,12 @@ impl SettingsView {
         let Some(schema) = module_info(snapshot, slot, module).and_then(|info| info.schema) else {
             return;
         };
+        if schema.fields.is_empty() {
+            return;
+        }
         let scope = Scope { slot, module, page };
         let first = finder.hits.len();
-        scope.fields(finder, &schema.fields, None, place, open);
+        scope.fields(finder, &schema.fields, None, place, &mut open.to_vec());
         if finder.hits.len() > first && self.is_json(slot, module) {
             let anchor = spot::params_json(slot, module);
             for (_, hit) in &mut finder.hits[first..] {
@@ -496,19 +504,19 @@ impl Scope<'_> {
         fields: &[ConfigField],
         parent: Option<&FieldPath>,
         place: &str,
-        open: &[String],
+        way: &mut Vec<String>,
     ) {
         let scope = crate::settings::form_scope(
             self.slot,
             self.module,
             parent.map_or(&[], |path| path.keys.as_slice()),
         );
+        let parent_depth = way.len();
         for field in fields.iter().filter(|field| editable_field(field)) {
             let path = match parent {
                 None => FieldPath::new(self.slot, self.module, &field.key),
                 Some(parent) => parent.child(&field.key),
             };
-            let mut way = open.to_vec();
             if field.advanced {
                 way.push(format!(
                     "advanced:{}",
@@ -540,8 +548,9 @@ impl Scope<'_> {
                     crate::settings::form_scope(self.slot, self.module, &path.keys)
                 ));
                 let place = format!("{place} · {}", field.title);
-                self.fields(finder, nested, Some(&path), &place, &way);
+                self.fields(finder, nested, Some(&path), &place, way);
             }
+            way.truncate(parent_depth);
         }
     }
 }
@@ -560,6 +569,10 @@ mod tests {
         for i in 0..LIMIT * 4 {
             finder.add(Hit::new(format!("Шрифт чата {i}"), "", PageId::Chat), &[]);
         }
+        finder.add(
+            Hit::new("Параметр", "", PageId::Chat),
+            &["Шрифт чата в описании"],
+        );
         finder.add(Hit::new("Шрифт чата", "", PageId::Chat), &[]);
         assert_eq!(finder.hits.len(), LIMIT + 1);
         let hits = finder.finish();
@@ -605,15 +618,28 @@ mod tests {
         let field = ConfigField::new("timeout", "Таймаут", "", ConfigValueSchema::integer(1))
             .advanced()
             .section("network", "Сеть", "Параметры транспорта");
+        let sibling = ConfigField::new(
+            "retry",
+            "Повтор",
+            "Параметры транспорта",
+            ConfigValueSchema::integer(1),
+        );
         let mut finder = Finder::new("транспорта");
         Scope {
             slot: "model",
             module: "example",
             page: &PageId::Providers,
         }
-        .fields(&mut finder, &[field], None, "Провайдеры", &[]);
+        .fields(
+            &mut finder,
+            &[field, sibling],
+            None,
+            "Провайдеры",
+            &mut Vec::new(),
+        );
         let hits = finder.finish();
-        assert_eq!(hits.len(), 1);
+        assert_eq!(hits.len(), 2);
+        assert!(hits[1].target.open.is_empty());
         assert_eq!(
             hits[0].target.open,
             ["advanced:model:example:section:network"]

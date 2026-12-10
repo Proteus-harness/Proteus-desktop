@@ -666,9 +666,8 @@ impl ChatScroller {
         self.remeasure_rows(range, true, cx);
     }
 
-    /// A streamed text revision can change the visible geometry, not which
-    /// resident rows start turns. Keep the Timeline's existing turn index.
-    pub(super) fn remeasure_text(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+    /// Text, footer and renderer layout changes leave row roles unchanged.
+    pub(super) fn remeasure_geometry(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.remeasure_rows(range, false, cx);
     }
 
@@ -943,7 +942,11 @@ impl ChatScroller {
     }
 
     /// Advance following and report the same anchors to layout and selection.
-    fn advance_frame(&mut self, now: Instant, animate: bool) -> (FrameStep, ListOffset, ListOffset) {
+    fn advance_frame(
+        &mut self,
+        now: Instant,
+        animate: bool,
+    ) -> (FrameStep, ListOffset, ListOffset) {
         let before = self.list.logical_scroll_top();
         let positioning = self.scrollbar.settle();
         let forward_room = if self.dirty || positioning {

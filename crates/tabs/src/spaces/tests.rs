@@ -128,6 +128,19 @@ fn closing_the_last_tab_releases_root_context_but_preserves_reopen_history() {
 }
 
 #[test]
+fn an_empty_root_can_still_have_a_live_tab_in_another_area() {
+    let mut spaces = ChatSpaces::default();
+    spaces.set_active(Some(FIRST), TabLayout::default());
+    assert!(!spaces.needs_chat(FIRST));
+
+    spaces.select(SECOND);
+    let mut other = spaces.active_layout().clone();
+    other.open(FIRST, |_| false);
+    spaces.save_active(other);
+    assert!(spaces.needs_chat(FIRST));
+}
+
+#[test]
 fn deletion_extracts_children_and_closed_history_from_every_area() {
     let mut spaces = populated();
     let mut first = spaces.active_layout().clone();

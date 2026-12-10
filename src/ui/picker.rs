@@ -129,9 +129,9 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_placeholder(placeholder, window, cx);
-        if self.options != options || self.empty != empty {
-            self.replace_options(options, empty, cx);
+        self.update_captions(placeholder, empty, window, cx);
+        if self.options != options {
+            self.replace_options(options, cx);
         }
     }
 
@@ -145,25 +145,31 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_placeholder(placeholder, window, cx);
-        if self.empty != empty
-            || self.options.len() != options.len()
+        self.update_captions(placeholder, empty, window, cx);
+        if self.options.len() != options.len()
             || !self
                 .options
                 .iter()
                 .zip(options.clone())
                 .all(|(current, incoming)| current.borrowed() == incoming)
         {
-            self.replace_options(options.map(ChoiceRef::materialize).collect(), empty, cx);
+            self.replace_options(options.map(ChoiceRef::materialize).collect(), cx);
         }
     }
 
-    fn update_placeholder(
+    fn update_captions(
         &mut self,
         placeholder: SharedString,
+        empty: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.empty != empty {
+            self.empty = empty;
+            if self.matches.is_empty() {
+                cx.notify();
+            }
+        }
         if self.placeholder != placeholder {
             self.placeholder = placeholder.clone();
             self.search.update(cx, |input, cx| {
@@ -172,15 +178,9 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         }
     }
 
-    fn replace_options(
-        &mut self,
-        options: Vec<Choice<T>>,
-        empty: SharedString,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace_options(&mut self, options: Vec<Choice<T>>, cx: &mut Context<Self>) {
         let cursor = self.current().map(|choice| choice.value.clone());
         self.options = options;
-        self.empty = empty;
         self.filter(cursor, cx);
     }
 
@@ -236,11 +236,17 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         }
         let focused = self.focus(cx).contains_focused(window, cx);
         self.searchable = searchable;
+        let clear_filter = !searchable && self.search.read(cx).text().len() != 0;
         if !searchable {
             self.search
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.filter(None, cx);
+        if clear_filter {
+            self.filter(None, cx);
+        } else {
+            // Showing or hiding an empty search only changes the header.
+            cx.notify();
+        }
         if focused {
             self.focus(cx).focus(window, cx);
         }
@@ -414,6 +420,7 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<R
 impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
+        let has_header = self.searchable || self.title.is_some() || self.back.is_some();
         let focused = self.contains_focused(window, cx);
         let rows = uniform_list(
             "picker-rows",
@@ -504,11 +511,12 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
             .min_w_0()
             .gap_1()
             .capture_key_down(cx.listener(Self::keys))
-            .when(self.searchable || self.title.is_some(), |body| {
+            .when(has_header, |body| {
                 let mut header = h_flex().w_full().min_w_0().items_center().gap_1();
                 if self.back.is_some() {
                     header = header.child(
                         super::kit::button("picker-back")
+                            .debug_selector(|| "picker-back".into())
                             .small()
                             .quiet(cx)
                             .icon(IconName::ChevronLeft)
@@ -564,6 +572,39 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    #[::core::prelude::v1::test]
+    fn compact_untitled_picker_keeps_its_back_action() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let clicks = Rc::new(std::cell::Cell::new(0));
+        let back = clicks.clone();
+        let (picker, cx) = app.add_window_view(|window, cx| {
+            let mut picker =
+                Picker::<()>::new(Vec::new(), "".into(), "".into(), window, cx, |_, _, _| {});
+            picker.set_searchable(false, window, cx);
+            picker.set_header(
+                None,
+                Some(Rc::new(move |_, _| back.set(back.get() + 1))),
+                cx,
+            );
+            picker
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let back = cx.debug_bounds("picker-back").expect("compact back button");
+        cx.simulate_click(back.center(), Default::default());
+        assert_eq!(clicks.get(), 1);
+
+        picker.update(cx, |picker, cx| picker.set_header(None, None, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("picker-back").is_none());
+    }
+
     #[::core::prelude::v1::test]
     fn query_filters_unicode_words_without_changing_option_identity() {
         let options: Vec<_> = ["OpenAI / Обычная", "Local / Обычная", "OpenAI / Быстрая"]
@@ -587,6 +628,46 @@ mod tests {
         assert_eq!(indices("обычная"), vec![0, 1]);
         assert!(indices("none").is_empty());
         assert_eq!(indices(""), vec![0, 1, 2]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn toggling_empty_search_keeps_the_current_choice() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            let options = ["A", "B"].map(|label| Choice {
+                label: label.into(),
+                value: label,
+                selected: label == "A",
+                group: None,
+            });
+            let picker = cx.new(|cx| {
+                Picker::new(
+                    options.to_vec(),
+                    "".into(),
+                    "".into(),
+                    window,
+                    cx,
+                    |_, _, _| {},
+                )
+            });
+            picker.update(cx, |picker, cx| {
+                picker.cursor = 1;
+                for search in [false, true] {
+                    picker.set_searchable(search, window, cx);
+                    assert_eq!(picker.current().unwrap().value, "B");
+                }
+                picker
+                    .search
+                    .update(cx, |input, cx| input.set_value("B", window, cx));
+                picker.filter(None, cx);
+                assert_eq!(picker.matches.len(), 1);
+                picker.set_searchable(false, window, cx);
+                assert_eq!(picker.matches.len(), 2);
+                assert_eq!(picker.current().unwrap().value, "A");
+            });
+        });
     }
 
     #[::core::prelude::v1::test]
@@ -677,5 +758,53 @@ mod tests {
         assert_eq!(clicked_match(&options, &all, 1, &"removed"), None);
         let (filtered, _) = matching(&options, "other");
         assert_eq!(clicked_match(&options, &filtered, 0, &"retained"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn changing_the_empty_caption_preserves_the_current_row() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            let choices = ["First alias", "Second alias"].map(|label| Choice {
+                label: label.into(),
+                value: 1,
+                selected: false,
+                group: None,
+            });
+            let picker = cx.new(|cx| {
+                Picker::new(
+                    choices.to_vec(),
+                    "".into(),
+                    "None".into(),
+                    window,
+                    cx,
+                    |_, _, _| {},
+                )
+            });
+            picker.update(cx, |picker, cx| {
+                picker.cursor = 1;
+                picker.set_options(choices.to_vec(), "".into(), "Missing".into(), window, cx);
+                assert_eq!(picker.current().unwrap().label.as_ref(), "Second alias");
+                picker.set_borrowed_options(
+                    choices.iter().map(Choice::borrowed),
+                    "".into(),
+                    "Empty".into(),
+                    window,
+                    cx,
+                );
+                assert_eq!(picker.current().unwrap().label.as_ref(), "Second alias");
+                picker.set_options(Vec::new(), "".into(), "Empty".into(), window, cx);
+                picker.set_borrowed_options(
+                    std::iter::empty(),
+                    "".into(),
+                    "No entries".into(),
+                    window,
+                    cx,
+                );
+                assert!(picker.current().is_none());
+                assert_eq!(picker.empty.as_ref(), "No entries");
+            });
+        });
     }
 }

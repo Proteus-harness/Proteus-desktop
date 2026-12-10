@@ -58,7 +58,7 @@ fn event(offset: usize, text: &str, time: i64) -> Box<AppServerEvent> {
 fn run(events: &[Box<AppServerEvent>]) -> TextRun {
     let mut run = TextRun::new(events[0].clone()).unwrap();
     for event in &events[1..] {
-        run.push(event.clone());
+        run.try_push(event.clone()).unwrap();
     }
     run
 }

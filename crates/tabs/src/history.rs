@@ -3,7 +3,7 @@
 //! Moving, preview replacement and invalidating unavailable pages do not
 //! count as closing, and never fill the reopen stack.
 
-use super::{PaneId, TabLayout};
+use super::{Pane, PaneId, TabLayout};
 
 const MAX_CLOSED: usize = 1024;
 
@@ -20,20 +20,27 @@ impl TabLayout {
     /// to an unpinned tab, including another pane, rather than closing a pin.
     /// An explicit close button/context action still uses `close` directly.
     pub fn close_active(&mut self) {
-        let Some(active) = self.active(self.focused).map(str::to_string) else {
+        let Some(focused) = self.pane(self.focused) else {
             return;
         };
-        if !self.is_pinned(&active) {
-            self.close(&active);
+        let Some(active) = focused.active.as_deref() else {
+            return;
+        };
+        if !focused.is_pinned(active) {
+            let id = active.to_owned();
+            self.close(&id);
             return;
         }
-        let mut panes = self.panes();
-        panes.sort_by_key(|pane| pane.id != self.focused);
-        let next = panes
-            .into_iter()
-            .find_map(|pane| pane.tabs.get(pane.pinned).map(|tab| (pane.id, tab.clone())));
-        if let Some((pane, id)) = next {
-            self.activate(pane, &id);
+
+        let has_unpinned = |pane: &Pane| pane.pinned < pane.tabs.len();
+        let target = if has_unpinned(focused) {
+            Some(focused)
+        } else {
+            self.root.find_pane(&has_unpinned)
+        };
+        if let Some(pane) = target {
+            let id = pane.tabs[pane.pinned].clone();
+            self.activate(pane.id, &id);
         }
     }
 

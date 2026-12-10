@@ -17,6 +17,12 @@ def needs_ghostty(root, flags=()):
     explicit_offset = len(selected)
     all_features = "--all-features" in flags
     for index, flag in enumerate(flags):
+        # Cargo accepts flag clusters such as -vvFfoo and -rF foo. Only
+        # strip switches with no operand: in -pFoo the F is package data.
+        if flag.startswith(("-q", "-r", "-v")):
+            tail = flag[1:].lstrip("qrv")
+            if tail.startswith("F"):
+                flag = "-" + tail
         if flag in ("--features", "-F") and index + 1 < len(flags):
             selected.extend(re.split(r"[\s,]+", flags[index + 1]))
         elif flag.startswith("--features="):

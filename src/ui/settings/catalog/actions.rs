@@ -8,7 +8,7 @@ use crate::catalog::{
     inventory::Inventory,
     schema::{self, Catalog, Entry},
 };
-use crate::ui::prefs;
+use crate::ui::{kit, prefs};
 
 impl SettingsView {
     pub(in crate::ui::settings) fn open_catalogs(&mut self, cx: &mut Context<Self>) {
@@ -104,8 +104,8 @@ impl SettingsView {
     }
 
     pub(super) fn add_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.catalogs.url.read(cx).value().trim().to_string();
-        let branch = self.catalogs.branch.read(cx).value().trim().to_string();
+        let url = kit::trimmed_input(self.catalogs.url.read(cx));
+        let branch = kit::trimmed_input(self.catalogs.branch.read(cx));
         let source = Source {
             url,
             branch: (!branch.is_empty()).then_some(branch),

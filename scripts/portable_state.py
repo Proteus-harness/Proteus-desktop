@@ -5,18 +5,37 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
 
-from runtime_paths import (desktop_compatibility, validate_extension_protocol,
+from runtime_paths import (desktop_compatibility, validate_command, validate_extension_protocol,
                            verify_feature_requirements, verify_installed_extension_id)
 from storage_compatibility import verify_storage
 
-from component_names import SOURCE_NAMES
+from component_names import SOURCE_NAMES, primary_license_files
 
 COMPONENTS = tuple(SOURCE_NAMES)
 
 
-def read_record(base, *, verify_compatibility=False, desktop_update=None):
+def _installed_extension_manifests(root, *, require_visible):
+    if not require_visible:
+        # A replacement may repair an incomplete input base.
+        yield from root.glob("*/extension.json")
+        return
+    for package in root.iterdir():
+        if not package.is_dir():
+            continue
+        if not package.name.startswith("."):
+            # Every visible bundled directory reserves its ID in Desktop, even
+            # if it has no manifest. Read the expected path, not just glob hits.
+            yield package / "extension.json"
+        else:
+            # Hidden scratch directories are not required packages. Preserve
+            # existing completeness checks on any manifests they already carry.
+            yield from package.glob("extension.json")
+
+
+def read_record(base, *, verify_compatibility=False, desktop_update=None, retain_desktop=False):
     """Validate a package, using the same manifest reads for any compatibility check.
 
     A replacement Desktop must support the retained extensions. Otherwise the
@@ -37,20 +56,30 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
         for name in SOURCE_NAMES.values():
             if not isinstance(record["sources"][name]["commit"], str):
                 raise ValueError("missing source provenance")
-            if not (base / "share/licenses" / name).is_dir():
+            notices = base / "share/licenses" / name
+            # A selected installer can repair its input, not a final staged bundle.
+            present = any(primary_license_files(notices)) if verify_compatibility else notices.is_dir()
+            if not present:
                 raise ValueError(f"missing notices for {name}")
         if not isinstance(record["version"], str):
             raise ValueError("missing version")
-        manifests = list((base / "share/extensions").glob("*/extension.json"))
+        manifests = list(_installed_extension_manifests(
+            base / "share/extensions", require_visible=verify_compatibility or desktop_update is not None,
+        ))
         modules = list((base / "share/modules").glob("*/module.json"))
-        if not manifests or not modules or not any((base / "share/configs").rglob("*")):
+        if not manifests or not modules or not any(
+                path.is_file() for path in (base / "share/configs").rglob("*")):
             raise ValueError("empty runtime assets")
         extension_specs = []
         module_specs = []
         for path in manifests + modules:
             spec = json.loads(path.read_text())
-            program = Path(spec["command"][0])
             is_extension = path.name == "extension.json"
+            command = spec["command"]
+            if verify_compatibility or (is_extension and desktop_update is not None):
+                # A selected replacement may repair a malformed old command.
+                validate_command(command, path)
+            program = Path(command[0])
             root = path.parent if is_extension else base
             if program.is_absolute() or ".." in program.parts or not (root / program).is_file() or not os.access(root / program, os.X_OK):
                 raise ValueError(f"missing executable for {path}")
@@ -76,6 +105,13 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None):
             raise SystemExit("Ready extensions use another protocol; explicitly select "
                              "--components desktop extensions (no components are rebuilt automatically)")
         verify_feature_requirements(requirements, desktop["desktop_features"])
+    if verify_compatibility or retain_desktop:
+        # Keep repair possible, but do not build unrelated components when
+        # their retained launcher is already missing its migration helper.
+        helper = base / "share/settings-migration.py"
+        if not helper.is_file() or helper.stat().st_size == 0:
+            raise SystemExit("Packaged Desktop requires nonempty share/settings-migration.py; "
+                             "include desktop in --components to restore it")
     if verify_compatibility:
         _verify_packaged_extensions(record, extension_specs)
     if verify_compatibility or desktop_update is not None:
@@ -107,7 +143,10 @@ def _required_desktop_protocol(record):
     protocol = record.get("desktop_protocol")
     if protocol is None:
         raise SystemExit("Ready Desktop has no protocol provenance; explicitly rebuild Desktop first")
-    return protocol
+    try:
+        return validate_extension_protocol(protocol)
+    except ValueError as error:
+        raise SystemExit(f"Invalid ready Desktop provenance: {error}; explicitly rebuild Desktop first") from error
 
 
 def _verify_packaged_extensions(record, specs):
@@ -128,10 +167,13 @@ def verify_extension_source(extensions, record):
     verify_feature_requirements(requirements, record.get("desktop_features"))
 
 
-def binary_hashes(stage):
+def binary_hashes(stage, module_digests):
     result = {}
     for binary in sorted((stage / "bin").iterdir()):
         if binary.is_file():
+            if binary in module_digests:
+                result[binary.name] = module_digests[binary]
+                continue
             with binary.open("rb") as stream:
                 result[binary.name] = hashlib.file_digest(stream, "sha256").hexdigest()
     # Extension executables live outside bin; record those actual shipped bytes too.
@@ -192,21 +234,32 @@ def update_lock(destination):
     with path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Do not build or stage an update that is already unable to publish.
-        _available_backup_path(destination)
+        _publish_state(destination)
         yield
 
 
-def _available_backup_path(destination):
+def _publish_state(destination):
     previous = destination.with_name(destination.name + ".previous")
-    if previous.exists():
+    # The rollback name is occupied even if its link target is unavailable.
+    try:
+        previous.lstat()
+    except FileNotFoundError:
+        pass
+    else:
         raise SystemExit(f"Unresolved previous package at {previous}; inspect it before retrying")
-    return previous
+    # Only a directory can be moved aside and retired by rmtree after commit.
+    try:
+        mode = destination.lstat().st_mode
+    except FileNotFoundError:
+        return previous, False
+    if not stat.S_ISDIR(mode):
+        raise SystemExit(f"Expected package directory at {destination}; inspect it before retrying")
+    return previous, True
 
 
 def publish(stage, destination):
     """Rollback on a failed final rename; the old package survives all build failures."""
-    previous = _available_backup_path(destination)
-    had_previous = destination.exists()
+    previous, had_previous = _publish_state(destination)
     if had_previous:
         destination.rename(previous)
     try:

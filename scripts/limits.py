@@ -2,7 +2,7 @@
 
 `limit()` re-runs the calling script in a systemd user scope with a CPU and
 memory cap, at the lowest CPU and disk priority, and caps cargo jobs. Defaults:
-40% of the CPUs and of the memory. `PROTEUS_BUILD_SHARE=70` changes the share,
+40% of the CPUs available to the process and of the memory. `PROTEUS_BUILD_SHARE=70` changes the share,
 `PROTEUS_BUILD_SHARE=100` turns the cap off; CI (`CI` set) runs uncapped.
 """
 import math
@@ -29,7 +29,10 @@ def limit():
     if share >= 100 or os.environ.get(MARK) or os.environ.get("CI"):
         return
     os.environ[MARK] = "1"
-    cpus = os.cpu_count() or 1
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 1
     os.environ.setdefault("CARGO_BUILD_JOBS", str(max(1, math.ceil(cpus * share / 100))))
     command = [sys.executable, *sys.argv]
     if sys.platform.startswith("linux") and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):

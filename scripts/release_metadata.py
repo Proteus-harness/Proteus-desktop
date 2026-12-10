@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tomllib
 
-from component_names import SOURCE_NAMES
+from component_names import SOURCE_NAMES, primary_license_files
 
 
 _NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -95,8 +95,6 @@ def manifest(desktop, core, modules, extensions):
     }
 
 
-LICENSE_FILES = ("LICENSE", "LICENSE-GPL", "LICENSE-APACHE")
-
 # Source-relative notice paths are also their paths inside the component's
 # packaged license directory. Keep the inventory independent of copy policy.
 EXTRA_NOTICES = {
@@ -137,7 +135,7 @@ def install_component_notices(portable, name, root):
     destination = portable / "share/licenses" / name
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(parents=True)
-    primary = [relative for relative in LICENSE_FILES if (root / relative).is_file()]
+    primary = list(primary_license_files(root))
     if not primary:
         raise SystemExit(f"{root} has no license file")
     for relative in (*primary, *EXTRA_NOTICES.get(name, ())):

@@ -120,6 +120,19 @@ fn drag_addresses_the_whole_history_and_holds_position_until_the_page_arrives() 
 }
 
 #[test]
+fn empty_snapshot_releases_the_native_document_drag_before_pointer_up() {
+    let bar = fixture();
+    bar.start_drag();
+    assert!(bar.list.is_scrollbar_dragging());
+    bar.list.splice(0..50, 0); // Only the footer remains.
+    assert!(bar.set_range(None, false));
+    assert!(!bar.list.is_scrollbar_dragging());
+    assert!(bar.state.get().drag_height.is_none());
+    bar.end_drag(); // A late pointer-up must remain harmless.
+    assert!(!bar.list.is_scrollbar_dragging());
+}
+
+#[test]
 fn drag_keeps_its_extent_through_release_until_ordinary_browsing() {
     let bar = fixture();
     bar.start_drag();

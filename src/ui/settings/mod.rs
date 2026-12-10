@@ -55,7 +55,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 
-use crate::ui::kit::WorkspaceSurface as _;
+use crate::ui::kit::{self, WorkspaceSurface as _};
 
 use crate::settings::Draft;
 use crate::settings::catalog::PageId;
@@ -175,7 +175,7 @@ impl SettingsView {
                 window,
                 |this, state, event, window, cx| match event {
                     InputEvent::Change => {
-                        this.query = state.read(cx).value().trim().to_string();
+                        this.query = kit::trimmed_input(state.read(cx));
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => {
@@ -188,7 +188,7 @@ impl SettingsView {
             ),
             cx.subscribe_in(&tool_search, window, |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.tool_query = state.read(cx).value().trim().to_string();
+                    this.tool_query = kit::trimmed_input(state.read(cx));
                     cx.notify();
                 }
             }),

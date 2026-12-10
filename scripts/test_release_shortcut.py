@@ -12,7 +12,7 @@ def offline_shell_env(root):
     tools = root / "tools"
     tools.mkdir()
     # Keep optional desktop services out of these fixture processes.
-    for name in ("sh", "dirname", "readlink", "mkdir", "basename", "cp", "python3", "cat", "rm"):
+    for name in ("sh", "dirname", "readlink", "mkdir", "basename", "cp", "python3", "cat", "rm", "sed"):
         executable = sys.executable if name == "python3" else shutil.which(name)
         if executable is None:
             raise FileNotFoundError(f"Missing shell fixture tool: {name}")
@@ -22,10 +22,16 @@ def offline_shell_env(root):
 
 class ShortcutTests(unittest.TestCase):
     def test_install_does_not_force_folder_picker(self):
+        self.check_install("portable folder", '"{base}/portable folder/proteus-native"')
+
+    def test_percent_in_portable_path_is_not_an_exec_field_code(self):
+        self.check_install("portable %f 100%20", '/usr/bin/env "{base}/portable %%f 100%%20/proteus-native"')
+
+    def check_install(self, folder, expected_exec):
         source = Path(__file__).parent / "portable" / "install-shortcut"
         with tempfile.TemporaryDirectory(prefix="proteus-shortcut-test-") as temporary:
             base = Path(temporary)
-            portable = base / "portable folder"
+            portable = base / folder
             portable.mkdir()
             installer = portable / "install-shortcut"
             installer.write_bytes(source.read_bytes())
@@ -39,11 +45,44 @@ class ShortcutTests(unittest.TestCase):
             text = entry.read_text()
             self.assertIn(f"Icon={entry.stem}\n", text)
             self.assertEqual(installed_icon.read_bytes(), icon.read_bytes())
-            self.assertIn(f'Exec="{portable}/proteus-native"\n', text)
+            self.assertIn(f"Exec={expected_exec.format(base=base)}\n", text)
+            self.assertIn(f"TryExec={portable}/proteus-native\n", text)
             self.assertNotIn("--choose-workspace", text)
             subprocess.run(["sh", str(installer), "--remove"], check=True, env=env, capture_output=True)
             self.assertFalse(entry.exists())
             self.assertFalse(installed_icon.exists())
+
+    def test_help_and_invalid_arguments_never_install_or_remove_a_shortcut(self):
+        source = Path(__file__).with_name("portable") / "install-shortcut"
+        with tempfile.TemporaryDirectory(prefix="portable shortcut usage ") as temporary:
+            root = Path(temporary)
+            installer = root / "relocated bundle/install-shortcut"
+            installer.parent.mkdir()
+            shutil.copy2(source, installer)
+            bundled_icon = installer.parent / "share/icons/proteus-native.svg"
+            bundled_icon.parent.mkdir(parents=True)
+            bundled_icon.write_text("<svg/>")
+            env = offline_shell_env(root)
+            for installed in (False, True):
+                for i, (args, status) in enumerate(((["--help"], 0), (["-h"], 0), (["--uninstall"], 2),
+                                                    (["--remove", "extra"], 2), ([""], 2))):
+                    with self.subTest(installed=installed, args=args):
+                        data = root / f"data-{installed}-{i}"
+                        entry = data / "applications/dev.proteus.native.desktop"
+                        icon = data / "icons/hicolor/scalable/apps/dev.proteus.native.svg"
+                        if installed:
+                            for path in (entry, icon):
+                                path.parent.mkdir(parents=True, exist_ok=True)
+                                path.write_text("customized")
+                        result = subprocess.run(["sh", str(installer), *args], env={**env, "XDG_DATA_HOME": str(data)},
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, status)
+                        self.assertIn("Usage:", result.stderr if status else result.stdout)
+                        if installed:
+                            self.assertEqual([path.read_text() for path in (entry, icon)],
+                                             ["customized", "customized"])
+                        else:
+                            self.assertFalse(data.exists())
 
     def test_launcher_adds_missing_assets_and_preserves_restored_fragments(self):
         source = Path(__file__).parent / "portable" / "proteus-native"

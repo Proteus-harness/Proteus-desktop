@@ -44,6 +44,38 @@ fn fixture() -> (History, Transcript) {
 }
 
 #[test]
+fn active_terminal_disclosure_keeps_earlier_reasoning_out_of_disk_heights() {
+    let mut messages = rows(0, 9);
+    for message in &mut messages[1..7] {
+        message.role = "reasoning".into();
+    }
+    messages[7].role = "system".into();
+    messages[7].tool = Some(proteus_contracts::app_protocol::AppTranscriptTool {
+        parent_call_id: None,
+        terminal: Some(proteus_contracts::contracts::ToolTerminalRef {
+            id: uuid::Uuid::from_u128(99),
+            title: "terminal".into(),
+            tty: true,
+        }),
+        call_id: "terminal".into(),
+        name: "terminal".into(),
+        args: serde_json::Value::Null,
+        effective_args: None,
+        status: "running".into(),
+        result: None,
+        metadata: serde_json::Value::Null,
+    });
+    let mut live = Transcript::default();
+    live.reset(messages);
+    let entries = live.entries();
+    let opened = [entries[2].key, entries[5].key, entries[7].key];
+    assert_eq!(
+        super::disclosed_ranges(entries, |key| opened.contains(&key)),
+        vec![1..8],
+    );
+}
+
+#[test]
 fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
     let (mut history, mut live) = fixture();
     let first_live = live.entries()[0].key;
@@ -676,6 +708,29 @@ fn paging_forward_from_seek_preserves_only_real_live_overlap() {
             }
         ]
     );
+}
+
+#[test]
+fn missed_seek_retargets_only_when_the_next_request_would_differ() {
+    let (mut history, live) = fixture();
+    let target = |row| Some(ScrollTarget { row, fraction: 0.5 });
+    history.seek = target(500);
+    let cursor = history.seek_cursor().unwrap();
+    // A short or empty reply that omits this row must reach the existing
+    // rejection path, not start another read for the identical cursor.
+    for short in [page(525, 525), page(510, 525)] {
+        assert!(!history.needs_new_seek_page(cursor.before, &short));
+        assert!(history.accept_seek(&live, &cursor, short).is_none());
+    }
+    history.seek = target(100);
+    assert!(history.needs_new_seek_page(cursor.before, &page(475, 525)));
+    history.seek = target(510);
+    assert!(!history.needs_new_seek_page(cursor.before, &page(475, 525)));
+    // Distinct pointer rows near the live boundary can request the same page.
+    history.seek = target(945);
+    let clamped = history.seek_cursor().unwrap();
+    history.seek = target(948);
+    assert!(!history.needs_new_seek_page(clamped.before, &page(950, 950)));
 }
 
 #[test]

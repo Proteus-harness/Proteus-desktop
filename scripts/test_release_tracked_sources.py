@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -85,6 +86,25 @@ class TrackedSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Portable hook SDK pin mismatch"):
             portable_modules.assemble(self.core, self.modules, self.stage)
 
+    def test_unmerged_index_stages_copy_the_current_worktree_file_once(self):
+        name = "configs/in-progress.toml"
+        current = self.put(self.core, name, b"local resolution before git add", mode=0o640)
+        # A normal unresolved merge has up to three index entries for one name.
+        entries = []
+        for stage, content in enumerate((b"base", b"ours", b"theirs"), start=1):
+            oid = subprocess.check_output(["git", "hash-object", "-w", "--stdin"],
+                                          cwd=self.core, input=content).strip()
+            entries.append(b"100644 " + oid + f" {stage}\t{name}\n".encode())
+        subprocess.run(["git", "update-index", "--index-info"], cwd=self.core,
+                       input=b"".join(entries), check=True)
+
+        with patch.object(shutil, "copy2", wraps=shutil.copy2) as copy:
+            self.install_core()
+        destination = self.stage / "share" / name
+        self.assertEqual(sum(call.args == (current, destination) for call in copy.call_args_list), 1)
+        self.assertEqual(destination.read_bytes(), current.read_bytes())
+        self.assertEqual(destination.stat().st_mode & 0o777, 0o640)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "raw Linux filesystem name")
     def test_core_preserves_tracked_config_filename_bytes(self):
         raw_name = b"profile-\xff.toml"
@@ -106,6 +126,31 @@ class TrackedSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "No tracked module sources"):
             portable_modules.assemble(self.core, self.modules, self.stage)
 
+
+    def test_hook_launcher_requires_files_copied_from_the_index(self):
+        sdk, adapter = "examples/modules/hook-process", "hook/claude-command-hooks"
+        worker = b"// inert worker"
+        self.put(self.core, f"{sdk}/worker.mjs", worker)
+        self.put(self.modules, f"{adapter}/sdk-pin.json",
+                 json.dumps({"sha256": {"worker.mjs": hashlib.sha256(worker).hexdigest()}}).encode())
+        self.put(self.modules, f"{adapter}/inspect.mjs", b"// untracked inspector")
+        self.git(self.core, "add", "--", sdk)
+        self.git(self.modules, "add", "--", f"{adapter}/sdk-pin.json")
+
+        with self.assertRaisesRegex(SystemExit, "proteus-claude-hooks-inspect requires packaged file"):
+            portable_modules.assemble(self.core, self.modules, self.stage)
+        self.assertFalse((self.stage / "bin/proteus-claude-hooks-inspect").exists())
+
+        self.git(self.modules, "add", "--", f"{adapter}/inspect.mjs")
+        portable_modules.assemble(self.core, self.modules, self.stage)
+        self.assertTrue((self.stage / "bin/proteus-claude-hooks-inspect").is_file())
+
+    def test_hook_launcher_rejects_a_directory_as_its_worker(self):
+        self.put(self.stage, "share/modules/hook-process/worker.mjs/README", b"fixture")
+        with self.assertRaisesRegex(SystemExit, "proteus-hook-worker requires packaged file"):
+            portable_modules.install_launcher(self.stage, "proteus-hook-worker",
+                                              "share/modules/hook-process/worker.mjs")
+        self.assertFalse((self.stage / "bin/proteus-hook-worker").exists())
 
 if __name__ == "__main__":
     unittest.main()

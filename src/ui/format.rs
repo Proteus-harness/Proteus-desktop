@@ -1,4 +1,5 @@
 use chrono::Utc;
+use gpui_kit::component::input::{Rope, RopeExt as _};
 
 use crate::conversations::ConversationSummary;
 use crate::settings::catalog::plural;
@@ -124,26 +125,30 @@ const PREVIEW_CHARS: usize = 2_000;
 
 /// Counts are Unicode scalar values and LF-delimited lines (including a final
 /// empty line after LF), matching the streaming preview below.
-pub fn editor_needs_preview(chars: usize, lines: usize) -> bool {
-    chars > PREVIEW_CHARS || lines > PREVIEW_LINES
+pub fn editor_needs_preview(text: &Rope) -> bool {
+    text.len_chars() > PREVIEW_CHARS || text.lines_len() > PREVIEW_LINES
 }
 
-/// Shared settings and extension editor preview. None keeps short text editable;
-/// long text copies only its visible prefix and never visits the hidden tail.
-pub fn editor_preview(chars: impl Iterator<Item = char>) -> Option<String> {
+/// The editor already indexes characters and LF lines. Short text stays in
+/// the editor; only a long-text preview needs a new string.
+pub fn editor_preview(text: &Rope) -> Option<String> {
+    editor_needs_preview(text).then(|| editor_preview_prefix(text.chars()))
+}
+
+fn editor_preview_prefix(chars: impl Iterator<Item = char>) -> String {
     let mut preview = String::new();
     let mut lines = 1;
-    for (count, ch) in chars.enumerate() {
-        if count == PREVIEW_CHARS || (ch == '\n' && lines == PREVIEW_LINES) {
-            preview.truncate(preview.trim_end().len());
-            return Some(preview);
-        }
+    for ch in chars.take(PREVIEW_CHARS) {
         if ch == '\n' {
+            if lines == PREVIEW_LINES {
+                break;
+            }
             lines += 1;
         }
         preview.push(ch);
     }
-    None
+    preview.truncate(preview.trim_end().len());
+    preview
 }
 
 /// Time elapsed since the last change, displayed when the hint opens.
@@ -233,17 +238,17 @@ mod tests {
 
     #[test]
     fn values_at_the_preview_limits_stay_editable() {
-        assert_eq!(editor_preview("one\ntwo".chars()), None);
+        assert_eq!(editor_preview(&Rope::from("one\ntwo")), None);
         assert_eq!(
-            editor_preview(["line"; PREVIEW_LINES].join("\n").chars()),
+            editor_preview(&Rope::from(["line"; PREVIEW_LINES].join("\n").as_str())),
             None
         );
         assert_eq!(
-            editor_preview(["line"; PREVIEW_LINES + 1].join("\n").chars()),
+            editor_preview(&Rope::from(["line"; PREVIEW_LINES + 1].join("\n").as_str())),
             Some(["line"; PREVIEW_LINES].join("\n"))
         );
         assert_eq!(
-            editor_preview(std::iter::repeat_n('я', PREVIEW_CHARS)),
+            editor_preview(&Rope::from("я".repeat(PREVIEW_CHARS).as_str())),
             None
         );
     }
@@ -253,23 +258,25 @@ mod tests {
         let mut read = 0;
         let chars = std::iter::from_fn(|| {
             read += 1;
-            assert!(read <= PREVIEW_CHARS + 1, "read the hidden tail");
+            assert!(read <= PREVIEW_CHARS, "read the hidden tail");
             Some('я')
         });
         assert!(
-            editor_preview(chars)
-                .unwrap()
+            editor_preview_prefix(chars)
                 .chars()
                 .eq(std::iter::repeat_n('я', PREVIEW_CHARS))
         );
-        assert_eq!(read, PREVIEW_CHARS + 1);
+        assert_eq!(read, PREVIEW_CHARS);
         let mut read = 0;
         let chars = std::iter::from_fn(|| {
             read += 1;
             assert!(read <= PREVIEW_LINES * 2, "read beyond the line preview");
             Some(if read % 2 == 0 { '\n' } else { 'x' })
         });
-        assert_eq!(editor_preview(chars), Some(["x"; PREVIEW_LINES].join("\n")));
+        assert_eq!(
+            editor_preview_prefix(chars),
+            ["x"; PREVIEW_LINES].join("\n")
+        );
         assert_eq!(read, PREVIEW_LINES * 2);
     }
 }

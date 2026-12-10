@@ -14,8 +14,6 @@ import tomllib
 from pathlib import Path
 
 LICENSES = {"GPL-3.0-or-later": "LICENSE-GPL", "Apache-2.0": "LICENSE-APACHE"}
-# Retain native globbing for Windows case folding and pre-Path.walk error policy.
-_PRUNED_WALK = os.name == "posix" and hasattr(Path, "walk")
 # Zed crates published under Apache-2.0 (`license` in their Cargo.toml).
 ZED_APACHE = re.compile(r"crates/(gpui\w*|collections|refineable|sum_tree|util|util_macros|scheduler"
                         r"|http_client|path|watch|zlog|ztracing\w*|extension_api)/")
@@ -32,6 +30,10 @@ MIT_CLAUSES = (
     'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR '
     'IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, '
     'FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.',
+    'IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, '
+    'DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, '
+    'ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER '
+    'DEALINGS IN THE SOFTWARE.',
 )
 
 
@@ -49,7 +51,7 @@ def check_vendor_mit(crate):
 
 def license_of(manifest, package, workspace):
     value = package.get("license")
-    if isinstance(value, dict) and value.get("workspace"):
+    if isinstance(value, dict) and value.get("workspace") is True:
         value = workspace.get("license")
     if "license-file" in package:
         return None, f"{manifest}: use `license`, not `license-file`"
@@ -57,24 +59,19 @@ def license_of(manifest, package, workspace):
 
 
 def walk_sources(root, excluded):
-    if root.is_dir():
-        # Python 3.12's recursive glob uses Path.walk as well. In particular
-        # it propagates iteration failures that os.walk can suppress.
-        for directory, subdirs, files in root.walk():
-            subdirs[:] = [name for name in subdirs if name not in excluded]
-            yield directory, subdirs, files
+    # An incomplete checkout must never produce "licenses ok". Both glob
+    # and walk's default callback can silently skip unreadable directories.
+    def failed(error):
+        raise error
 
-
-def filtered_glob(root, pattern, excluded):
-    return (path for path in root.glob(pattern) if excluded.isdisjoint(path.relative_to(root).parts))
+    for directory, subdirs, files in os.walk(root, onerror=failed):
+        subdirs[:] = [name for name in subdirs if name not in excluded]
+        yield Path(directory), subdirs, files
 
 
 def package_manifests(root):
     # Git administrative data is not part of the source checkout.
     excluded = {"build", "target", ".git"}
-    if not _PRUNED_WALK:
-        yield from filtered_glob(root, "**/Cargo.toml", excluded)
-        return
     for directory, _, _ in walk_sources(root, excluded):
         # Keep native literal matching (including on case-insensitive mounts).
         yield from directory.glob("Cargo.toml")
@@ -83,12 +80,9 @@ def package_manifests(root):
 def apache_sources(crate):
     # An Apache crate still checks source under build, but not under target.
     excluded = {"target", ".git"}
-    if not _PRUNED_WALK:
-        yield from filtered_glob(crate, "**/*.rs", excluded)
-        return
     for directory, subdirs, files in walk_sources(crate, excluded):
         for name in chain(subdirs, files):
-            if name.endswith(".rs"):
+            if os.path.normcase(name).endswith(".rs"):
                 yield directory / name
 
 
@@ -139,7 +133,10 @@ def check(root):
 
 
 if __name__ == "__main__":
-    problems = check(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1])
+    try:
+        problems = check(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1])
+    except OSError as error:
+        raise SystemExit(f"Cannot check licenses: {error}") from error
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:

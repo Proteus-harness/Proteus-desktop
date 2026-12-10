@@ -10,11 +10,11 @@ A full run returns the real test status, including known baseline failures;
 this runner never converts a failing vendor suite into a successful gate.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -87,6 +87,12 @@ def read_host_manifest(root):
     return tomllib.loads((root / "Cargo.toml").read_text())
 
 
+def toml_path(path):
+    # TOML accepts Unicode scalars, not JSON's UTF-16 surrogate pairs.
+    # DEL is legal in JSON strings but must stay escaped in TOML.
+    return json.dumps(str(path), ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
 def manifest(package, root=ROOT, *, host=None):
     """Project the manifest and source links; compile the unmodified checkout."""
     source = root / "vendor" / package
@@ -95,13 +101,16 @@ def manifest(package, root=ROOT, *, host=None):
     source_links(source, destination)
     original = (source / "Cargo.toml").read_text()
     metadata = tomllib.loads(original)
-    lib = metadata["lib"].get("path", "src/lib.rs")
-    original = original.replace('path = ' + json.dumps(lib),
-                                'path = ' + json.dumps(str(source / lib)), 1)
+    # Cargo discovers an implicit src/lib.rs through the projected src link.
+    # There is no library path to rewrite in that case.
+    lib = metadata.get("lib", {}).get("path")
+    if lib is not None:
+        original = original.replace('path = ' + json.dumps(lib),
+                                    'path = ' + toml_path(source / lib), 1)
     if isinstance(metadata["package"].get("build"), str):
         build = metadata["package"]["build"]
         original = original.replace('build = ' + json.dumps(build),
-                                    'build = ' + json.dumps(str(source / build)), 1)
+                                    'build = ' + toml_path(source / build), 1)
     if host is None:
         host = read_host_manifest(root)
     original = development_profiles(original, host.get("profile", {}))
@@ -109,15 +118,20 @@ def manifest(package, root=ROOT, *, host=None):
     original += "\n[workspace]\n\n[patch.crates-io]\n"
     for name, value in sorted(patches.items()):
         if name != package:
-            original += f'{name} = {{ path = {json.dumps(str(root / value["path"]))} }}\n'
+            original += f'{name} = {{ path = {toml_path(root / value["path"])} }}\n'
     path = destination / "Cargo.toml"
     if not path.exists() or path.read_text() != original:
         path.write_text(original)
     lock = destination / "Cargo.lock"
-    # Seed production dependency versions; Cargo adds upstream dev dependencies
-    # to this private lock. Repeated runs retain the resolved test graph.
-    if not lock.exists():
-        shutil.copy2(root / "Cargo.lock", lock)
+    # Cargo extends the seed with dev dependencies. Preserve that private graph
+    # only while the production lock it was derived from is unchanged.
+    seed = (root / "Cargo.lock").read_bytes()
+    digest = hashlib.sha256(seed).digest()
+    stamp = destination.with_name(f".{package}-lock-seed")
+    if not lock.exists() or not stamp.exists() or stamp.read_bytes() != digest:
+        stamp.unlink(missing_ok=True)
+        lock.write_bytes(seed)
+        stamp.write_bytes(digest)
     return path
 
 

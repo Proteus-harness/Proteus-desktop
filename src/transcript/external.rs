@@ -3,7 +3,7 @@ use super::{Change, Entry, Role, Transcript};
 use crate::agents::codex::{Item, ItemKind};
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 const MAX_DELTA_TEXT: usize = 128 * 1024;
 
@@ -218,6 +218,31 @@ impl Transcript {
             .map(|((turn, item), _)| (turn.as_str(), item.as_str()))
     }
 
+    /// Items already represented through this row, excluding newer resident rows.
+    /// Walk the identity table once instead of reverse-searching it per row.
+    pub(crate) fn external_item_ids_through(&self, end: usize) -> HashSet<String> {
+        let rows = &self.entries[..=end];
+        // A one-item clipped window needs no membership table.
+        if let [row] = rows {
+            return self
+                .external_identity(row.key)
+                .map(|(_, item)| item.to_owned())
+                .into_iter()
+                .collect();
+        }
+        let mut wanted: HashSet<_> = rows.iter().map(|row| row.key).collect();
+        let mut ids = HashSet::new();
+        for ((_, item), key) in &self.external_ids {
+            if wanted.remove(key) {
+                ids.insert(item.clone());
+                if wanted.is_empty() {
+                    break;
+                }
+            }
+        }
+        ids
+    }
+
     /// Keep one scalar lower bound on unused bytes in the live Codex binding.
     /// Only an in-place delta can have a bounded growth; inserts and replacements
     /// require a recount, including row overhead, nested JSON and evictions.
@@ -280,18 +305,23 @@ impl Transcript {
 
     pub(crate) fn external_prepend(&mut self, items: Vec<Item>) -> Change {
         let old_count = self.entries.len();
-        let mut prefix = self.empty_window();
+        let mut prefix = None;
         for item in items {
             let identity = (item.turn_id, item.id);
             if self.external_index(&identity).is_none() {
                 let (turn_id, id) = identity;
-                prefix.external_upsert(Item {
-                    turn_id,
-                    id,
-                    ..item
-                });
+                prefix
+                    .get_or_insert_with(|| self.empty_window())
+                    .external_upsert(Item {
+                        turn_id,
+                        id,
+                        ..item
+                    });
             }
         }
+        let Some(mut prefix) = prefix else {
+            return Change::None;
+        };
         let inserted = prefix.entries.len();
         prefix.entries.append(&mut self.entries);
         self.entries = prefix.entries;
@@ -342,6 +372,19 @@ mod tests {
         assert_eq!(transcript.entries().len(), 2);
     }
     #[::core::prelude::v1::test]
+    fn external_item_set_follows_the_display_slice_not_key_or_map_order() {
+        let mut transcript = Transcript::default();
+        transcript.external_upsert(item("local", "turn", "current", true));
+        transcript.external_upsert(item("later", "turn", "later", true));
+        transcript.external_reidentify("turn", "local", "turn", "server");
+        transcript.external_prepend(vec![item("older", "turn", "older", true)]);
+        assert_eq!(
+            transcript.external_item_ids_through(1),
+            HashSet::from(["older".to_owned(), "server".to_owned()])
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn streaming_retention_is_utf8_bounded_and_unchanged_rows_share_text() {
         let mut transcript = Transcript::default();
         transcript.external_upsert(item("a", "t", "", false));
@@ -374,6 +417,34 @@ mod tests {
         assert_eq!(transcript.entries()[1].key, key);
         transcript.external_trim_budget(1, usize::MAX);
         assert_eq!(transcript.external_ids.len(), 1);
+    }
+    #[::core::prelude::v1::test]
+    fn fully_overlapping_older_page_keeps_the_current_window() {
+        let mut transcript = Transcript::default();
+        transcript.external_upsert(item("i", "newer-turn", "live", true));
+        let start = transcript.entries().as_ptr();
+        let key = transcript.entries()[0].key;
+        for page in [vec![], vec![item("i", "newer-turn", "stale", true)]] {
+            assert_eq!(transcript.external_prepend(page), Change::None);
+            assert_eq!(transcript.entries().as_ptr(), start);
+            assert_eq!(transcript.entries()[0].key, key);
+            assert_eq!(transcript.entries()[0].text.as_ref(), "live");
+        }
+
+        // The same item id in a different turn is a real prepend.
+        assert_eq!(
+            transcript.external_prepend(vec![
+                item("i", "older-turn", "older", true),
+                item("i", "newer-turn", "stale", true),
+            ]),
+            Change::Spliced {
+                start: 0,
+                removed: 0,
+                inserted: 1,
+            }
+        );
+        assert_eq!(transcript.entries()[0].text.as_ref(), "older");
+        assert_eq!(transcript.entries()[1].key, key);
     }
     #[::core::prelude::v1::test]
     fn paused_reader_snapshot_survives_live_eviction_with_identical_row_keys() {

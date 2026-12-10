@@ -30,7 +30,10 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
+        let caption_color = theme.muted_foreground;
+        let input_background = kit::composer_background(theme);
+        let dock_background = kit::composer_dock_background(theme);
         let dock = self.render_activity_dock(window, cx);
         let start = (self.extras)(cx.entity_id(), ComposerSlot::ControlsStart, cx);
         let end = (self.extras)(cx.entity_id(), ComposerSlot::ControlsEnd, cx);
@@ -39,13 +42,13 @@ impl Chat {
             v_flex()
                 .w_full()
                 .max_w(prefs::chat_width(cx))
-                .children(self.saved_history_caption().map(|caption| {
+                .children(self.showing_saved_history().then(|| {
                     div()
                         .px_2()
                         .pb_1()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(caption)
+                        .text_color(caption_color)
+                        .child("Показана сохранённая история")
                 }))
                 .children(banner)
                 .children(dock.map(|dock| {
@@ -55,27 +58,17 @@ impl Chat {
                         .mb_neg_2()
                         .surface_frame(cx)
                         .rounded_b(px(0.))
-                        .bg(kit::composer_dock_background(&theme))
+                        .bg(dock_background)
                         .child(dock)
                 }))
                 .child(
                     div()
                         .relative()
                         .surface_frame(cx)
-                        .bg(kit::composer_background(&theme))
+                        .bg(input_background)
                         .child(self.render_input_box(start, end, cx)),
                 ),
         )
-    }
-
-    fn saved_history_caption(&self) -> Option<&'static str> {
-        // Transport can connect before the first authoritative snapshot.
-        // The early saved page remains the source of the displayed history.
-        (self.codex.is_none()
-            && self.session.durable_id().is_none()
-            && self.history.turn_cursor().is_some()
-            && !self.session.transcript.entries().is_empty())
-        .then_some("Показана сохранённая история")
     }
 
     fn render_connection_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -146,25 +139,27 @@ impl Chat {
             .map(|pending| pending.queued_user_messages.as_slice())
             .unwrap_or_default();
 
-        let attach = kit::button("attach")
-            .when(!self.attachments_loading, |button| {
-                button.icon(IconName::Plus)
-            })
-            .when(self.attachments_loading, |button| {
-                button.child(Spinner::new().small())
-            })
-            .hint(
-                if self.attachments_loading {
-                    "Загружаю изображения"
-                } else {
-                    "Прикрепить изображения"
-                },
-                cx,
-            )
-            .quiet(cx)
-            .small()
-            .disabled(!session.connected || self.attachments_loading)
-            .on_click(cx.listener(|this, _, window, cx| this.choose_images(window, cx)));
+        let attach = self.supports_core().then(|| {
+            kit::button("attach")
+                .when(!self.attachments_loading, |button| {
+                    button.icon(IconName::Plus)
+                })
+                .when(self.attachments_loading, |button| {
+                    button.child(Spinner::new().small())
+                })
+                .hint(
+                    if self.attachments_loading {
+                        "Загружаю изображения"
+                    } else {
+                        "Прикрепить изображения"
+                    },
+                    cx,
+                )
+                .quiet(cx)
+                .small()
+                .disabled(!self.can_pick_images())
+                .on_click(cx.listener(|this, _, window, cx| this.choose_images(window, cx)))
+        });
         let stop = (session.connected && running).then(|| {
             kit::icon_button("stop")
                 .icon(IconName::Square)
@@ -210,7 +205,7 @@ impl Chat {
                     .flex_wrap()
                     .gap_x_2()
                     .gap_y_1()
-                    .children(self.supports_core().then_some(attach))
+                    .children(attach)
                     .children(start)
                     .child(
                         h_flex()

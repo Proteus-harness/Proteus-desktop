@@ -272,7 +272,7 @@ fn batched_answer_deltas_do_not_overwrite_reasoning_with_the_same_message_id() {
         })
     };
     let mut run = TextRun::new(event(0, "an")).unwrap();
-    run.push(event(2, "swer"));
+    run.try_push(event(2, "swer")).unwrap();
     transcript.apply_text_run(&run);
     assert_eq!(transcript.entries().len(), 2);
     assert_eq!(&*transcript.entries()[0].text, "thought");

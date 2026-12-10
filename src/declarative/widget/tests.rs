@@ -779,3 +779,33 @@ fn tone_accepts_unescaped_and_escaped_strings_without_changing_validation() {
     let wrong_type = serde_json::from_str::<Tone>("17").unwrap_err();
     assert!(wrong_type.to_string().starts_with("invalid type: integer "));
 }
+
+#[test]
+fn node_any_stops_inside_a_nested_tab_without_losing_full_visitation() {
+    let root: Node = serde_json::from_value(json!({"type":"fill","children":[
+        {"type":"divider"},
+        {"type":"tabs","tabs":[{"label":"tab","children":[
+            {"type":"sortable","id":"order","action":"move","items":[
+                {"id":"box","label":"Box","children":[
+                    {"type":"setting_row","id":"q","label":"Q","control":{"type":"divider"}},
+                    {"type":"spacer"}
+                ]}
+            ]}
+        ]}]},
+        {"type":"spacer"}
+    ]}))
+    .unwrap();
+    let mut nodes = Vec::new();
+    root.visit(&mut |node| nodes.push(node));
+    assert_eq!(nodes.len(), 8);
+    for stop in 0..=nodes.len() {
+        let mut seen = 0;
+        let found = root.any(&mut |node| {
+            assert!(std::ptr::eq(node, nodes[seen]));
+            seen += 1;
+            seen == stop + 1
+        });
+        assert_eq!(seen, (stop + 1).min(nodes.len()));
+        assert_eq!(found, stop < nodes.len());
+    }
+}

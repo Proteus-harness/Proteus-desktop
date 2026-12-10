@@ -158,8 +158,16 @@ fn catalog_reports_limits_and_keeps_manual_file_selection_available() {
     for number in 0..=MAX_CONFIGS {
         fixture.file(&format!("configs/{number:04}.toml"));
     }
+    // Reaching the cap inside configs must also stop the enclosing root scan.
+    fixture.file("z-after.toml");
     let catalog = discover(Some(fixture.0.clone()), None);
     assert_eq!(catalog.files.len(), MAX_CONFIGS);
+    assert!(
+        catalog
+            .files
+            .iter()
+            .all(|file| file.relative.starts_with("configs/"))
+    );
     assert!(catalog.problem.unwrap().contains("другой файл"));
     assert!(
         discover(Some(fixture.0.join("not-installed")), None)

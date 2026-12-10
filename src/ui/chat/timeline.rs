@@ -2,10 +2,8 @@
 
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, Placement};
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTurns;
@@ -24,7 +22,7 @@ use crate::ui::{
 };
 
 mod bookmarks;
-use bookmarks::{bookmark_menu, next_bookmark_request, toggle_bookmark};
+use bookmarks::{bookmark_menu, marker_bookmark_item, next_bookmark_request};
 
 const MARK_HEIGHT: f32 = 9.;
 const TOP_INSET: f32 = 16.;
@@ -196,12 +194,13 @@ impl Timeline {
         let Some((api, request)) = self.begin_index(chat.read(cx)) else {
             return;
         };
-        let dir = request.session.clone();
-        let revision = request.revision.clone();
         cx.spawn(async move |timeline, cx| {
-            let result = cx
+            let (request, result) = cx
                 .background_executor()
-                .spawn(async move { api.history_turns(&dir, &revision) })
+                .spawn(async move {
+                    let result = api.history_turns(&request.session, &request.revision);
+                    (request, result)
+                })
                 .await;
             timeline
                 .update(cx, |this, cx| this.finish_index(request, result, cx))
@@ -559,25 +558,11 @@ fn marker(
                 jump(chat, row, cx);
             });
         })
-        .right_click_menu(move |menu, _, _| {
-            let chat = bookmark_chat.clone();
-            let label = if bookmarked {
-                "Убрать закладку"
-            } else {
-                "Добавить закладку"
-            };
-            let icon = if bookmarked {
-                IconName::BookmarkMinus
-            } else {
-                IconName::BookmarkPlus
-            };
-            menu.item(
-                PopupMenuItem::new(label)
-                    .icon(Icon::new(icon))
-                    .on_click(move |_, _, cx| {
-                        let _ = chat.update(cx, |chat, cx| toggle_bookmark(chat, row, ordinal, cx));
-                    }),
-            )
+        .right_click_menu(move |menu, _, cx| {
+            match marker_bookmark_item(&bookmark_chat, row, ordinal, cx) {
+                Some(item) => menu.item(item),
+                None => menu,
+            }
         })
         .trigger_style(
             StyleRefinement::default()

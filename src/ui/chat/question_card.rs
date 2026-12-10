@@ -25,7 +25,7 @@ impl UserInputDrafts {
         window: &mut Window,
         cx: &mut Context<Chat>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
+        let muted_foreground = cx.theme().muted_foreground;
         let rid = request.request_id.clone();
         let count = request.questions.len();
         let page = self.page(request);
@@ -47,7 +47,7 @@ impl UserInputDrafts {
             h_flex()
                 .gap_1()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(muted_foreground)
                 .child(
                     kit::button(SharedString::from(format!("question-back-{rid}")))
                         .icon(IconName::ChevronLeft)
@@ -239,7 +239,7 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> bool {
         let composer = self.composer.read(cx);
-        if !composer.value().is_empty() || !composer.focus_handle(cx).is_focused(window) {
+        if composer.text().len() != 0 || !composer.focus_handle(cx).is_focused(window) {
             return false;
         }
         let Some(pending) = self.session.pending.as_ref() else {
@@ -261,13 +261,12 @@ impl Chat {
         let Some(option) = digit.checked_sub(1).and_then(|ix| question.options.get(ix)) else {
             return false;
         };
-        let (rid, qid, label) = (
-            request.request_id.clone(),
-            question.id.clone(),
-            option.label.clone(),
+        self.user_input.toggle(
+            &request.request_id,
+            &question.id,
+            &option.label,
+            question.multi_select,
         );
-        let multi = question.multi_select;
-        self.user_input.toggle(&rid, &qid, &label, multi);
         cx.notify();
         true
     }

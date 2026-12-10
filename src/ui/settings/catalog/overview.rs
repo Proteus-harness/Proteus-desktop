@@ -172,13 +172,14 @@ impl SettingsView {
             } else {
                 format!("{name} · {count}")
             };
-            let categories = categories(catalog);
+            let categories = category_chips(catalog);
             let scope = |category: Option<String>| Scope {
                 source: source.clone(),
                 category,
             };
             let whole = scope(None);
-            card(hashed_id("catalog-overview-source", &source.key()), cx)
+            let source_key = source.key();
+            card(hashed_id("catalog-overview-source", &source_key), cx)
                 .child(
                     package_heading(
                         Icon::new(Lucide::GitBranch).tone(IconTone::Muted),
@@ -190,23 +191,18 @@ impl SettingsView {
                     )
                     .flex_none(),
                 )
-                .when(categories.len() > 1, |card| {
+                .when(!categories.is_empty(), |card| {
                     card.child(h_flex().w_full().min_w_0().flex_wrap().gap_2().children(
                         categories.into_iter().map(|(id, title, count)| {
-                            let scope = scope(Some(id.clone()));
-                            kit::button(hashed_id(
-                                "catalog-overview-category",
-                                &(source.key(), &id),
-                            ))
-                            .faded_label(format!("{title} · {count}"))
-                            .xsmall()
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            let scope = scope(Some(id.to_owned()));
+                            kit::button(hashed_id("catalog-overview-category", &(&source_key, id)))
+                                .faded_label(format!("{title} · {count}"))
+                                .xsmall()
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.catalogs.scope = Some(scope.clone());
                                     cx.notify();
-                                },
-                            ))
+                                }))
                         }),
                     ))
                 })
@@ -279,28 +275,39 @@ impl SettingsView {
     }
 }
 
-/// Categories of a catalog in its own order with their entry counts.
-fn categories(catalog: &Catalog) -> Vec<(String, String, usize)> {
-    let mut found: Vec<(String, String, usize)> = Vec::new();
-    for entry in &catalog.entries {
-        match found.iter_mut().find(|(id, ..)| *id == entry.category) {
-            Some((.., count)) => *count += 1,
-            None => found.push((
-                entry.category.clone(),
-                category_title(catalog, &entry.category),
-                1,
-            )),
+/// Show category filters only when they distinguish entries. Declared categories
+/// follow the manifest; unlisted ones keep the order in which entries use them.
+fn category_chips(catalog: &Catalog) -> Vec<(&str, &str, usize)> {
+    let Some((first, rest)) = catalog.entries.split_first() else {
+        return Vec::new();
+    };
+    let Some(next) = rest
+        .iter()
+        .position(|entry| entry.category != first.category)
+    else {
+        return Vec::new();
+    };
+
+    let mut counts = std::collections::BTreeMap::new();
+    counts.insert(first.category.as_str(), next + 1);
+    for entry in &rest[next..] {
+        *counts.entry(entry.category.as_str()).or_default() += 1;
+    }
+
+    let mut chips = Vec::with_capacity(counts.len());
+    for category in &catalog.categories {
+        if let Some(count) = counts.remove(category.id.as_str()) {
+            chips.push((category.id.as_str(), category.title.as_str(), count));
         }
     }
-    let order = |id: &str| {
-        catalog
-            .categories
-            .iter()
-            .position(|category| category.id == id)
-            .unwrap_or(usize::MAX)
-    };
-    found.sort_by_key(|(id, ..)| order(id));
-    found
+    if !counts.is_empty() {
+        for entry in &catalog.entries {
+            if let Some(count) = counts.remove(entry.category.as_str()) {
+                chips.push((entry.category.as_str(), entry.category.as_str(), count));
+            }
+        }
+    }
+    chips
 }
 
 fn category_title(catalog: &Catalog, id: &str) -> String {
@@ -379,4 +386,40 @@ fn muted(text: String, cx: &App) -> Div {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(faded(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::category_chips;
+    use crate::catalog::schema::Category;
+    use crate::ui::settings::catalog::tests::catalog;
+
+    #[test]
+    fn category_chips_count_entries_in_display_order_and_hide_trivial_filters() {
+        let mut listing = catalog(&["one", "two", "three", "four", "five", "six"]);
+        assert!(category_chips(&listing).is_empty());
+        for (entry, id) in listing
+            .entries
+            .iter_mut()
+            .zip(["c", "x", "a", "c", "b", "x"])
+        {
+            entry.category = id.to_owned();
+        }
+        listing.categories = [("a", "Alpha"), ("c", "Charlie"), ("d", "Unused")]
+            .into_iter()
+            .map(|(id, title)| Category {
+                id: id.to_owned(),
+                title: title.to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            category_chips(&listing),
+            [
+                ("a", "Alpha", 1),
+                ("c", "Charlie", 2),
+                ("x", "x", 2),
+                ("b", "b", 1)
+            ]
+        );
+    }
 }

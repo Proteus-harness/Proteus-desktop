@@ -8,14 +8,16 @@ impl TabLayout {
     /// Duplicate ids remain a single tab and pinned tabs stay pinned.
     pub fn include_window(&mut self, other: &Self) {
         let focused = self.focused;
-        let active = self.active(focused).map(str::to_owned);
+        let had_active_tab = self.active(focused).is_some();
         let command_chat = self.active_chat(None).or_else(|| other.active_chat(None));
-        let panes: Vec<_> = self
-            .panes()
-            .into_iter()
-            .filter(|pane| pane.active.is_some())
-            .map(|pane| (pane.id, pane.active.clone(), pane.history.clone()))
-            .collect();
+        // Opening imported tabs consults the active tab, not its visit history.
+        // Park the original histories and discard the temporary import visits.
+        let mut panes = Vec::new();
+        self.root.for_each_pane_mut(&mut |pane| {
+            if let Some(active) = &pane.active {
+                panes.push((pane.id, active.clone(), std::mem::take(&mut pane.history)));
+            }
+        });
         for pane in other.panes() {
             for id in &pane.tabs {
                 if self.contains(id) {
@@ -28,11 +30,11 @@ impl TabLayout {
         }
         for (id, active, history) in panes {
             let pane = self.root.pane_mut(id).expect("existing pane remains open");
-            pane.active = active;
+            pane.active = Some(active);
             pane.history = history;
         }
         self.focused = focused;
-        if active.is_none()
+        if !had_active_tab
             && let Some(active) = other.active(other.focused)
             && let Some(pane) = self.pane_of(active)
         {
@@ -68,6 +70,8 @@ mod tests {
         let mut source = TabLayout::default();
         source.open("chat:/first", |_| false);
         source.open("files:one.rs", |_| false);
+        source.open("files:two.rs", |_| false);
+        source.open("files:one.rs", |_| false);
         let mut target = TabLayout::default();
         target.open("terminal:1", |_| false);
         target.set_pinned("terminal:1", true);
@@ -84,8 +88,11 @@ mod tests {
                 .iter()
                 .map(|pane| pane.tabs.len())
                 .sum::<usize>(),
-            3
+            4
         );
+        // Closing the focused tab follows local visits, not the imported one.
+        saved.close("files:one.rs");
+        assert_eq!(saved.active(saved.focused), Some("files:two.rs"));
         assert_eq!(target, target_before);
         assert_eq!(saved.validate(), Ok(()));
     }

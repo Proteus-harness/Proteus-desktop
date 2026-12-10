@@ -113,6 +113,10 @@ fn behavior_actions_keep_unknown_tags_reject_stale_edits_and_keep_explicit_empty
     let (_, view) = view(&mut cx);
     view.update(&mut cx, |view, cx| {
         view.accept(mode_snapshot(None));
+        let revision = view.tag_revision();
+        view.override_behavior_list("review", ModeList::Tools, false, cx);
+        view.override_behavior_list("review", ModeList::Hooks, true, cx);
+        assert_eq!(view.tag_revision(), revision, "reselecting isn't an edit");
         let expected = vec![json!("unknown-hook")];
         assert!(view.apply_behavior_tag_edit(
             "review",

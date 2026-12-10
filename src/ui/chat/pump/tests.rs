@@ -17,7 +17,7 @@ fn session_shutdown_only_emits_session_state_and_preserves_shared_api_identity()
         gpui_kit::init(cx);
         crate::ui::prefs::init_in_memory(cx);
     });
-    let window = cx.add_empty_window();
+    let mut window = cx.add_empty_window().clone();
     let api = Api::new("http://127.0.0.1:1", "synthetic-unused-token");
     let connection = api.connection_id();
     let chat = window.update(|window, cx| {
@@ -78,6 +78,7 @@ fn session_shutdown_only_emits_session_state_and_preserves_shared_api_identity()
 
     chat.update(&mut cx, |chat, cx| {
         chat.api = Some(api);
+        assert!(chat.can_pick_images());
         assert!(chat.apply(PumpItem::Event(Box::new(AppServerEvent::Shutdown)), cx));
         assert_eq!(chat.api.as_ref().unwrap().connection_id(), connection);
         assert_eq!(chat.session.state(), ChatState::Trouble("Сессия закрыта"));
@@ -91,7 +92,10 @@ fn session_shutdown_only_emits_session_state_and_preserves_shared_api_identity()
         );
         assert!(chat.session.execution.last.is_none());
     });
+    // A still-mounted attachment action must not open a file picker after shutdown.
+    window.update(|window, cx| chat.update(cx, |chat, cx| chat.choose_images(window, cx)));
     cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths());
     assert_eq!(
         &*events.borrow(),
         &[true],

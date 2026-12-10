@@ -96,9 +96,13 @@ impl TabLayout {
         let pinned = std::mem::take(&mut closed.pinned);
         let active = closed.active.take();
         let merged = self.root.pane_mut(target).expect("pane exists");
-        for (ix, tab) in tabs.iter().enumerate() {
-            merged.insert(tab, None, ix < pinned);
-        }
+        let start = merged.tabs.len();
+        let incoming_pins = pinned.min(tabs.len());
+        merged.tabs.extend(tabs);
+        // Place incoming pins between our pins and our ordinary tabs, preserving
+        // order within both groups without copying IDs or shifting once per pin.
+        merged.tabs[merged.pinned..start + incoming_pins].rotate_right(incoming_pins);
+        merged.pinned += incoming_pins;
         if self.focused == pane
             && let Some(active) = active
         {

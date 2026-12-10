@@ -133,7 +133,7 @@ impl Chat {
         if self.codex.is_some() {
             return self.render_codex_dock(window, cx);
         }
-        let theme = cx.theme().clone();
+        let muted_foreground = cx.theme().muted_foreground;
         let max_details = prefs::scaled(360.)
             .to_pixels(window.rem_size())
             .min(window.viewport_size().height * 0.4);
@@ -247,7 +247,7 @@ impl Chat {
                 .child(motion::chevron(
                     SharedString::from(format!("{key}-chevron")),
                     open,
-                    theme.muted_foreground,
+                    muted_foreground,
                     cx,
                 ))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -333,7 +333,7 @@ impl Chat {
                                 .min_w_0()
                                 .max_w(prefs::scaled(320.))
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_color(muted_foreground)
                                 .child(fade::faded(summary))
                         }))
                         .child(h_flex().ml_auto().gap_1().children(end)),

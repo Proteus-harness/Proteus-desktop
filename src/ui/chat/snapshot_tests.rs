@@ -133,6 +133,12 @@ fn rows(start: usize, end: usize) -> Vec<AppTranscriptMessage> {
 
 #[test]
 fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
+    for start in [0, 10] {
+        assert_saved_tail_reconciled(start);
+    }
+}
+
+fn assert_saved_tail_reconciled(start: usize) {
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -146,9 +152,9 @@ fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
                 "/saved/chat".into(),
                 AppTranscriptPage {
                     revision: "saved".into(),
-                    start: 10,
-                    total: 13,
-                    messages: rows(10, 13),
+                    start,
+                    total: start + 3,
+                    messages: rows(start, start + 3),
                     base: None,
                 },
                 std::rc::Rc::new(|_, _, _| None),
@@ -159,7 +165,7 @@ fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
     });
     chat.update(&mut cx, |chat, cx| {
         let entries = chat.display_transcript().entries();
-        assert_eq!(&*entries[0].text, "row 10");
+        assert_eq!(&*entries[0].text, format!("row {start}"));
         assert_eq!(entries.len(), 3);
         let first_key = entries[0].key;
         let first_text = entries[0].text.clone();
@@ -167,16 +173,18 @@ fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
         assert!(!chat.supports_core());
         assert!(!chat.session.connected);
         assert!(chat.session.durable_id().is_none());
+        assert!(chat.showing_saved_history());
         chat.apply(PumpItem::Connected, cx);
+        assert!(chat.showing_saved_history());
         chat.apply(
             PumpItem::Event(Box::new(snapshot(
                 None,
                 "live",
                 1,
-                rows(10, 14),
+                rows(start, start + 4),
                 Some(AppTranscriptCursor {
                     revision: "live".into(),
-                    before: 10,
+                    before: start,
                     base: None,
                 }),
             ))),
@@ -185,10 +193,11 @@ fn saved_tail_display_is_reconciled_with_the_first_live_snapshot() {
         let entries = chat.display_transcript().entries();
         assert_eq!(entries[0].key, first_key);
         assert!(std::sync::Arc::ptr_eq(&first_text, &entries[0].text));
-        assert_eq!(&*entries[3].text, "row 13");
+        assert_eq!(&*entries[3].text, format!("row {}", start + 3));
         assert_eq!(chat.row_of(entries[3].key), Some(3));
         assert_eq!(entries.len(), 4);
         assert_eq!(chat.session.durable_id(), Some(id(1)));
+        assert!(!chat.showing_saved_history());
     });
 }
 

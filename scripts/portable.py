@@ -26,7 +26,7 @@ from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCOD
                             binary_hashes, clear_modules,
                             publish, read_bundled_module, read_record, update_lock,
                             verify_extension_source)
-from runtime_paths import desktop_compatibility
+from runtime_paths import desktop_compatibility, portable_destination
 from release_archive import normalize_member, open_archive
 from release_metadata import (forge_build_environment, install_component_notices,
                               source_record, version, write_manifest)
@@ -50,6 +50,13 @@ def install_file(source, target, executable=False):
         target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def remove_packaged_tree(path):
+    # These components replace whole directories, not individual files.
+    # Do not overlay fresh input on a partially removed old tree.
+    if path.exists() or path.is_symlink():
+        shutil.rmtree(path)
+
+
 def install_desktop(stage, flags):
     environment = prepare_desktop(NATIVE, flags)
     if "--release" in flags:
@@ -57,7 +64,7 @@ def install_desktop(stage, flags):
     client = build_binary(NATIVE, "proteus-native", "proteus-native", flags,
                           NATIVE / "Cargo.toml", environ=environment)
     install_file(client, stage / "bin/proteus-native", True)
-    shutil.rmtree(stage / "share/icons", ignore_errors=True)
+    remove_packaged_tree(stage / "share/icons")
     install_file(NATIVE / "assets/icon.png", stage / "share/icons/proteus-native.png")
     install_file(NATIVE / "assets/proteus-logo.svg", stage / "share/icons/proteus-native.svg")
     for name in ("proteus-native", "install-shortcut"):
@@ -77,7 +84,7 @@ def install_core(stage, core, flags):
     agent = build_binary(core, "proteus-core", "proteus", flags,
                          core / "crates/proteus-core/Cargo.toml", environ=environment)
     install_file(agent, stage / "bin/proteus", True)
-    shutil.rmtree(stage / "share/configs", ignore_errors=True)
+    remove_packaged_tree(stage / "share/configs")
     copy_tracked(core, "configs", stage / "share/configs", required=False)
 
 
@@ -113,6 +120,7 @@ def split_packaged_symbols(stage, selected, debug_root):
                     digests[binary] = hashlib.file_digest(contents, "sha256").hexdigest()
             spec["sha256"] = digests[binary]
             manifest.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n")
+    return digests
 
 
 def assemble(stage, selected, roots, profile, base_record=None):
@@ -133,13 +141,13 @@ def assemble(stage, selected, roots, profile, base_record=None):
             print("Modules: staging hook SDK", flush=True)
             assemble_modules(roots["core"], modules, stage)
         elif component == "extensions":
-            shutil.rmtree(stage / "share/extensions", ignore_errors=True)
+            remove_packaged_tree(stage / "share/extensions")
             extensions = roots["extensions"]
             run([sys.executable, str(extensions / "package.py"), "--bundle",
                  str(stage / "share/extensions")], extensions, env=release_env if flags else None)
         install_component_notices(stage, SOURCE_NAMES[component], roots[component])
-    if profile == "release":
-        split_packaged_symbols(stage, selected, BUILD / "debug")
+    module_digests = (split_packaged_symbols(stage, selected, BUILD / "debug")
+                      if profile == "release" else {})
     if base_record is None:
         # Official full release metadata keeps exactly the release.py manifest schema.
         write_manifest(stage, NATIVE, roots["core"], roots["modules"], roots["extensions"])
@@ -149,7 +157,8 @@ def assemble(stage, selected, roots, profile, base_record=None):
         record = copy.deepcopy(base_record)
         record["build_mode"] = "partial"
         record["build_components"] = list(selected)
-        record["binary_sha256"] = binary_hashes(stage)
+        # No staged binary changes between symbol splitting and this inventory.
+        record["binary_sha256"] = binary_hashes(stage, module_digests)
         # Whole-group replacement supersedes earlier single-package updates.
         # Reused groups keep their exact shipped source and hash provenance.
         for key in ("package_source_overrides", "build_package_updates"):
@@ -242,7 +251,7 @@ def main(argv=None):
     if args.forge and selected and not args.plan and not forge_active:
         arguments.error("--forge builds must run through Core's scripts/with-forge")
     args.forge = args.forge or forge_active
-    portable = PORTABLE.with_name("Proteus-Forge") if args.forge else PORTABLE
+    portable = portable_destination(PORTABLE, forge=args.forge)
     with nullcontext() if args.plan else update_lock(portable):
         _update(args, selected, portable)
 
@@ -337,7 +346,9 @@ def _update(args, selected, portable):
         return
     complete = set(selected) == set(COMPONENTS)
     desktop_update = NATIVE if "desktop" in selected and "extensions" not in selected else None
-    record = None if complete else read_record(base, desktop_update=desktop_update)
+    record = None if complete else read_record(
+        base, desktop_update=desktop_update, retain_desktop="desktop" not in selected,
+    )
     # Keep base diagnostics before the limiter, but resolve sources only
     # after it returns: a local limit may re-exec this whole invocation.
     if selected:

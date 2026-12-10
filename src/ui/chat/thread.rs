@@ -141,7 +141,7 @@ impl Chat {
         for row in previous.into_iter().chain(tail_row) {
             let rows = crate::transcript::affected_rows(entries, row);
             self.scroller
-                .update(cx, |scroller, cx| scroller.remeasure_items(rows, cx));
+                .update(cx, |scroller, cx| scroller.remeasure_geometry(rows, cx));
         }
         self.stamp_tail = tail;
     }
@@ -197,7 +197,7 @@ impl Chat {
     pub(super) fn remeasure_row(&mut self, key: u64, cx: &mut Context<Self>) {
         if let Some(row) = self.row_of(key) {
             self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(row..row + 1, cx)
+                scroller.remeasure_geometry(row..row + 1, cx)
             });
         }
     }
@@ -231,12 +231,16 @@ impl Chat {
             reply_routes,
             progress,
         } = pass;
-        let mut is_hidden = |row, entry: &Entry| {
-            entry.tool.as_ref().is_some_and(|tool| {
-                progress.row(entries, tool).is_some() || self.nested_tool_hidden(entries, row)
-            })
+        // The same parent walk decides visibility and indents a shown tool.
+        let mut visible_depth = |row, entry: &Entry| match &entry.tool {
+            Some(tool) if progress.row(entries, tool).is_some() => None,
+            Some(_) => self.nested_tool_depth(entries, row),
+            None => Some(0),
         };
-        let Some(entry) = entries.get(ix).filter(|entry| !is_hidden(ix, entry)) else {
+        let Some((entry, depth)) = entries
+            .get(ix)
+            .and_then(|entry| visible_depth(ix, entry).map(|depth| (entry, depth)))
+        else {
             return div().w_full().min_w_0().into_any_element();
         };
         if !last_chain
@@ -273,8 +277,10 @@ impl Chat {
         let end = head_chain
             .filter(|chain| !chain.open || chain.moving.is_some())
             .map_or(ix + 1, |chain| chain.rows.end);
-        let footer = stamp::turn_end(entries, end, self.complete_stamp_tail(), is_hidden)
-            .filter(|ending| ending.copyable || ending.time.is_some());
+        let footer = stamp::turn_end(entries, end, self.complete_stamp_tail(), |row, entry| {
+            visible_depth(row, entry).is_none()
+        })
+        .filter(|ending| ending.copyable || ending.time.is_some());
         let end_key = entries[end - 1].key;
         let image_edge = super::images::thumbnail_edge(window, cx);
         let missing = self
@@ -323,6 +329,12 @@ impl Chat {
                 };
                 v_flex().child(header).children(members).into_any_element()
             }
+            (_, Role::User, _, _) if entry.text.trim_start().is_empty() => {
+                // An attachment-only user row draws images and an optional
+                // timestamp, not a text surface or a copy action.
+                self.replies.discard(entry.key);
+                render_user(entry, &self.sent_images, None, cx)
+            }
             (_, Role::User | Role::Assistant, _, _) => {
                 // A plain-text contributor adds links while preserving authored
                 // Markdown syntax. The client owns no parsing policy.
@@ -337,7 +349,7 @@ impl Chat {
                     cx,
                 );
                 if entry.role == Role::User {
-                    render_user(entry, &self.sent_images, reply, cx)
+                    render_user(entry, &self.sent_images, Some(reply), cx)
                 } else {
                     render_assistant(entry, reply, cx)
                 }
@@ -356,11 +368,9 @@ impl Chat {
                     cx,
                 )
             }
-            (_, Role::System, Some(tool), _) => nesting::row(
-                entries,
-                ix,
-                render_tool(self, entry, tool, expanded, false, cx),
-            ),
+            (_, Role::System, Some(tool), _) => {
+                nesting::indent(depth, render_tool(self, entry, tool, expanded, false, cx))
+            }
             (_, Role::System, None, Some(agent)) => render_subagent(
                 entry.key,
                 SubagentSource::Progress(agent),
@@ -439,7 +449,8 @@ impl Chat {
         let entries = self.display_transcript().entries();
         let mut block = v_flex().pl_4();
         let visible = run.filter_map(|row| {
-            self.nested_tool_depth(entries, row).map(|depth| (row, depth))
+            self.nested_tool_depth(entries, row)
+                .map(|depth| (row, depth))
         });
         for ((row, depth), first, last) in run_member_edges(visible) {
             let entry = &entries[row];
@@ -475,9 +486,7 @@ impl Chat {
 
     pub(super) fn last_visible_row(&self) -> Option<usize> {
         let entries = self.display_transcript().entries();
-        (0..entries.len()).rev().find(|&row| {
-            !stamp::hidden(entries, &entries[row]) && !self.nested_tool_hidden(entries, row)
-        })
+        stamp::last_visible_except(entries, |row| self.nested_tool_hidden(entries, row))
     }
 
     pub(super) fn prepare_tool_diffs(&mut self, cx: &mut Context<Self>) {
@@ -645,17 +654,17 @@ pub(super) fn reveal_key(chat: EntityId, key: u64) -> SharedString {
 fn render_user(
     entry: &Entry,
     images: &SentImages,
-    reply: super::replies::Part,
+    reply: Option<super::replies::Part>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let has_text = !entry.text.trim().is_empty();
+    let has_text = reply.is_some();
     v_flex()
         .w_full()
         .items_end()
         .gap_0p5()
         .children(render_sent_images(&entry.images, images, cx))
-        .when(has_text, |row| {
+        .when_some(reply, |row, reply| {
             row.child(
                 v_flex()
                     .id(row_id("user-bubble", entry.key))
@@ -674,7 +683,7 @@ fn render_user(
                     .max_w(relative(0.85)),
             )
         })
-        .children(super::turn_footer::user_footer(entry, cx))
+        .children(super::turn_footer::user_footer(entry, has_text, cx))
         .into_any_element()
 }
 

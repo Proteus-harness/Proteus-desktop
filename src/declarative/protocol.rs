@@ -796,5 +796,8 @@ mod tests {
             count += 1;
         }
         assert!(count >= 30, "not all declared surfaces were exercised");
+        if let Some(marker) = std::env::var_os("PROTEUS_TEST_WIRE_COMPLETED") {
+            std::fs::File::create_new(marker).expect("record completed extension wire test");
+        }
     }
 }

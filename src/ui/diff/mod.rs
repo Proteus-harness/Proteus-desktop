@@ -178,29 +178,22 @@ impl DiffView {
         }
         self.patch = keep_source();
         self.info = info.to_vec();
-        let anchor = self
-            .list
-            .as_ref()
-            .map(ListState::logical_scroll_top)
-            .unwrap_or_default();
-        let anchor_path = self.files.get(anchor.item_ix).map(|file| file.path.clone());
         let files: Vec<_> = diff::parse(patch, info).into_iter().map(Rc::new).collect();
-        let same_order = self.files.len() == files.len()
-            && self.files.iter().zip(&files).all(|(a, b)| a.path == b.path);
-        if let Some(list) = &self.list {
-            if same_order {
-                list.remeasure_items(0..files.len());
-            } else {
-                list.splice(0..list.item_count(), files.len());
-                if let Some(index) = files
-                    .iter()
-                    .position(|file| Some(&file.path) == anchor_path.as_ref())
-                {
-                    list.scroll_to(ListOffset {
-                        item_ix: index,
-                        offset_in_item: anchor.offset_in_item,
-                    });
-                }
+        // Unchanged file order needs only the final resize. Only a splice
+        // can move the anchor to a different index.
+        if let Some(list) = &self.list
+            && (self.files.len() != files.len()
+                || self.files.iter().zip(&files).any(|(a, b)| a.path != b.path))
+        {
+            let anchor = list.logical_scroll_top();
+            list.splice(0..list.item_count(), files.len());
+            if let Some(old) = self.files.get(anchor.item_ix)
+                && let Some(index) = files.iter().position(|file| file.path == old.path)
+            {
+                list.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: anchor.offset_in_item,
+                });
             }
         }
         // Match the same first old path as the scrolling and focus handles

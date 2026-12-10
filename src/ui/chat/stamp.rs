@@ -15,7 +15,28 @@ pub(super) fn hidden(entries: &[Entry], entry: &Entry) -> bool {
 
 /// The final visible row, ignoring tool rows represented by child progress.
 pub(super) fn last_visible(entries: &[Entry]) -> Option<usize> {
-    entries.iter().rposition(|entry| !hidden(entries, entry))
+    last_visible_except(entries, |_| false)
+}
+
+pub(super) fn last_visible_except(
+    entries: &[Entry],
+    mut folded: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let mut rows = (0..entries.len()).rev();
+    let tail = rows.next()?;
+    if !hidden(entries, &entries[tail]) && !folded(tail) {
+        return Some(tail);
+    }
+    // The usual visible tail needs no index. When walking past it, discover
+    // live progress positions once instead of rescanning for each saved alias.
+    let mut progress = crate::transcript::subagent::ProgressRows::default();
+    rows.find(|&row| {
+        !entries[row]
+            .tool
+            .as_ref()
+            .is_some_and(|tool| progress.row(entries, tool).is_some())
+            && !folded(row)
+    })
 }
 
 /// A footer can exist without a recorded wall-clock timestamp.
@@ -274,6 +295,22 @@ mod tests {
             "tool": "task", "child_thread_id": "child"
         });
         assert!(super::hidden(&rows, &rows[1]));
+        let repeated = [
+            rows[2].clone(),
+            rows[0].clone(),
+            rows[1].clone(),
+            rows[1].clone(),
+        ];
+        assert_eq!(super::last_visible(&repeated), Some(1));
+        let mut visited = Vec::new();
+        assert_eq!(
+            super::last_visible_except(&repeated, |row| {
+                visited.push(row);
+                row == 1
+            }),
+            Some(0)
+        );
+        assert_eq!(visited, [1, 0]);
         assert_eq!(time_after(&rows, 1, false), Some(100));
     }
 

@@ -97,11 +97,19 @@ impl SentImages {
         // A cold chat has no local thumbnail slots until its first layout.
         // Shared cache pruning must still run for other, already opened chats.
         if !self.by_id.is_empty() {
-            let ids: std::collections::HashSet<_> = entries
-                .iter()
-                .flat_map(|row| row.images.iter().map(|image| image.id.as_str()))
-                .collect();
-            self.by_id.retain(|id, _| ids.contains(id.as_str()));
+            // Only existing slots own previews. Ignore unrelated history and
+            // stop as soon as every local owner is accounted for.
+            let mut live = std::collections::HashSet::new();
+            for image in entries.iter().flat_map(|row| &row.images) {
+                let id = image.id.as_str();
+                if self.by_id.contains_key(id) && live.insert(id) && live.len() == self.by_id.len()
+                {
+                    break;
+                }
+            }
+            if live.len() != self.by_id.len() {
+                self.by_id.retain(|id, _| live.contains(id.as_str()));
+            }
         }
         SHARED.with(|shared| shared.borrow_mut().cache.prune());
     }

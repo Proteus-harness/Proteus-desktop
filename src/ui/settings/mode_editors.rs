@@ -204,7 +204,7 @@ impl SettingsView {
         let subscription = cx.subscribe_in(&input, window, move |this, state, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = state.read(cx).value();
-                this.grow_editor(&state, &text, cx);
+                this.grow_editor(&state, cx);
                 this.behavior_text_changed(&target, ModeText::Instructions, &text, cx);
             }
         });

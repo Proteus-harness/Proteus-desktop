@@ -38,8 +38,8 @@ enum Source {
 struct Anchor {
     turn: String,
     item: String,
-    role: Role,
-    text: Arc<str>,
+    // Only answers have their text verified when the opaque anchor is found.
+    answer: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -193,18 +193,10 @@ impl Chat {
                 anchor: Anchor {
                     turn: turn.to_owned(),
                     item: item.to_owned(),
-                    role: first.role,
-                    text: first.text.clone(),
+                    answer: (first.role == Role::Assistant).then(|| first.text.clone()),
                 },
                 cursor,
-                seen: entries[..=end]
-                    .iter()
-                    .filter_map(|entry| {
-                        transcript
-                            .external_identity(entry.key)
-                            .map(|(_, item)| item.to_owned())
-                    })
-                    .collect(),
+                seen: transcript.external_item_ids_through(end),
             })
         } else {
             self.history
@@ -317,13 +309,13 @@ fn read_codex(
             .position(|item| item.turn_id == anchor.turn && item.id == anchor.item)
         {
             let item = &page.data[index];
-            if anchor.role == Role::Assistant {
+            if let Some(answer) = &anchor.answer {
                 let text = match &item.kind {
                     ItemKind::Assistant { text } | ItemKind::Plan { text } => text.as_str(),
                     _ => bail!("Начало хода Codex изменилось; повторите копирование"),
                 };
                 ensure!(
-                    text == anchor.text.as_ref(),
+                    text == answer.as_ref(),
                     "Текст хода Codex изменился; повторите копирование"
                 );
             }

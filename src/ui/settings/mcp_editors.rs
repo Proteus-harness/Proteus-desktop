@@ -81,7 +81,7 @@ impl SettingsView {
                     cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
                         if matches!(event, InputEvent::Change) {
                             let text = state.read(cx).value();
-                            this.grow_editor(&state, &text, cx);
+                            this.grow_editor(&state, cx);
                             this.mcp_text_changed(index.get(), field, &text, cx);
                         }
                     });

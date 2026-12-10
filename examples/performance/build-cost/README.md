@@ -17,13 +17,17 @@ python3 examples/performance/build-cost/run.py \
 Стенд сохраняет исходные revisions/dirty paths, полный build log, GNU time
 (wall/user/system, page faults, максимальный RSS отдельного процесса), выборки
 уже общего Core `proc_sampler` и одновременные пики PSS/RSS дерева сборки.
+В `process_sampler` отдельно записаны путь и SHA-256 файла измерителя из `--core-source`.
 PSS — основной показатель физической памяти; max-process-RSS не складывается
 с пиками дерева. Короткие процессы между выборками могут быть пропущены.
 Итог также содержит реально напечатанные команды/скомпилированные packages,
 число узлов и рёбер Cargo resolve только выбранных компонентов для Linux (включая dev/build dependencies),
-число workspace packages и размеры готовой portable-папки/бинарников.
+число workspace packages и размеры готовой portable-папки/бинарников. В `runs[].portable.root` указан путь
+измеренной поставки: `build/Proteus` для обычного запуска, `build/Proteus-Forge`
+под Forge. `--base` выбирает входную поставку, а не каталог результата.
 
 Результат пишется в новый output, существующие замеры не перезаписываются.
 Во время сборки не запускайте runtime-бенчмарки; их CPU/время будут искажены.
-Раннер использует тот же выбор локальных/закреплённых sources только выбранных компонентов, что portable;
-`--core-source` задаёт только место общего sampler.
+При выборе Modules в `sources` указан и Core: из него Portable копирует hook SDK,
+даже если Core не компилируется. В `complexity` остаются только выбранные для сборки
+компоненты. `--core-source` задаёт лишь место общего sampler, а не источник SDK.

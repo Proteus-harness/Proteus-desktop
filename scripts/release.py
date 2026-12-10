@@ -19,7 +19,7 @@ from portable_state import publish, update_lock
 from release_archive import normalize_member, open_archive
 from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
 from release_symbols import build_id, debug_file, is_elf
-from sources import require_source_pin, staged_checkout
+from sources import require_fetched_commit, require_source_pin, staged_checkout
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -50,6 +50,7 @@ def checkout_pin(name, spec, destination):
     if git(destination, "remote", "get-url", "origin") != spec["url"]:
         raise SystemExit(f"Unexpected source origin: {name}")
     run(["git", "fetch", "--depth=1", "origin", spec["rev"]], destination)
+    require_fetched_commit(destination, spec["rev"])
     run(["git", "checkout", "--detach", spec["rev"]], destination)
 
 
@@ -57,6 +58,12 @@ def prepare():
     """Ignore siblings and ambient source overrides; CI always builds committed pins."""
     for name, spec in SPECS.items():
         require_source_pin(name, spec)
+    # A cached checkout with local edits cannot pass check_sources. Stop
+    # before fetching or moving any component (including earlier clean ones).
+    for name in SPECS:
+        destination = BUILD / "sources" / name
+        if destination.exists() and worktree_status(destination)[1]:
+            raise SystemExit(f"Release source checkout is dirty: {name}")
     lines = []
     for name, spec in SPECS.items():
         destination = BUILD / "sources" / name
@@ -81,7 +88,7 @@ def package_version(path):
     return tomllib.loads(path.read_text())["package"]["version"]
 
 
-def check_sources(tag=None):
+def check_sources(tag=None, *, checked_heads=None):
     source = paths()
     for name, path in {"desktop": ROOT, **source}.items():
         revision, dirty = worktree_status(path)
@@ -98,6 +105,12 @@ def check_sources(tag=None):
                 )
             if not (path / spec["marker"]).is_file():
                 raise SystemExit(f"Missing source marker: {name}")
+        if checked_heads is not None:
+            head = revision or git(path, "rev-parse", "HEAD")
+            previous = checked_heads.setdefault(name, head)
+            if previous != head:
+                raise SystemExit(f"Release source changed during gates: {name}; "
+                                 f"started at {previous}, finished at {head}")
     release_version = version(ROOT)
     expected = {
         "Core": source["harness"] / "crates/proteus-core/Cargo.toml",
@@ -128,8 +141,8 @@ def sdk_gate(core):
         ["--manifest-path", starter_manifest], core / starter_manifest, environ=env,
     )
     conformance = build_binary(
-        core, "proteus-module-protocol", "proteus-component-conformance",
-        ["--features", "conformance-cli"], core / "crates/proteus-module-protocol/Cargo.toml",
+        core, "proteus-module-sdk", "proteus-component-conformance",
+        ["--features", "conformance-cli"], core / "crates/proteus-module-sdk/Cargo.toml",
         environ=env,
     )
     run([sys.executable, "examples/modules/rust-tool/smoke.py",
@@ -137,9 +150,13 @@ def sdk_gate(core):
 
 
 def gates(section="all"):
-    source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
+    # The clean checkout after tests must be the same revision tested at entry.
+    checked_heads = {}
+    source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"), checked_heads=checked_heads)
     if section in ("all", "desktop"):
-        run([sys.executable, "-m", "unittest", "test_portable_serialization"], ROOT / "scripts")
+        # Exercise all packaging, migration and license script fixtures before
+        # compiling the selected workspaces. Relocated smoke remains separate.
+        run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], ROOT)
     for name, path in (("core", source["harness"]), ("modules", source["modules"]), ("desktop", ROOT)):
         if section in ("all", name):
             run(["cargo", "fmt", "--all", "--", "--check"], path)
@@ -156,9 +173,7 @@ def gates(section="all"):
         run(["cargo", "fmt", "--all", "--", "--check"], source["extensions"])
         run(["cargo", "test", "--locked", "--workspace"], source["extensions"])
         run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], source["extensions"])
-    if section in ("all", "desktop"):
-        run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_release*.py"])
-    check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
+    check_sources(os.environ.get("PROTEUS_RELEASE_TAG"), checked_heads=checked_heads)
 
 
 def source_tar_member(member):
@@ -168,36 +183,46 @@ def source_tar_member(member):
     return normalize_member(member)
 
 
+def _export_source(path, name, revision, exported):
+    args = ["git", "-c", "tar.umask=0022", "archive", "--format=tar",
+            f"--prefix={name}/", revision]
+    print("+", " ".join(args), flush=True)
+    with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
+        read_error = None
+        try:
+            with tarfile.open(fileobj=snapshot.stdout, mode="r|") as archive:
+                archive.extractall(exported, filter="data")
+        except tarfile.ReadError as error:
+            # A failing git process may have emitted an empty or partial tar.
+            read_error = error
+        # Git may still be writing padding after tarfile sees the end marker.
+        while snapshot.stdout.read(64 * 1024):
+            pass
+        if snapshot.wait():
+            raise subprocess.CalledProcessError(snapshot.returncode, args)
+        if read_error is not None:
+            raise read_error
+
+
 def source_archive(source, destination, records):
-    """Export the reviewed commits, even if a checkout moves during packaging."""
-    with tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary:
+    """Package one validated Git export at a time, without staging all four trees."""
+    pinned_components = {"harness": "core", "modules": "modules", "extensions": "extensions"}
+    roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
+    with (tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary,
+          tempfile.TemporaryDirectory(dir=destination.parent, prefix=".source-archive.") as output):
         exported = Path(temporary) / "sources"
         exported.mkdir()
-        # The source checkout key predates the Portable component name.
-        pinned_components = {"harness": "core", "modules": "modules", "extensions": "extensions"}
-        roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
-        for component, path in roots.items():
-            name = SOURCE_NAMES[component]
-            args = ["git", "-c", "tar.umask=0022", "archive", "--format=tar",
-                    f"--prefix={name}/", records[name]["commit"]]
-            print("+", " ".join(args), flush=True)
-            with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
-                read_error = None
-                try:
-                    with tarfile.open(fileobj=snapshot.stdout, mode="r|") as archive:
-                        archive.extractall(exported, filter="data")
-                except tarfile.ReadError as error:
-                    # A failing git process may have emitted an empty or partial tar.
-                    read_error = error
-                # Git may still be writing padding after tarfile sees the end marker.
-                while snapshot.stdout.read(64 * 1024):
-                    pass
-                if snapshot.wait():
-                    raise subprocess.CalledProcessError(snapshot.returncode, args)
-                if read_error is not None:
-                    raise read_error
-        with open_archive(destination) as archive:
-            archive.add(exported, arcname="sources", filter=source_tar_member)
+        staged = Path(output) / destination.name
+        with open_archive(staged) as archive:
+            archive.add(exported, arcname="sources", recursive=False, filter=source_tar_member)
+            # Match tarfile's recursive lexical order, regardless of source map order.
+            for name, path in sorted((SOURCE_NAMES[component], root) for component, root in roots.items()):
+                _export_source(path, name, records[name]["commit"], exported)
+                component = exported / name
+                archive.add(component, arcname=f"sources/{name}", filter=source_tar_member)
+                shutil.rmtree(component)
+        # A failing later export or archive close leaves any previous output intact.
+        os.replace(staged, destination)
 
 
 def release_symbol_files(inventory, debug_root):
@@ -209,7 +234,7 @@ def release_symbol_files(inventory, debug_root):
     files = []
     for identifier in sorted(set(inventory.values())):
         path = debug_file(debug_root, identifier)
-        if path.resolve() != path or not is_elf(path) or build_id(path) != identifier:
+        if path.resolve() != path or not is_elf(path) or build_id(path, require_symbols=True) != identifier:
             raise SystemExit(f"Missing or mismatched symbols for ELF build ID {identifier}: {path}")
         files.append(path)
     return files
@@ -244,6 +269,12 @@ def assets():
     expected_digest = smoke_record.get("archive_sha256")
     if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
         raise SystemExit("Portable smoke evidence has no valid archive SHA-256; rerun release smoke")
+    summary_digest = smoke_record.get("license_summary_sha256")
+    if not isinstance(summary_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", summary_digest):
+        raise SystemExit("Portable smoke evidence has no valid license summary SHA-256; rerun release smoke")
+    summary_bytes = (portable / "share/licenses/README.txt").read_bytes()
+    if hashlib.sha256(summary_bytes).hexdigest() != summary_digest:
+        raise SystemExit("License summary differs from the successfully relocated archive")
     debug_root = (BUILD / "debug").resolve()
     symbols = release_symbol_files(smoke_record.get("elf_build_ids"), debug_root)
     distribution = BUILD / "release"
@@ -260,7 +291,7 @@ def assets():
         source_archive(source, stage / f"{stem}-sources.tar.gz", embedded["sources"])
         symbol_archive(debug_root, stage / f"{stem}-linux-{machine}-debug.tar.gz", symbols)
         (stage / "release-sources.json").write_bytes(provenance_bytes)
-        shutil.copy2(portable / "share/licenses/README.txt", stage / "LICENSES.txt")
+        (stage / "LICENSES.txt").write_bytes(summary_bytes)
         (stage / "release-smoke.json").write_bytes(smoke_bytes)
         checksums = []
         for path in sorted(stage.iterdir()):
@@ -278,15 +309,20 @@ def assets():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("prepare", "check", "gates", "smoke", "assets"))
-    parser.add_argument("--tag", help="must match the Desktop manifest version exactly")
-    parser.add_argument("--section", choices=("all", "core", "modules", "extensions", "desktop"), default="all")
+    parser.add_argument("--tag", help="check only: must match the Desktop manifest version exactly")
+    parser.add_argument("--section", choices=("all", "core", "modules", "extensions", "desktop"),
+                        help="gates only: run the selected section (default: all)")
     args = parser.parse_args()
+    if args.tag is not None and args.command != "check":
+        parser.error("--tag is only valid with check; gates, smoke and assets read PROTEUS_RELEASE_TAG")
+    if args.section is not None and args.command != "gates":
+        parser.error("--section is only valid with gates")
     if args.command == "prepare":
         prepare()
     elif args.command == "check":
         check_sources(args.tag)
     elif args.command == "gates":
-        gates(args.section)
+        gates(args.section or "all")
     elif args.command == "smoke":
         source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
         archive = BUILD / f"Proteus-{version(ROOT)}-linux-{os.uname().machine}.tar.gz"

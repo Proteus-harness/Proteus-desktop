@@ -105,7 +105,7 @@ impl SessionList {
             window,
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.session_list.search = state.read(cx).value().trim().to_string();
+                    this.session_list.search = kit::trimmed_input(state.read(cx));
                     this.continue_codex_catalogs(cx);
                     cx.notify();
                 }
@@ -252,7 +252,7 @@ impl Workspace {
 
     fn dismiss_session_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.session_list.filter.clone();
-        if filter.read(cx).value().is_empty() {
+        if filter.read(cx).text().len() == 0 {
             self.focus_active_chat(window, cx);
             return;
         }

@@ -57,31 +57,27 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
             assert_eq!(retained.state.text(cx), "unsent draft");
             assert_eq!(state.read(cx).selected_text().to_string(), "unsent");
             assert_eq!(retained.lines, 7);
-            assert_eq!(retained.action_for("declared", &InputEvent::Change), None);
+            let declared = Rope::from("declared");
+            let draft = Rope::from("unsent draft");
+            assert_eq!(retained.action_for(&declared, &InputEvent::Change), None);
             assert_eq!(
-                retained.action_for("unsent draft", &InputEvent::Change),
+                retained.action_for(&draft, &InputEvent::Change),
                 Some("new-change")
             );
             assert_eq!(
-                retained.action_for("declared", &InputEvent::Change),
+                retained.action_for(&declared, &InputEvent::Change),
                 Some("new-change")
             );
-            assert_eq!(retained.action_for("declared", &InputEvent::Change), None);
+            assert_eq!(retained.action_for(&declared, &InputEvent::Change), None);
             let enter = InputEvent::PressEnter {
                 secondary: true,
                 shift: false,
             };
-            assert_eq!(
-                retained.action_for("unsent draft", &enter),
-                Some("new-submit")
-            );
+            assert_eq!(retained.action_for(&draft, &enter), Some("new-submit"));
             assert!(retained.preview_open);
             assert!(!view.fields.disclosures["input-preview:note"]);
             view.prepare_fields(&input("new-change", None, 7), window, cx);
-            assert_eq!(
-                view.fields.inputs["note"].action_for("unsent draft", &enter),
-                None
-            );
+            assert_eq!(view.fields.inputs["note"].action_for(&draft, &enter), None);
         });
     });
 }

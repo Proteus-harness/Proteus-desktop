@@ -99,7 +99,7 @@ class CargoBinaryTests(unittest.TestCase):
             "--bin", "proteus", "--message-format=json-render-diagnostics",
         ])
         self.assertEqual(kwargs, {
-            "cwd": self.cwd, "stdout": subprocess.PIPE, "text": True, "check": False,
+            "cwd": self.cwd, "stdout": subprocess.PIPE, "encoding": "utf-8", "check": False,
         })
 
     def test_wrong_package_same_binary_name_rejected(self):
@@ -260,7 +260,7 @@ class PortableSelectionTests(unittest.TestCase):
 
     def seed(self, base):
         files = ("bin/proteus", "bin/proteus-native", "bin/old-module", "proteus-native",
-                 "install-shortcut", "share/system_proxy.py", "share/icons/icon",
+                 "install-shortcut", "share/system_proxy.py", "share/settings-migration.py", "share/icons/icon",
                  "share/configs/profile", "share/extensions/old/bin/ext")
         for name in files:
             path = base / name
@@ -605,6 +605,7 @@ class PortableSelectionTests(unittest.TestCase):
         def notices(stage, name, root):
             path = stage / "share/licenses" / name
             path.mkdir(parents=True)
+            (path / "LICENSE").write_text("fixture notice")
         self.install_component_notices.side_effect = notices
         def core(stage, root, flags):
             self.fake_build(root, "proteus-core", "proteus", flags, root / "Cargo.toml",

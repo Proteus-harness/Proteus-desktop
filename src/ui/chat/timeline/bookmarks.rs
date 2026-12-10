@@ -1,10 +1,11 @@
 //! Per-session bookmark persistence and position validation.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptCursor;
+use proteus_tabs::ChatKey;
 
 use crate::sessions::TurnBookmark;
 use crate::transcript::{Entry, Role};
@@ -154,13 +155,52 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
     .detach();
 }
 
-pub(super) fn toggle_bookmark(chat: &mut Chat, row: usize, ordinal: usize, cx: &mut Context<Chat>) {
-    let key = chat.session.key.clone();
-    let removing = prefs::current(cx)
+fn has_bookmark(key: &ChatKey, row: usize, cx: &App) -> bool {
+    prefs::current(cx)
         .sessions
-        .bookmarks(&key)
-        .is_some_and(|saved| saved.contains_key(&row));
-    let bookmark = (!removing).then(|| {
+        .bookmarks(key)
+        .is_some_and(|saved| saved.contains_key(&row))
+}
+
+pub(super) fn marker_bookmark_item(
+    chat: &WeakEntity<Chat>,
+    row: usize,
+    ordinal: usize,
+    cx: &App,
+) -> Option<PopupMenuItem> {
+    let owner = chat.upgrade()?;
+    let key = owner.read(cx).session.key.clone();
+    let add = !has_bookmark(&key, row, cx);
+    let (label, icon) = if add {
+        ("Добавить закладку", IconName::BookmarkPlus)
+    } else {
+        ("Убрать закладку", IconName::BookmarkMinus)
+    };
+    let chat = chat.clone();
+    Some(
+        PopupMenuItem::new(label)
+            .icon(Icon::new(icon))
+            .on_click(move |_, _, cx| {
+                let _ = chat.update(cx, |chat, cx| {
+                    set_bookmarked(chat, &key, row, ordinal, add, cx)
+                });
+            }),
+    )
+}
+
+fn set_bookmarked(
+    chat: &mut Chat,
+    key: &ChatKey,
+    row: usize,
+    ordinal: usize,
+    add: bool,
+    cx: &mut Context<Chat>,
+) {
+    // A retained menu describes an action, not a toggle on later preferences.
+    if &chat.session.key != key || has_bookmark(key, row, cx) == add {
+        return;
+    }
+    let bookmark = add.then(|| {
         let entry = loaded_user_row(chat, row, document_range(chat))
             .and_then(|local| chat.display_transcript().entries().get(local));
         TurnBookmark {
@@ -176,7 +216,7 @@ pub(super) fn toggle_bookmark(chat: &mut Chat, row: usize, ordinal: usize, cx: &
         }
     });
     prefs::update(cx, |preferences| {
-        preferences.sessions.set_bookmark(&key, row, bookmark)
+        preferences.sessions.set_bookmark(key, row, bookmark)
     });
     let timeline = chat.thread_view.read(cx).timeline.clone();
     timeline.update(cx, |_, cx| cx.notify());
@@ -214,4 +254,54 @@ pub(super) fn bookmark_menu(chat: &WeakEntity<Chat>, cx: &App) -> crate::ui::con
             })
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::gpui::TestAppContext;
+
+    #[::core::prelude::v1::test]
+    fn retained_add_and_remove_items_keep_their_labelled_intent() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let window = app.add_empty_window();
+        window.update(|window, cx| {
+            let chat = cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    crate::ui::chat::Session::new("/synthetic/bookmarks".into()),
+                    std::rc::Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            });
+            let key = chat.read(cx).session.key.clone();
+            let item = |cx: &App| {
+                let PopupMenuItem::Item {
+                    label,
+                    handler: Some(click),
+                    ..
+                } = marker_bookmark_item(&chat.downgrade(), 0, 0, cx).unwrap()
+                else {
+                    panic!("expected a clickable bookmark action");
+                };
+                (label, click)
+            };
+            for (label, expected) in [("Добавить закладку", true), ("Убрать закладку", false)]
+            {
+                let (first_label, first) = item(cx);
+                let (second_label, second) = item(cx);
+                assert_eq!(first_label.as_ref(), label);
+                assert_eq!(second_label.as_ref(), label);
+                first(&ClickEvent::default(), window, cx);
+                second(&ClickEvent::default(), window, cx);
+                assert_eq!(has_bookmark(&key, 0, cx), expected);
+            }
+        });
+    }
 }

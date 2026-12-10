@@ -20,6 +20,17 @@ const LONGEST: Duration = Duration::from_secs(12);
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
 const CANCEL_PENDING: &str = "Запрос остановки принят. Core ещё не подтвердил завершение хода.";
 
+fn notice_duration(text: &str) -> Duration {
+    const SATURATED_CHARS: usize =
+        (LONGEST.as_millis() - SHOWN.as_millis()).div_ceil(PER_CHAR.as_millis()) as usize;
+    // Each Unicode scalar takes at most four bytes. A long diagnostic is
+    // already at the deadline; do not walk its full payload on the UI thread.
+    if text.len() >= 4 * SATURATED_CHARS {
+        return LONGEST;
+    }
+    (SHOWN + PER_CHAR * text.chars().count() as u32).min(LONGEST)
+}
+
 #[derive(Default)]
 pub(super) struct Notice {
     info: Option<Message>,
@@ -60,6 +71,14 @@ impl Kind {
 }
 
 impl Notice {
+    fn current(&self, kind: Kind) -> Option<&Message> {
+        match kind {
+            Kind::Info => self.info.as_ref(),
+            Kind::Error => self.error.as_ref(),
+            Kind::CancelPending => self.cancel.as_ref()?.message.as_ref(),
+        }
+    }
+
     fn message(&mut self, text: SharedString) -> Message {
         self.count = self.count.wrapping_add(1);
         Message {
@@ -73,7 +92,7 @@ impl Notice {
 impl Chat {
     pub fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
-        let stay = (SHOWN + PER_CHAR * text.chars().count() as u32).min(LONGEST);
+        let stay = notice_duration(&text);
         let message = self.notice.message(text);
         self.notice.info = Some(message);
         self.notice.hide = Some(cx.spawn(async move |this, cx| {
@@ -166,7 +185,14 @@ impl Chat {
         }
     }
 
-    fn dismiss_notice(&mut self, kind: Kind, cx: &mut Context<Self>) {
+    fn dismiss_notice(&mut self, kind: Kind, sequence: usize, cx: &mut Context<Self>) {
+        if self
+            .notice
+            .current(kind)
+            .is_none_or(|message| message.sequence != sequence)
+        {
+            return;
+        }
         match kind {
             Kind::Info => self.clear_notice(cx),
             Kind::Error => self.clear_error(cx),
@@ -182,17 +208,8 @@ impl Chat {
     /// The note floats over the bottom of the thread, so the conversation
     /// does not jump when it comes and goes.
     pub(super) fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let messages = [
-            (Kind::Error, self.notice.error.as_ref()),
-            (
-                Kind::CancelPending,
-                self.notice
-                    .cancel
-                    .as_ref()
-                    .and_then(|notice| notice.message.as_ref()),
-            ),
-            (Kind::Info, self.notice.info.as_ref()),
-        ];
+        let messages = [Kind::Error, Kind::CancelPending, Kind::Info]
+            .map(|kind| (kind, self.notice.current(kind)));
         if messages.iter().all(|(_, message)| message.is_none()) {
             return None;
         }
@@ -213,6 +230,7 @@ impl Chat {
 
     fn notice_row(&self, kind: Kind, message: &Message, cx: &mut Context<Self>) -> AnyElement {
         let text = message.text.clone();
+        let sequence = message.sequence;
         let theme = cx.theme();
         let tone = match kind {
             Kind::Info => IconTone::Muted,
@@ -251,11 +269,13 @@ impl Chat {
                     .quiet(cx)
                     .xsmall()
                     .hint("Закрыть уведомление", cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss_notice(kind, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.dismiss_notice(kind, sequence, cx)),
+                    ),
             );
         motion::fade_in_if(
             note,
-            (kind.id(), message.sequence),
+            (kind.id(), sequence),
             message.shown_at.elapsed() < motion::BASE * 2,
         )
         .into_any_element()

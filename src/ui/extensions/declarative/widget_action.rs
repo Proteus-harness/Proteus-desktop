@@ -17,9 +17,12 @@ impl WidgetAction {
         }
     }
 
-    pub(super) fn rebind(&mut self, name: &str) {
+    pub(super) fn rebind(&mut self, name: &str) -> bool {
         if self.name != name {
             name.clone_into(&mut self.name);
+            true
+        } else {
+            false
         }
     }
 

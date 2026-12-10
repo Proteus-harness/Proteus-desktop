@@ -13,6 +13,26 @@ import smoke_portable
 
 
 class ReleaseSmokeReportTests(unittest.TestCase):
+    def test_relocated_extension_inventory_must_match_the_full_source_selection(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installed = root / "installed"
+            for directory in (root / "packages", installed):
+                for name in ("one", "two"):
+                    (directory / name).mkdir(parents=True)
+                    (directory / name / "extension.json").write_text("{}")
+            # Ancillary directories without a package manifest aren't shipped.
+            (root / "packages/docs").mkdir()
+            smoke_portable.verify_extension_inventory(root, installed)
+            (installed / "one/extension.json").unlink()
+            with self.assertRaisesRegex(SystemExit, r"missing=\['one'\]"):
+                smoke_portable.verify_extension_inventory(root, installed)
+            (installed / "two").rename(installed / "unexpected")
+            with self.assertRaisesRegex(SystemExit, r"extra=\['unexpected'\]"):
+                smoke_portable.verify_extension_inventory(root, installed)
+            with self.assertRaises(SystemExit):
+                smoke_portable.verify_extension_inventory(root / "absent", root / "empty")
+
     def test_pass_summary_exposes_the_scope_written_to_json(self):
         report = {"status": "passed", "checks": ["one", "two"],
                   "scope": "synthetic fixture; no native window"}
@@ -33,6 +53,51 @@ class ReleaseSmokeReportTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text()), report)
             self.assertIn("PASS: 2 relocated portable checks", stdout.getvalue())
             self.assertIn(report["scope"], stdout.getvalue())
+
+    def test_write_failure_keeps_previous_report_visible_and_cleans_staging(self):
+        report = {"status": "passed", "checks": ["new"], "scope": "fixture"}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "current.json"
+            old = '{"status":"passed","checks":["previous"]}\n'
+            output.write_text(old)
+            output.chmod(0o640)
+            alias = root / "alias.json"
+            alias.symlink_to(output.name)
+            during = []
+            write = Path.write_text
+
+            def interrupted(path, data, *args, **kwargs):
+                write(path, data[:6], *args, **kwargs)
+                during.append(output.read_text())
+                raise OSError("fixture: write interrupted")
+
+            argv = ["smoke_portable.py", "unused.tar.gz", "--report", str(alias)]
+            with patch.object(smoke_portable, "probe", return_value=report), patch.object(sys, "argv", argv):
+                with patch.object(Path, "write_text", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+                    smoke_portable.main()
+                self.assertEqual(during, [old])
+                self.assertEqual(output.read_text(), old)
+                self.assertEqual(set(root.iterdir()), {alias, output})
+                with redirect_stdout(io.StringIO()):
+                    smoke_portable.main()
+            self.assertTrue(alias.is_symlink())
+            self.assertEqual(json.loads(alias.read_text()), report)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o640)
+
+
+class SmokeVersionTests(unittest.TestCase):
+    def test_compare_release_field_not_a_prefix_suffix_or_revision(self):
+        for label in ("proteus", "Proteus native"):
+            for expected, actual in (
+                ("0.1.0-alpha.3", "0.1.0-alpha.30"),
+                ("0.1.0", "0.1.0-alpha.3"),
+                ("1.2.3", "11.2.3"),
+            ):
+                with self.subTest(label=label, expected=expected, actual=actual):
+                    smoke_portable.check_release_version(f"{label} {expected} (abc123)\n", expected)
+                    with self.assertRaises(AssertionError):
+                        smoke_portable.check_release_version(f"{label} {actual} ({expected})\n", expected)
 
 
 class SmokeRequestsTests(unittest.TestCase):
@@ -63,3 +128,37 @@ class SmokeRequestsTests(unittest.TestCase):
         self.assertEqual(resume.get_header("Authorization"), "Bearer fixture-token")
         self.assertIsNone(sessions.get_header("Authorization"))
         self.assertIsNone(health.get_header("Authorization"))
+
+
+class SmokeJournalSnapshotTests(unittest.TestCase):
+    def test_exact_and_append_after_prefix_across_chunk_boundaries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "journal.jsonl"
+            for length in (0, 1, 65535, 65536, 65537, 131074):
+                original = (bytes(range(256)) * (1 + length // 256))[:length]
+                cases = [original, original[:-1], original + b"x", original + b"x" * 70000]
+                for offset in (0, 65535, 65536, length - 1):
+                    if 0 <= offset < length:
+                        changed = bytearray(original)
+                        changed[offset] ^= 1
+                        cases.append(bytes(changed) + b"x")
+                for candidate in cases:
+                    path.write_bytes(candidate)
+                    for appended in (False, True):
+                        with self.subTest(length=length, size=len(candidate), appended=appended):
+                            expected = (candidate.startswith(original) and len(candidate) > length
+                                        if appended else candidate == original)
+                            self.assertEqual(smoke_portable.matches_journal(path, original, appended=appended),
+                                             expected)
+
+    def test_unreadable_suffix_still_fails_when_growth_is_expected(self):
+        class Interrupted(io.BytesIO):
+            def read(self, size=-1):
+                if self.tell() >= 3:
+                    raise OSError("fixture interrupted suffix")
+                return super().read(size)
+
+        journal = Mock()
+        journal.open.return_value = Interrupted(b"abcde")
+        with self.assertRaisesRegex(OSError, "interrupted suffix"):
+            smoke_portable.matches_journal(journal, b"ab", appended=True)

@@ -17,6 +17,8 @@ def require_node():
 
 
 def install_launcher(portable, name, entry):
+    if not (portable / entry).is_file():
+        raise SystemExit(f"Portable hook launcher {name} requires packaged file: {entry}")
     wrapper = portable / "bin" / name
     wrapper.parent.mkdir(parents=True, exist_ok=True)
     wrapper.write_text(

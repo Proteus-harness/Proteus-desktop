@@ -6,6 +6,7 @@ use proteus_contracts::app_protocol::AppPendingRequests;
 use proteus_contracts::contracts::{UserInputAnswer, UserInputRequest, UserInputResponse};
 
 use super::Chat;
+use crate::ui::kit;
 
 /// Answers being composed for pending `request_user_input` calls, one
 /// question of a request on screen at a time.
@@ -147,7 +148,7 @@ impl UserInputDrafts {
         };
         let mut values = draft.selected.clone();
         if let Some((input, _)) = &draft.text {
-            let text = input.read(cx).value().trim().to_owned();
+            let text = kit::trimmed_input(input.read(cx));
             if !text.is_empty() {
                 values.push(text);
             }

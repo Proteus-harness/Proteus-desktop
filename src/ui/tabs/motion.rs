@@ -151,7 +151,8 @@ pub(super) struct PaneMotion {
     /// Size of the tab area the places were computed for.
     size: Option<(f32, f32)>,
     target: Vec<(PaneId, Rect)>,
-    from: Vec<(PaneId, Start)>,
+    /// Entry-for-entry with `target` during a glide; ignored when settled.
+    from: Vec<Start>,
     tween: Option<Tween>,
 }
 
@@ -191,17 +192,17 @@ impl PaneMotion {
         animate: bool,
     ) {
         let same_size = self.size == Some(size);
-        let changed = !same_places(&self.target, &target);
-        if same_size && !changed {
-            return;
-        }
-        if follow || !same_size || self.target.is_empty() || !animate {
+        if follow || !animate || !same_size || self.target.is_empty() {
+            // An unchanged rectangle is not a reason to keep gliding after
+            // movement is disabled or the divider starts following the pointer.
             self.tween = None;
+        } else if same_places(&self.target, &target) {
+            return;
         } else {
             let shown = self.frames(now);
             self.from = target
                 .iter()
-                .map(|(id, rect)| (*id, start(*id, *rect, &shown)))
+                .map(|(id, rect)| start(*id, *rect, &shown))
                 .collect();
             self.tween = Some(Tween::start(BASE));
         }
@@ -216,22 +217,21 @@ impl PaneMotion {
     }
 
     fn frames(&self, now: Instant) -> Vec<Frame> {
-        let progress = match self.tween {
-            Some(tween) if tween.running(now) => motion::ease_enter(tween.linear(now)),
-            _ => 1.,
-        };
+        let progress = self
+            .tween
+            .filter(|tween| tween.running(now))
+            .map(|tween| motion::ease_enter(tween.linear(now)));
         self.target
             .iter()
-            .map(|(id, target)| {
-                let start = self
-                    .from
-                    .iter()
-                    .find(|(from, _)| from == id)
-                    .map_or(Start::Moved(*target), |(_, start)| *start);
-                let (rect, opacity) = match start {
-                    Start::Moved(from) => (lerp(from, *target, progress), 1.),
-                    Start::Born(from) => (lerp(from, *target, progress), progress),
-                    Start::Fade => (*target, progress),
+            .enumerate()
+            .map(|(index, (id, target))| {
+                let (rect, opacity) = match progress {
+                    None => (*target, 1.),
+                    Some(t) => match self.from[index] {
+                        Start::Moved(from) => (lerp(from, *target, t), 1.),
+                        Start::Born(from) => (lerp(from, *target, t), t),
+                        Start::Fade => (*target, t),
+                    },
                 };
                 Frame {
                     id: *id,
@@ -366,6 +366,33 @@ mod tests {
     }
 
     #[test]
+    fn settled_reordered_panes_keep_exact_targets_for_the_next_glide() {
+        let now = Instant::now();
+        let size = (2000., 600.);
+        let mut panes = PaneMotion::default();
+        panes.retarget(
+            size,
+            vec![
+                (PaneId(1), rect(1024., 0., 150., 120.)),
+                (PaneId(2), rect(0., 0., 150., 120.)),
+            ],
+            false,
+            now,
+            true,
+        );
+        let reordered = vec![
+            (PaneId(2), rect(321.25, 0., 150., 120.)),
+            (PaneId(1), rect(0.1, 0., 150., 120.)),
+        ];
+        panes.retarget(size, reordered.clone(), false, now, true);
+        let finished = Instant::now() + BASE;
+        let settled = panes.frames(finished);
+        for (frame, (id, target)) in settled.iter().zip(reordered) {
+            assert_eq!((frame.id, frame.rect, frame.opacity), (id, target, 1.));
+        }
+    }
+
+    #[test]
     fn split_off_pane_grows_out_of_its_parent_edge() {
         let shown = [frame(1, rect(0., 0., 1000., 600.))];
         let right = start(PaneId(2), rect(500., 0., 500., 600.), &shown);
@@ -376,6 +403,28 @@ mod tests {
         assert!(matches!(left, Start::Born(r) if r == rect(0., 0., 0., 600.)));
         let moved = start(PaneId(1), rect(0., 0., 500., 600.), &shown);
         assert!(matches!(moved, Start::Moved(r) if r == rect(0., 0., 1000., 600.)));
+    }
+
+    #[test]
+    fn unchanged_targets_still_stop_gliding_when_motion_or_follow_changes() {
+        let size = (1000., 600.);
+        let one = vec![(PaneId(1), rect(0., 0., 1000., 600.))];
+        let two = vec![
+            (PaneId(1), rect(0., 0., 497.5, 600.)),
+            (PaneId(2), rect(502.5, 0., 497.5, 600.)),
+        ];
+        for (follow, animate) in [(true, true), (false, false)] {
+            let now = Instant::now();
+            let mut panes = PaneMotion::default();
+            panes.retarget(size, one.clone(), false, now, true);
+            panes.retarget(size, two.clone(), false, now, true);
+            assert!(panes.sample(now).is_some());
+            panes.retarget(size, two.clone(), follow, now, animate);
+            assert!(panes.sample(now).is_none());
+            // Re-enabling motion alone must not replay the canceled transition.
+            panes.retarget(size, two.clone(), false, now, true);
+            assert!(panes.sample(now).is_none());
+        }
     }
 
     #[test]

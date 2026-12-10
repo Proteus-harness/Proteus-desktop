@@ -48,7 +48,10 @@ impl Chat {
     ) -> Option<usize> {
         let mut hidden = false;
         let depth = walk_parents(entries, row, |parent| {
-            hidden |= parent.tool.as_ref().is_some_and(|tool| tool.name == CODE_MODE)
+            hidden |= parent
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool.name == CODE_MODE)
                 && !self.expanded.contains(&parent.key);
         });
         (!hidden).then_some(depth)
@@ -57,8 +60,15 @@ impl Chat {
 
 /// A page without the parent still shows the child. Only the bounded region
 /// in which a child can find this parent needs remeasurement on a toggle.
-pub(in crate::ui::chat) fn disclosure_rows(entries: &[Entry], row: usize) -> std::ops::Range<usize> {
-    if !entries[row].tool.as_ref().is_some_and(|tool| tool.name == CODE_MODE) {
+pub(in crate::ui::chat) fn disclosure_rows(
+    entries: &[Entry],
+    row: usize,
+) -> std::ops::Range<usize> {
+    if !entries[row]
+        .tool
+        .as_ref()
+        .is_some_and(|tool| tool.name == CODE_MODE)
+    {
         return row..row + 1;
     }
     let end = entries.len().min(row + MAX_LOOKBACK + 1);
@@ -69,14 +79,6 @@ pub(in crate::ui::chat) fn disclosure_rows(entries: &[Entry], row: usize) -> std
 }
 
 /// Keep chronological order and use indentation alone for nesting.
-pub(in crate::ui::chat) fn row(
-    entries: &[Entry],
-    index: usize,
-    body: AnyElement,
-) -> AnyElement {
-    indent(walk_parents(entries, index, |_| {}), body)
-}
-
 pub(in crate::ui::chat) fn indent(depth: usize, body: AnyElement) -> AnyElement {
     if depth == 0 {
         return body;

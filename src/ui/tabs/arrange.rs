@@ -122,15 +122,10 @@ pub(super) fn hover(
     });
     arrangement.update(|state| {
         let next = if reach.contains(&position) {
-            let index = others(pane, dragging)
-                .filter(|id| {
-                    state
-                        .bounds
-                        .get(id.as_str())
-                        .is_some_and(|bounds| bounds.center().x < position.x)
-                })
-                .count();
-            Target::At(pane.id, clamp(pane, dragging, pinned, index))
+            Target::At(
+                pane.id,
+                insertion_index(pane, dragging, pinned, &state.bounds, position.x),
+            )
         } else {
             match state.target {
                 Target::At(at, _) if at == pane.id => Target::Home,
@@ -163,24 +158,54 @@ fn others<'a>(pane: &'a Pane, dragging: &'a str) -> impl Iterator<Item = &'a Str
     pane.tabs.iter().filter(move |tab| tab.as_str() != dragging)
 }
 
-/// Keeps a pinned tab among the pinned ones and an unpinned one after them,
-/// where the layout would put it.
-fn clamp(pane: &Pane, dragging: &str, pinned: bool, index: usize) -> usize {
-    let pinned_others = pane.tabs[..pane.pinned]
-        .iter()
-        .filter(|tab| *tab != dragging)
-        .count();
-    let others = pane.tabs.len() - usize::from(pane.tabs.iter().any(|tab| tab == dragging));
+/// Count passed tab centers and the pinned boundary among the same siblings.
+fn insertion_index(
+    pane: &Pane,
+    dragging: &str,
+    pinned: bool,
+    bounds: &HashMap<String, Bounds<Pixels>>,
+    x: Pixels,
+) -> usize {
+    let mut passed = 0;
+    let mut pinned_others = 0;
+    for (ix, tab) in pane.tabs.iter().enumerate() {
+        if tab == dragging {
+            continue;
+        }
+        pinned_others += usize::from(ix < pane.pinned);
+        if bounds.get(tab).is_some_and(|bounds| bounds.center().x < x) {
+            passed += 1;
+        }
+    }
     if pinned {
-        index.min(pinned_others)
+        passed.min(pinned_others)
     } else {
-        index.clamp(pinned_others, others)
+        passed.max(pinned_others)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn unmeasured_tabs_still_define_the_dragged_tabs_group() {
+        let mut pane = Pane::new(PaneId(9));
+        pane.tabs = ["a", "b", "c", "d"].map(str::to_owned).into();
+        pane.pinned = 2;
+        let bounds = HashMap::from([(
+            "d".into(),
+            Bounds::new(point(px(0.), px(0.)), size(px(20.), px(12.))),
+        )]);
+        // Dragging from another pane: even missing pinned bounds hold two places.
+        assert_eq!(
+            insertion_index(&pane, "foreign", false, &bounds, px(10.)),
+            2
+        );
+        // A hit exactly at the center is not past it; a pinned sibling is skipped.
+        assert_eq!(insertion_index(&pane, "a", true, &bounds, px(10.)), 0);
+        assert_eq!(insertion_index(&pane, "a", true, &bounds, px(11.)), 1);
+    }
 
     #[::core::prelude::v1::test]
     fn another_windows_frame_keeps_the_first_windows_target_and_geometry() {

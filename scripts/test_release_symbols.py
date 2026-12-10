@@ -29,7 +29,7 @@ class ELFMetadataTests(unittest.TestCase):
             "  [13] .gnu_debuglink not a section\n"
         )
         with patch.object(release_symbols, "_binutils", return_value=output) as readelf:
-            self.assertEqual(release_symbols._original_metadata(original),
+            self.assertEqual(release_symbols._elf_metadata(original),
                              ("a1b2", {".debug_info.dwo", ".zdebug_info"}))
             readelf.assert_called_once_with("readelf", "-nSW", original)
 
@@ -40,7 +40,7 @@ class ELFMetadataTests(unittest.TestCase):
                           "Displaying notes found in: .note.gnu.build-id\n" + identifiers)
                 with patch.object(release_symbols, "_binutils", return_value=output):
                     with self.assertRaisesRegex(SystemExit, "No unique GNU build ID"):
-                        release_symbols._original_metadata(Path("fixture-elf"))
+                        release_symbols._elf_metadata(Path("fixture-elf"))
 
 
 @unittest.skipUnless(
@@ -112,6 +112,13 @@ class ReleaseSymbolsTests(unittest.TestCase):
         original_stripped = executable.read_bytes()
         self.assertEqual(split_symbols(binary_paths(self.portable), self.debug_root), set())
         self.assertEqual(symbols.read_bytes(), original_symbols)
+        self.assertEqual(executable.read_bytes(), original_stripped)
+        subprocess.run(["objcopy", "--strip-all", symbols], check=True, capture_output=True)
+        self.assertEqual(build_id(symbols), identifier)
+        empty_symbols = symbols.read_bytes()
+        with self.assertRaisesRegex(SystemExit, "Separate debug file has no symbols"):
+            split_symbols([executable], self.debug_root)
+        self.assertEqual(symbols.read_bytes(), empty_symbols)
         self.assertEqual(executable.read_bytes(), original_stripped)
         symbols.unlink()
         with self.assertRaisesRegex(SystemExit, "Missing or mismatched separate symbols"):
