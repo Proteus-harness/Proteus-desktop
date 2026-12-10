@@ -9,6 +9,15 @@ use crate::ui::fade::faded;
 use crate::ui::prefs;
 use crate::ui::tip::Tip as _;
 
+const CELL_SIZE: f32 = 14.;
+const CELL_GAP: f32 = 3.;
+
+pub(super) fn grid_width(columns: usize, segments: &[Segment]) -> f32 {
+    let count = segments.iter().map(|segment| segment.cells).sum::<usize>();
+    let columns = count.min(columns.max(1));
+    columns as f32 * CELL_SIZE + columns.saturating_sub(1) as f32 * CELL_GAP
+}
+
 fn color(segment: &Segment, cx: &App) -> Hsla {
     segment
         .color
@@ -68,27 +77,25 @@ pub(super) fn cells(
     let mut styles = cell_styles(segments, |segment| (color(segment, cx), hint(segment)));
     let count = segments.iter().map(|s| s.cells).sum::<usize>();
     let columns = columns.max(1);
-    let grid =
-        v_flex()
-            .flex_none()
-            .gap(prefs::scaled(3.))
-            .children((0..count).step_by(columns).map(|start| {
-                h_flex()
-                    .gap(prefs::scaled(3.))
-                    .children((start..count.min(start + columns)).map(|index| {
-                        let (color, hint) = styles.next().expect("one style per counted cell");
-                        let cell = div()
-                            .id(SharedString::from(format!("{path}-cell-{index}")))
-                            .size(prefs::scaled(14.))
-                            .rounded(radius)
-                            .bg(color);
-                        if let Some(hint) = hint {
-                            cell.tip_text(hint)
-                        } else {
-                            cell
-                        }
-                    }))
-            }));
+    let grid = v_flex().flex_none().gap(prefs::scaled(CELL_GAP)).children(
+        (0..count).step_by(columns).map(|start| {
+            h_flex()
+                .gap(prefs::scaled(CELL_GAP))
+                .children((start..count.min(start + columns)).map(|index| {
+                    let (color, hint) = styles.next().expect("one style per counted cell");
+                    let cell = div()
+                        .id(SharedString::from(format!("{path}-cell-{index}")))
+                        .size(prefs::scaled(CELL_SIZE))
+                        .rounded(radius)
+                        .bg(color);
+                    if let Some(hint) = hint {
+                        cell.tip_text(hint)
+                    } else {
+                        cell
+                    }
+                }))
+        }),
+    );
     if !show_legend {
         return grid.into_any_element();
     }
@@ -156,5 +163,8 @@ mod tests {
         .collect();
         assert_eq!(styles, [1, 1, 1, 2, 2]);
         assert_eq!(count, 2);
+        assert_eq!(grid_width(4, &segments), 65.);
+        assert_eq!(grid_width(16, &segments), 82.);
+        assert_eq!(grid_width(16, &[]), 0.);
     }
 }

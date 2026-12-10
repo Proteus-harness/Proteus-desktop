@@ -7,6 +7,7 @@ use gpui_kit::*;
 use crate::declarative::widget::{Direction, Gap, Node, PopupWidth, TextSize};
 use crate::ui::prefs;
 
+use super::super::cells;
 use super::super::view::DeclarativeView;
 
 #[derive(Default)]
@@ -31,6 +32,14 @@ fn uses_declared_width(root: &Node) -> bool {
         // Compatibility with packages that used a transition to keep one width.
         Node::Stack { transition, .. } => transition.is_some(),
         _ => false,
+    }
+}
+
+fn needs_caption_slack(node: &Node) -> bool {
+    match node {
+        Node::Stack { children, .. } => children.iter().any(needs_caption_slack),
+        Node::Text { .. } | Node::Cells { legend: false, .. } => false,
+        _ => true,
     }
 }
 
@@ -64,10 +73,13 @@ impl Width {
             return *width;
         }
         let measure = Measure { window, key: &key };
-        // Include both view insets and four glyphs of room for captions.
-        // Complex layouts continue to use their declared width.
         let width = measure.node(root).map_or(limit, |content| {
-            (content + key.rem * 0.75 + measure.normal("0000")).min(limit)
+            let slack = if needs_caption_slack(root) {
+                measure.normal("0000")
+            } else {
+                px(0.)
+            };
+            (content + key.rem * 0.75 + slack).min(limit)
         });
         self.0 = Some((key, width));
         width
@@ -190,6 +202,11 @@ impl Measure<'_> {
             Node::Text {
                 text, size, mono, ..
             } => self.label(text, *size, *mono, false),
+            Node::Cells {
+                columns,
+                legend: false,
+                segments,
+            } => self.units(cells::grid_width(*columns, segments)),
             Node::Button {
                 label, icon, menu, ..
             } => {
@@ -227,6 +244,19 @@ impl Measure<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn text_and_legendless_grids_fit_without_control_slack() {
+        let mut wire = json!({"type":"stack", "children":[
+            {"type":"text", "text":"Caption"},
+            {"type":"cells", "columns":16, "legend":false, "segments":[]}
+        ]});
+        assert!(!needs_caption_slack(
+            &serde_json::from_value(wire.clone()).unwrap()
+        ));
+        wire["children"][1] = json!({"type":"button", "label":"Refresh", "action":"refresh"});
+        assert!(needs_caption_slack(&serde_json::from_value(wire).unwrap()));
+    }
 
     #[::core::prelude::v1::test]
     fn an_explicit_popup_width_does_not_follow_the_transition() {
