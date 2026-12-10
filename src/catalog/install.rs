@@ -150,12 +150,7 @@ pub fn prepare(
             // An existing immutable plugin version may only be reused by its receipt.
             if !(entry.kind == Kind::AgentPlugin && managed && path.exists()) {
                 if entry.kind == Kind::ClientExtension {
-                    files.install_checked(
-                        root,
-                        &id,
-                        managed,
-                        crate::declarative::package::validate_staged,
-                    )?;
+                    crate::declarative::package::install_catalog(root, &id, &files, managed)?;
                 } else {
                     files.install(root, &id, managed)?;
                 }
@@ -297,7 +292,13 @@ pub fn remove_files(locations: &Locations, installed: &Installed) -> Result<()> 
         return Ok(());
     };
     let root = match installed.kind {
-        Kind::ClientExtension => &locations.extensions,
+        Kind::ClientExtension => {
+            ensure!(
+                *path == locations.extensions.join(&installed.entry),
+                "Установка находится вне управляемой папки"
+            );
+            return crate::declarative::package::remove(&locations.extensions, &installed.entry);
+        }
         Kind::Skill => &locations.skills,
         // Profile references may exist elsewhere; keep immutable plugin versions.
         _ => return Ok(()),

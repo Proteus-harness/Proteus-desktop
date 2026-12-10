@@ -545,7 +545,7 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
         "# Original"
     );
     assert!(manifest::load(&destination).is_ok());
-    assert_eq!(fs::read_dir(&locations.extensions).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&locations.extensions).unwrap().count(), 2);
 
     fs::write(&skill, "# Updated").unwrap();
     let updated = install::prepare(
@@ -565,7 +565,7 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
         fs::read_to_string(destination.join("skills/guide/SKILL.md")).unwrap(),
         "# Updated"
     );
-    assert_eq!(fs::read_dir(&locations.extensions).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&locations.extensions).unwrap().count(), 2);
 
     fs::create_dir_all(locations.bundled_extensions.join(&entry.id)).unwrap();
     let error = install::prepare(

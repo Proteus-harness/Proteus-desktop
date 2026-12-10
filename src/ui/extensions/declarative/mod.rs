@@ -39,7 +39,7 @@ mod tree_row;
 mod view;
 mod widget_action;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::RwLock;
 
@@ -203,8 +203,17 @@ fn runtime_of(host: &Host, cx: &App) -> Option<Entity<Runtime>> {
 
 fn runtime(host: &Host, window: &Window, cx: &mut App) -> Option<Entity<Runtime>> {
     let extension = installed(host.extension())?;
+    Some(runtime_for(host, extension, window, cx))
+}
+
+fn runtime_for(
+    host: &Host,
+    extension: &'static Installed,
+    window: &Window,
+    cx: &mut App,
+) -> Entity<Runtime> {
     if let Some(runtime) = runtime_of(host, cx) {
-        return Some(runtime);
+        return runtime;
     }
     let runtime = cx.new(|cx| Runtime::new(extension, host.clone(), window, cx));
     register_runtime(&extension.manifest.id, &runtime, cx);
@@ -212,7 +221,7 @@ fn runtime(host: &Host, window: &Window, cx: &mut App) -> Option<Entity<Runtime>
         let runtimes = &mut cx.default_global::<ViewRuntimes>().0;
         runtimes.retain(|_, runtime| runtime.upgrade().is_some());
         runtimes.insert((owner, host.extension()), runtime.downgrade());
-        return Some(runtime);
+        return runtime;
     }
     cx.default_global::<Runtimes>()
         .0
@@ -222,13 +231,20 @@ fn runtime(host: &Host, window: &Window, cx: &mut App) -> Option<Entity<Runtime>
         runtime.downgrade(),
     );
     let (owner, process) = (host.clone(), runtime.clone());
-    cx.defer(move |cx| owner.retain_process(process.into(), cx));
-    Some(runtime)
+    cx.defer(move |cx| {
+        if process.read(cx).accepts_views() {
+            owner.retain_process(process.into(), cx);
+        }
+    });
+    runtime
 }
 
 /// Register the existing process in a new window, so newly opened sibling
 /// surfaces join it rather than spawning another extension process.
 fn rehost_runtime(runtime: &Entity<Runtime>, host: &Host, cx: &mut App) {
+    if !runtime.read(cx).accepts_views() {
+        return;
+    }
     cx.default_global::<Runtimes>()
         .0
         .insert((host.identity(), host.extension()), runtime.downgrade());
@@ -334,9 +350,30 @@ fn settings_surface(
     surface_view(view, cx)
 }
 
-/// Reload packages in live surfaces after an explicit install/update/rescan.
+/// Switch the defaults for new surfaces while retaining attached old views.
 pub(super) fn reload_runtimes(cx: &mut App) {
+    refresh_runtimes(installed, cx);
+}
+
+fn refresh_runtimes(current: impl Fn(&str) -> Option<&'static Installed>, cx: &mut App) {
+    let mut retired = HashSet::new();
     for runtime in live_runtimes(None, cx) {
-        runtime.update(cx, |runtime, cx| runtime.reload(cx));
+        let accepts_views = runtime.update(cx, |runtime, cx| {
+            runtime.package_changed(current(runtime.extension_id()), cx);
+            runtime.accepts_views()
+        });
+        if !accepts_views {
+            retired.insert(runtime.entity_id());
+        }
+    }
+    if !retired.is_empty() && cx.has_global::<Runtimes>() {
+        cx.global_mut::<Runtimes>()
+            .0
+            .retain(|_, runtime| !retired.contains(&runtime.entity_id()));
+    }
+    if !retired.is_empty() && cx.has_global::<ViewRuntimes>() {
+        cx.global_mut::<ViewRuntimes>()
+            .0
+            .retain(|_, runtime| !retired.contains(&runtime.entity_id()));
     }
 }

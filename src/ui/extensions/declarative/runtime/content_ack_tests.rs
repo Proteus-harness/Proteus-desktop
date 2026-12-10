@@ -337,3 +337,77 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
     assert!(downgraded_log.received(1)[0].get("hidden").is_none());
     drop((legacy_signals, opt_in_signals, downgraded_signals));
 }
+
+#[::core::prelude::v1::test]
+fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately() {
+    use super::super::{refresh_runtimes, rehost_runtime, runtime_for, runtime_of};
+
+    let scratch = Scratch::new();
+    let a: &'static Installed = Box::leak(Box::new(Installed {
+        dir: scratch.0.clone(),
+        revision: 1,
+        manifest: serde_json::from_value(json!({
+            "protocol": PROTOCOL, "id": "active-package-fixture", "title": "Version A",
+            "surfaces": {"panel": {"title": "Fixture"}},
+            "command": ["python3", "-u", "-c",
+                "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
+        }))
+        .unwrap(),
+    }));
+    let mut successor = a.clone();
+    successor.revision = 2;
+    successor.manifest.title = "Version B".into();
+    let b: &'static Installed = Box::leak(Box::new(successor));
+    let mut cx = ::gpui::TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = cx.add_empty_window();
+    let (_workspace, host, old, signals) = window.update(|window, cx| {
+        let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
+        let host = Host::new(workspace.downgrade(), a.id());
+        let old = runtime_for(&host, a, window, cx);
+        let signals = old.update(cx, |runtime, _| {
+            let (process, signals) = Process::spawn(a).unwrap();
+            runtime.process = Some(process);
+            runtime.views.insert(
+                "old-panel".into(),
+                Attached {
+                    view: WeakEntity::new_invalid(),
+                    surface: SurfaceKind::Panel,
+                    hidden: false,
+                    argument: None,
+                    content: None,
+                    context: host.scope(),
+                    host: host.clone(),
+                    window: window.window_handle(),
+                    route_generation: 0,
+                    queue: ContentQueue::default(),
+                    retry_render: false,
+                },
+            );
+            signals
+        });
+        (workspace, host, old, signals)
+    });
+
+    window.update(|window, cx| {
+        refresh_runtimes(|id| (id == b.id()).then_some(b), cx);
+        assert!(runtime_of(&host, cx).is_none());
+        assert_eq!(old.read(cx).title(), "Version A");
+        assert!(old.read(cx).process.is_some());
+        let new = runtime_for(&host, b, window, cx);
+        assert_ne!(new.entity_id(), old.entity_id());
+        assert_eq!(new.read(cx).title(), "Version B");
+        rehost_runtime(&old, &host, cx);
+        assert_eq!(runtime_of(&host, cx).unwrap().entity_id(), new.entity_id());
+        old.update(cx, |runtime, cx| runtime.render("old-panel", cx));
+    });
+    assert_eq!(scratch.received(1)[0]["view"], "old-panel");
+    old.update(&mut cx, |runtime, _| {
+        runtime.detach("old-panel");
+        assert!(runtime.process.is_none());
+    });
+    drop(signals);
+}

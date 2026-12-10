@@ -2,6 +2,149 @@ use super::*;
 use crate::declarative::manifest::{Manifest, Surfaces};
 use crate::declarative::protocol::HostEventKind;
 
+struct PackageFixture(PathBuf);
+
+impl PackageFixture {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("proteus-generation-{}", uuid::Uuid::new_v4())))
+    }
+}
+
+impl Drop for PackageFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn active_package_leases_keep_the_launched_files_during_update_and_removal() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::declarative::package;
+    use crate::packages::Contents;
+
+    let base = PackageFixture::new();
+    let root = base.0.join("extensions");
+    let current = root.join("demo");
+    let source = base.0.join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("extension.json"),
+        serde_json::json!({
+            "protocol": 4,
+            "id": "demo",
+            "title": "Fixture",
+            "command": [current.join("run"), current.join("asset")],
+            "surfaces": {"panel": {"title": "Fixture"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        source.join("run"),
+        r#"#!/bin/sh
+printf '{"type":"clipboard","text":"ready"}\n'
+while read -r request; do
+    here=$(cat asset) || exit 1
+    near_program=$(cat "$(dirname "$0")/asset") || exit 1
+    absolute_arg=$(cat "$1") || exit 1
+    printf '{"type":"clipboard","text":"%s:%s:%s"}\n' "$here" "$near_program" "$absolute_arg"
+done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(source.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let install = |label: &str, replace: bool| {
+        fs::write(source.join("asset"), label).unwrap();
+        package::install_catalog(&root, "demo", &Contents::folder(&source).unwrap(), replace)
+            .unwrap();
+        let (mut found, problems) = manifest::discover(&root);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found.len(), 1);
+        found.pop().unwrap()
+    };
+    let expect = |signals: &Signals, value: &str| {
+        assert!(
+            matches!(next(signals), Signal::Message(Incoming::Clipboard {text}) if text == value)
+        );
+    };
+    let a = install("A", false);
+    let a_dir = current.canonicalize().unwrap();
+    let (process_a, signals_a) = Process::spawn_for_root(&a, budgets(4), Some(&root)).unwrap();
+    expect(&signals_a, "ready");
+    let pid_a = pid(&process_a);
+    // Simulate losing the parent's descriptor while the process still runs.
+    // Only the descriptor inherited through exec can preserve A after update.
+    let parent_lease = process_a
+        .state
+        .child
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .package
+        .take();
+    drop(parent_lease);
+    let b = install("B", true);
+    let b_dir = current.canonicalize().unwrap();
+    assert_ne!(a_dir, b_dir);
+    assert!(Process::spawn_for_root(&a, budgets(4), Some(&root)).is_err());
+    let (process_b, signals_b) = Process::spawn_for_root(&b, budgets(4), Some(&root)).unwrap();
+    expect(&signals_b, "ready");
+    package::remove(&root, "demo").unwrap();
+    assert!(!current.exists());
+    assert!(manifest::discover(&root).0.is_empty());
+
+    process_a.send(&action(1, 1)).unwrap();
+    expect(&signals_a, "A:A:A");
+    process_b.send(&action(1, 1)).unwrap();
+    expect(&signals_b, "B:B:B");
+
+    drop(process_a);
+    wait_for(|| child_gone(pid_a));
+    package::remove(&root, "demo").unwrap();
+    assert!(!a_dir.exists());
+    assert!(b_dir.exists());
+    drop(process_b);
+    wait_for(|| !b_dir.exists());
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn replacing_a_legacy_package_preserves_its_pinned_files() {
+    use std::fs;
+
+    use crate::declarative::{generation::PinnedPackage, package};
+    use crate::packages::Contents;
+
+    let fixture = PackageFixture::new();
+    let root = fixture.0.as_path();
+    let current = root.join("demo");
+    fs::create_dir_all(&current).unwrap();
+    fs::write(
+        current.join("extension.json"),
+        r#"{"protocol":4,"id":"demo","title":"Fixture","command":["cat"],
+            "surfaces":{"panel":{"title":"Fixture"}}}"#,
+    )
+    .unwrap();
+    fs::write(current.join("asset"), "legacy").unwrap();
+    let legacy = manifest::discover(root).0.pop().unwrap();
+    let pinned = PinnedPackage::open(root, &legacy).unwrap();
+    let old = pinned.dir.clone();
+    fs::write(current.join("asset"), "updated").unwrap();
+    package::install_catalog(root, "demo", &Contents::folder(&current).unwrap(), true).unwrap();
+    assert!(current.is_symlink());
+    assert_eq!(
+        fs::read_to_string(current.join("asset")).unwrap(),
+        "updated"
+    );
+    assert_eq!(fs::read_to_string(old.join("asset")).unwrap(), "legacy");
+    drop(pinned);
+    assert!(!old.exists());
+}
+
 fn next(signals: &Signals) -> Signal {
     signals
         .recv_blocking()
@@ -54,7 +197,15 @@ fn child_gone(pid: u32) -> bool {
 }
 
 fn pid(process: &Process) -> u32 {
-    process.state.child.lock().unwrap().as_ref().unwrap().id()
+    process
+        .state
+        .child
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .process
+        .id()
 }
 
 fn action(sequence: u64, bytes: usize) -> Outgoing<'static> {

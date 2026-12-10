@@ -167,6 +167,17 @@ impl SettingsView {
                     Ok(installed)
                 })
                 .await;
+            if let Ok(installed) = &result
+                && installed.kind == Kind::ClientExtension
+            {
+                // The published package belongs to the app even when the
+                // settings view has closed during installation.
+                let receipt = installed.clone();
+                let _ = cx.update(|cx| {
+                    prefs::update(cx, |prefs| prefs.catalogs.remember(receipt));
+                    extensions::packages_changed(cx);
+                });
+            }
             this.update(cx, |this, cx| {
                 let installed = match result {
                     Ok(installed) => installed,
@@ -193,7 +204,9 @@ impl SettingsView {
                 }
                 this.catalogs.busy = false;
                 let kind = installed.kind;
-                prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
+                if kind != Kind::ClientExtension {
+                    prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
+                }
                 this.reload_installed(kind, cx);
                 this.refresh_catalog_inventory(cx);
                 this.catalog_message(Ok("Установлено"));
@@ -230,6 +243,13 @@ impl SettingsView {
                 Ok(Some(receipt)) => extensions::settle_removal(&installed.entry, receipt, cx).await,
                 _ => Ok(true),
             };
+            if matches!((&result, &applied), (Ok(Some(_)), Ok(true))) {
+                let _ = cx.update(|cx| {
+                    prefs::update(cx, |prefs| {
+                        prefs.catalogs.installed.retain(|old| *old != installed)
+                    });
+                });
+            }
             this.update(cx, |this, cx| {
                 if let Err(error) = result {
                     return this.catalog_failed(error, cx);
@@ -259,7 +279,9 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                prefs::update(cx, |prefs| { prefs.catalogs.installed.retain(|old| *old != installed); });
+                if installed.kind != Kind::ClientExtension {
+                    prefs::update(cx, |prefs| { prefs.catalogs.installed.retain(|old| *old != installed); });
+                }
                 this.reload_installed(installed.kind, cx);
                 this.refresh_catalog_inventory(cx);
                 this.catalog_message(Ok("Удалено"));
@@ -350,9 +372,8 @@ impl SettingsView {
 
     fn reload_installed(&mut self, kind: Kind, cx: &mut Context<Self>) {
         match kind {
-            Kind::ClientExtension => extensions::packages_changed(cx),
             Kind::Skill => self.load_addons(cx),
-            Kind::AgentPlugin | Kind::McpServer | Kind::ProcessModule => {}
+            Kind::ClientExtension | Kind::AgentPlugin | Kind::McpServer | Kind::ProcessModule => {}
         }
     }
 

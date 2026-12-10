@@ -352,7 +352,7 @@ fn discover_with<T>(
 }
 
 /// Detect package replacement and source edits without rebuilding the client.
-fn revision(dir: &Path) -> u64 {
+pub(super) fn revision(dir: &Path) -> u64 {
     fn visit(dir: &Path, hash: &mut impl Hasher) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -376,7 +376,16 @@ fn revision(dir: &Path) -> u64 {
         }
     }
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    visit(dir, &mut hash);
+    // A catalogue install identifies an entire version. Files written by a
+    // running process do not invalidate the version for another surface.
+    if let Some(target) = dir
+        .parent()
+        .and_then(|root| super::generation::selected(root, dir))
+    {
+        target.hash(&mut hash);
+    } else {
+        visit(dir, &mut hash);
+    }
     hash.finish()
 }
 

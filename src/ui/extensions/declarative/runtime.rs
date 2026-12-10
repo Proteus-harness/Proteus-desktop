@@ -38,6 +38,7 @@ pub(super) struct Runtime {
     session_events: scopes::EventCursor,
     setting_running: bool,
     extension: &'static Installed,
+    retired: bool,
     host: Host,
     lifetime: Lifetime,
     scopes: HashMap<String, Scope>,
@@ -83,6 +84,7 @@ impl Runtime {
             session_events: scopes::EventCursor::default(),
             setting_running: false,
             extension,
+            retired: false,
             host,
             lifetime,
             scopes: HashMap::new(),
@@ -101,6 +103,10 @@ impl Runtime {
 
     pub(super) fn title(&self) -> &'static str {
         &self.extension.manifest.title
+    }
+
+    pub(super) fn accepts_views(&self) -> bool {
+        !self.retired
     }
 
     pub(super) fn attach(
@@ -165,11 +171,12 @@ impl Runtime {
         if self.views.remove(view).is_some() {
             self.send(&Outgoing::Close { view: view.into() });
             self.prune_scopes();
-            if self.views.is_empty() && !self.lifetime.session() {
-                // Temporary observers must not retain a closed view's process.
+            if self.views.is_empty() && (self.retired || !self.lifetime.session()) {
+                // Temporary and retired processes belong to attached surfaces.
                 self.generation += 1;
                 self.process = None;
                 self.transport = None;
+                self.render_retry = None;
             }
         }
     }
@@ -196,10 +203,12 @@ impl Runtime {
     /// Starts the process again, e.g. after the user fixed it.
     pub(super) fn restart(&mut self, cx: &mut Context<Self>) {
         super::super::bump_render_generation(cx);
-        self.stop(Reset::Restart, cx);
-        self.error = None;
-        self.start(cx);
-        cx.notify();
+        let current = if self.retired {
+            super::installed(self.extension_id())
+        } else {
+            Some(self.extension)
+        };
+        self.use_package(current, cx);
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -256,7 +265,8 @@ impl Runtime {
     }
 
     fn launch_allowed(&self, cx: &App) -> bool {
-        self.process.is_none()
+        !self.retired
+            && self.process.is_none()
             && self.error.is_none()
             && (self.lifetime.session() || !self.views.is_empty())
             && self.allowed_in_any_window(cx)
@@ -280,11 +290,24 @@ impl Runtime {
         Some((server?, workspace?))
     }
 
-    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
-        let current = super::installed(self.extension_id());
-        if current.is_some_and(|extension| std::ptr::eq(extension, self.extension)) {
+    pub(super) fn package_changed(
+        &mut self,
+        current: Option<&'static Installed>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.retired || current.is_some_and(|extension| std::ptr::eq(extension, self.extension)) {
             return;
         }
+        if self.process.is_some() && !self.views.is_empty() {
+            // Existing surfaces own this process until their last detach.
+            // New surfaces choose the package that is currently installed.
+            self.retired = true;
+            return;
+        }
+        self.use_package(current, cx);
+    }
+
+    fn use_package(&mut self, current: Option<&'static Installed>, cx: &mut Context<Self>) {
         self.stop(
             if current.is_some() {
                 Reset::Restart
@@ -296,10 +319,14 @@ impl Runtime {
         match current {
             Some(extension) => {
                 self.extension = extension;
+                self.retired = false;
                 self.error = None;
                 self.start(cx);
             }
-            None => self.error = Some("расширение удалено".into()),
+            None => {
+                self.retired = true;
+                self.error = Some("расширение удалено".into());
+            }
         }
         cx.notify();
     }
@@ -868,7 +895,7 @@ impl Runtime {
         cx.notify();
     }
 
-    fn extension_id(&self) -> &'static str {
+    pub(super) fn extension_id(&self) -> &'static str {
         self.extension.manifest.id.as_str()
     }
 

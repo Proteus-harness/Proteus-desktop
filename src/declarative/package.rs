@@ -1,12 +1,13 @@
 //! Installing extensions from ZIP archives and removing them.
 //!
 //! The archive holds the extension folder contents with `extension.json` at
-//! its root. It is unpacked into a hidden folder first and renamed into
-//! `<root>/<id>` only after the normal on-disk manifest checks pass.
+//! its root. It is unpacked into its own version directory. The catalogue
+//! path `<root>/<id>` selects it only after the on-disk checks pass.
 //! An incomplete update never replaces the previous installation.
 
 use std::{
     ffi::CString,
+    fs,
     os::unix::ffi::OsStrExt as _,
     path::{Component, Path},
 };
@@ -15,7 +16,10 @@ use anyhow::{Result, ensure};
 
 use crate::packages::Contents;
 
-use super::manifest::{MANIFEST, Manifest, ensure_user_install_id, parse};
+use super::{
+    generation,
+    manifest::{MANIFEST, Manifest, ensure_user_install_id, parse},
+};
 
 /// Unpacks a user extension into `<root>/<id>`, reserving IDs from the bundle.
 pub fn install(root: &Path, bundled: &Path, archive: &Path) -> Result<Manifest> {
@@ -30,22 +34,34 @@ fn install_bytes(root: &Path, bytes: &[u8]) -> Result<Manifest> {
 fn install_contents(root: &Path, bundled: &Path, files: Contents) -> Result<Manifest> {
     let manifest = parse(files.text(MANIFEST)?)?;
     ensure_user_install_id(bundled, &manifest.id)?;
+    fs::create_dir_all(root)?;
+    let _lock = generation::lock_root(root)?;
     let existing = root.join(&manifest.id);
-    let replace = existing.exists();
-    if replace {
-        let previous = parse(&std::fs::read_to_string(existing.join(MANIFEST))?)?;
+    if existing.try_exists()? {
+        let previous = parse(&fs::read_to_string(existing.join(MANIFEST))?)?;
         ensure!(
             previous.id == manifest.id,
             "Существующая папка не принадлежит этому расширению"
         );
     }
-    files.install_checked(root, &manifest.id, replace, validate_staged)?;
+    generation::publish(root, &manifest.id, &files, true, validate_staged)?;
     Ok(manifest)
+}
+
+pub(crate) fn install_catalog(
+    root: &Path,
+    id: &str,
+    files: &Contents,
+    replace: bool,
+) -> Result<()> {
+    fs::create_dir_all(root)?;
+    let _lock = generation::lock_root(root)?;
+    generation::publish(root, id, files, replace, validate_staged)
 }
 
 /// Check a package-owned command without launching it. Other commands keep
 /// their existing PATH or final-directory resolution, which staging cannot check.
-pub(crate) fn validate_staged(dir: &Path) -> Result<()> {
+fn validate_staged(dir: &Path) -> Result<()> {
     let manifest = super::manifest::load(dir)?;
     let program = &manifest.command[0];
     let relative = Path::new(program);
@@ -86,15 +102,23 @@ pub fn remove(root: &Path, id: &str) -> Result<()> {
 
 /// Capture publication state under the same lock as deletion.
 pub(crate) fn remove_with<T>(root: &Path, id: &str, after: impl FnOnce() -> T) -> Result<T> {
-    let _guard = crate::packages::change_guard()?;
     let dir = root.join(id);
     ensure!(
         dir.parent() == Some(root) && !id.is_empty() && !id.starts_with('.'),
         "Неверное имя расширения `{id}`"
     );
-    if dir.try_exists()? {
-        std::fs::remove_dir_all(&dir)?;
+    if !root.try_exists()? {
+        return Ok(after());
     }
+    let _lock = generation::lock_root(root)?;
+    let _guard = crate::packages::change_guard()?;
+    match dir.symlink_metadata() {
+        Ok(metadata) if metadata.is_symlink() => fs::remove_file(&dir)?,
+        Ok(_) => fs::remove_dir_all(&dir)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    generation::collect(root);
     Ok(after())
 }
 
@@ -203,7 +227,7 @@ mod tests {
                     .title,
                 "Original"
             );
-            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -240,7 +264,7 @@ mod tests {
             "# Updated"
         );
         assert!(!root.join("todo/old-asset.txt").exists());
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -366,7 +390,7 @@ mod tests {
                 std::fs::read_to_string(installed.join("asset.txt")).unwrap(),
                 "keep the original"
             );
-            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         }
         std::fs::remove_dir_all(root).unwrap();
     }

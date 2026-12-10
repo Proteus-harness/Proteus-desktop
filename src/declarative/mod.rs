@@ -8,6 +8,7 @@
 
 pub mod badge_place;
 pub mod control;
+mod generation;
 pub mod graph;
 pub mod icons;
 pub mod lanes;

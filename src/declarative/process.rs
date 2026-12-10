@@ -11,7 +11,8 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::io::{BufReader, Write};
-use std::os::unix::process::CommandExt;
+use std::os::{fd::RawFd, unix::process::CommandExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -24,7 +25,8 @@ use anyhow::{Context as _, Result};
 pub use budget::Busy;
 use budget::{Budget, Permit};
 
-use super::manifest::Installed;
+use super::generation::PinnedPackage;
+use super::manifest::{self, Installed};
 use super::protocol::{self, Incoming, Outgoing};
 
 const LOG_LINES: usize = 20;
@@ -140,8 +142,13 @@ struct Frame {
     local: Permit,
 }
 
+struct RunningChild {
+    process: Child,
+    package: Option<PinnedPackage>,
+}
+
 struct State {
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<RunningChild>>,
     closed: AtomicBool,
     incoming: Arc<Budget>,
     outgoing: Arc<Budget>,
@@ -169,10 +176,14 @@ impl State {
         self.incoming.close(&self.closed);
         while self.queued_messages.try_recv().is_ok() {}
         while self.queued_writes.try_recv().is_ok() {}
-        let Some(mut child) = self.child.lock().unwrap().take() else {
+        let Some(RunningChild {
+            mut process,
+            package,
+        }) = self.child.lock().unwrap().take()
+        else {
             return;
         };
-        let group = child.id() as libc::pid_t;
+        let group = process.id() as libc::pid_t;
         // SAFETY: spawn creates a separate process group for this child.
         unsafe { libc::killpg(group, libc::SIGTERM) };
         thread::spawn(move || {
@@ -180,7 +191,8 @@ impl State {
             // it first could allow the numeric process-group id to be reused.
             thread::sleep(STOP_TIMEOUT);
             unsafe { libc::killpg(group, libc::SIGKILL) };
-            let _ = child.wait();
+            let _ = process.wait();
+            drop(package);
         });
     }
 }
@@ -209,31 +221,53 @@ impl Process {
         extension: &Installed,
         budgets: (Arc<Budget>, Arc<Budget>),
     ) -> Result<(Self, Signals)> {
+        Self::spawn_for_root(extension, budgets, manifest::root().as_deref())
+    }
+
+    fn spawn_for_root(
+        extension: &Installed,
+        budgets: (Arc<Budget>, Arc<Budget>),
+        root: Option<&Path>,
+    ) -> Result<(Self, Signals)> {
         let (program, args) = extension
             .manifest
             .command
             .split_first()
             .context("command is empty")?;
-        let mut command = if program.contains('/') && !program.starts_with('/') {
-            Command::new(extension.dir.join(program))
+        let package = root
+            .filter(|root| extension.dir.parent() == Some(root))
+            .map(|root| PinnedPackage::open(root, extension))
+            .transpose()?;
+        let directory = package
+            .as_ref()
+            .map_or(&extension.dir, |package| &package.dir);
+        let program_path = if program.contains('/') && !Path::new(program).is_absolute() {
+            let base = if inside_package(Path::new(program)) {
+                directory
+            } else {
+                &extension.dir
+            };
+            base.join(program)
         } else {
-            Command::new(program)
+            package_path(program, &extension.dir, directory)
         };
+        let mut command = Command::new(program_path);
         command
-            .args(args)
-            .current_dir(&extension.dir)
+            .args(
+                args.iter()
+                    .map(|arg| package_path(arg, &extension.dir, directory)),
+            )
+            .current_dir(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        // SAFETY: prctl is async-signal-safe; an extension must not outlive the client.
+        let lease = package.as_ref().map(PinnedPackage::lease_fd);
+        // SAFETY: prctl, getpid/getppid and fcntl are safe after fork. The
+        // spawning thread holds the lease fd through Command::spawn.
         unsafe {
-            command.pre_exec(|| {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            let parent = libc::getpid();
+            command.pre_exec(move || prepare_child(parent, lease));
         }
         let mut child = command
             .spawn()
@@ -245,7 +279,10 @@ impl Process {
         let (writer, lines) = async_channel::bounded::<Frame>(QUEUE_COUNT);
         let (failure, errors) = async_channel::bounded(1);
         let state = Arc::new(State {
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(Some(RunningChild {
+                process: child,
+                package,
+            })),
             closed: AtomicBool::new(false),
             incoming: budgets.0,
             outgoing: budgets.1,
@@ -465,6 +502,49 @@ impl Process {
         }
         result
     }
+}
+
+/// Existing manifests may use an absolute path inside the logical package.
+fn package_path(arg: &str, logical: &Path, physical: &Path) -> PathBuf {
+    let path = Path::new(arg);
+    if path.is_absolute()
+        && let Ok(relative) = path.strip_prefix(logical)
+        && inside_package(relative)
+    {
+        physical.join(relative)
+    } else {
+        path.to_owned()
+    }
+}
+
+fn inside_package(path: &Path) -> bool {
+    let mut depth = 0;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn prepare_child(parent: libc::pid_t, lease: Option<RawFd>) -> std::io::Result<()> {
+    // SAFETY: the spawning thread keeps the lease descriptor alive; this
+    // changes its close-on-exec bit only in the forked child.
+    unsafe {
+        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0
+            || lease.is_some_and(|fd| libc::fcntl(fd, libc::F_SETFD, 0) != 0)
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        // The client may have exited between fork and PR_SET_PDEATHSIG.
+        if libc::getppid() != parent {
+            return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Process {
