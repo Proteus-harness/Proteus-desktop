@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Relocate the actual release archive and exercise only synthetic local sessions."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -36,6 +37,55 @@ def requests_to(origin, token):
             return json.loads(content) if content else None
 
     return request
+
+
+@contextmanager
+def relocated_http(cli, workspace, env, log_path):
+    token = uuid.uuid4().hex
+    with log_path.open("w") as log, subprocess.Popen(
+        list(map(str, cli + ["server", "http", "--port", "0", "--token", token, "--ready-stdout"])),
+        cwd=workspace, env=env, stdout=subprocess.PIPE, stderr=log, text=True,
+    ) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                if not selector.select(30):
+                    raise RuntimeError(f"Portable HTTP readiness timeout: {log_path}")
+                line = process.stdout.readline()
+                if not line:
+                    tail = log_path.read_text(errors="replace")[-3000:]
+                    raise RuntimeError(f"Portable HTTP exited before readiness: {tail}")
+                ready = json.loads(line)
+            assert ready["type"] == "http_ready"
+            request = requests_to(ready["origin"], token)
+            yield request
+            request("/shutdown", {})
+            assert process.wait(timeout=15) == 0
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+def relocated_operations(cli, workspace, work, env):
+    first = {"submission_id": str(uuid.uuid4()), "values": [7, -3, 5]}
+    with relocated_http(cli, workspace, env, work / "operations-first.log") as request:
+        assert request("/sessions") == []
+        receipt = request("/executions/aggregate", first)
+        assert receipt["state"] == "completed", receipt
+        assert receipt["result"] == {"count": 3, "sum": 9, "min": -3, "max": 7}
+        other = request("/executions/aggregate", {"submission_id": str(uuid.uuid4()), "values": [2]})
+        assert other["result"] == {"count": 1, "sum": 2, "min": 2, "max": 2}
+        assert receipt["execution_id"] != other["execution_id"]
+        assert request("/sessions") == []
+    with relocated_http(cli, workspace, env, work / "operations-restart.log") as request:
+        assert request("/executions/" + receipt["execution_id"]) == receipt
+        assert request("/executions/aggregate", first) == receipt
+        assert request("/sessions") == []
 
 
 def check_release_version(output, expected):
@@ -249,6 +299,7 @@ command = "proteus-hook-worker"
 [module_config.hook.release_script]
 entry = ''' + json.dumps(str(hook)) + "\n")
         with config.open("a") as output:
+            output.write('\n[app_server.standalone_operations]\nroot = "operations"\n')
             for component in ("reference-model", "skill-pack", "memory-pack", "file-tools",
                               "git-tools", "shell-tool", "plan-tool", "rust-lsp", "policy-pack", "codex-patch"):
                 output.write(f"\n[components.{component}]\nenv_allowlist = []\n")
@@ -259,6 +310,8 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         assert "config loaded" in command(cli + ["doctor"])
         assert "готов к запуску" in command(cli + ["inspect", "plan"])
         checks.append("restricted_profile_doctor_and_assembly")
+        relocated_operations(cli, workspace, work, env)
+        checks.append("standalone_operations_after_core_restart_without_chat")
         first_task = "apply_patch release portable"
         # The fixture asserts that both hooks were invoked, even when
         # the compactor has no work. The normal journal omits empty passes.
@@ -274,56 +327,34 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         before = journal.read_bytes()
         check_journal_evidence(before)
         checks.append("restricted_workflow_context_policy_hooks_and_file_turn")
-        token = uuid.uuid4().hex
-        with (work / "server.log").open("w") as log:
-            process = subprocess.Popen(list(map(str, cli + ["server", "http", "--port", "0",
-                "--token", token, "--ready-stdout"])), cwd=workspace, env=env,
-                stdout=subprocess.PIPE, stderr=log, text=True)
+        with relocated_http(cli, workspace, env, work / "server.log") as request:
+            request("/health", authenticated=False)
             try:
-                with selectors.DefaultSelector() as selector:
-                    selector.register(process.stdout, selectors.EVENT_READ)
-                    if not selector.select(30):
-                        raise RuntimeError("Portable HTTP readiness timeout")
-                    ready = json.loads(process.stdout.readline())
-                assert ready["type"] == "http_ready"
-                request = requests_to(ready["origin"], token)
-                request("/health", authenticated=False)
-                try:
-                    request("/sessions", authenticated=False)
-                except urllib.error.HTTPError as error:
-                    assert error.code in (401, 403)
-                else:
-                    raise AssertionError("Unauthenticated sessions were accepted")
-                session = str(journal.parent)
-                opened = request("/resume", {
-                    "id": "synthetic-release-resume", "session_dir": session,
-                })
-                assert opened["ok"] and opened["output"]["session_dir"] == session, opened
-                history_path = "/history?" + urllib.parse.urlencode({"session_dir": session})
-                first_history = json.dumps(request(history_path))
-                assert first_task in first_history and "smoke.txt" in first_history
-                assert matches_journal(journal, before, appended=False)
-                checks.append("authenticated_http_cold_history_preserves_journal")
-                second_task = "release HTTP smoke after cold resume"
-                answer = request("/send", {
-                    "id": "synthetic-release-http", "text": second_task, "session_dir": session,
-                })
-                assert answer["ok"] and "Fake final answer." in json.dumps(answer["output"]), answer
-                history = json.dumps(request(history_path))
-                assert first_task in history and second_task in history
-                assert matches_journal(journal, before, appended=True)
-                assert (workspace / "smoke.txt").read_text() == "smoke\n"
-                request("/shutdown", {})
-                assert process.wait(timeout=15) == 0
-                checks.append("authenticated_http_continues_same_session")
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
+                request("/sessions", authenticated=False)
+            except urllib.error.HTTPError as error:
+                assert error.code in (401, 403)
+            else:
+                raise AssertionError("Unauthenticated sessions were accepted")
+            session = str(journal.parent)
+            opened = request("/resume", {
+                "id": "synthetic-release-resume", "session_dir": session,
+            })
+            assert opened["ok"] and opened["output"]["session_dir"] == session, opened
+            history_path = "/history?" + urllib.parse.urlencode({"session_dir": session})
+            first_history = json.dumps(request(history_path))
+            assert first_task in first_history and "smoke.txt" in first_history
+            assert matches_journal(journal, before, appended=False)
+            checks.append("authenticated_http_cold_history_preserves_journal")
+            second_task = "release HTTP smoke after cold resume"
+            answer = request("/send", {
+                "id": "synthetic-release-http", "text": second_task, "session_dir": session,
+            })
+            assert answer["ok"] and "Fake final answer." in json.dumps(answer["output"]), answer
+            history = json.dumps(request(history_path))
+            assert first_task in history and second_task in history
+            assert matches_journal(journal, before, appended=True)
+            assert (workspace / "smoke.txt").read_text() == "smoke\n"
+        checks.append("authenticated_http_continues_same_session")
         stream.seek(0)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return {"status": "passed", "checks": checks, "source_manifest": source_manifest,

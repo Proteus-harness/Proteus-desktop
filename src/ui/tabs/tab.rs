@@ -115,6 +115,13 @@ impl Workspace {
     }
 
     fn tab_label(&self, id: &str, chat_state: Option<ChatState>, cx: &App) -> TabLabel {
+        if id == super::super::operations::TAB {
+            return TabLabel {
+                icon: Icon::new(Lucide::ListChecks),
+                title: "Задачи".into(),
+                tooltip: None,
+            };
+        }
         if let Some(target) = super::super::terminal::Target::parse(id) {
             return TabLabel {
                 icon: Icon::new(Lucide::Terminal),

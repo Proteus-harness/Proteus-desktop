@@ -19,6 +19,7 @@ mod layout_readiness;
 mod motion;
 mod navigation;
 mod notifications;
+mod operations;
 mod panels;
 mod picker;
 mod prefs;

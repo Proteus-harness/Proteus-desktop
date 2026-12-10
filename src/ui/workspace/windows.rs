@@ -72,6 +72,7 @@ struct Group {
     owner: Option<TabWorkspace>,
     open_detached_window: Option<OpenDetachedWindow>,
     core: Arc<CoreSlot>,
+    operations: Option<Entity<crate::ui::operations::ExecutionState>>,
     codex: Arc<Mutex<Option<CodexService>>>,
     windows: Vec<(WeakEntity<Workspace>, ChatSpaces)>,
     restarting_core: bool,
@@ -103,8 +104,20 @@ impl WindowGroup {
         self.0.borrow().core.install(api, backend);
     }
 
-    pub(super) fn has_core_connection(&self, connection: u64) -> bool {
+    pub(in crate::ui) fn has_core_connection(&self, connection: u64) -> bool {
         self.0.borrow().core.has(connection)
+    }
+
+    pub(in crate::ui) fn operations(
+        &self,
+        cx: &mut App,
+    ) -> Entity<crate::ui::operations::ExecutionState> {
+        if let Some(state) = &self.0.borrow().operations {
+            return state.clone();
+        }
+        let state = cx.new(|_| crate::ui::operations::ExecutionState::default());
+        self.0.borrow_mut().operations = Some(state.clone());
+        state
     }
 
     pub(super) fn core_slot(&self) -> Arc<CoreSlot> {
@@ -218,14 +231,14 @@ impl WindowGroup {
             .max()
     }
 
-    pub(super) fn watch_backend(&self, connection: u64, cx: &mut Context<Workspace>) {
+    pub(in crate::ui) fn watch_backend(&self, connection: u64, cx: &mut App) {
         let Some(exited) = self.0.borrow().core.take_exit_events(connection) else {
             return;
         };
         // The waiting task must not retain the server it is waiting for:
         // the last window dropping its lease still stops the backend.
         let weak = Rc::downgrade(&self.0);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |cx| {
             let Ok(report) = exited.recv().await else {
                 return;
             };

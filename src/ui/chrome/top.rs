@@ -120,7 +120,17 @@ fn logo_menu(
             menu = projects.items(menu, cx).separator();
         }
         if let Some(workspace) = settings.clone() {
+            let operations = workspace.clone();
             menu = menu
+                .item(
+                    PopupMenuItem::new("Задачи")
+                        .icon(Icon::new(Lucide::ListChecks))
+                        .on_click(move |_, window, cx| {
+                            operations
+                                .update(cx, |this, cx| this.open_operations(window, cx))
+                                .ok();
+                        }),
+                )
                 .item(
                     PopupMenuItem::new("Настройки")
                         .icon(Icon::new(Lucide::Settings))

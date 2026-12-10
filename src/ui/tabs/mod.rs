@@ -76,6 +76,9 @@ impl Workspace {
         if super::chat::readonly::Target::parse(id).is_some() {
             return self.ensure_subagent_document(id, window, cx);
         }
+        if id == super::operations::TAB {
+            return Some(self.ensure_operations_document(window, cx));
+        }
         let (entry, argument) = extensions::document(id, cx)?;
         if entry.manifest.dependencies.core && !self.core_context() {
             return None;
@@ -416,7 +419,8 @@ impl Workspace {
 /// Whether a tab id stands for something that can be shown. Chats whose
 /// sessions are gone are closed when the workspace starts.
 pub(super) fn tab_available(id: &str, cx: &App) -> bool {
-    tabs::is_chat(id)
+    id == super::operations::TAB
+        || tabs::is_chat(id)
         || super::terminal::Target::parse(id).is_some()
         || super::chat::readonly::Target::parse(id).is_some()
         || extensions::document(id, cx).is_some()

@@ -186,6 +186,11 @@ impl Workspace {
         self.api = Some(api);
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn test_set_core(&self, api: Api) {
+        self.windows.set_core(api, None);
+    }
+
     /// Chat panels and Settings occupy the same slot beside the rail and
     /// share both its transient drag and its persisted logical width.
     pub(in crate::ui) fn sidebar_width(&self, cx: &App) -> Rems {
