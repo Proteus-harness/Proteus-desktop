@@ -61,8 +61,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let mut fields = None;
-            let (source, source_view) = gpui_kit::open_window(
+            let opening = gpui_kit::open_window(
                 WindowOptions {
                     app_id: Some("dev.proteus.input-rehost-probe".into()),
                     window_bounds: Some(WindowBounds::centered(None, size(px(640.), px(400.)), cx)),
@@ -80,28 +79,29 @@ fn main() {
                         state.replace_text_in_range(None, " after", window, cx);
                         state.set_selected_range(2..5, cx);
                     }));
-                    fields = Some(retained.clone());
                     cx.new(|_| Fixture(Some(retained)))
                 },
-            )
-            .unwrap();
-            let fields = fields.unwrap();
-            let events = Rc::new(Events::default());
-            each!(fields, |state| {
-                let received = events.clone();
-                cx.subscribe(state, move |_, event: &InputEvent, _| match event {
-                    InputEvent::Focus => received.focus.set(received.focus.get() + 1),
-                    InputEvent::Blur => received.blur.set(received.blur.get() + 1),
-                    _ => {}
-                })
-                .detach();
-                let events = events.clone();
-                cx.observe(state, move |_, _| {
-                    events.changes.set(events.changes.get() + 1)
-                })
-                .detach();
-            });
+            );
             cx.spawn(async move |cx| {
+                let (source, source_view) = opening.await.expect("open source window");
+                let fields = source_view.read_with(cx, |root, _| root.0.clone().unwrap());
+                let events = Rc::new(Events::default());
+                cx.update(|cx| {
+                    each!(fields, |state| {
+                        let received = events.clone();
+                        cx.subscribe(state, move |_, event: &InputEvent, _| match event {
+                            InputEvent::Focus => received.focus.set(received.focus.get() + 1),
+                            InputEvent::Blur => received.blur.set(received.blur.get() + 1),
+                            _ => {}
+                        })
+                        .detach();
+                        let events = events.clone();
+                        cx.observe(state, move |_, _| {
+                            events.changes.set(events.changes.get() + 1)
+                        })
+                        .detach();
+                    });
+                });
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
@@ -123,10 +123,11 @@ fn main() {
                                 ..Default::default()
                             },
                             cx,
-                            |_, cx| cx.new(|_| Fixture(Some(moved))),
+                            move |_, cx| cx.new(|_| Fixture(Some(moved))),
                         )
                     })
-                    .unwrap();
+                    .await
+                    .expect("open destination window");
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;

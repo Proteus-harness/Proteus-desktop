@@ -1,8 +1,13 @@
 //! A gutter for jumping between turns in a paged or live chat.
 
-use std::{ops::Range, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+};
 
-use gpui_kit::base::{Button, Placement};
+use gpui_kit::base::{Button, ElementExt as _, Placement};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -36,13 +41,32 @@ pub(super) struct Timeline {
     index: Option<SavedTurns>,
     built_for: Option<(u64, Option<HistoryRange>)>,
     height: Option<Pixels>,
-    active: Range<usize>,
+    active: RefCell<Range<usize>>,
+    strokes: Strokes,
+    #[cfg(test)]
+    rendered_active: RefCell<Range<usize>>,
     hovered: Option<usize>,
     held_center: Option<usize>,
     session: Option<ChatKey>,
     bookmark_request: u64,
     indexed: usize,
     resident: Vec<usize>,
+}
+
+/// The button tree owns interaction, focus and accessibility. Its exact mark
+/// bounds survive a retained frame. Scrolling within the same turn window
+/// only changes the colors drawn into these rectangles.
+#[derive(Default)]
+struct Strokes {
+    first: usize,
+    bounds: Rc<[Cell<Bounds<Pixels>>]>,
+}
+
+impl Strokes {
+    fn covers(&self, turns: usize, center: usize) -> bool {
+        self.bounds.is_empty()
+            || display_marks(turns, self.bounds.len(), center).start == self.first
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -90,7 +114,10 @@ impl Timeline {
             index: None,
             built_for: None,
             height: None,
-            active: 0..0,
+            active: RefCell::new(0..0),
+            strokes: Strokes::default(),
+            #[cfg(test)]
+            rendered_active: RefCell::new(0..0),
             hovered: None,
             held_center: None,
             session: None,
@@ -100,7 +127,60 @@ impl Timeline {
         }
     }
 
-    pub(super) fn viewport_changed(&self, cx: &App) -> bool {
+    /// Keep the gutter outside the list layer. Its slot has fixed geometry,
+    /// so its contents can be built after the list measured the actual rows
+    /// and painted in this frame, including during a change of direction.
+    pub(super) fn gutter(timeline: Entity<Self>) -> impl IntoElement {
+        canvas(
+            move |bounds, window, cx| {
+                if timeline.read(cx).sync_lights_needs_layout(cx) {
+                    timeline.update(cx, |state, cx| state.sync_viewport(cx));
+                }
+                let mut marks = timeline.clone().into_any_element();
+                marks.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                (marks, timeline)
+            },
+            |_, (mut marks, timeline), window, cx| {
+                marks.paint(window, cx);
+                timeline.read(cx).paint_strokes(window, cx);
+            },
+        )
+        .absolute()
+        .left_1()
+        .top(prefs::scaled(TOP_INSET))
+        .bottom(prefs::scaled(TOP_INSET))
+        .w(prefs::scaled(19.))
+    }
+
+    fn paint_strokes(&self, window: &mut Window, cx: &App) {
+        let active = self.active.borrow();
+        let theme = cx.theme();
+        let bright = if theme.mode.is_dark() {
+            white()
+        } else {
+            theme.foreground
+        };
+        let muted = theme.muted_foreground.opacity(0.6);
+        let marks = self.marks();
+        for (slot, bounds) in self.strokes.bounds.iter().enumerate() {
+            let turn = self.strokes.first + slot;
+            let lit = active.contains(&turn)
+                || self
+                    .hovered
+                    .is_some_and(|row| turn < marks.len() && marks.at(turn) == row);
+            window.paint_quad(fill(bounds.get(), if lit { bright } else { muted }));
+        }
+        #[cfg(test)]
+        {
+            let slots = self.strokes.first..self.strokes.first + self.strokes.bounds.len();
+            *self.rendered_active.borrow_mut() =
+                active.start.max(slots.start)..active.end.min(slots.end);
+        }
+    }
+
+    /// Apply color-only changes at paint time. Different scroll windows must
+    /// still rebuild their buttons because jumps and labels use absolute rows.
+    fn sync_lights_needs_layout(&self, cx: &App) -> bool {
         let Some(chat) = self.chat.upgrade() else {
             return false;
         };
@@ -108,22 +188,38 @@ impl Timeline {
         let scroller = self.scroller.read(cx);
         let (height, revision) = scroller.timeline_position();
         let range = document_range(chat);
-        self.built_for != Some((revision, range))
+        if self.built_for != Some((revision, range))
             || self.height != height
             || self.session.as_ref() != Some(&chat.session.key)
             || self.index_source(chat).is_some()
-            || self.marks().len() >= 2
-                && self.active
-                    != visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
+        {
+            return true;
+        }
+        let marks = self.marks();
+        if marks.len() < 2 {
+            return false;
+        }
+        let next = visible_marks(marks, offset_rows(scroller.timeline_rows(), range));
+        let mut active = self.active.borrow_mut();
+        if *active == next {
+            return false;
+        }
+        let center = self.held_center.unwrap_or_else(|| active_center(&next));
+        if !self.strokes.covers(marks.len(), center) {
+            return true;
+        }
+        *active = next;
+        false
     }
 
-    pub(super) fn sync_viewport(&mut self, cx: &mut Context<Self>) {
+    fn sync_viewport(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.chat.upgrade() else {
             return;
         };
         self.request_index(&chat, cx);
+        // The gutter requests its child immediately after this write. Later
+        // asynchronous index changes and hover events still notify normally.
         self.refresh_viewport(chat.read(cx), cx);
-        cx.notify();
     }
 
     fn refresh_viewport(&mut self, chat: &Chat, cx: &App) {
@@ -137,7 +233,7 @@ impl Timeline {
             self.held_center = None;
         }
         self.height = height;
-        self.active = if self.marks().len() >= 2 {
+        *self.active.get_mut() = if self.marks().len() >= 2 {
             visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
         } else {
             0..0
@@ -322,6 +418,7 @@ impl Timeline {
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.strokes = Strokes::default();
         let Some(session) = self.session.as_ref() else {
             return Empty.into_any_element();
         };
@@ -339,21 +436,25 @@ impl Render for Timeline {
         }
         let center = self
             .held_center
-            .unwrap_or_else(|| active_center(&self.active));
+            .unwrap_or_else(|| active_center(&self.active.borrow()));
         let hovered = self.hovered.and_then(|row| {
             let turn = marks.partition_point(|&position| position < row);
             (turn < marks.len() && marks.at(turn) == row).then_some(turn)
         });
 
-        v_flex()
+        let shown = display_marks(marks.len(), capacity, center);
+        let strokes = Strokes {
+            first: shown.start,
+            bounds: shown
+                .clone()
+                .map(|_| Cell::new(Bounds::default()))
+                .collect(),
+        };
+        let body = v_flex()
             .id("chat-timeline")
-            .absolute()
-            .left_1()
-            .top(prefs::scaled(TOP_INSET))
-            .bottom(prefs::scaled(TOP_INSET))
-            .w(prefs::scaled(19.))
+            .size_full()
             .on_hover(cx.listener(|this, entered: &bool, _, cx| {
-                let held = entered.then(|| active_center(&this.active));
+                let held = entered.then(|| active_center(&this.active.borrow()));
                 if this.held_center != held {
                     this.held_center = held;
                     if !entered {
@@ -362,20 +463,23 @@ impl Render for Timeline {
                     cx.notify();
                 }
             }))
-            .child(v_flex().flex_1().justify_center().children(
-                display_marks(marks.len(), capacity, center).map(|turn| {
-                    let row = marks.at(turn);
-                    marker(
-                        &self.chat,
-                        row,
-                        turn,
-                        self.active.contains(&turn),
-                        hovered.map(|hovered| hovered.abs_diff(turn)),
-                        saved.is_some_and(|saved| saved.contains_key(&row)),
-                        cx,
-                    )
-                }),
-            ))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .justify_center()
+                    .children(shown.map(|turn| {
+                        let row = marks.at(turn);
+                        marker(
+                            &self.chat,
+                            row,
+                            turn,
+                            (strokes.bounds.clone(), turn - strokes.first),
+                            hovered.map(|hovered| hovered.abs_diff(turn)),
+                            saved.is_some_and(|saved| saved.contains_key(&row)),
+                            cx,
+                        )
+                    })),
+            )
             .child(
                 div()
                     .h(prefs::scaled(BOOKMARK_HEIGHT))
@@ -384,7 +488,9 @@ impl Render for Timeline {
                         slot.child(bookmark_menu(&self.chat, cx))
                     }),
             )
-            .into_any_element()
+            .into_any_element();
+        self.strokes = strokes;
+        body
     }
 }
 
@@ -483,7 +589,7 @@ fn marker(
     chat: &WeakEntity<Chat>,
     row: usize,
     ordinal: usize,
-    active: bool,
+    stroke: (Rc<[Cell<Bounds<Pixels>>]>, usize),
     hover_distance: Option<usize>,
     bookmarked: bool,
     cx: &Context<Timeline>,
@@ -496,15 +602,6 @@ fn marker(
         Some(2) => 9.,
         Some(3) => 7.,
         _ => 6.,
-    };
-    let mark_color = if active || hover_distance == Some(0) {
-        if theme.mode.is_dark() {
-            white()
-        } else {
-            theme.foreground
-        }
-    } else {
-        theme.muted_foreground.opacity(0.6)
     };
     let hover = cx.weak_entity();
     let preview_chat = chat.clone();
@@ -521,7 +618,7 @@ fn marker(
                 .relative()
                 .w(prefs::scaled(width))
                 .h(prefs::scaled(2.))
-                .bg(mark_color)
+                .on_prepaint(move |bounds, _, _| stroke.0[stroke.1].set(bounds))
                 .when(bookmarked, |mark| {
                     mark.child(
                         div()
@@ -655,6 +752,156 @@ mod tests {
     use super::{
         AppTranscriptTurns, TurnRows, active_center, display_marks, valid_index, visible_marks,
     };
+
+    #[test]
+    fn stroke_reuse_requires_the_same_rows_as_the_button_window() {
+        let strokes = super::Strokes {
+            first: 84,
+            bounds: (0..16).map(|_| Default::default()).collect(),
+        };
+        assert!(strokes.covers(100, 99));
+        assert!(strokes.covers(100, 92));
+        assert!(!strokes.covers(100, 91));
+        assert!(!strokes.covers(100, 70));
+    }
+
+    #[::core::prelude::v1::test]
+    fn gutter_renders_measured_turns_without_followup_notification() {
+        use ::gpui::TestAppContext;
+        use gpui_kit::*;
+        use proteus_contracts::app_protocol::AppTranscriptMessage;
+        use std::{cell::Cell, rc::Rc};
+
+        use super::Chat;
+        use crate::ui::chat::Session;
+
+        let mut app = TestAppContext::single();
+        app.disable_accessibility();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+            cx.set_reduce_motion(true);
+        });
+        let visual = app.add_empty_window();
+        visual.simulate_resize(size(px(1000.), px(660.)));
+        let timeline = visual.update(|window, cx| {
+            let mut session = Session::new("/synthetic/turn-range".into());
+            let rows = (0..192)
+                .map(|i| AppTranscriptMessage {
+                    timestamp_ms: None,
+                    message_id: Some(uuid::Uuid::from_u128(i + 1)),
+                    role: "user".into(),
+                    text: format!("Turn {i}"),
+                    phase: None,
+                    images: vec![],
+                    subagent: None,
+                    tool: None,
+                    streaming: false,
+                })
+                .collect();
+            let change = session.transcript.reset(rows);
+            let chat = cx.new(|cx| {
+                let mut chat = Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    session,
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                );
+                chat.apply_change(change, cx);
+                chat
+            });
+            let timeline = chat.read(cx).thread_view.read(cx).timeline.clone();
+            window.replace_root(cx, |window, cx| {
+                gpui_kit::component::Root::new(chat, window, cx)
+            });
+            timeline
+        });
+        let tick = |visual: &mut ::gpui::VisualTestContext| {
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        };
+        for _ in 0..6 {
+            tick(visual);
+        }
+        let notifications = Rc::new(Cell::new(0));
+        let counter = notifications.clone();
+        let _subscription = visual
+            .update(|_, cx| cx.observe(&timeline, move |_, _| counter.set(counter.get() + 1)));
+        let displayed = |visual: &mut ::gpui::VisualTestContext| {
+            visual.update(|_, cx| {
+                let state = timeline.read(cx);
+                let visible = state.scroller.read(cx).timeline_rows();
+                assert!(!visible.is_empty());
+                assert_eq!(*state.rendered_active.borrow(), visible);
+                let expected = display_marks(
+                    state.marks().len(),
+                    state.strokes.bounds.len(),
+                    active_center(&visible),
+                );
+                assert_eq!(state.strokes.first, expected.start);
+                assert!(
+                    state
+                        .strokes
+                        .bounds
+                        .iter()
+                        .all(|bounds| bounds.get().size.width > px(0.))
+                );
+                visible
+            })
+        };
+        let initial = displayed(visual);
+        for delta in [180., 180., -120.] {
+            visual.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(500.), px(260.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                        touch_phase: TouchPhase::Moved,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            });
+            tick(visual);
+            assert_ne!(displayed(visual), initial);
+        }
+        // Move the entire button window twice while the gutter bounds stay
+        // identical. Do not force a refresh: the retained child must notice
+        // the layout-time write even when it occupied the same pixels.
+        let scroller = visual.update(|_, cx| timeline.read(cx).scroller.clone());
+        for row in [3, 100] {
+            scroller.update(visual, |state, cx| state.jump_to_loaded_row(row, None, cx));
+            tick(visual);
+            assert!(displayed(visual).contains(&row));
+        }
+        assert_eq!(notifications.get(), 0);
+
+        // The measured stroke must still sit on the native button for
+        // the corresponding turn after reuse, hover and a reversal.
+        let (target, hit) = visual.update(|_, cx| {
+            let state = timeline.read(cx);
+            let slot = state.strokes.bounds.len() / 6;
+            (
+                state.strokes.first + slot,
+                state.strokes.bounds[slot].get().center(),
+            )
+        });
+        assert!(!displayed(visual).contains(&target));
+        visual.simulate_mouse_move(hit, None, Default::default());
+        tick(visual);
+        assert_eq!(
+            visual.update(|_, cx| timeline.read(cx).hovered),
+            Some(target)
+        );
+        visual.simulate_click(hit, Default::default());
+        tick(visual);
+        visual.update(|_, cx| {
+            let state = timeline.read(cx);
+            assert!(state.scroller.read(cx).timeline_rows().contains(&target));
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn turn_index_only_retries_on_stream_recovery() {

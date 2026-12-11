@@ -8,6 +8,7 @@ use super::{terminal::TerminalView, view::DeclarativeView};
 use crate::declarative::widget::Node;
 use crate::ui::format::editor_needs_preview;
 use crate::ui::layout_readiness::Token;
+use gpui_kit::component::highlighter::preview_highlighter_factory;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Rope, TextareaState};
 use gpui_kit::*;
 use std::cell::Cell;
@@ -658,6 +659,8 @@ impl DeclarativeView {
                             editor.set_readonly(true, cx);
                             if select_in_chat {
                                 editor.enable_document_selection(cx);
+                                let factory = preview_highlighter_factory(language, cx);
+                                editor.set_highlighter_factory(factory, cx);
                             }
                             // The renderer belongs to this editor identity. It
                             // reads the current window when it paints.
@@ -691,6 +694,10 @@ impl DeclarativeView {
                     // update it normally. Unknown generations remain conservative.
                     if refresh_highlighter || editor.language_name().as_ref() != language.as_str() {
                         editor.set_highlighter(language.clone(), cx);
+                        if select_in_chat {
+                            let factory = preview_highlighter_factory(language, cx);
+                            editor.set_highlighter_factory(factory, cx);
+                        }
                     }
                     editor.set_line_number(line_numbers, window, cx);
                     editor.set_min_line_number_digits(if *embedded { 1 } else { 3 }, cx);

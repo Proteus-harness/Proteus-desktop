@@ -26,21 +26,13 @@ mod history {
 }
 
 mod timeline {
-    use gpui_kit::{App, Context, IntoElement, Render, Window, div};
+    use gpui_kit::{Empty, Entity};
 
     pub(super) struct Timeline;
 
     impl Timeline {
-        pub(super) fn viewport_changed(&self, _: &App) -> bool {
-            false
-        }
-
-        pub(super) fn sync_viewport(&mut self, _: &mut Context<Self>) {}
-    }
-
-    impl Render for Timeline {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
+        pub(super) fn gutter(_: Entity<Self>) -> Empty {
+            Empty
         }
     }
 }
@@ -322,7 +314,7 @@ pub(crate) fn run() {
                 }
             })
             .detach();
-            gpui_kit::open_window(
+            let opening = gpui_kit::open_window(
                 WindowOptions {
                     app_id: Some("dev.proteus.chat-scrolling-fixture".into()),
                     window_bounds: Some(WindowBounds::centered(
@@ -342,7 +334,10 @@ pub(crate) fn run() {
                         Fixture::new(cx)
                     })
                 },
-            )
-            .expect("open chat scrolling fixture");
+            );
+            cx.spawn(async move |_| {
+                opening.await.expect("open chat scrolling fixture");
+            })
+            .detach();
         });
 }

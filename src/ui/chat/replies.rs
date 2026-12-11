@@ -135,6 +135,10 @@ impl Replies {
             && reply.renderer == renderer
             && reply.media_type == media_type
         {
+            // A paused reader can leave an already mounted streaming body
+            // below the list's overdraw. Catch up before measuring it again.
+            // Unchanged sources are a pointer comparison only.
+            reply.set_text(text, cx);
             if &reply.languages != languages {
                 reply.languages = languages.clone();
                 let view = reply.view.downgrade();
@@ -393,7 +397,7 @@ mod tests {
                 });
                 (chat, renderer, key)
             });
-            visual.update(|_, cx| {
+            visual.update(|window, cx| {
                 chat.update(cx, |chat, cx| {
                     let edit = chat
                         .session
@@ -405,6 +409,33 @@ mod tests {
                     chat.apply_change(edit, cx);
                     assert_eq!(chat.replies.0[&key].view.entity_id(), renderer.entity_id());
                     assert_eq!(renderer.read(cx).test_payload(), ("Edited answer", Some(1)));
+
+                    // The same retained surface may have skipped offscreen deltas.
+                    // Its first materialization catches up without replacing the editor.
+                    let change =
+                        chat.session
+                            .transcript
+                            .external_upsert(item(ItemKind::Assistant {
+                                text: "Caught up".into(),
+                            }));
+                    assert_eq!(change, Change::Updated(0));
+                    let routes = ReplyRoutes {
+                        generation: 0,
+                        plain: None,
+                        markdown: Some("readiness-fixture"),
+                        languages: Rc::from([]),
+                    };
+                    let part = chat.replies.part(
+                        &chat.session.transcript.entries()[0],
+                        &routes,
+                        &chat.workspace,
+                        &chat.session.key,
+                        false,
+                        window,
+                        cx,
+                    );
+                    assert!(matches!(part, Part::Content(view) if view == renderer));
+                    assert_eq!(renderer.read(cx).test_payload(), ("Caught up", Some(2)));
 
                     let kind = if reconcile {
                         ItemKind::Reasoning {
@@ -431,7 +462,7 @@ mod tests {
                         cx,
                     );
                     assert!(chat.replies.is_empty());
-                    assert_eq!(renderer.read(cx).test_payload(), ("Edited answer", Some(1)));
+                    assert_eq!(renderer.read(cx).test_payload(), ("Caught up", Some(2)));
                 });
             });
         }

@@ -36,6 +36,11 @@ struct PreparedQueries {
     highlights_pattern_index: usize,
 }
 
+thread_local! {
+    static RECENT: std::cell::RefCell<Vec<(super::GrammarConfig, PreparedQueries)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl PreparedQueries {
     fn for_config(
         config: &super::GrammarConfig,
@@ -46,27 +51,32 @@ impl PreparedQueries {
         if config.language.as_ref() != Some(grammar) {
             return Self::compile(config, grammar);
         }
-        thread_local! {
-            static RECENT: std::cell::RefCell<Vec<(super::GrammarConfig, PreparedQueries)>> =
-                const { std::cell::RefCell::new(Vec::new()) };
+        if let Some(hit) = Self::cached(config) {
+            return Ok(hit);
         }
-        if let Some(hit) = RECENT.with(|cache| {
+        let prepared = Self::compile(config, grammar)?;
+        prepared.remember(config);
+        Ok(prepared)
+    }
+
+    fn cached(config: &super::GrammarConfig) -> Option<Self> {
+        RECENT.with(|cache| {
             let mut entries = cache.borrow_mut();
             let index = entries.iter().position(|(key, _)| key == config)?;
             entries[index..].rotate_left(1);
             entries.last().map(|(_, value)| value.clone())
-        }) {
-            return Ok(hit);
-        }
-        let prepared = Self::compile(config, grammar)?;
+        })
+    }
+
+    fn remember(&self, config: &super::GrammarConfig) {
         RECENT.with(|cache| {
             let mut entries = cache.borrow_mut();
+            entries.retain(|(key, _)| key != config);
             if entries.len() == 4 {
                 entries.remove(0);
             }
-            entries.push((config.clone(), prepared.clone()));
+            entries.push((config.clone(), self.clone()));
         });
-        Ok(prepared)
     }
 
     fn compile(config: &super::GrammarConfig, grammar: &tree_sitter::Language) -> Result<Self> {
@@ -113,6 +123,97 @@ impl PreparedQueries {
             highlights_pattern_index,
         })
     }
+}
+
+// The editor owns its temporary factory. Neither a disappearing row nor
+// one which has switched languages should be held alive by a pending compile.
+type PreviewFactory = gpui_base::input::InputHighlighterFactory;
+struct PreviewWaiter {
+    editor: gpui::WeakEntity<gpui_base::input::EditorState>,
+    owner: std::rc::Weak<()>,
+}
+
+#[derive(Default)]
+struct PreviewJobs(Vec<(super::GrammarConfig, Vec<PreviewWaiter>)>);
+impl gpui::Global for PreviewJobs {}
+
+/// For read-only previews only. Show the full source while the first query
+/// compiles. Edits, selection and geometry remain native to the same editor.
+/// Reinstall this factory if the declared language or its registration changes.
+pub fn preview_highlighter_factory(
+    language: &str,
+    cx: &mut gpui::Context<gpui_base::input::EditorState>,
+) -> gpui_base::input::InputHighlighterFactory {
+    use std::rc::Rc;
+
+    let Some(config) = LanguageRegistry::singleton().static_config(language) else {
+        return super::input_highlighter_factory();
+    };
+    if RECENT.with(|recent| recent.borrow().iter().any(|(key, _)| key == &config)) {
+        return super::input_highlighter_factory();
+    }
+
+    let owner = Rc::new(());
+    let waiter = PreviewWaiter {
+        editor: cx.weak_entity(),
+        owner: Rc::downgrade(&owner),
+    };
+    let pending: PreviewFactory = Rc::new(move |_| {
+        let _ = &owner;
+        None
+    });
+    let jobs = &mut cx.default_global::<PreviewJobs>().0;
+    if let Some((_, waiters)) = jobs.iter_mut().find(|(key, _)| key == &config) {
+        waiters.push(waiter);
+        return pending;
+    }
+    jobs.push((config.clone(), vec![waiter]));
+
+    let compile = cx.background_executor().spawn(async move {
+        let grammar = config.language.as_ref().expect("static grammar");
+        let queries = PreparedQueries::compile(&config, grammar);
+        (config, queries)
+    });
+    cx.spawn(async move |_, cx| {
+        let (config, result) = compile.await;
+        cx.update(|cx| {
+            let jobs = &mut cx.global_mut::<PreviewJobs>().0;
+            let Some(index) = jobs.iter().position(|(key, _)| key == &config) else {
+                return;
+            };
+            let (_, waiters) = jobs.swap_remove(index);
+            let mut installed = false;
+            let normal = super::input_highlighter_factory();
+            for waiter in waiters {
+                if waiter.owner.upgrade().is_none() {
+                    continue;
+                }
+                let _ = waiter.editor.update(cx, |editor, cx| {
+                    let name = editor.language_name();
+                    let current = LanguageRegistry::singleton().static_config(&name);
+                    if current.as_ref() != Some(&config) {
+                        // The registry changed before completion. A new job
+                        // can be queued now that the old job is unregistered.
+                        let factory = preview_highlighter_factory(&name, cx);
+                        editor.set_highlighter_factory(factory, cx);
+                    } else if let Ok(queries) = &result {
+                        if !installed {
+                            queries.remember(&config);
+                            installed = true;
+                        }
+                        // Keep only the regular factory. Render reads the latest
+                        // source and selection, with no per-row cache of queries.
+                        editor.set_highlighter_factory(normal.clone(), cx);
+                    }
+                });
+            }
+            if let Err(error) = result {
+                tracing::warn!("Preview query failed for {}: {error:#}", config.name);
+            }
+        });
+    })
+    .detach();
+    pending
 }
 
 #[cfg(all(test, feature = "tree-sitter-rust"))]

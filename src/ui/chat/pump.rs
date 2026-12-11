@@ -79,9 +79,29 @@ impl Chat {
         batch.into().for_each(|item| match item {
             BatchItem::Barrier(item) => shown |= self.apply(item, cx),
             BatchItem::Text(run) => {
+                let was_streaming = self
+                    .session
+                    .transcript
+                    .entries()
+                    .last()
+                    .is_some_and(|entry| entry.streaming);
                 let outcome = self.session.apply_text_run(run);
+                let mut deferred = false;
                 for change in outcome.layout_changes() {
-                    self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
+                    // Continue publishing every event. Only a stable, hidden
+                    // assistant tail can wait until its next materialization.
+                    if let Change::Updated(row) = change
+                        && was_streaming
+                        && !outcome.feedback_changed
+                        && row + 1 == self.session.transcript.entries().len()
+                        && !self.history.archived()
+                        && !self.history.request_pending()
+                        && self.scroller.read(cx).defer_hidden_tail(row)
+                    {
+                        deferred = true;
+                    } else {
+                        self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
+                    }
                 }
                 for (position, change) in outcome.event_changes().enumerate() {
                     // All deltas already share the final parent transcript.
@@ -91,7 +111,7 @@ impl Chat {
                         position == 0,
                     ));
                 }
-                shown |= outcome.shown();
+                shown |= outcome.shown() && !deferred;
             }
         });
         shown

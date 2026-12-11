@@ -56,7 +56,7 @@ fn main() {
     MOVES.store(!reduced, Ordering::Relaxed);
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions {
+        let opening = gpui_kit::open_window(WindowOptions {
             app_id: Some("dev.proteus.feedback-caption-fixture".into()),
             window_bounds: Some(WindowBounds::centered(None, size(px(600.), px(250.)), cx)),
             inactive_frame_interval: None,
@@ -104,6 +104,9 @@ fn main() {
                 }).detach();
             }
             Fixture { renders: 0, caption, child_ticks, laid_out }
-        })}).expect("open feedback caption fixture");
+        })});
+        cx.spawn(async move |_| {
+            opening.await.expect("open feedback caption fixture");
+        }).detach();
     });
 }

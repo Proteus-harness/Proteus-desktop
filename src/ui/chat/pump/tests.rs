@@ -207,3 +207,139 @@ fn background_child_completion_notifies_saved_document_without_a_live_progress_r
         ]
     );
 }
+
+#[::core::prelude::v1::test]
+fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
+    use proteus_contracts::app_protocol::{AppSessionSnapshot, AppTranscriptMessage};
+    use proteus_contracts::domain::{EventContext, EventEnvelope};
+    use uuid::Uuid;
+
+    let mut app = TestAppContext::single();
+    app.disable_accessibility();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+        crate::ui::prefs::update_visual(cx, |prefs| {
+            for extension in crate::ui::extensions::catalog() {
+                if extension.manifest.surfaces.content.is_some() {
+                    prefs.extensions.set_enabled(extension.id(), false);
+                }
+            }
+        });
+        cx.set_reduce_motion(true);
+    });
+    let visual = app.add_empty_window();
+    visual.simulate_resize(size(px(920.), px(620.)));
+    let id = Uuid::from_u128;
+    let chat = visual.update(|window, cx| {
+        let mut session = Session::new("/synthetic/paused-stream".into());
+        session.stream_connected();
+        let baseline = AppServerEvent::SessionSnapshot {
+            snapshot: Box::new(AppSessionSnapshot {
+                session_id: id(1),
+                stream_id: "paused".into(),
+                seq: 1,
+                root_thread_id: Some(id(10)),
+                transcript: Vec::new(),
+                history: None,
+                execution: Default::default(),
+            }),
+        };
+        assert!(session.cursor.accept(&baseline));
+        session.root_thread = Some(id(10));
+        session.transcript.set_root_thread(session.root_thread);
+        let messages = (0..60)
+            .map(|i| AppTranscriptMessage {
+                message_id: Some(id(100 + i)),
+                timestamp_ms: None,
+                role: "assistant".into(),
+                phase: None,
+                text: "start".into(),
+                streaming: i == 59,
+                images: vec![],
+                subagent: None,
+                tool: None,
+            })
+            .collect();
+        let change = session.transcript.reset(messages);
+        let chat = cx.new(|cx| {
+            let mut chat = Chat::base(
+                None,
+                WeakEntity::new_invalid(),
+                session,
+                Rc::new(|_, _, _| None),
+                window,
+                cx,
+            );
+            chat.apply_change(change, cx);
+            chat
+        });
+        window.replace_root(cx, |window, cx| {
+            gpui_kit::component::Root::new(chat.clone(), window, cx)
+        });
+        chat
+    });
+    let scroller = visual.update(|_, cx| chat.read(cx).scroller.clone());
+    let settle = |visual: &mut ::gpui::VisualTestContext| {
+        for _ in 0..6 {
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+    };
+    settle(visual);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = visual.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&chat, move |_, event: &ChatEvent, _| {
+            if let ChatEvent::SessionEntriesChanged { change, .. } = event {
+                events.borrow_mut().push(*change);
+            }
+        })
+    });
+    let send = |visual: &mut ::gpui::VisualTestContext, number, offset, text: &str| {
+        chat.update(visual, |chat, cx| {
+            let envelope = EventEnvelope::new(
+                EventContext::new(id(1), id(10), Some(id(3))),
+                number,
+                RuntimeEvent::AssistantTextDelta {
+                    message_id: id(159),
+                    offset,
+                    phase: None,
+                    text: text.into(),
+                },
+            );
+            let shown = chat.apply_batch(
+                vec![PumpItem::Event(Box::new(AppServerEvent::Runtime {
+                    envelope: Box::new(envelope),
+                }))],
+                cx,
+            );
+            if shown {
+                cx.notify();
+            }
+            shown
+        })
+    };
+    assert!(send(visual, 2, 5, "…"));
+    scroller.update(visual, |state, cx| state.jump_to_loaded_row(5, None, cx));
+    settle(visual);
+    let anchor = visual.update(|_, cx| scroller.read(cx).visible_rows());
+    assert!(anchor.contains(&5) && !anchor.contains(&59));
+    assert!(!send(visual, 3, 8, " старый ответ"));
+    assert!(!send(visual, 4, 8, " новый"));
+    assert_eq!(
+        visual.update(|_, cx| scroller.read(cx).visible_rows()),
+        anchor
+    );
+    scroller.update(visual, |state, cx| state.scroll_to_end_immediately(cx));
+    settle(visual);
+    assert!(visual.update(|_, cx| scroller.read(cx).visible_rows().contains(&59)));
+    assert!(send(visual, 5, "start… новый".len(), " ответ"));
+    settle(visual);
+    visual.update(|_, cx| {
+        let entries = chat.read(cx).session.transcript.entries();
+        assert_eq!(entries.len(), 60);
+        assert_eq!(&*entries[59].text, "start… новый ответ");
+    });
+    assert_eq!(&*events.borrow(), &[Change::Updated(59); 4]);
+}

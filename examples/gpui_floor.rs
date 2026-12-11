@@ -29,7 +29,7 @@ fn main() {
             }
         })
         .detach();
-        gpui_kit::open_window(
+        let opening = gpui_kit::open_window(
             WindowOptions {
                 app_id: Some("dev.proteus.gpui-floor".into()),
                 window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(820.)), cx)),
@@ -38,7 +38,10 @@ fn main() {
             },
             cx,
             |_, cx| cx.new(|_| EmptyWindow),
-        )
-        .expect("open baseline window");
+        );
+        cx.spawn(async move |_| {
+            opening.await.expect("open baseline window");
+        })
+        .detach();
     });
 }

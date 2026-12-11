@@ -255,7 +255,7 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
-        gpui_kit::open_window(WindowOptions {
+        let opening = gpui_kit::open_window(WindowOptions {
             app_id: Some("dev.proteus.history-scrollbar-fixture".into()),
             window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(780.)), cx)),
             // Match the chat window even if the compositor reports it inactive.
@@ -318,6 +318,9 @@ fn main() {
                 }).detach();
             }
             Fixture::new(cx)
-        })).expect("open history scrollbar fixture");
+        }));
+        cx.spawn(async move |_| {
+            opening.await.expect("open history scrollbar fixture");
+        }).detach();
     });
 }

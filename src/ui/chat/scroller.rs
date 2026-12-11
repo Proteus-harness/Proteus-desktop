@@ -666,6 +666,46 @@ impl ChatScroller {
         self.remeasure_rows(range, true, cx);
     }
 
+    /// The native list must build an unmeasured row again before showing it.
+    /// Invalidate the tail without requesting a new frame for a paused reader.
+    /// A partial layout, disclosure, seek or scrollbar drag uses the normal path.
+    pub(super) fn defer_hidden_tail(&self, row: usize) -> bool {
+        if self.following
+            || self.dirty
+            || self.archived
+            || self.hold.is_some()
+            || self.list.is_scrollbar_dragging()
+            || row + 1 != self.row_count()
+        {
+            return false;
+        }
+        let covered = self.list.with_item_bounds(|start, viewport, bounds| {
+            if viewport.size.height <= EDGE * 2. {
+                return false;
+            }
+            // Require measured rows through the trailing overdraw. Bound
+            // work even when a large folded tool chain has zero-height rows.
+            let limit = viewport.bottom() + OVERDRAW - EDGE * 2.;
+            for index in (start..row).take(64) {
+                let Some(item) = bounds(index) else {
+                    return false;
+                };
+                if item.bottom() >= limit {
+                    return true;
+                }
+            }
+            false
+        });
+        if !covered {
+            return false;
+        }
+        self.scrollbar.invalidate(row..row + 1);
+        if self.list.bounds_for_item(row).is_some() {
+            self.list.remeasure_items(row..row + 1);
+        }
+        true
+    }
+
     /// Text, footer and renderer layout changes leave row roles unchanged.
     pub(super) fn remeasure_geometry(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.remeasure_rows(range, false, cx);
@@ -1299,7 +1339,6 @@ impl RenderOnce for ChatList {
         let selection = self.state.clone();
         let laid_out_scrollbar = scrollbar.clone();
         let laid_out_scroller = self.state.downgrade();
-        let laid_out_timeline = self.timeline.clone();
         let viewport_origin = list_state.viewport_bounds().origin;
         let drag_list = list_state.clone();
         let jump = self.state.update(cx, |state, cx| {
@@ -1393,16 +1432,6 @@ impl RenderOnce for ChatList {
                             move |_, window, cx| {
                                 layout_ready.set(true);
                                 let settle_seek = laid_out_scrollbar.did_layout();
-                                if let Some(timeline) = &laid_out_timeline
-                                    && timeline.read(cx).viewport_changed(cx)
-                                {
-                                    let timeline = timeline.clone();
-                                    window.defer(cx, move |_, cx| {
-                                        timeline.update(cx, |timeline, cx| {
-                                            timeline.sync_viewport(cx);
-                                        });
-                                    });
-                                }
                                 // Read row bounds after layout so the list owner can
                                 // reuse its rows for scroll-only frames.
                                 let (jump_visibility, startup_fill) = laid_out_scroller
@@ -1450,7 +1479,7 @@ impl RenderOnce for ChatList {
             .when(scrolled_up, |this| {
                 this.child(footer::edge_fade(cx.theme().background))
             })
-            .children(self.timeline)
+            .children(self.timeline.map(super::timeline::Timeline::gutter))
             .when_some(jump, |this, jump| {
                 this.child(
                     h_flex()

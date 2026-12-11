@@ -5,6 +5,71 @@ use crate::ui::extensions::{Host, host::Lifetime};
 use serde_json::json;
 
 #[::core::prelude::v1::test]
+fn cold_preview_queries_respect_replaced_factories_and_current_text() {
+    use gpui_kit::component::highlighter::LanguageRegistry;
+    use std::rc::Rc;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let visual = app.add_empty_window();
+    let language = "__test_deferred_query_rust__";
+    let registry = LanguageRegistry::singleton();
+    let mut config = registry.language("rust").unwrap();
+    config.name = language.into();
+    config.highlights = "(identifier) @variable".into();
+    registry.register(language, &config);
+    let custom = Rc::new(Cell::new(0));
+    let (active, replaced) = visual.update(|window, cx| {
+        let mut make = |cx: &mut App| {
+            cx.new(|cx| {
+                let mut state = EditorState::new(window, cx).language(language);
+                let pending = preview_highlighter_factory(language, cx);
+                assert!(pending(language).is_none());
+                state.set_highlighter_factory(pending, cx);
+                state
+            })
+        };
+        let active = make(cx);
+        let replaced = make(cx);
+        let calls = custom.clone();
+        replaced.update(cx, |editor, cx| {
+            editor.set_highlighter_factory(
+                Rc::new(move |_| {
+                    calls.set(calls.get() + 1);
+                    None
+                }),
+                cx,
+            );
+        });
+        active.update(cx, |editor, cx| {
+            editor.set_value("fn original() {}", window, cx);
+            editor.set_value("fn current() {}", window, cx);
+        });
+        // The reply for the first registration must not pin stale rules.
+        config.highlights = "(identifier) @function".into();
+        registry.register(language, &config);
+        (active, replaced)
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        active.update(cx, |editor, cx| {
+            assert_eq!(editor.text().to_string(), "fn current() {}");
+            let ready = preview_highlighter_factory(language, cx);
+            assert!(ready(language).is_some());
+            drop(editor.render(window, cx));
+            assert_eq!(editor.text().to_string(), "fn current() {}");
+        });
+        replaced.update(cx, |editor, cx| {
+            drop(editor.render(window, cx));
+            assert!(custom.get() > 0);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {

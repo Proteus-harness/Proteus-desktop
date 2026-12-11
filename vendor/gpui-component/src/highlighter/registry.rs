@@ -475,6 +475,21 @@ impl LanguageRegistry {
         Ok((tree_sitter::Parser::new(), language))
     }
 
+    /// Background query preparation must never bypass a parser factory.
+    pub(super) fn static_config(&self, name: &str) -> Option<GrammarConfig> {
+        let config = self.language(name)?;
+        if config.language.is_none()
+            || self
+                .parser_factories
+                .lock()
+                .unwrap()
+                .contains_key(&config.name)
+        {
+            return None;
+        }
+        Some(config)
+    }
+
     /// Returns whether `name` can produce a parser, either through a registered
     /// parser factory or a statically linked grammar.
     pub(crate) fn has_parser(&self, name: &str) -> bool {
