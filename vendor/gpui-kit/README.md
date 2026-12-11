@@ -49,8 +49,13 @@ impl Render for Hello {
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-            .expect("failed to open window");
+        let window = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|_| Hello)
+        });
+        cx.spawn(async move |_| {
+            window.await.expect("failed to open window");
+        })
+        .detach();
     });
 }
 ```

@@ -96,31 +96,42 @@ impl Launcher {
             .spawn(async move { selected_config(path) });
         cx.spawn_in(window, async move |this, cx| {
             let selected = selected.await;
-            this.update(cx, |this, cx| {
+            let opened = this.update(cx, |this, cx| {
                 let profile = match selected {
                     Ok(path) => path.display().to_string(),
-                    Err(error) => return this.config_error(error, cx),
+                    Err(error) => {
+                        this.config_error(error, cx);
+                        return None;
+                    }
                 };
-                let opened = gpui_kit::open_window(crate::window_options(cx), cx, |window, cx| {
-                    cx.new(|cx| {
-                        Self::with_startup(
-                            workspace,
-                            Target::Spawn {
-                                profile: Some(profile),
-                            },
-                            AgentKind::Proteus,
-                            None,
-                            StartupIntent::Fresh,
-                            window,
-                            cx,
-                        )
-                    })
-                });
-                if let Err(error) = opened {
-                    this.config_error(format!("Не удалось открыть окно: {error:#}"), cx);
-                }
-            })
-            .ok();
+                Some(gpui_kit::open_window(
+                    crate::window_options(cx),
+                    cx,
+                    move |window, cx| {
+                        cx.new(|cx| {
+                            Self::with_startup(
+                                workspace,
+                                Target::Spawn {
+                                    profile: Some(profile),
+                                },
+                                AgentKind::Proteus,
+                                None,
+                                StartupIntent::Fresh,
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                ))
+            });
+            if let Ok(Some(opened)) = opened
+                && let Err(error) = opened.await
+            {
+                this.update(cx, |this, cx| {
+                    this.config_error(format!("Не удалось открыть окно: {error:#}"), cx)
+                })
+                .ok();
+            }
         })
         .detach();
     }

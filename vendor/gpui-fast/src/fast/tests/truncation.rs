@@ -70,11 +70,15 @@ impl PlatformTextSystem for ContextualTextSystem {
             return layout;
         }
         let mut shift = px(0.);
-        for glyph in layout.runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
-            glyph.position.x += shift;
-            if text[glyph.index..].starts_with(WIDENED) {
-                shift += font_size * 0.5;
+        for run in &mut layout.runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                glyph.position.x += shift;
+                if text[glyph.index..].starts_with(WIDENED) {
+                    shift += font_size * 0.5;
+                }
             }
+            run.glyphs = crate::ShapedGlyphs::from_vec(glyphs);
         }
         layout.width += shift;
         layout
@@ -142,7 +146,7 @@ fn truncated(width: f32, overflow: Overflow) -> Vec<(String, Pixels, usize)> {
     window
         .update(&mut cx, |view, _, _| {
             let layout = view.layout.borrow().clone().unwrap();
-            let inner = layout.0.borrow();
+            let inner = layout.measured.borrow();
             inner
                 .as_ref()
                 .unwrap()

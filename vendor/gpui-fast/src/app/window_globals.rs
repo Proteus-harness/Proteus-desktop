@@ -9,9 +9,10 @@ use std::{
     cell::Cell,
 };
 
-use collections::{FxHashMap, TypeIdHashMap};
+use gpui_util::collections::{FxHashMap, TypeIdHashMap};
+use gpui_util::ResultExt as _;
 
-use crate::{App, Global, WindowId, app::WindowUpdateEntry};
+use crate::{App, Global, Window, WindowId, app::WindowUpdateEntry};
 
 type GlobalMap = TypeIdHashMap<Box<dyn Any>>;
 type CloneGlobal = fn(&dyn Any) -> Box<dyn Any>;
@@ -192,6 +193,16 @@ impl App {
         callback(self)
     }
 
+    pub(crate) fn drop_pending_window_images(&mut self, window: &mut Window) {
+        let Some(entry) = self.window_update_stack.last_mut() else {
+            return;
+        };
+        debug_assert_eq!(entry.window_id, window.handle.id);
+        for image in entry.pending_image_drops.drain(..) {
+            window.drop_image(image).log_err();
+        }
+    }
+
     /// Use the same nested execution context for direct draws and ordinary
     /// window updates. Restore it even when a caller catches a panic.
     pub(crate) fn with_window_global_scope<R>(
@@ -203,6 +214,7 @@ impl App {
             window_id: id,
             bounds: None,
             display_id: None,
+            pending_image_drops: Vec::new(),
         });
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(self)));
         let popped = self.window_update_stack.pop();

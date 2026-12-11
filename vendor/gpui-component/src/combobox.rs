@@ -198,7 +198,11 @@ where
                             .map(|(_, item)| item.value().clone())
                             .collect();
                         let changed = before_values != after_values;
-                        let should_close = changed && !multiple;
+                        let should_close = !multiple
+                            && (changed
+                                || selection
+                                    .iter()
+                                    .any(|(_, selected)| selected.value() == item.value()));
 
                         let new_selection = weak_confirm.update(cx, |this, cx| {
                             this.state.selection = selection;
@@ -477,7 +481,11 @@ where
             .map(|(_, item)| item.value().clone())
             .collect();
         let changed = before_values != after_values;
-        let should_close = changed && !self.multiple;
+        let should_close = !self.multiple
+            && (changed
+                || selection
+                    .iter()
+                    .any(|(_, selected)| selected.value() == item.value()));
 
         self.state.selection = selection;
         self.state.sync_snapshot(cx);
@@ -1633,6 +1641,94 @@ mod tests {
         });
     }
 
+    struct RedirectDelegate {
+        items: SearchableVec<&'static str>,
+        confirmations: Rc<Cell<usize>>,
+    }
+
+    impl SearchableListDelegate for RedirectDelegate {
+        type Item = &'static str;
+
+        fn items_count(&self, section: usize) -> usize {
+            self.items.items_count(section)
+        }
+
+        fn item(&self, ix: IndexPath) -> Option<&&'static str> {
+            self.items.item(ix)
+        }
+
+        fn position<V>(&self, value: &V) -> Option<IndexPath>
+        where
+            &'static str: SearchableListItem<Value = V>,
+            V: PartialEq,
+        {
+            self.items.position(value)
+        }
+
+        fn on_will_change(
+            &mut self,
+            selection: &mut Vec<(IndexPath, &'static str)>,
+            _: &[SearchableListChange],
+        ) {
+            *selection = vec![(IndexPath::new(2), "C++")];
+        }
+
+        fn on_confirm(&mut self, selection: &[(IndexPath, &'static str)]) {
+            assert_eq!(selection[0].1, "C++");
+            self.confirmations.set(self.confirmations.get() + 1);
+        }
+    }
+
+    #[gpui::test]
+    fn single_select_confirms_delegate_replacement(cx: &mut TestAppContext) {
+        use crate::list::ListDelegate as _;
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        for through_list in [false, true] {
+            let confirmations = Rc::new(Cell::new(0));
+            let state = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    ComboboxState::new(
+                        RedirectDelegate {
+                            items: SearchableVec::new(vec!["Rust", "Go", "C++"]),
+                            confirmations: confirmations.clone(),
+                        },
+                        vec![IndexPath::new(0)],
+                        window,
+                        cx,
+                    )
+                })
+            });
+            let events = Rc::new(Cell::new(0));
+            let event_count = events.clone();
+            let _subscription = cx.update(|_, cx| {
+                cx.subscribe(&state, move |_, _: &ComboboxEvent<RedirectDelegate>, _| {
+                    event_count.set(event_count.get() + 1);
+                })
+            });
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_open(true, cx);
+                    if through_list {
+                        state.state.list.update(cx, |list, cx| {
+                            list.set_selected_index(Some(IndexPath::new(1)), window, cx);
+                            list.delegate_mut().confirm(false, window, cx);
+                        });
+                    } else {
+                        state.handle_item_select(IndexPath::new(1), window, cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert_eq!(state.read(cx).selected_values(), vec!["C++"]);
+                assert!(!state.read(cx).state.open);
+                assert_eq!(confirmations.get(), 1);
+                assert_eq!(events.get(), 2, "one Change and one Confirm");
+            });
+        }
+    }
+
     fn left_press(position: Point<Pixels>) -> MouseDownEvent {
         MouseDownEvent {
             button: MouseButton::Left,
@@ -1695,6 +1791,117 @@ mod tests {
     where
         <D::Item as SearchableListItem>::Value: PartialEq + Clone,
     {
+    }
+    fn assert_filtered_row_replacement(cx: &mut TestAppContext, through_list: bool) {
+        use crate::list::ListDelegate as _;
+
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        let state = cx.update(|window, cx| {
+            cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(vec!["React", "Vue"]),
+                    vec![IndexPath::new(0)],
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            })
+        });
+        let collector = cx.update(|_, cx| cx.new(|cx| TestComboboxEventCollector::new(&state, cx)));
+
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(true, cx);
+                state.state.list.update(cx, |list, cx| {
+                    let _ = list
+                        .delegate_mut()
+                        .delegate
+                        .perform_search("Vue", window, cx);
+                    list.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                });
+                assert_eq!(state.selected_values(), vec!["React"]);
+                assert_eq!(
+                    state
+                        .state
+                        .list
+                        .read(cx)
+                        .delegate()
+                        .delegate
+                        .item(IndexPath::new(0)),
+                    Some(&"Vue"),
+                );
+                if through_list {
+                    state.state.list.update(cx, |list, cx| {
+                        list.delegate_mut().confirm(false, window, cx);
+                    });
+                } else {
+                    state.handle_item_select(IndexPath::new(0), window, cx);
+                }
+            });
+        });
+
+        cx.update(|_, cx| {
+            assert_eq!(state.read(cx).selected_values(), vec!["Vue"]);
+            assert!(
+                !state.read(cx).state.open,
+                "single selection must close the popover"
+            );
+            assert_eq!(collector.read(cx).event_count.get(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn test_filtered_row_replacement_direct(cx: &mut TestAppContext) {
+        assert_filtered_row_replacement(cx, false);
+    }
+
+    #[gpui::test]
+    fn test_filtered_row_replacement_list_confirm(cx: &mut TestAppContext) {
+        assert_filtered_row_replacement(cx, true);
+    }
+
+    #[gpui::test]
+    fn current_item_acceptance_closes_without_change(cx: &mut TestAppContext) {
+        use crate::list::ListDelegate as _;
+        cx.update(crate::init);
+        let cx = cx.add_empty_window();
+        for through_list in [false, true] {
+            let state = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    ComboboxState::new(
+                        SearchableVec::new(vec!["React", "Vue"]),
+                        vec![IndexPath::new(0)],
+                        window,
+                        cx,
+                    )
+                })
+            });
+            let collector =
+                cx.update(|_, cx| cx.new(|cx| TestComboboxEventCollector::new(&state, cx)));
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_open(true, cx);
+                    if through_list {
+                        state.state.list.update(cx, |list, cx| {
+                            list.delegate_mut().confirm(false, window, cx)
+                        });
+                    } else {
+                        state.handle_item_select(IndexPath::new(0), window, cx);
+                    }
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert!(!state.read(cx).state.open);
+                assert_eq!(state.read(cx).selected_values(), vec!["React"]);
+                assert_eq!(
+                    collector.read(cx).event_count.get(),
+                    1,
+                    "only Confirm, no Change"
+                );
+            });
+        }
     }
 
     /// A page holding a combobox under retained views.

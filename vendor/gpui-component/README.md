@@ -175,10 +175,13 @@ fn main() {
         // This must be called before using any GPUI Component features.
         gpui_kit::init(cx);
 
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+        let window = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
             cx.new(|_| HelloWorld)
+        });
+        cx.spawn(async move |_| {
+            window.await.expect("Failed to open window");
         })
-        .expect("Failed to open window");
+        .detach();
     });
 }
 ```

@@ -84,7 +84,7 @@ fn main() {
             .detach();
 
             let window_options = window_options(cx);
-            gpui_kit::open_window(window_options, cx, |window, cx| {
+            let opened = gpui_kit::open_window(window_options, cx, move |window, cx| {
                 startup_trace::mark("window.create");
                 cx.new(|cx| {
                     Launcher::new(
@@ -96,9 +96,18 @@ fn main() {
                         cx,
                     )
                 })
+            });
+            cx.spawn(async move |cx| {
+                let result = opened.await;
+                cx.update(|cx| match result {
+                    Ok(_) => cx.activate(true),
+                    Err(error) => {
+                        eprintln!("proteus-native: could not open window: {error:#}");
+                        cx.quit();
+                    }
+                });
             })
-            .expect("open window");
-            cx.activate(true);
+            .detach();
         });
     // Closing a tab only requests actor shutdown. Drain owned PTYs before the
     // process exits, so background jobs also finish after the last window closes.

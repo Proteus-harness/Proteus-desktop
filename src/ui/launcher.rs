@@ -90,14 +90,18 @@ impl Launcher {
     fn open_detached_workspace(
         seed: DetachedWorkspace,
         cx: &mut App,
-    ) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
-        let mut workspace = None;
-        let (handle, _) = gpui_kit::open_window(crate::window_options(cx), cx, |window, cx| {
+    ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+        let opened = gpui_kit::open_window(crate::window_options(cx), cx, move |window, cx| {
             let (view, target) = seed.mount(window, cx);
-            workspace = Some(view.clone());
             cx.new(|cx| Self::from_workspace(view, target, window, cx))
-        })?;
-        Ok((handle, workspace.expect("new tab window has a workspace")))
+        });
+        cx.spawn(async move |cx| {
+            let (handle, launcher) = opened.await?;
+            let workspace = launcher
+                .read_with(cx, |launcher, _| launcher.ready_workspace())
+                .expect("new tab window has a workspace");
+            Ok((handle, workspace))
+        })
     }
 
     /// Starts the workspace right away when `options` name one.

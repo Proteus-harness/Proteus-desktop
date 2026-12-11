@@ -649,8 +649,25 @@ fn downward_wheel_at_the_end_resumes_following_after_manual_browsing() {
 }
 
 fn following_from_measured_anchor() -> ChatScroller {
+    struct Rows(gpui_kit::ListState);
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::list(self.0.clone(), |_, _, _| {
+                div().h(px(100.)).into_any_element()
+            })
+            .size_full()
+        }
+    }
+
     let mut state = ChatScroller::new(true);
-    state.list.reset_with_uniform_height(20, px(100.));
+    state.list.reset(20);
+    let list = state.list.clone().measure_all();
+    let mut app = ::gpui::TestAppContext::single();
+    app.add_empty_window().draw(
+        point(px(0.), px(0.)),
+        size(px(300.), px(300.)),
+        |_, cx| cx.new(|_| Rows(list)).into_any_element(),
+    );
     state.list.scroll_to(ListOffset {
         item_ix: 10,
         offset_in_item: px(20.),
@@ -665,7 +682,7 @@ fn a_smaller_prefix_with_the_same_anchor_keeps_following() {
     let mut state = following_from_measured_anchor();
     let anchor = state.list.logical_scroll_top();
     let previous = state.scroll_offset();
-    // Replace one native height hint with an unmeasured item. This models
+    // Replace one measured row with an unmeasured item. This models
     // the prefix summary decreasing; production ChatScroller splices reset
     // their history separately. The native remeasurement path is tested below.
     state.list.splice(3..4, 1);

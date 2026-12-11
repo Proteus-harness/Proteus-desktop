@@ -1,9 +1,9 @@
 # Локальные правки GPUI/WGPU
 
-Здесь сохранён `gpui-fast-wgpu` 0.1.20, Apache-2.0, из crates.io.
-SHA-256 архива `gpui-fast-wgpu-0.1.20.crate` —
-`4eae5509a5171f8291ebcf4d9821dba934be2b6604b0747ff8b79119f2b410bd`.
-Исходники [gpui-fast 0.1.20](https://github.com/longbridge/gpui-fast).
+Здесь сохранён `gpui-fast-wgpu` 0.1.22, Apache-2.0, из crates.io.
+SHA-256 архива `gpui-fast-wgpu-0.1.22.crate` —
+`37db284770072dbdf8d1647ba26538f2d79b4bc70597b4122f5400e006306957`.
+Исходники [gpui-fast 0.1.22](https://github.com/longbridge/gpui-fast/releases/tag/v0.1.22).
 Исходный manifest сохранён в `Cargo.toml.orig`, текст лицензии —
 в `LICENSE.upstream`. `LICENSE-APACHE` ссылается на общую лицензию репозитория.
 
@@ -27,9 +27,10 @@ SHA-256 архива `gpui-fast-wgpu-0.1.20.crate` —
 тумблер и границу в один пиксель в светлой и тёмной темах.
 
 Текстовый backend также предпочитает успешно зарегистрированный Noto Color
-Emoji CBDT системному одноимённому COLRv1-only лицу: Swash 0.2 не поддерживает
-его paint graphs. Меняется только внутренняя fontdb процесса, до первого
-измерения текста; остальные семейства и поддерживаемые лица сохраняются.
+Emoji CBDT системному одноимённому COLRv1-only лицу. В версии 0.1.22
+рендерер также умеет растеризовать COLRv1 через отдельный backend. Предпочтение
+меняется во внутренней fontdb процесса до первого измерения текста. Остальные
+семейства и поддерживаемые лица сохраняются.
 Приложение один раз передаёт заимствованные байты официального OFL-шрифта
 из `assets/fonts/noto-color-emoji`; растеризация и atlas остаются общими.
 Регрессии `cosmic_text_system::tests::emoji_` проверяют видимые цветные глифы,

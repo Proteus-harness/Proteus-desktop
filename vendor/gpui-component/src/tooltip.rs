@@ -425,12 +425,7 @@ mod tests {
             removes_on_click,
             builds,
         });
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(probe.clone(), window, cx))
-            })
-            .unwrap()
-        });
+        let window = cx.add_window(|window, cx| Root::new(probe.clone(), window, cx));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -486,12 +481,7 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let probe = cx.new(|_| AdjacentTriggers);
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(probe.clone(), window, cx))
-            })
-            .unwrap()
-        });
+        let window = cx.add_window(|window, cx| Root::new(probe.clone(), window, cx));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -706,12 +696,9 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let buttons = cx.new(|_| Buttons { shown, delay });
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let content = cx.new(|_| CachedButtons(buttons.clone()));
-                cx.new(|cx| Root::new(content, window, cx))
-            })
-            .unwrap()
+        let window = cx.add_window(|window, cx| {
+            let content = cx.new(|_| CachedButtons(buttons.clone()));
+            Root::new(content, window, cx)
         });
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);

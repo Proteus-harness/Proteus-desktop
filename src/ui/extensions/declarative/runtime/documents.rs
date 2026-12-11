@@ -145,8 +145,9 @@ mod tests {
             crate::ui::prefs::init_in_memory(cx);
         });
         let api = Api::new("http://127.0.0.1:1", "synthetic");
-        let (window, launcher) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let opening = cx.update(|cx| {
+            let api = api.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
                 workspace.update(cx, |workspace, cx| {
                     workspace.test_set_api(api.clone());
@@ -175,8 +176,8 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
+        let (window, launcher) = cx.foreground_executor.block_test(opening).unwrap();
         let workspace = launcher.read_with(&cx, |launcher, _| launcher.ready_workspace().unwrap());
         let identity = workspace.read_with(&cx, |workspace, cx| {
             assert_eq!(

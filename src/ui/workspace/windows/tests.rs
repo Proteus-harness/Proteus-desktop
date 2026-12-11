@@ -105,22 +105,26 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
 
     fn fail(
         _: DetachedWorkspace,
-        _: &mut App,
-    ) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
-        anyhow::bail!("synthetic window failure");
+        cx: &mut App,
+    ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+        cx.spawn(async |_| anyhow::bail!("synthetic window failure"))
     }
 
     fn open(
         seed: DetachedWorkspace,
         cx: &mut App,
-    ) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
-        let (handle, root) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+        let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             let (workspace, _) = seed.mount(window, cx);
             // Keep the new workspace alive without rendering a production
             // chat, probing the extension catalog, or starting a backend.
             cx.new(|_| Inert(Some(workspace)))
-        })?;
-        Ok((handle, root.read(cx).0.as_ref().unwrap().clone()))
+        });
+        cx.spawn(async move |cx| {
+            let (handle, root) = opening.await?;
+            let workspace = root.read_with(cx, |root, _| root.0.as_ref().unwrap().clone());
+            Ok((handle, workspace))
+        })
     }
 
     let owner = tabs::codex("synthetic-readonly-owner");
@@ -157,52 +161,74 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         crate::ui::theme::init(cx);
         prefs::init_in_memory(cx);
     });
-    app.add_empty_window().update(|window, cx| {
-        let source_window = window.window_handle().window_id();
-        let windows_before = cx.windows().len();
-        let rehosts = Rc::new(RefCell::new(Vec::new()));
-        let log = rehosts.clone();
-        let source = cx.new(|cx| Workspace::test_empty(window, cx));
-        let subject = cx.new(|_| Inert(None));
-        let sibling_view = cx.new(|_| Inert(None));
-        let identity = subject.entity_id();
-        let sibling_identity = sibling_view.entity_id();
-        let group = source.update(cx, |workspace, cx| {
-            workspace.layout = original_layout.clone();
-            workspace
-                .spaces
-                .set_active(Some(&owner), original_layout.clone());
-            workspace.documents.insert(
-                id.clone(),
-                SurfaceView {
-                    view: subject.into(),
-                    focus: cx.focus_handle(),
-                    rehost: Rc::new(move |workspace, window, cx| {
-                        let window_id = window.window_handle().window_id();
-                        assert_eq!(cx.current_execution_window_id(), Some(window_id));
-                        log.borrow_mut().push((workspace.entity_id(), window_id));
-                    }),
-                },
-            );
-            workspace.documents.insert(
-                sibling.clone(),
-                SurfaceView {
-                    view: sibling_view.into(),
-                    focus: cx.focus_handle(),
-                    rehost: Rc::new(|_, _, _| panic!("the sibling tab must not move")),
-                },
-            );
-            workspace
-                .document_titles
-                .insert(id.clone(), caption.clone());
-            workspace
-                .windows
-                .persist(cx.entity_id(), &workspace.spaces, cx);
-            workspace.windows.clone()
-        });
-        let saved = group.0.borrow().saved_layout();
-        group.0.borrow_mut().open_detached_window = Some(fail);
-        source.update(cx, |workspace, cx| workspace.detach_tab(&id, window, cx));
+    let window = app
+        .add_empty_window()
+        .update(|window, _| window.window_handle());
+    let (source, group, rehosts, identity, sibling_identity, source_window, windows_before) =
+        window
+            .update(&mut app, |_, window, cx| {
+                let source_window = window.window_handle().window_id();
+                let windows_before = cx.windows().len();
+                let rehosts = Rc::new(RefCell::new(Vec::new()));
+                let log = rehosts.clone();
+                let source = cx.new(|cx| Workspace::test_empty(window, cx));
+                let subject = cx.new(|_| Inert(None));
+                let sibling_view = cx.new(|_| Inert(None));
+                let identity = subject.entity_id();
+                let sibling_identity = sibling_view.entity_id();
+                let group = source.update(cx, |workspace, cx| {
+                    workspace.layout = original_layout.clone();
+                    workspace
+                        .spaces
+                        .set_active(Some(&owner), original_layout.clone());
+                    workspace.documents.insert(
+                        id.clone(),
+                        SurfaceView {
+                            view: subject.into(),
+                            focus: cx.focus_handle(),
+                            rehost: Rc::new(move |workspace, window, cx| {
+                                let window_id = window.window_handle().window_id();
+                                assert_eq!(cx.current_execution_window_id(), Some(window_id));
+                                log.borrow_mut().push((workspace.entity_id(), window_id));
+                            }),
+                        },
+                    );
+                    workspace.documents.insert(
+                        sibling.clone(),
+                        SurfaceView {
+                            view: sibling_view.into(),
+                            focus: cx.focus_handle(),
+                            rehost: Rc::new(|_, _, _| panic!("the sibling tab must not move")),
+                        },
+                    );
+                    workspace
+                        .document_titles
+                        .insert(id.clone(), caption.clone());
+                    workspace
+                        .windows
+                        .persist(cx.entity_id(), &workspace.spaces, cx);
+                    workspace.windows.clone()
+                });
+                (
+                    source,
+                    group,
+                    rehosts,
+                    identity,
+                    sibling_identity,
+                    source_window,
+                    windows_before,
+                )
+            })
+            .unwrap();
+    let saved = group.0.borrow().saved_layout();
+    window
+        .update(&mut app, |_, window, cx| {
+            group.0.borrow_mut().open_detached_window = Some(fail);
+            source.update(cx, |workspace, cx| workspace.detach_tab(&id, window, cx));
+        })
+        .unwrap();
+    app.run_until_parked();
+    app.update(|cx| {
         {
             let source = source.read(cx);
             assert_eq!(source.layout, original_layout);
@@ -218,9 +244,19 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         assert_eq!(group.0.borrow().windows.len(), 1);
         assert_eq!(group.0.borrow().saved_layout(), saved);
         assert!(rehosts.borrow().is_empty());
-
-        group.0.borrow_mut().open_detached_window = Some(open);
-        source.update(cx, |workspace, cx| workspace.detach_tab(&id, window, cx));
+    });
+    window
+        .update(&mut app, |_, window, cx| {
+            group.0.borrow_mut().open_detached_window = Some(open);
+            source.update(cx, |workspace, cx| {
+                workspace.detach_tab(&id, window, cx);
+                workspace.detach_tab(&id, window, cx);
+                assert_eq!(workspace.documents[&id].view.entity_id(), identity);
+            });
+        })
+        .unwrap();
+    app.run_until_parked();
+    app.update(|cx| {
         assert_eq!(cx.windows().len(), windows_before + 1);
         let destination = {
             let group = group.0.borrow();

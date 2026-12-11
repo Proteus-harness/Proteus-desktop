@@ -58,10 +58,12 @@ fn open_window_wraps_the_view_in_a_root_and_returns_the_view(cx: &mut TestAppCon
         // This test checks layer hosting, independently of animation time.
         cx.set_reduce_motion(true);
     });
+    let window = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| PlainView))
+    });
     let (handle, view) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| PlainView))
-        })
+        .foreground_executor()
+        .block_test(window)
         .expect("open_window");
     let root = handle.downcast::<Root>().expect("the root view is a Root");
     let root_view = root.read_with(cx, |root, _| root.view().clone()).unwrap();
@@ -183,11 +185,10 @@ fn cached_content_does_not_duplicate_automatic_layers(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn base_startup_keeps_the_same_root_even_when_component_is_compiled(cx: &mut TestAppContext) {
     cx.update(gpui_kit::base::init);
-    let (window, content) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| PlainView))
-        })
-        .unwrap();
+    let window = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| PlainView))
+    });
+    let (window, content) = cx.foreground_executor().block_test(window).unwrap();
     window
         .downcast::<gpui_kit::base::Root>()
         .unwrap()

@@ -2,7 +2,7 @@
 
 use std::{hash::Hasher, ops::Range};
 
-use collections::FxHasher;
+use gpui_util::collections::FxHasher;
 
 use crate::{
     Bounds, DevicePixels, DynamicTextureId, PolychromeSprite, Primitive, PrimitiveBatch,

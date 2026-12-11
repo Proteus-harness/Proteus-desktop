@@ -72,7 +72,7 @@ mod rendering {
 
     fn checkbox_pixels(assets: Arc<dyn AssetSource>) -> Vec<u8> {
         let mut cx = context(assets);
-        let (handle, _) = cx
+        let window = cx
             .update(|cx| {
                 gpui_kit::open_window(
                     gpui_kit::WindowOptions {
@@ -87,8 +87,8 @@ mod rendering {
                     cx,
                     |_, cx| cx.new(|_| Checked),
                 )
-            })
-            .unwrap();
+            });
+        let (handle, _) = cx.foreground_executor().block_test(window).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("agree").checked(), Some(true));
@@ -243,7 +243,7 @@ mod rendering {
 
     fn pixels_detect_missing_input_text_even_when_value_is_correct() {
         let mut cx = context(Arc::new(Assets));
-        let (handle, _) = cx
+        let window = cx
             .update(|cx| {
                 gpui_kit::open_window(
                     gpui_kit::WindowOptions {
@@ -262,8 +262,8 @@ mod rendering {
                         })
                     },
                 )
-            })
-            .unwrap();
+            });
+        let (handle, _) = cx.foreground_executor().block_test(window).unwrap();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         let empty = cx.capture_screenshot(handle).unwrap();
@@ -324,7 +324,7 @@ mod rendering {
     fn ink_past_wrap_width(width: f32) -> usize {
         let mut cx = context(Arc::new(Assets));
         let window_width = width + WRAP_PAD * 2. + 60.;
-        let (handle, _) = cx
+        let window = cx
             .update(|cx| {
                 gpui_kit::open_window(
                     gpui_kit::WindowOptions {
@@ -337,10 +337,10 @@ mod rendering {
                         ..Default::default()
                     },
                     cx,
-                    |_, cx| cx.new(|_| Wrapped { width }),
+                    move |_, cx| cx.new(|_| Wrapped { width }),
                 )
-            })
-            .unwrap();
+            });
+        let (handle, _) = cx.foreground_executor().block_test(window).unwrap();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         let image = cx.capture_screenshot(handle).unwrap();
@@ -462,7 +462,7 @@ mod rendering {
             Theme::change(mode, None, cx);
             Theme::update(cx, |theme| theme.focus_ring = false);
         });
-        let (handle, _) = cx
+        let window = cx
             .update(|cx| {
                 gpui_kit::open_window(
                     gpui_kit::WindowOptions {
@@ -477,8 +477,8 @@ mod rendering {
                     cx,
                     |_, cx| cx.new(|_| Buttons),
                 )
-            })
-            .unwrap();
+            });
+        let (handle, _) = cx.foreground_executor().block_test(window).unwrap();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         handle
@@ -675,7 +675,7 @@ mod rendering {
         window_size: (f32, f32),
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     ) -> gpui_kit::AnyWindowHandle {
-        let (handle, _) = cx
+        let window = cx
             .update(|cx| {
                 gpui_kit::open_window(
                     gpui_kit::WindowOptions {
@@ -688,10 +688,10 @@ mod rendering {
                         ..Default::default()
                     },
                     cx,
-                    |window, cx| cx.new(|cx| build(window, cx)),
+                    move |window, cx| cx.new(|cx| build(window, cx)),
                 )
-            })
-            .unwrap();
+            });
+        let (handle, _) = cx.foreground_executor().block_test(window).unwrap();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         handle

@@ -418,14 +418,11 @@ mod tests {
         cx.update(crate::init);
 
         let mut created: Option<Entity<InputState>> = None;
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.set_global(Theme::default());
-                let state = cx.new(|cx| InputState::new(window, cx).step(1.));
-                created = Some(state.clone());
-                cx.new(|_| StepperHarness { state })
-            })
-            .unwrap()
+        let window = cx.add_window(|window, cx| {
+            cx.set_global(Theme::default());
+            let state = cx.new(|cx| InputState::new(window, cx).step(1.));
+            created = Some(state.clone());
+            StepperHarness { state }
         });
         let state = created.unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);

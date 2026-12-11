@@ -20,6 +20,11 @@
       "path": "ibm-plex-sans/IBMPlexSans-Italic.ttf",
       "source": "zed/assets/fonts/ibm-plex-sans/IBMPlexSans-Italic.ttf",
       "sha256": "a9c6ef9942c49e49d11e11a6dacc0b3a087978757e9b22a06b8ac22a6400fb15"
+    },
+    {
+      "path": "gpui/GpuiTestColor.ttf",
+      "source": "https://raw.githubusercontent.com/longbridge/gpui-fast/0790213d2756c158fd254fabfdd1e05550b05173/crates/gpui/test_fonts/GpuiTestColor.ttf",
+      "sha256": "c5586fbea55574ae4accb0edfd7ccc5a59d08fb3919ff80486b36d92bb0c70b9"
     }
   ]
 }

@@ -25,10 +25,10 @@ use crate::ui::prefs;
 #[path = "windows/tests.rs"]
 mod tests;
 
-/// The launcher opens a native shell synchronously; Workspace supplies the
-/// retained state, then transfers the tab only after the open succeeds.
+/// The launcher opens a native shell. Workspace transfers the tab after the
+/// platform has opened the window and the source tab is still present.
 pub(in crate::ui) type OpenDetachedWindow =
-    fn(DetachedWorkspace, &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>;
+    fn(DetachedWorkspace, &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>>;
 
 pub(in crate::ui) struct DetachedWorkspace {
     path: PathBuf,
@@ -538,10 +538,50 @@ impl Workspace {
             codex_models: self.codex_models.clone(),
             visual: prefs::visual_snapshot(cx),
         };
-        let (handle, destination) = match open_window(seed, cx) {
-            Ok(opened) => opened,
-            Err(error) => return self.report(format!("Не удалось открыть окно: {error:#}"), cx),
-        };
+        let opening = open_window(seed, cx);
+        let root = self.spaces.active_root().map(str::to_owned);
+        let connection = self.api.as_ref().map(Api::connection_id);
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |source, cx| {
+            let (handle, destination) = match opening.await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    source
+                        .update(cx, |workspace, cx| {
+                            workspace.report(format!("Не удалось открыть окно: {error:#}"), cx)
+                        })
+                        .ok();
+                    return;
+                }
+            };
+            let moved = source.update_in(cx, |workspace, window, cx| {
+                if workspace.spaces.active_root() != root.as_deref()
+                    || workspace.api.as_ref().map(Api::connection_id) != connection
+                    || !workspace.layout.contains(&id)
+                    || handle.update(cx, |_, _, _| ()).is_err()
+                {
+                    return false;
+                }
+                workspace.transfer_tab(&id, handle, destination, window, cx);
+                true
+            });
+            if !matches!(moved, Ok(true)) {
+                handle
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn transfer_tab(
+        &mut self,
+        id: &str,
+        handle: AnyWindowHandle,
+        destination: Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pinned = self.layout.is_pinned(id);
         let chat = self.chats.remove(id);
         let document = self.documents.remove(id);
@@ -550,8 +590,8 @@ impl Workspace {
         self.opening.remove(id);
         self.update_tabs(cx, |layout| layout.extract(id));
         self.focus_active(window, cx);
-        // The newly created window is still live, and this update happens in
-        // the same event turn: no frame can observe the entity in both roots.
+        // Both windows were checked in this event turn. Move the entity before
+        // either window can render it again.
         handle
             .update(cx, |_, window, cx| {
                 destination.update(cx, |this, cx| {

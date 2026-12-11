@@ -33,8 +33,9 @@
 //! fn main() {
 //!     gpui_kit::application().run(|cx| {
 //!         gpui_kit::init(cx);
-//!         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-//!             .expect("failed to open window");
+//!         let window = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello));
+//!         cx.spawn(async move |_| window.await.expect("failed to open window"))
+//!             .detach();
 //!     });
 //! }
 //! ```
@@ -161,8 +162,9 @@ pub use gpui_base::is_mobile;
 /// fn main() {
 ///     gpui_kit::application().run(|cx| {
 ///         gpui_kit::init(cx);
-///         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello))
-///             .expect("failed to open window");
+///         let window = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello));
+///         cx.spawn(async move |_| window.await.expect("failed to open window"))
+///             .detach();
 ///     });
 /// }
 /// ```
@@ -177,22 +179,30 @@ pub use ::gpui_kit_assets as assets;
 /// Call [`init`] before opening application windows.
 /// The builder returns application content, not another Root.
 ///
-/// In an async context, call this inside `cx.update`.
+/// In an async context, call this inside `cx.update` and await the resulting task.
 pub fn open_window<V: Render>(
     options: WindowOptions,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> Result<(AnyWindowHandle, Entity<V>)> {
-    let mut built = None;
-    let window = cx.open_window(options, |window, cx| {
-        let view = build(window, cx);
-        built = Some(view.clone());
-        cx.new(|cx| base::Root::new(view, window, cx))
-    })?;
-    Ok((
-        window.into(),
-        built.expect("open_window ran its build closure"),
-    ))
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<Result<(AnyWindowHandle, Entity<V>)>> {
+    // Ported from GPUI Kit 0.13.0 for the asynchronous window API.
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let window = cx.open_window(options, {
+        let built = built.clone();
+        move |window, cx| {
+            let view = build(window, cx);
+            *built.borrow_mut() = Some(view.clone());
+            cx.new(|cx| base::Root::new(view, window, cx))
+        }
+    });
+    cx.spawn(async move |_| {
+        let window = window.await?;
+        let view = built
+            .borrow_mut()
+            .take()
+            .expect("open_window ran its build closure");
+        Ok((window.into(), view))
+    })
 }
 
 // Mobile applications provide their platform with `Application::with_platform`.

@@ -36,6 +36,9 @@ pub struct StatusColors {
     hint_background: Option<Hsla>,
     #[serde(rename = "hint.border")]
     hint_border: Option<Hsla>,
+    created: Option<Hsla>,
+    modified: Option<Hsla>,
+    deleted: Option<Hsla>,
 }
 
 impl StatusColors {
@@ -122,5 +125,20 @@ impl StatusColors {
     #[inline]
     pub fn hint_border(&self, cx: &App) -> Hsla {
         self.hint_border.unwrap_or(self.hint(cx))
+    }
+
+    /// The color for a new file or line. Falls back to the success color.
+    pub fn created(&self, cx: &App) -> Hsla {
+        self.created.unwrap_or_else(|| self.success(cx))
+    }
+
+    /// The color for a changed file or line. Falls back to the warning color.
+    pub fn modified(&self, cx: &App) -> Hsla {
+        self.modified.unwrap_or_else(|| self.warning(cx))
+    }
+
+    /// The color for a removed file or line. Falls back to the error color.
+    pub fn deleted(&self, cx: &App) -> Hsla {
+        self.deleted.unwrap_or_else(|| self.error(cx))
     }
 }

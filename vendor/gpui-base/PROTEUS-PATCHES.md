@@ -7,7 +7,7 @@ font for prose marks; explicit code keeps the configured monospace family.
 Focused regressions cover literal source fidelity, body-font changes and
 recorded link-open actions without launching a browser.
 
-Source: crates.io `gpui-base` 0.8.1, upstream https://github.com/longbridge/gpui-kit.
+Source: crates.io `gpui-base` 0.9.0, upstream https://github.com/longbridge/gpui-kit.
 The upstream source and manifest are retained under Apache-2.0.
 
 Image-only text paragraphs honor both authored width and height, matching

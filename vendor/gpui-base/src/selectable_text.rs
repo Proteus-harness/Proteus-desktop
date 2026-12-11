@@ -400,6 +400,53 @@ mod tests {
         });
     }
 
+    struct CopyCallbackTestView {
+        handle: TextSelectionHandle,
+    }
+
+    impl Render for CopyCallbackTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(TextSelectionLayer)
+                .child(SelectableText::new("local", "alpha beta"))
+                .child(SelectableText::with_handle(
+                    "custom",
+                    self.handle.clone(),
+                    "gamma",
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn paint_does_not_resolve_window_selected_text(cx: &mut TestAppContext) {
+        let copies = Rc::new(Cell::new(0));
+        let handle = cx.update(|cx| {
+            let handle = TextSelectionHandle::new("gamma", cx);
+            let copies = copies.clone();
+            handle.copy_with(
+                move |_| {
+                    copies.set(copies.get() + 1);
+                    "gamma".into()
+                },
+                cx,
+            );
+            handle.set_local_selection(true, cx);
+            handle
+        });
+        let (_, cx) = cx.add_window_view(|_, _| CopyCallbackTestView { handle });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        copies.set(0);
+
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        assert_eq!(copies.get(), 0);
+    }
+
     struct CursorHitboxTestView;
 
     impl Render for CursorHitboxTestView {
