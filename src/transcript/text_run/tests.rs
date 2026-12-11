@@ -507,3 +507,20 @@ fn unchanged_streaming_batch_keeps_events_but_does_not_invalidate_the_row() {
         assert_eq!(transcript.take_text_work().delta_row_replacements, 0);
     }
 }
+
+#[test]
+fn singleton_repeated_suffix_keeps_the_frozen_source_and_update() {
+    let mut live = fixture(Some("prefix🦀"));
+    live.entries[1].streaming = true;
+    let frozen = live.clone();
+    let applied = live.apply_text_run(&run(&[event(6, "🦀", 42)]));
+    assert_eq!(applied.all_changes(), [Change::Updated(1)]);
+    assert_eq!(
+        applied.layout_changes().collect::<Vec<_>>(),
+        [Change::Updated(1)]
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &live.entries[1].text,
+        &frozen.entries[1].text
+    ));
+}

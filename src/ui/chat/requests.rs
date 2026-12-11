@@ -160,14 +160,52 @@ fn approval_body(request: &AppApprovalRequest) -> Option<Cow<'_, str>> {
         .filter(|key| key.as_str() != JUSTIFICATION)
         .and_then(|key| args.get(&key).and_then(Value::as_str))
         .map(Cow::Borrowed);
-    subject.or_else(|| {
-        let mut rest = args.as_object()?.clone();
-        rest.remove(JUSTIFICATION);
-        (!rest.is_empty())
-            .then(|| serde_json::to_string_pretty(&rest).ok())
-            .flatten()
-            .map(Cow::Owned)
-    })
+    subject.or_else(|| approval_arguments(args).map(Cow::Owned))
+}
+
+/// The ordinary case can format the request directly. Only a mixed object
+/// needs a private map to preserve serde_json's native removal order.
+fn approval_arguments(args: &Value) -> Option<String> {
+    let object = args.as_object()?;
+    if object.is_empty() {
+        return None;
+    }
+    if !object.contains_key(JUSTIFICATION) {
+        return serde_json::to_string_pretty(object).ok();
+    }
+    if object.len() == 1 {
+        return None;
+    }
+    let mut rest = object.clone();
+    rest.remove(JUSTIFICATION);
+    serde_json::to_string_pretty(&rest).ok()
+}
+
+#[cfg(test)]
+mod approval_arguments_tests {
+    use super::{JUSTIFICATION, approval_arguments};
+    use serde_json::Value;
+
+    #[test]
+    fn fallback_serializes_the_original_arguments_in_map_removal_order() {
+        let args: Value = serde_json::from_str(
+            r#"{"before":"строка","justification":{"ignored":true},"middle":[null,42],"after":"a\nb"}"#,
+        ).unwrap();
+        let mut expected = args.as_object().unwrap().clone();
+        expected.remove(JUSTIFICATION);
+        assert_eq!(
+            approval_arguments(&args).unwrap(),
+            serde_json::to_string_pretty(&expected).unwrap()
+        );
+        assert!(args.get(JUSTIFICATION).is_some());
+        let plain = serde_json::json!({"nested":[false, {"name":"α"}]});
+        assert_eq!(
+            approval_arguments(&plain),
+            serde_json::to_string_pretty(&plain).ok()
+        );
+        assert!(approval_arguments(&serde_json::json!({})).is_none());
+        assert!(approval_arguments(&serde_json::json!({"justification":"why"})).is_none());
+    }
 }
 
 /// Ways to allow without being asked again, as the server takes them.

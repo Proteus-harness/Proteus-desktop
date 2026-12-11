@@ -18,6 +18,10 @@ def primary_license_files(directory):
             if (directory / name).is_file())
 
 
+# Executable scripts installed at the root of the Desktop portable.
+DESKTOP_ENTRYPOINTS = ("proteus-native", "install-shortcut")
+
+
 # These launchers ship outside module.json; installation and cleanup share this inventory.
 HOOK_LAUNCHERS = {
     "proteus-hook-worker": "share/modules/hook-process/worker.mjs",

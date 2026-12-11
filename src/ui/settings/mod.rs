@@ -58,7 +58,7 @@ use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use crate::ui::kit::{self, WorkspaceSurface as _};
 
 use crate::settings::Draft;
-use crate::settings::catalog::PageId;
+use crate::settings::catalog::{PageId, ToolQuery};
 use crate::settings::mcp::mcp_problems;
 use editors::Editors;
 
@@ -120,7 +120,7 @@ pub struct SettingsView {
     query: String,
     spot: Option<spot::Spot>,
     tool_search: Entity<InputState>,
-    tool_query: String,
+    tool_query: ToolQuery,
     sizes: sizes::SizeSliders,
     fonts: fonts::Fonts,
     catalogs: catalog::State,
@@ -141,7 +141,7 @@ pub struct SettingsView {
     nav_focus: FocusHandle,
     /// The open page, holding focus between its controls.
     page_focus: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -157,10 +157,10 @@ impl SettingsView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по имени или описанию"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск настроек"));
         let sizes = sizes::SizeSliders::new(window, cx);
-        let (fonts, mut subscriptions) = fonts::Fonts::new(window, cx);
+        let fonts = fonts::Fonts::new(cx);
         let (catalogs, catalog_changes) = catalog::State::new(window, cx);
-        subscriptions.push(catalog_changes);
-        subscriptions.push(
+        let subscriptions = [
+            catalog_changes,
             cx.observe_global_in::<crate::ui::prefs::WindowVisualPreferences>(
                 window,
                 |this, window, cx| {
@@ -168,8 +168,6 @@ impl SettingsView {
                     cx.notify();
                 },
             ),
-        );
-        subscriptions.extend([
             cx.subscribe_in(
                 &search,
                 window,
@@ -188,11 +186,15 @@ impl SettingsView {
             ),
             cx.subscribe_in(&tool_search, window, |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.tool_query = kit::trimmed_input(state.read(cx));
+                    let input = state.read(cx);
+                    this.tool_query = match input.text().as_str() {
+                        Some(text) => ToolQuery::new(text),
+                        None => ToolQuery::new(&kit::trimmed_input(input)),
+                    };
                     cx.notify();
                 }
             }),
-        ]);
+        ];
         // Keeps window shortcuts routed while no control inside the screen is focused.
         let focus_handle = cx.focus_handle();
         let nav_focus = cx.focus_handle().tab_stop(true);
@@ -227,7 +229,7 @@ impl SettingsView {
             query: String::new(),
             spot: None,
             tool_search,
-            tool_query: String::new(),
+            tool_query: ToolQuery::default(),
             sizes,
             fonts,
             catalogs,

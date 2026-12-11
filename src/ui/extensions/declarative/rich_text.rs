@@ -115,16 +115,25 @@ impl DeclarativeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = self.host(cx);
-        let mut text = self.fields.rich_text.remove(id).unwrap_or_else(|| {
-            RichText::new(
+        // A plain segment has no child to mount. Still sync its empty list
+        // below: an earlier revision may have owned inline views.
+        let host = if inlines.is_empty() {
+            None
+        } else {
+            self.host(cx)
+        };
+        let text = if let Some(text) = self.fields.rich_text.get_mut(id) {
+            text.set_html(html, cx);
+            text
+        } else {
+            let text = RichText::new(
                 html,
                 self.is_embedded_content(),
                 self.chat_scroll_identity(id, cx),
                 cx,
-            )
-        });
-        text.set_html(html, cx);
+            );
+            self.fields.rich_text.entry(id.into()).or_insert(text)
+        };
         text.slots.sync(
             id,
             inlines,
@@ -135,7 +144,6 @@ impl DeclarativeView {
             window,
             cx,
         );
-        self.fields.rich_text.insert(id.into(), text);
     }
 
     pub(super) fn prepare_content(

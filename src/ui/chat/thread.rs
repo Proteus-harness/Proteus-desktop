@@ -12,7 +12,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
 
 use super::images::{SentImages, render_sent_images};
-use super::replies::ReplyRoutes;
+use super::replies::{ReplyRoutes, blank_user_text};
 use super::stamp;
 use super::tool_chain::{chain_reveal_key, nesting, render_chain_header, reveal_rows};
 use super::tool_row::{render_tool, status_icon};
@@ -33,6 +33,14 @@ pub(super) struct PreparedDiff {
 impl PreparedDiff {
     fn matches_source(&self, tool: &AppTranscriptTool) -> bool {
         std::ptr::eq(self.source.as_ptr(), tool)
+    }
+
+    /// A stable row key can survive an authoritative replacement of its tool.
+    /// Preserve fold/scroll state for valid patch views, not their dead documents.
+    pub(super) fn relevant_to(&self, entry: &Entry) -> bool {
+        entry.tool.as_deref().is_some_and(|tool| {
+            self.matches_source(tool) || super::tool_row::displayed_patch(tool).is_some()
+        })
     }
 
     pub(super) fn view_for_patch(
@@ -331,7 +339,7 @@ impl Chat {
                 };
                 v_flex().child(header).children(members).into_any_element()
             }
-            (_, Role::User, _, _) if entry.text.trim_start().is_empty() => {
+            (_, Role::User, _, _) if blank_user_text(&entry.text) => {
                 // An attachment-only user row draws images and an optional
                 // timestamp, not a text surface or a copy action.
                 self.replies.discard(entry.key);
@@ -509,15 +517,14 @@ impl Chat {
             .filter_map(|&key| {
                 let row = self.row_of(key)?;
                 let tool = entries[row].tool.as_ref()?;
-                if tool.name != crate::tool_display::APPLY_PATCH
-                    || self
-                        .tool_diffs
-                        .get(&key)
-                        .is_some_and(|diff| diff.matches_source(tool))
+                if self
+                    .tool_diffs
+                    .get(&key)
+                    .is_some_and(|diff| diff.matches_source(tool))
                 {
                     return None;
                 }
-                let patch = crate::tool_display::patch_text(super::tool_row::tool_args(tool))?;
+                let patch = super::tool_row::displayed_patch(tool)?;
                 Some((row, key, patch, tool))
             })
             .collect();

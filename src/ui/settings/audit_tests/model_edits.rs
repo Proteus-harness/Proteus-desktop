@@ -127,7 +127,7 @@ fn model_form_rebuilds_only_the_agent_whose_provider_changed() {
             });
             view.accept(saved);
             view.page = PageId::Models;
-            view.open.insert(models::model_target_spot(&role));
+            view.open.insert(spot::model_target(&role));
             view.prepare_model_editors(window, cx);
 
             let root_id = (root.clone(), ModelText::Model);

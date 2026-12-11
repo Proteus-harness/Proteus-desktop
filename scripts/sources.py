@@ -109,9 +109,10 @@ def _resolve(name, spec, *, pinned):
             ["git", "rev-parse", "--is-shallow-repository"], cwd=path,
         ).strip() == b"true"
         fetch_revision(path, revision, shallow=shallow, pinned=pinned)
+    # Only the presence of a tracked change matters; filenames are not text.
     if pinned and subprocess.check_output(
-        ["git", "status", "--porcelain", "--untracked-files=no"], cwd=path, text=True,
-    ).strip():
+        ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"], cwd=path,
+    ):
         raise SystemExit(f"Tracked changes in pinned source checkout: {path}")
     _detach(path, revision)
     return path
@@ -127,12 +128,12 @@ def copy_tracked(repository, source, target, *, required=True):
         raise SystemExit(f"No tracked module sources found in {repository / source}")
     previous_parent = None
     # Unmerged index stages are adjacent names for the same worktree file.
-    for name, _ in groupby(tracked.split(b"\0")):
-        if name:
-            relative = Path(os.fsdecode(name))
-            destination = target / relative.relative_to(source)
-            parent = destination.parent
-            if parent != previous_parent:
-                parent.mkdir(parents=True, exist_ok=True)
-                previous_parent = parent
-            shutil.copy2(repository / relative, destination)
+    names = (match[0] for match in re.finditer(rb"[^\0]+", tracked))
+    for name, _ in groupby(names):
+        relative = Path(os.fsdecode(name))
+        destination = target / relative.relative_to(source)
+        parent = destination.parent
+        if parent != previous_parent:
+            parent.mkdir(parents=True, exist_ok=True)
+            previous_parent = parent
+        shutil.copy2(repository / relative, destination)

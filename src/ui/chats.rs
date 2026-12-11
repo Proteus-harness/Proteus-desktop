@@ -18,6 +18,7 @@ use crate::preferences::BadgePlace;
 use crate::tabs::{self, ChatKey, PaneId, TabLayout};
 mod codex;
 mod pending;
+pub(super) use pending::CreationTicket;
 pub(in crate::ui) mod session_projection;
 mod subagent;
 
@@ -188,19 +189,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = tabs::chat(&dir);
-        // A double click lands while the first click is still resuming.
-        if let Some(pending) = self.opening.get(&id) {
-            if let Some(open) = open {
-                let previous = pending.get().unwrap_or(open);
-                pending.set(Some(OpenDocument {
-                    preview: previous.preview && open.preview,
-                    focus: previous.focus || open.focus,
-                }));
-            }
+        let Some(pending) = pending::claim(&mut self.opening, &id, open) else {
             return;
-        }
-        let pending = Rc::new(Cell::new(open));
-        self.opening.insert(id.clone(), pending.clone());
+        };
         let (preview, first_page) = async_channel::bounded(1);
         let task = self.core_job(
             move |api| {
@@ -393,7 +384,6 @@ impl Workspace {
         if super::prefs::current(cx).preferred_agent == AgentKind::Codex {
             return self.new_codex(self.active_project_path().to_path_buf(), pane, window, cx);
         }
-        let requested_layout = self.layout.clone();
         let creation = self.begin_chat_creation();
         let source = self.active_chat_dir().map(Path::to_path_buf);
         let project = self.active_project_path().to_path_buf();
@@ -404,23 +394,21 @@ impl Workspace {
             move |this, opened, window, cx| {
                 this.session_projects
                     .insert(opened.session_dir.clone(), opened.workspace_path);
-                if this.finish_chat_creation(&creation, &requested_layout) {
+                if this.finish_chat_creation(&creation) {
                     this.add_chat(opened.session_dir, pane, window, cx);
                 }
             },
         );
     }
 
-    pub(super) fn begin_chat_creation(&mut self) -> Rc<()> {
-        let ticket = Rc::new(());
-        self.creating_chat = Some(ticket.clone());
-        ticket
+    pub(super) fn begin_chat_creation(&mut self) -> CreationTicket {
+        CreationTicket::begin(&mut self.creating_chat, &self.layout)
     }
 
-    pub(super) fn finish_chat_creation(&mut self, ticket: &Rc<()>, requested: &TabLayout) -> bool {
-        pending::take_creation(&mut self.creating_chat, ticket)
-            && self.settings.is_none()
-            && &self.layout == requested
+    pub(super) fn finish_chat_creation(&mut self, ticket: &CreationTicket) -> bool {
+        ticket
+            .take(&mut self.creating_chat)
+            .is_some_and(|requested| self.settings.is_none() && self.layout == requested)
     }
 
     /// Builds the chat of a session unless it exists; returns its tab id.
@@ -619,8 +607,13 @@ impl Workspace {
         forget_catalogued_projects(&mut self.session_projects, &sessions);
         self.sessions
             .retain(|summary| matches!(summary.key, ChatKey::Codex(_)));
-        self.sessions
-            .extend(crate::conversations::from_proteus(sessions));
+        let rows = crate::conversations::from_proteus(sessions);
+        if self.sessions.is_empty() {
+            // The complete native projection already owns its row buffer.
+            self.sessions = rows;
+        } else {
+            self.sessions.extend(rows);
+        }
         cx.emit(HostEvent::ContextChanged);
     }
 

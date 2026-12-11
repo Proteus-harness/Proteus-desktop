@@ -122,7 +122,7 @@ fn get(shapes: &mut RecentShapes, text: &str, runs: &[FontRun]) -> Option<LineLa
 
 fn insert(shapes: &mut RecentShapes, text: &str, runs: &[FontRun]) {
     let hash = RecentShapes::hash(text, px(14.), runs);
-    shapes.insert(hash, text, px(14.), runs, line(text.len()));
+    shapes.insert(hash, text, px(14.), runs, &line(text.len()));
 }
 
 #[test]
@@ -153,6 +153,26 @@ fn recent_shapes_answer_only_the_line_they_were_shaped_from() {
     fonts_changed();
     assert!(get(&mut shapes, "12.34", &runs).is_none());
     assert!(get(&mut shapes, "12.34", &runs).is_none());
+
+    // Glyph count, not UTF-8 bytes, limits the retained copy. An oversized
+    // layout remains drawable by the frame without displacing ordinary keys.
+    let mut isolated = RecentShapes::default();
+    get(&mut isolated, "", &[]);
+    insert(&mut isolated, "before", &[]);
+    let big_text = "x".repeat(RECENT_GLYPHS_PER_GENERATION + 1);
+    let big = line(big_text.len());
+    let hash = RecentShapes::hash(&big_text, px(14.), &[]);
+    isolated.insert(hash, &big_text, px(14.), &[], &big);
+    assert_eq!(big.runs[0].glyphs.len(), RECENT_GLYPHS_PER_GENERATION + 1);
+    assert!(get(&mut isolated, &big_text, &[]).is_none());
+    insert(&mut isolated, "after", &[]);
+    assert!(get(&mut isolated, "before", &[]).is_some());
+    assert!(get(&mut isolated, "after", &[]).is_some());
+    let limit_text = &big_text[..RECENT_GLYPHS_PER_GENERATION];
+    let limit = line(limit_text.len());
+    let hash = RecentShapes::hash(limit_text, px(14.), &[]);
+    isolated.insert(hash, limit_text, px(14.), &[], &limit);
+    assert!(get(&mut isolated, limit_text, &[]).is_some());
 
     // Part of the same test, as `fonts_changed` is felt by every cache.
     recent_shapes_keep_the_lines_used_lately();

@@ -298,26 +298,26 @@ impl History {
             _ => None,
         };
         self.queue_height_rebase(prefix);
+        // The verified prefix is independent of the incoming live rows. Drop any
+        // invalid archive suffix before allocating text for the new live tail.
+        let preserved = match (&mut self.archive, prefix) {
+            (Some(window), Some(prefix)) if prefix > window.start => {
+                let keep = prefix - window.start;
+                let rows = window.transcript.entries().len();
+                Some((keep < rows).then(|| window.transcript.remove(keep..rows)))
+            }
+            _ => None,
+        };
         let change = live.reset(messages);
         if change != Change::None {
             let next_start = next.as_ref().map_or(0, |cursor| cursor.before);
             let start = old_live_start.min(next_start).saturating_sub(1);
             self.height_tail = Some(self.height_tail.map_or(start, |old| old.min(start)));
         }
-        let display = match (&mut self.archive, prefix) {
-            (Some(window), Some(prefix)) if prefix > window.start => {
-                if prefix < window.end() {
-                    vec![
-                        window
-                            .transcript
-                            .remove(prefix - window.start..window.transcript.entries().len()),
-                    ]
-                } else {
-                    Vec::new()
-                }
-            }
-            (Some(_), _) => self.latest(live),
-            (None, _) => vec![change],
+        let display = match preserved {
+            Some(trim) => trim.into_iter().collect(),
+            None if self.archive.is_some() => self.latest(live),
+            None => vec![change],
         };
         self.note_live_change(change);
         self.cursor = next;
@@ -389,18 +389,7 @@ impl History {
         {
             return None;
         }
-        let change = live.prepend(page.messages);
-        if live
-            .entries()
-            .iter()
-            .try_fold(CACHE_BYTES, |left, row| {
-                left.checked_sub(row.retained_bytes())
-            })
-            .is_none()
-        {
-            live.remove(0..count);
-            return None;
-        }
+        let change = live.prepend_within_bytes(page.messages, CACHE_BYTES)?;
         cursor.before = page.start;
         Some(change)
     }
@@ -571,6 +560,15 @@ impl History {
         Some(cursor)
     }
 
+    fn requests_seek_endpoint(&self, requested: &AppTranscriptCursor) -> bool {
+        self.seek
+            .zip(self.cursor.as_ref())
+            .is_some_and(|(target, head)| {
+                head.revision == requested.revision
+                    && seek_page_end(target.row, head.before) == requested.before
+            })
+    }
+
     /// Follow a moved pointer only when its page is missing and its next
     /// request differs. A short reply cannot repair itself by being reread.
     fn needs_new_seek_page(&self, requested_before: usize, page: &AppTranscriptPage) -> bool {
@@ -607,9 +605,18 @@ impl History {
         {
             return None;
         }
+        // A seek creates fresh row keys even when two pages contain the same
+        // message. Only the displayed count is needed for the replacement.
+        // Release the old archive before projecting the new wire payload.
+        let removed = self.displayed(live).entries().len();
+        self.archive = None;
         let mut transcript = live.empty_window();
         transcript.reset(page.messages);
-        let changes = window_changes(self.displayed(live).entries(), transcript.entries());
+        let changes = vec![Change::Spliced {
+            start: 0,
+            removed,
+            inserted: transcript.entries().len(),
+        }];
         self.archive = Some(HistoryWindow {
             start: page.start,
             transcript,
@@ -821,6 +828,18 @@ impl Chat {
         }
     }
 
+    /// Completion of an older read may find a newer scrollbar target. A
+    /// retained child resumes it on its next visible paint, not while parked.
+    fn continue_history_seek(&mut self, cx: &mut Context<Self>) {
+        if self
+            .readonly
+            .as_ref()
+            .is_none_or(|binding| binding.visible(&self.workspace, cx))
+        {
+            self.load_history_seek(cx);
+        }
+    }
+
     pub(super) fn load_history_seek(&mut self, cx: &mut Context<Self>) {
         if self.history.loading {
             return;
@@ -848,17 +867,10 @@ impl Chat {
                 match page {
                     Ok(page) => {
                         if this.history.needs_new_seek_page(cursor.before, &page) {
-                            this.load_history_seek(cx);
+                            this.continue_history_seek(cx);
                             return;
                         }
-                        if let Some((changes, target)) =
-                            this.history
-                                .accept_seek(&this.session.transcript, &cursor, page)
-                        {
-                            this.apply_history_changes(changes, cx);
-                            this.scroller
-                                .update(cx, |state, cx| state.scroll_to_history(target, cx));
-                        } else {
+                        if !this.display_seek_page(&cursor, page, cx) {
                             this.history.seek = None;
                             this.sync_history_range(cx);
                             this.history_changed(cx);
@@ -875,6 +887,24 @@ impl Chat {
             .ok();
         })
         .detach();
+    }
+
+    fn display_seek_page(
+        &mut self,
+        cursor: &AppTranscriptCursor,
+        page: AppTranscriptPage,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((changes, target)) =
+            self.history
+                .accept_seek(&self.session.transcript, cursor, page)
+        else {
+            return false;
+        };
+        self.apply_history_changes(changes, cx);
+        self.scroller
+            .update(cx, |state, cx| state.scroll_to_history(target, cx));
+        true
     }
 
     pub(super) fn load_history(&mut self, direction: Direction, cx: &mut Context<Self>) {
@@ -932,6 +962,7 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Option<()> {
         let api = self.api.clone()?;
+        let connection = api.connection_id();
         let request = self.begin_history_request(false)?;
         let dir = self.session.dir.clone();
         cx.spawn(async move |this, cx| {
@@ -961,14 +992,26 @@ impl Chat {
                     }
                     this.finish_startup_tail(change.is_some(), cx);
                     if this.history.seek.is_some() {
-                        this.load_history_seek(cx);
+                        this.continue_history_seek(cx);
                     } else {
                         this.resume_history_context(cx);
                     }
                     return;
                 }
                 if this.history.seek.is_some() {
-                    this.load_history_seek(cx);
+                    // A scrub may have queued precisely the ordinary page that just arrived.
+                    // Keep the independent retry for a changed endpoint or unusable response.
+                    if this.readonly.is_none()
+                        && this.session.connected
+                        && this.core_connection() == Some(connection)
+                        && this.history.requests_seek_endpoint(&cursor)
+                        && let Ok(page) = page
+                        && this.display_seek_page(&cursor, page, cx)
+                    {
+                        cx.notify();
+                    } else {
+                        this.continue_history_seek(cx);
+                    }
                     return;
                 }
                 match page {

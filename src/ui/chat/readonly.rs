@@ -72,6 +72,7 @@ impl Chat {
     pub(in crate::ui) fn saved_subagent(
         api: Api,
         workspace: WeakEntity<Workspace>,
+        document: &str,
         target: Target,
         source: Option<String>,
         extras: ComposerExtras,
@@ -87,7 +88,8 @@ impl Chat {
             cx,
         );
         chat.readonly = Some(Binding {
-            document: target.id().into(),
+            // Workspace, completion and timer must use the very same layout key.
+            document: document.into(),
             target,
             focus: cx.focus_handle(),
             loaded: false,
@@ -297,12 +299,7 @@ impl Chat {
                     return;
                 };
                 binding.refresh_pending = false;
-                let visible = this.workspace.upgrade().is_some_and(|workspace| {
-                    workspace
-                        .read(cx)
-                        .document_visible(&binding.document, cx.entity_id())
-                });
-                if visible && binding.refreshing() {
+                if binding.visible(&this.workspace, cx) && binding.refreshing() {
                     binding.dirty = true;
                     this.ensure_readonly_history(cx);
                 }
@@ -421,6 +418,14 @@ impl Chat {
 }
 
 impl Binding {
+    pub(super) fn visible(&self, owner: &WeakEntity<Workspace>, cx: &Context<Chat>) -> bool {
+        owner.upgrade().is_some_and(|workspace| {
+            workspace
+                .read(cx)
+                .document_visible(&self.document, cx.entity_id())
+        })
+    }
+
     fn refreshing(&self) -> bool {
         matches!(
             self.source.as_deref(),
@@ -460,18 +465,20 @@ mod tests {
         let window = cx.add_empty_window();
         let chat = window.update(|window, cx| {
             cx.new(|cx| {
+                let target = Target {
+                    owner: crate::tabs::chat(std::path::Path::new("/saved/parent")),
+                    parent: crate::tabs::chat(std::path::Path::new("/saved/parent")),
+                    child_thread_id: None,
+                    session: AppSubagentSession {
+                        session_id: uuid::Uuid::from_u128(2),
+                        session_dir: "/saved/child".into(),
+                    },
+                };
                 Chat::saved_subagent(
                     Api::new("http://127.0.0.1:1", "synthetic-never-used"),
                     WeakEntity::new_invalid(),
-                    Target {
-                        owner: crate::tabs::chat(std::path::Path::new("/saved/parent")),
-                        parent: crate::tabs::chat(std::path::Path::new("/saved/parent")),
-                        child_thread_id: None,
-                        session: AppSubagentSession {
-                            session_id: uuid::Uuid::from_u128(2),
-                            session_dir: "/saved/child".into(),
-                        },
-                    },
+                    &target.id(),
+                    target,
                     Some("running".into()),
                     std::rc::Rc::new(|_, _, _| None),
                     window,
@@ -514,6 +521,7 @@ mod tests {
                 Chat::saved_subagent(
                     api,
                     WeakEntity::new_invalid(),
+                    &target.id(),
                     target,
                     None,
                     Rc::new(|_, _, _| None),
@@ -557,18 +565,20 @@ mod tests {
         let parent = crate::tabs::chat(std::path::Path::new("/saved/parent"));
         let chat = window.update(|window, cx| {
             cx.new(|cx| {
+                let target = Target {
+                    owner: parent.clone(),
+                    parent,
+                    child_thread_id: Some("logical-task".into()),
+                    session: AppSubagentSession {
+                        session_id: uuid::Uuid::from_u128(1),
+                        session_dir: "/saved/child".into(),
+                    },
+                };
                 Chat::saved_subagent(
                     Api::new("http://127.0.0.1:1", "synthetic-never-used"),
                     WeakEntity::new_invalid(),
-                    Target {
-                        owner: parent.clone(),
-                        parent,
-                        child_thread_id: Some("logical-task".into()),
-                        session: AppSubagentSession {
-                            session_id: uuid::Uuid::from_u128(1),
-                            session_dir: "/saved/child".into(),
-                        },
-                    },
+                    &target.id(),
+                    target,
                     Some("running".into()),
                     std::rc::Rc::new(|_, _, _| None),
                     window,

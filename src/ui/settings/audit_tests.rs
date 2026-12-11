@@ -245,12 +245,7 @@ fn delayed_project_response_cannot_replace_settings_or_a_new_chat_intention() {
                 window,
                 cx,
             );
-            assert!(
-                workspace
-                    .creating_chat
-                    .as_ref()
-                    .is_some_and(|ticket| std::rc::Rc::ptr_eq(ticket, &new_chat))
-            );
+            assert!(workspace.finish_chat_creation(&new_chat));
             assert!(workspace.settings.is_none());
             assert!(workspace.sessions.is_empty());
         })

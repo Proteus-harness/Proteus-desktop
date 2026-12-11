@@ -119,7 +119,7 @@ impl Workspace {
                 pinned: leaving.pinned,
             };
             let menu = TabMenu::new(pane.id, &leaving.id, state.pinned, layout);
-            let element = self.render_tab(pane.id, &leaving.id, state, menu, cx);
+            let element = self.render_tab(state, menu, cx);
             let ix = leaving.index.min(tabs.len());
             let min = min_width(leaving.pinned);
             tabs.insert(
@@ -144,8 +144,7 @@ impl Workspace {
         let dragging = origin.id.as_str();
         let mut dragged = frame.open_gap.map(|_| {
             let menu = TabMenu::new(pane.id, dragging, origin.state.pinned, layout);
-            self.render_tab(pane.id, dragging, origin.state, menu, cx)
-                .into_any_element()
+            self.render_tab(origin.state, menu, cx).into_any_element()
         });
         let mut gap = |index: usize| {
             let open = frame.open_gap == Some(index);
@@ -188,8 +187,8 @@ impl Workspace {
         let tab = &pane.tabs[ix];
         let state = tab_state(pane, ix, layout);
         let menu = TabMenu::for_position(pane, ix, can_split);
-        let element = self.render_tab(pane.id, tab, state, menu, cx);
-        let id = tab.to_string();
+        let id = menu.id.clone();
+        let element = self.render_tab(state, menu, cx);
         let arrangement = self.tab_arrangement.clone();
         let measured = div()
             .w_full()
@@ -219,8 +218,7 @@ struct DraggedOrigin {
 
 fn dragged_origin(layout: &TabLayout, cx: &App) -> Option<DraggedOrigin> {
     let id = drag::current(cx)?.strip_prefix("tab:")?;
-    let home = layout.pane(layout.pane_of(id)?)?;
-    let ix = home.tabs.iter().position(|tab| tab == id)?;
+    let (home, ix) = layout.tab_position(id)?;
     Some(DraggedOrigin {
         id: id.to_owned(),
         state: tab_state(home, ix, layout),

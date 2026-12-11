@@ -109,6 +109,15 @@ fn changes_send_only_changed_sections() {
     assert_eq!(request.hooks, Some(Vec::new()));
     assert!(request.tools_enabled.is_none());
     assert!(request.permission_mode.is_some());
+    assert_eq!(
+        draft.areas(&baseline),
+        [
+            Area::Mode,
+            Area::Hooks,
+            Area::Slot("context".into()),
+            Area::Slot("workflow".into())
+        ]
+    );
 
     draft.set_value(&limit, Some(json!(1)));
     draft.set_module("workflow", "a");
@@ -118,11 +127,20 @@ fn changes_send_only_changed_sections() {
 
 #[test]
 fn reset_leaves_an_empty_module_object_out_of_the_request() {
-    let baseline = Draft::default();
+    let mut baseline = Draft::default();
+    baseline
+        .config
+        .entry("tool".into())
+        .or_default()
+        .insert("persisted".into(), json!({}));
     let mut draft = baseline.clone();
     let path = FieldPath::new("tool", "memory", "path");
     draft.set_value(&path, Some(json!("x.jsonl")));
     assert!(draft.is_dirty(&baseline));
+    assert_eq!(
+        draft.changes(&baseline).module_config["tool"]["persisted"],
+        json!({})
+    );
     draft.set_value(&path, None);
     assert!(!draft.is_dirty(&baseline));
 }

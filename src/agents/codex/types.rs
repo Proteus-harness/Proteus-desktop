@@ -22,10 +22,8 @@ pub struct Summary {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
-    pub id: String,
     pub model: String,
     pub title: String,
-    pub description: String,
     pub default: bool,
     pub default_effort: String,
     pub efforts: Vec<String>,

@@ -8,6 +8,11 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub(super) fn key(session: &Session, cursor: &AppTranscriptCursor) -> Option<HeightCacheKey> {
+    // No reusable height in this cursor: the last archived row still depends
+    // on its mutable successor. Keep measuring locally without binding disk.
+    if cursor.before <= 1 {
+        return None;
+    }
     let id = session.durable_id()?;
     Some(HeightCacheKey {
         identity: session
@@ -94,6 +99,16 @@ mod tests {
         let id = Uuid::from_u128(1);
         // Actual Core idle restore: the progress projector has no root yet.
         session.apply_snapshot(snapshot(id, "first-process", None), &mut history);
+        for before in [0, 1, 2] {
+            let cursor = AppTranscriptCursor {
+                before,
+                ..cursor.clone()
+            };
+            assert_eq!(
+                key(&session, &cursor).map(|key| key.prefix),
+                (before > 1).then(|| before - 1),
+            );
+        }
         let saved = key(&session, history.cursor.as_ref().unwrap())
             .expect("idle restored chat must connect its persisted geometry");
         session.apply_snapshot(snapshot(id, "second-process", None), &mut history);

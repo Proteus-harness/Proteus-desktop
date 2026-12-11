@@ -14,34 +14,32 @@ impl SettingsView {
     }
 
     /// Catalog operations persist a delta against the saved profile, rather
-    /// than the current draft. Replay that delta before acknowledging its
-    /// revision so the next manual Save cannot accidentally undo it.
+    /// than the current draft. Rebase newer local edits onto the accepted
+    /// baseline so a later manual Save cannot undo that delta.
     pub(super) fn accept_catalog_save(
         &mut self,
         snapshot: ConfigBuilderSnapshot,
         submitted_revision: u64,
         change: &CatalogChange,
     ) {
-        let conflicts = if self.edit_revision != submitted_revision {
-            let before = self.draft.addons.mcp_servers.clone();
-            let edited = self
-                .editors
-                .mcp
-                .iter()
-                .filter_map(|(ix, form)| {
-                    form.edited
-                        .then(|| before.get(*ix).map(|server| server.name.clone()))
-                        .flatten()
-                })
-                .collect();
-            let accepted = Draft::from_snapshot(&snapshot);
-            let conflicts = change.rebase(&mut self.draft.addons, &accepted.addons, &edited);
-            self.remap_mcp_editors(&before);
-            conflicts
-        } else {
-            Vec::new()
-        };
+        let newer_edits = self.edit_revision != submitted_revision;
         self.accept_save(snapshot, submitted_revision);
+        if !newer_edits {
+            return;
+        }
+        let before = self.draft.addons.mcp_servers.clone();
+        let edited = self
+            .editors
+            .mcp
+            .iter()
+            .filter_map(|(ix, form)| {
+                form.edited
+                    .then(|| before.get(*ix).map(|server| server.name.clone()))
+                    .flatten()
+            })
+            .collect();
+        let conflicts = change.rebase(&mut self.draft.addons, &self.baseline.addons, &edited);
+        self.remap_mcp_editors(&before);
         if !conflicts.is_empty() {
             self.clear_feedback();
             self.catalog_conflict = Some(format!("Каталог сохранён. Конфликт: {}. Ваши правки оставлены несохранёнными; проверьте их перед «Сохранить» или сбросьте к сохранённому профилю.", conflicts.join(", ")).into());

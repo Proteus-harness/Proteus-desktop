@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::SettingsView;
 use crate::settings::FieldPath;
 use crate::settings::catalog::PageId;
+use crate::settings::models::ModelTarget;
 use crate::ui::motion;
 
 /// The mark stays full for a moment, then fades.
@@ -74,12 +75,18 @@ pub(super) fn row(title: &str) -> String {
     format!("row:{title}")
 }
 
-pub(super) fn model(id: &str) -> String {
-    format!("model:{id}")
+pub(super) fn model(role: Option<&str>) -> String {
+    match role {
+        None => "model:root".into(),
+        Some(name) => format!("model-role:{name}"),
+    }
 }
 
-pub(super) fn model_role(name: &str) -> String {
-    format!("model-role:{name}")
+pub(super) fn model_target(target: &ModelTarget) -> String {
+    model(match target {
+        ModelTarget::Root => None,
+        ModelTarget::Role(name) => Some(name),
+    })
 }
 
 pub(super) fn module(slot: &str, id: &str) -> String {

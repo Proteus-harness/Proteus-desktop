@@ -32,10 +32,10 @@ use crate::tabs::{self, Edge, PaneId, TabLayout};
 const SPLIT_WIDTH: f32 = 760.;
 
 impl Workspace {
-    /// The saved layout without tabs whose extensions are gone, with the
-    /// split being resized at its current size.
+    /// A display snapshot without unavailable tabs or the reopen stack,
+    /// with the split being resized at its current size.
     pub(super) fn tab_layout(&self, cx: &App) -> TabLayout {
-        let mut layout = self.layout.clone();
+        let mut layout = self.layout.display_snapshot();
         layout.retain(|id| tab_available(id, cx));
         if let Some(resize) = &self.split_drag {
             layout.set_sizes(&resize.path, &resize.sizes);
@@ -67,13 +67,21 @@ impl Workspace {
     ) -> R {
         let mut layout = self.layout.clone();
         layout.retain(|id| tab_available(id, cx));
-        let old = layout.clone();
+        let old = crate::ui::motion::plays(cx).then(|| layout.clone());
         let result = change(&mut layout);
-        self.tab_motion
-            .record(&old, &layout, crate::ui::motion::plays(cx));
-        self.documents.retain(|id, _| layout.contains(id));
-        self.document_titles.retain(|id, _| layout.contains(id));
+        if let Some(old) = old {
+            self.tab_motion.record(&old, &layout);
+        }
         self.spaces.save_active(layout.clone());
+        self.documents.retain(|id, _| {
+            let keep = layout.contains(id);
+            // A parked area may still have the same document ID.
+            if !keep && !self.spaces.contains(id) {
+                self.tab_arrangement.forget(id);
+            }
+            keep
+        });
+        self.document_titles.retain(|id, _| layout.contains(id));
         self.sync_chats(&layout, cx);
         self.layout = layout;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
@@ -92,8 +100,8 @@ impl Workspace {
         if super::terminal::Target::parse(id).is_some() {
             return self.ensure_agent_terminal(id, window, cx);
         }
-        if super::chat::readonly::Target::parse(id).is_some() {
-            return self.ensure_subagent_document(id, window, cx);
+        if let Some(target) = super::chat::readonly::Target::parse(id) {
+            return self.ensure_subagent_document(id, target, window, cx);
         }
         if id == super::operations::TAB {
             return Some(self.ensure_operations_document(window, cx));
@@ -286,19 +294,21 @@ impl Workspace {
         if self.settings.is_some() {
             return;
         }
-        // Filtering open tabs and applying a split resize do not modify the
-        // closed-tab history. Read it directly before the normal layout update.
-        let available: std::collections::HashSet<String> = self
+        // Only one closed tab can reopen. Filtering the live layout cannot remove
+        // an available tab, and it never adds a tab or changes close history.
+        let candidate = self
             .layout
             .closed_ids()
-            .filter(|id| {
+            .rfind(|id| {
                 tab_available(id, cx)
+                    && !self.layout.contains(id)
                     && tabs::chat_key(id)
                         .is_none_or(|key| self.sessions.iter().any(|session| session.key == key))
             })
-            .map(str::to_string)
-            .collect();
-        let closed = self.update_tabs(cx, |tabs| tabs.take_closed(|id| available.contains(id)));
+            .map(str::to_owned);
+        let closed = self.update_tabs(cx, |tabs| {
+            tabs.take_closed(|id| candidate.as_deref() == Some(id))
+        });
         let Some(closed) = closed else { return };
         if self.show_external_tab(&closed.id, cx) {
             return;
@@ -415,8 +425,7 @@ impl Workspace {
 
     /// Moves the keyboard to the active tab of the focused pane.
     pub(in crate::ui) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = self.tab_layout(cx);
-        if let Some(id) = layout.active(layout.focused).map(str::to_string) {
+        if let Some(id) = self.focused_tab(cx).map(Cow::into_owned) {
             self.focus_tab(&id, window, cx);
         }
     }

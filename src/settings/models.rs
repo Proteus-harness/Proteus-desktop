@@ -2,8 +2,23 @@
 
 use super::Draft;
 use proteus_contracts::app_protocol::config_builder::{
-    ConfigBuilderModelPreset, ConfigBuilderSnapshot,
+    ConfigBuilderModelPreset, ConfigBuilderModelRole, ConfigBuilderSnapshot,
 };
+
+impl Draft {
+    /// Read-only roles keep their binding in the source, not in role_models.
+    pub fn model_for_role(
+        &self,
+        role: &ConfigBuilderModelRole,
+    ) -> Option<&ConfigBuilderModelPreset> {
+        let alias = if role.editable {
+            self.role_models.get(&role.name)?.as_ref()?
+        } else {
+            role.model.as_ref()?
+        };
+        self.models.get(alias)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ModelTarget {
@@ -21,6 +36,31 @@ impl ModelTarget {
 
     pub fn configured<'a>(&self, draft: &'a Draft) -> Option<&'a ConfigBuilderModelPreset> {
         draft.models.get(self.alias(draft)?)
+    }
+
+    /// Switching a connection keeps the most specific matching preset. The
+    /// catalog fallback skips incomplete entries; an explicitly chosen one
+    /// (including an empty model ID being edited) must still win.
+    pub fn preset_for_provider(&self, draft: &Draft, provider: String) -> ConfigBuilderModelPreset {
+        let matching = |model: &&ConfigBuilderModelPreset| model.provider == provider;
+        let source = self
+            .configured(draft)
+            .filter(matching)
+            .or_else(|| match self {
+                Self::Root => None,
+                Self::Role(_) => Self::Root.configured(draft).filter(matching),
+            })
+            .or_else(|| {
+                draft
+                    .models
+                    .values()
+                    .find(|model| matching(model) && !model.model.trim().is_empty())
+            });
+        source.cloned().unwrap_or_else(|| ConfigBuilderModelPreset {
+            provider,
+            stream: true,
+            ..Default::default()
+        })
     }
 
     pub fn set_choice(&self, draft: &mut Draft, choice: Option<String>) {
@@ -72,55 +112,60 @@ impl ModelTarget {
         if unchanged {
             return false;
         }
-        let previous = previous.map(str::to_owned);
-        let prefix = self.generated_alias_prefix();
-        let choice = model.map(|model| {
-            let original = self
-                .alias(baseline)
-                .filter(|alias| draft.models.get(*alias) == Some(&model));
-            let exclusive = previous
-                .as_deref()
-                .filter(|alias| model_references(draft, snapshot, alias) == 1);
-            let alias = original.or(exclusive).map_or_else(
-                || {
-                    let mut alias = prefix.clone();
-                    for suffix in 2.. {
-                        if !draft.models.contains_key(&alias) {
-                            break;
-                        }
-                        alias = format!("{prefix}-{suffix}");
-                    }
-                    alias
-                },
-                str::to_owned,
-            );
-            draft.models.insert(alias.clone(), model);
-            alias
+        let original = model.as_ref().and_then(|model| {
+            self.alias(baseline)
+                .filter(|alias| draft.models.get(*alias) == Some(model))
         });
-        self.set_choice(draft, choice);
-        if let Some(previous) = previous
-            && previous.starts_with(&prefix)
-            && !baseline.models.contains_key(&previous)
-            && model_references(draft, snapshot, &previous) == 0
+        if let Some(model) = model
+            && original.is_none()
         {
-            draft.models.remove(&previous);
+            if let Some(alias) = previous.filter(|alias| !shared_model(draft, snapshot, alias)) {
+                // A private edit changes the preset, not its binding.
+                draft.models.insert(alias.to_owned(), model);
+            } else {
+                let prefix = self.generated_alias_prefix();
+                let mut alias = prefix.clone();
+                for suffix in 2.. {
+                    if !draft.models.contains_key(&alias) {
+                        break;
+                    }
+                    alias = format!("{prefix}-{suffix}");
+                }
+                draft.models.insert(alias.clone(), model);
+                self.set_choice(draft, Some(alias));
+            }
+            return true;
         }
+
+        // Clearing or restoring a binding can orphan a temporary preset.
+        // Inspect it while the current target is still one of its owners.
+        if let Some(alias) = previous
+            && !baseline.models.contains_key(alias)
+            && alias.starts_with(&self.generated_alias_prefix())
+            && !shared_model(draft, snapshot, alias)
+        {
+            draft.models.remove(&alias.to_owned());
+        }
+        self.set_choice(draft, original.map(str::to_owned));
         true
     }
 }
 
-fn model_references(draft: &Draft, snapshot: &ConfigBuilderSnapshot, alias: &str) -> usize {
+/// The current target already binds this alias. Stop at the second owner.
+fn shared_model(draft: &Draft, snapshot: &ConfigBuilderSnapshot, alias: &str) -> bool {
+    let external = snapshot
+        .model_roles
+        .iter()
+        .filter(|role| !role.editable)
+        .filter_map(|role| role.model.as_ref());
     draft
-        .role_models
-        .values()
-        .filter(|choice| choice.as_deref() == Some(alias))
-        .count()
-        + snapshot
-            .model_roles
-            .iter()
-            .filter(|role| !role.editable && role.model.as_deref() == Some(alias))
-            .count()
-        + usize::from(draft.model.as_deref() == Some(alias))
+        .model
+        .iter()
+        .chain(draft.role_models.values().flatten())
+        .chain(external)
+        .filter(|choice| choice.as_str() == alias)
+        .nth(1)
+        .is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

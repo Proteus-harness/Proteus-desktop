@@ -48,10 +48,22 @@ impl Pending {
         if self.pipe_end.is_some() {
             return;
         }
-        let bytes = self.bytes.take().expect("pending raw output");
-        let mut normalized = Vec::with_capacity(bytes.len());
+        let bytes = self.bytes.as_ref().expect("pending raw output");
         let mut cr = previous_cr;
-        for byte in bytes {
+        let first = bytes.iter().position(|&byte| {
+            let needs_cr = byte == b'\n' && !cr;
+            cr = byte == b'\r';
+            needs_cr
+        });
+        let Some(first) = first else {
+            self.pipe_end = Some(cr);
+            return;
+        };
+
+        let mut normalized = Vec::with_capacity(bytes.len() + 1);
+        normalized.extend_from_slice(&bytes[..first]);
+        normalized.extend_from_slice(b"\r\n");
+        for &byte in &bytes[first + 1..] {
             if byte == b'\n' && !cr {
                 normalized.push(b'\r');
             }

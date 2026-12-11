@@ -121,6 +121,7 @@ fn startup_pages_reject_stale_nonadjacent_and_over_budget_responses() {
             .prepend_startup_page(&mut live, &requested, page(899, 949))
             .is_none()
     );
+    let existing = live.entries().as_ptr();
     let mut oversized = page(900, 950);
     oversized.messages[0].text = "x".repeat(super::CACHE_BYTES);
     assert!(
@@ -133,6 +134,10 @@ fn startup_pages_reject_stale_nonadjacent_and_over_budget_responses() {
         950
     );
     assert_eq!(live.entries().len(), 50);
+    assert_eq!(live.entries().as_ptr(), existing);
+    let mut sibling = live.empty_window();
+    sibling.push_user(None, "another view", vec![]);
+    assert_eq!(sibling.entries()[0].key, 101);
 
     history.apply(&mut live, rows(950, 1000), Some(cursor("second", 950)));
     assert!(
@@ -671,6 +676,36 @@ fn distant_seek_windows_never_alias_other_rows() {
 }
 
 #[test]
+fn repeated_seek_keeps_old_window_until_a_valid_replacement() {
+    let (mut history, live) = fixture();
+    let target = ScrollTarget {
+        row: 500,
+        fraction: 0.25,
+    };
+    history.seek = Some(target);
+    let cursor = history.seek_cursor().unwrap();
+    history.accept_seek(&live, &cursor, page(475, 525)).unwrap();
+    let first = history.displayed(&live).entries()[0].key;
+
+    history.seek = Some(target);
+    let mut stale = page(475, 525);
+    stale.revision = "old".into();
+    assert!(history.accept_seek(&live, &cursor, stale).is_none());
+    assert_eq!(history.displayed(&live).entries()[0].key, first);
+    let (edit, accepted) = history.accept_seek(&live, &cursor, page(475, 525)).unwrap();
+    assert_eq!(accepted, target);
+    assert_eq!(
+        edit,
+        [Change::Spliced {
+            start: 0,
+            removed: 50,
+            inserted: 50
+        }]
+    );
+    assert_ne!(history.displayed(&live).entries()[0].key, first);
+}
+
+#[test]
 fn paging_forward_from_seek_preserves_only_real_live_overlap() {
     let (mut history, live) = fixture();
     history.seek = Some(ScrollTarget {
@@ -874,4 +909,23 @@ fn fractional_edge_seeks_request_missing_context_instead_of_waiting_forever_in_p
         ),
         None
     );
+}
+
+#[test]
+fn ordinary_page_is_reusable_only_at_the_queued_seek_endpoint() {
+    let (mut history, live) = fixture();
+    let edge = history.request(Direction::Older, &live).unwrap();
+    assert!(!history.requests_seek_endpoint(&edge));
+    history.seek = Some(ScrollTarget {
+        row: 930,
+        fraction: 0.5,
+    });
+    assert!(history.requests_seek_endpoint(&edge));
+    assert!(!history.requests_seek_endpoint(&cursor("changed", edge.before)));
+    history.seek = Some(ScrollTarget {
+        row: 905,
+        fraction: 0.5,
+    });
+    assert!(!history.requests_seek_endpoint(&edge));
+    assert!(history.requests_seek_endpoint(&history.seek_cursor().unwrap()));
 }

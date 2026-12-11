@@ -169,6 +169,27 @@ fn editing_a_role_keeps_the_main_model_when_both_share_a_definition() {
 }
 
 #[test]
+fn a_private_edit_keeps_its_binding_and_an_external_owner_keeps_its_preset() {
+    use super::super::models::ModelTarget;
+    let mut snapshot = snapshot();
+    snapshot.model_roles[2].model = Some("cheap".into());
+    let baseline = Draft::from_snapshot(&snapshot);
+    let mut draft = baseline.clone();
+    let role = ModelTarget::Role("review".into());
+    role.set_model(&mut draft, &baseline, &snapshot, Some(preset("one")));
+    assert_eq!(draft.models["cheap"], baseline.models["cheap"]);
+    assert_eq!(role.alias(&draft), Some("model-role-review"));
+    role.set_model(&mut draft, &baseline, &snapshot, Some(preset("two")));
+    assert_eq!(role.alias(&draft), Some("model-role-review"));
+    assert_eq!(draft.models["model-role-review"].model, "two");
+
+    ModelTarget::Root.set_choice(&mut draft, Some("model-role-review".into()));
+    role.set_model(&mut draft, &baseline, &snapshot, Some(preset("same-model")));
+    assert_eq!(role.alias(&draft), Some("cheap"));
+    assert_eq!(ModelTarget::Root.configured(&draft).unwrap().model, "two");
+}
+
+#[test]
 fn inheriting_a_model_discards_only_an_uncommitted_role_definition() {
     use super::super::models::ModelTarget;
     let snapshot = snapshot();
@@ -245,4 +266,24 @@ fn explicit_clear_removes_a_dangling_choice_after_registration_rebase() {
         target.set_model(&mut draft, &accepted, &registered, None);
         assert_eq!(draft, expected);
     }
+}
+
+#[test]
+fn connection_choice_prefers_explicit_then_root_then_named_before_new_preset() {
+    use super::super::models::ModelTarget;
+
+    let mut draft = Draft::from_snapshot(&snapshot());
+    let role = ModelTarget::Role("review".into());
+    draft.models.get_mut("cheap").unwrap().model.clear();
+    draft.models.get_mut("main").unwrap().model = "root".into();
+    draft.models.insert("a-first".into(), preset("catalog"));
+    let choose = |draft: &Draft| role.preset_for_provider(draft, "connection".into()).model;
+    assert_eq!(choose(&draft), "");
+    role.set_choice(&mut draft, None);
+    assert_eq!(choose(&draft), "root");
+    draft.model = None;
+    assert_eq!(choose(&draft), "catalog");
+    let new = role.preset_for_provider(&draft, "other".into());
+    assert_eq!(new.provider, "other");
+    assert!(new.stream && new.model.is_empty());
 }

@@ -8,7 +8,7 @@ fn current(revision: Option<u64>) -> Content {
     Content {
         language: "fixture".into(),
         source: "original source\n".into(),
-        context: json!({"languages": ["fixture"], "custom": {"preserve": true}}),
+        context: json!({"languages": ["fixture"], "custom": {"preserve": true}}).into(),
         source_revision: revision,
     }
 }
@@ -85,7 +85,7 @@ fn language_and_context_changes_still_advance_the_revision() {
     )
     .unwrap();
     assert_eq!(next.source_revision, Some(8));
-    assert_eq!(next.context, context);
+    assert_eq!(*next.context, context);
     assert_eq!(next.source, current.source);
 }
 
@@ -107,7 +107,7 @@ fn reply_source_shares_text_across_themed_payload_clones() {
     let next =
         updated_content(&current, "fixture", &text, Cow::Borrowed(&current.context)).unwrap();
     let mut themed = next.as_ref().clone();
-    themed.context["theme"] = json!({"dark": true});
+    std::sync::Arc::make_mut(&mut themed.context)["theme"] = json!({"dark": true});
     assert_eq!(next.source.as_str().as_ptr(), text.as_ptr());
     assert_eq!(themed.source.as_str().as_ptr(), text.as_ptr());
     assert!(themed.source == super::ContentSource::from(text.as_ref()));
@@ -147,12 +147,12 @@ fn unchanged_routing_borrows_the_complete_context_until_source_changes() {
     let current = Content {
         language: "fixture".into(),
         source: (&source).into(),
-        context,
+        context: context.into(),
         source_revision: Some(7),
     };
     let context = super::context_with_languages(&current.context, &routes);
     assert!(matches!(context, Cow::Borrowed(_)));
-    assert!(std::ptr::eq(context.as_ref(), &current.context));
+    assert!(std::ptr::eq(context.as_ref(), current.context.as_ref()));
     assert_eq!(context["languages"], json!(["fixture", "fixture"]));
     assert_eq!(context["contributors"], json!({"fixture": "first"}));
     assert!(updated_content(&current, "fixture", &source, context).is_none());
@@ -164,7 +164,7 @@ fn unchanged_routing_borrows_the_complete_context_until_source_changes() {
     let changed: std::sync::Arc<str> = "new shared source 界".into();
     let context = super::context_with_languages(&current.context, &routes);
     let next = updated_content(&current, "fixture", &changed, context).unwrap();
-    assert_eq!(next.context, current.context);
+    assert!(std::sync::Arc::ptr_eq(&next.context, &current.context));
     assert_eq!(next.source_revision, Some(8));
     let super::ContentSource::Shared(retained) = &next.source else {
         panic!("the changed source must remain shared");
@@ -177,7 +177,9 @@ fn routing_changes_advance_same_source_and_preserve_custom_context() {
     let routes = [("fixture", "first"), ("fixture", "second")];
     let custom = json!({"custom": {"preserve": [null, "界", 3]}, "presentation": "inline"});
     let current = Content {
-        context: super::context_with_languages(&custom, &routes).into_owned(),
+        context: super::context_with_languages(&custom, &routes)
+            .into_owned()
+            .into(),
         ..current(Some(7))
     };
     for changed_routes in [
@@ -280,21 +282,21 @@ fn borrowed_context_preserves_legacy_population_and_update_semantics() {
             );
             for revision in [None, Some(7), Some(u64::MAX)] {
                 let current = Content {
-                    context: value.clone(),
+                    context: value.clone().into(),
                     ..current(revision)
                 };
                 for language in ["fixture", "other"] {
                     for source in ["original source\n", "changed αβ\n🦀"] {
                         let expected = if current.language == language
                             && current.source.as_str() == source
-                            && current.context == expected_context
+                            && *current.context == expected_context
                         {
                             None
                         } else {
                             Some(Content {
                                 language: language.into(),
                                 source: source.into(),
-                                context: expected_context.clone(),
+                                context: expected_context.clone().into(),
                                 source_revision: Some(revision.unwrap_or_default().wrapping_add(1)),
                             })
                         };
@@ -319,6 +321,41 @@ fn borrowed_context_preserves_legacy_population_and_update_semantics() {
             }
         }
     }
+}
+
+#[test]
+fn reply_bodies_share_only_live_matching_routes() {
+    use std::sync::Arc;
+    let mut cache = super::BodyContext::default();
+    let routes = [("a", "one"), ("a", "two"), ("b", "two")];
+    let first = cache.for_routes(&routes);
+    assert!(Arc::ptr_eq(&first, &cache.for_routes(&routes)));
+    let reordered = cache.for_routes(&[("a", "two"), ("a", "one"), ("b", "two")]);
+    assert_eq!(first["contributors"]["a"], "one");
+    assert_eq!(reordered["contributors"]["a"], "two");
+    assert_eq!(reordered["languages"], json!(["a", "a", "b"]));
+    let empty = cache.for_routes(&[]);
+    assert_eq!(*empty, json!({"languages": [], "contributors": {}}));
+    let weak = Arc::downgrade(&empty);
+    drop(empty);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn inline_siblings_share_one_snapshot_until_their_routes_change() {
+    use std::sync::Arc;
+    let routes = super::inline_context(&[("math", "first"), ("latex", "second")]);
+    let left = ContentView::child_payload("math", "a", routes.clone());
+    let right = ContentView::child_payload("latex", "b", routes.clone());
+    assert!(Arc::ptr_eq(&left.context, &right.context));
+    let updated = super::updated_with_context(&left, "math", "a+b", &routes).unwrap();
+    assert!(Arc::ptr_eq(&updated.context, &right.context));
+    let changed = super::inline_context(&[("math", "first"), ("latex", "third")]);
+    let rebound = super::updated_with_context(&updated, "math", "a+b", &changed).unwrap();
+    assert_eq!(rebound.source_revision, Some(2));
+    assert!(Arc::ptr_eq(&rebound.context, &changed));
+    assert_eq!(right.context["contributors"]["latex"], "second");
+    assert_eq!(rebound.context["presentation"], "inline");
 }
 
 fn unstarted_content(
@@ -388,7 +425,7 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
     let first = [("math", "first"), ("math", "second"), ("latex", "first")];
     let context = inline_context(&first);
     assert_eq!(
-        context,
+        *context,
         json!({"presentation":"inline","languages":["math","math","latex"],
             "contributors":{"math":"first","latex":"first"}})
     );
@@ -406,7 +443,7 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
             Content {
                 language: "math".into(),
                 source: "α + β".into(),
-                context: context.clone(),
+                context: Arc::clone(&context),
                 source_revision: Some(0),
             },
             window,
@@ -416,6 +453,8 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
     window.update(|window, cx| {
         slot.update(cx, |slot, cx| {
             let initial = Arc::clone(&slot.content);
+            assert!(Arc::ptr_eq(&slot.inline_routes(&first), &context));
+            assert_eq!(slot.inline_routes(&rerouted), changed);
             for _ in 0..20 {
                 // Measurement and paint use the same view; accepted output
                 // may also rebuild its parent's inline definitions unchanged.
@@ -426,14 +465,14 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
             slot.set_inline_source("math", "α + β", &changed, cx);
             assert_eq!(slot.content.source_revision, Some(1));
             assert_eq!(slot.content.source.as_str(), "α + β");
-            assert_eq!(slot.content.context, changed);
+            assert!(Arc::ptr_eq(&slot.content.context, &changed));
             let routed = Arc::clone(&slot.content);
             slot.set_inline_source("math", "α + β", &changed, cx);
             assert!(Arc::ptr_eq(&slot.content, &routed));
             slot.set_inline_source("math", "α + γ", &changed, cx);
             assert_eq!(slot.content.source_revision, Some(2));
             assert_eq!(slot.content.source.as_str(), "α + γ");
-            assert_eq!(slot.content.context, changed);
+            assert!(Arc::ptr_eq(&slot.content.context, &changed));
         });
     });
 }
@@ -470,7 +509,7 @@ fn completed_body_keeps_its_provisional_height_until_source_timeout() {
                 source: "# Heading\n\n**Long wrapped Markdown source** "
                     .repeat(12)
                     .into(),
-                context: serde_json::Value::Null,
+                context: serde_json::Value::Null.into(),
                 source_revision: Some(0),
             },
             window,
@@ -554,7 +593,7 @@ fn native_rich_text_prepares_behind_fallback_and_keeps_ready_replacements_visibl
             Content {
                 language: "fixture".into(),
                 source: "raw source remains visible while native HTML is pending".into(),
-                context: serde_json::Value::Null,
+                context: serde_json::Value::Null.into(),
                 source_revision: Some(0),
             },
             window,
@@ -662,7 +701,7 @@ fn table_filter_keeps_its_query_after_the_surface_leaves_the_frame() {
             Content {
                 language: "fixture".into(),
                 source: "fixture".into(),
-                context: serde_json::Value::Null,
+                context: serde_json::Value::Null.into(),
                 source_revision: Some(0),
             },
             window,
@@ -834,7 +873,7 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
         let payload = |source: &str| Content {
             language: "disclosure-inert-fixture-language".into(),
             source: source.into(),
-            context: serde_json::Value::Null,
+            context: serde_json::Value::Null.into(),
             source_revision: Some(0),
         };
         let (outer, outer_runtime) = unstarted_content(payload("outer"), window, cx);
@@ -1030,7 +1069,8 @@ fn shared_error_and_recovery_reach_an_already_mounted_content_view() {
         crate::ui::prefs::init_in_memory(cx);
     });
     let window = app.add_empty_window();
-    let (slot, runtime) = window.update(|window, cx| unstarted_content(current(Some(1)), window, cx));
+    let (slot, runtime) =
+        window.update(|window, cx| unstarted_content(current(Some(1)), window, cx));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let events = seen.clone();
     let _subscription = window.update(|_, cx| {

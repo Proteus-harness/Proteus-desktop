@@ -97,14 +97,19 @@ fn read_file(path: &Path, limit: usize) -> Result<Prepared, String> {
         ));
     }
     let file = std::fs::File::open(path).map_err(|error| format!("{name}: {error}"))?;
-    let bytes = read_limited(file, limit).map_err(|error| format!("{name}: {error}"))?;
+    let bytes = read_limited(file, limit, metadata.len() as usize)
+        .map_err(|error| format!("{name}: {error}"))?;
     prepare(name, bytes)
 }
 
 /// A file may grow after metadata. `take(limit + 1)` still caps the actual
 /// read, including the lookahead needed to report that growth as too large.
 /// Unsupported files need only their twelve-byte magic, not their contents.
-fn read_limited(mut reader: impl std::io::Read, limit: usize) -> Result<Vec<u8>, String> {
+fn read_limited(
+    mut reader: impl std::io::Read,
+    limit: usize,
+    expected: usize,
+) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     reader
         .by_ref()
@@ -117,12 +122,19 @@ fn read_limited(mut reader: impl std::io::Read, limit: usize) -> Result<Vec<u8>,
     if image_mime_type(&bytes).is_none() {
         return Err("поддерживаются PNG, JPEG, WebP и GIF".into());
     }
+    // The raw Vec becomes the preview in the draft. Avoid carrying the
+    // growing reader's spare capacity into that long-lived image.
+    bytes.reserve_exact(expected.min(limit).saturating_sub(bytes.len()));
     reader
         .take(limit.saturating_add(1).saturating_sub(bytes.len()) as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.len() > limit {
         return Err("изображения сообщения вместе больше 5 МиБ".into());
+    }
+    if bytes.len() != expected {
+        // The file changed since metadata; retain only the bytes actually read.
+        bytes.shrink_to_fit();
     }
     Ok(bytes)
 }
@@ -141,15 +153,24 @@ mod tests {
     #[test]
     fn growing_file_read_stops_at_the_remaining_budget_plus_one() {
         let mut source = Cursor::new(png(1024));
-        assert!(read_limited(&mut source, 32).is_err());
+        assert!(read_limited(&mut source, 32, 16).is_err());
         assert_eq!(source.position(), 33);
     }
 
     #[test]
     fn unsupported_file_only_reads_its_signature() {
         let mut source = Cursor::new(vec![b'x'; 1024]);
-        assert!(read_limited(&mut source, 1024).is_err());
+        assert!(read_limited(&mut source, 1024, 1024).is_err());
         assert_eq!(source.position(), 12);
+    }
+
+    #[test]
+    fn changed_file_size_never_pads_or_truncates_the_draft() {
+        let original = png(12_345);
+        for expected in [12, original.len(), 64 * 1024] {
+            let bytes = read_limited(Cursor::new(&original), 64 * 1024, expected).unwrap();
+            assert_eq!(bytes, original);
+        }
     }
 
     #[test]

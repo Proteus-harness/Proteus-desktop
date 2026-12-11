@@ -217,10 +217,8 @@ mod tests {
     #[test]
     fn explicit_model_and_catalog_default_choose_the_first_matching_row() {
         let model = |id: &str, default| Model {
-            id: id.into(),
             model: id.into(),
             title: id.into(),
-            description: String::new(),
             default,
             default_effort: String::new(),
             efforts: Vec::new(),

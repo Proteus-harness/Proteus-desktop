@@ -12,8 +12,8 @@ use crate::ui::workspace::Workspace;
 /// What the context menu of one tab offers, read from the layout when the
 /// strip renders.
 pub(super) struct TabMenu {
-    pane: PaneId,
-    id: SharedString,
+    pub(super) pane: PaneId,
+    pub(super) id: SharedString,
     pinned: bool,
     can_split: bool,
     has_others: bool,

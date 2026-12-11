@@ -18,32 +18,28 @@ struct Entry<K, V> {
 
 pub(super) struct Cache<K, V> {
     entries: VecDeque<Entry<K, V>>,
-    pixels: u64,
-    source_bytes: usize,
 }
 
 impl<K, V> Default for Cache<K, V> {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
-            pixels: 0,
-            source_bytes: 0,
         }
     }
 }
 
 impl<K: Eq, V: Clone> Cache<K, V> {
     pub(super) fn prune(&mut self) {
-        for entry in &mut self.entries {
+        self.entries.retain_mut(|entry| {
             entry.owners.retain(|owner| owner.strong_count() > 0);
-        }
-        self.entries.retain(|entry| !entry.owners.is_empty());
-        self.recount();
+            !entry.owners.is_empty()
+        });
     }
 
-    fn recount(&mut self) {
-        self.pixels = self.entries.iter().map(|entry| entry.pixels).sum();
-        self.source_bytes = self.entries.iter().map(|entry| entry.source_bytes).sum();
+    fn used_budget(&self) -> (u64, usize) {
+        self.entries.iter().fold((0, 0), |(pixels, bytes), entry| {
+            (pixels + entry.pixels, bytes + entry.source_bytes)
+        })
     }
 
     pub fn get(&mut self, key: &K, owner: &Arc<()>) -> Option<V> {
@@ -65,14 +61,15 @@ impl<K: Eq, V: Clone> Cache<K, V> {
     /// Evict BEFORE the renderer allocates a new bitmap, not after insertion.
     pub fn reserve(&mut self, pixels: u64, source_bytes: usize) {
         self.prune();
+        let (mut used_pixels, mut used_bytes) = self.used_budget();
         while !self.entries.is_empty()
-            && (self.pixels + pixels > MAX_CACHE_PIXELS
-                || self.source_bytes + source_bytes > MAX_SOURCE_BYTES
+            && (used_pixels + pixels > MAX_CACHE_PIXELS
+                || used_bytes + source_bytes > MAX_SOURCE_BYTES
                 || self.entries.len() >= MAX_ENTRIES)
         {
             let old = self.entries.pop_front().unwrap();
-            self.pixels -= old.pixels;
-            self.source_bytes -= old.source_bytes;
+            used_pixels -= old.pixels;
+            used_bytes -= old.source_bytes;
         }
     }
 
@@ -88,13 +85,12 @@ impl<K: Eq, V: Clone> Cache<K, V> {
             source_bytes,
             owners: vec![Arc::downgrade(owner)],
         });
-        self.pixels += pixels;
-        self.source_bytes += source_bytes;
     }
 
     #[cfg(test)]
     pub(super) fn usage(&self) -> (usize, u64, usize) {
-        (self.entries.len(), self.pixels, self.source_bytes)
+        let (pixels, bytes) = self.used_budget();
+        (self.entries.len(), pixels, bytes)
     }
 }
 
@@ -114,7 +110,7 @@ mod tests {
         cache.reserve(2 * 1024 * 1024, 1);
         assert_eq!(Arc::strong_count(&images[1]), 1);
         assert_eq!(Arc::strong_count(&images[0]), 2);
-        assert!(cache.pixels + 2 * 1024 * 1024 <= MAX_CACHE_PIXELS);
+        assert!(cache.usage().1 + 2 * 1024 * 1024 <= MAX_CACHE_PIXELS);
     }
 
     #[test]
@@ -129,7 +125,7 @@ mod tests {
         assert_eq!(cache.entries.len(), 1);
         drop(second);
         cache.prune();
-        assert_eq!(cache.pixels, 0);
+        assert_eq!(cache.usage().1, 0);
         assert!(cache.entries.is_empty());
     }
 
@@ -141,7 +137,7 @@ mod tests {
             cache.insert(index, index, 1, 100_000, &owner);
         }
         assert!(cache.entries.len() <= MAX_ENTRIES);
-        assert!(cache.source_bytes <= MAX_SOURCE_BYTES);
+        assert!(cache.usage().2 <= MAX_SOURCE_BYTES);
         drop(owner);
         cache.reserve(1, 1);
         assert!(cache.entries.is_empty());

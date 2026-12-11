@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::menu::TabMenu;
 use crate::shortcuts::Command;
-use crate::tabs::{self, PaneId};
+use crate::tabs;
 use crate::ui::chat::ChatState;
 use crate::ui::fade::faded;
 use crate::ui::kit;
@@ -42,7 +42,7 @@ pub(super) fn min_width(pinned: bool) -> Rems {
 /// Payload of a tab being dragged; the preview is a lifted copy of the tab.
 #[derive(Clone)]
 pub(in crate::ui) struct DraggedTab {
-    pub id: String,
+    pub id: SharedString,
     icon: Icon,
     title: SharedString,
     preview: bool,
@@ -186,12 +186,12 @@ impl Workspace {
 
     pub(super) fn render_tab(
         &self,
-        pane: PaneId,
-        id: &str,
         state: TabState,
         menu: TabMenu,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let pane = menu.pane;
+        let id = menu.id.as_str();
         let theme = cx.theme();
         let chat_state = self.chat_state(id, cx);
         let label = self.tab_label(id, chat_state, cx);
@@ -208,14 +208,14 @@ impl Workspace {
             _ => label.icon.clone().small().into_any_element(),
         };
         let dragged = DraggedTab {
-            id: id.to_string(),
+            id: menu.id.clone(),
             icon: label.icon.clone(),
             title: label.title.clone(),
             preview: state.preview,
         };
         let tooltip = label.tooltip.clone();
         let anchor = TooltipAnchor::default();
-        let (click_id, close_id, middle_id) = (id.to_string(), id.to_string(), id.to_string());
+        let (click_id, close_id, middle_id) = (menu.id.clone(), menu.id.clone(), menu.id.clone());
         let workspace = cx.weak_entity();
         let close_keys = state
             .active

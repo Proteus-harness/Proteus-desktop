@@ -393,15 +393,39 @@ impl LineLayout {
             glyph_indices,
             break_indices,
         } = scratch;
-        glyph_indices.clear();
-        glyph_indices.extend(
-            self.runs
-                .iter()
-                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index)),
-        );
+        let mut previous_end = 0;
+        let in_source_order = self.runs.iter().all(|run| {
+            let (Some(first), Some(last)) = (run.glyphs.first(), run.glyphs.last()) else {
+                return true;
+            };
+            let ordered = first.index >= previous_end
+                && matches!(
+                    run.glyphs.order,
+                    GlyphIndexOrder::Constant | GlyphIndexOrder::Ascending
+                );
+            previous_end = last.index;
+            ordered
+        });
+        let indices = self
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index));
+        let candidates = LineWrapper::break_indices(text);
         break_indices.clear();
-        break_indices
-            .extend(LineWrapper::break_indices(text).filter(|index| glyph_indices.contains(index)));
+        if in_source_order {
+            // Both sequences are in source byte order. A merge skips breaks inside shaped
+            // clusters without keeping a hash table for the largest line seen by the window.
+            let mut indices = indices.peekable();
+            break_indices.extend(candidates.filter(|candidate| {
+                while indices.next_if(|index| index < candidate).is_some() {}
+                indices.peek() == Some(candidate)
+            }));
+        } else {
+            // Paint-order glyphs can go backwards within or between runs.
+            glyph_indices.clear();
+            glyph_indices.extend(indices);
+            break_indices.extend(candidates.filter(|index| glyph_indices.contains(index)));
+        }
         let mut glyphs = self
             .runs
             .iter()
@@ -1198,6 +1222,39 @@ mod tests {
                 .compute_wrap_boundaries("a", px(10.), None, &mut WrapScratch::default())
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn wrap_scratch_indexes_only_reordered_glyphs() {
+        let text = "one two three four";
+        let mut layout = make_layout((0..text.len()).map(|i| glyph_at(i as f32, i)).collect());
+        layout.width = px(text.len() as f32);
+        layout.len = text.len();
+        let mut scratch = WrapScratch::default();
+        let original = layout.compute_wrap_boundaries(text, px(5.), None, &mut scratch);
+        assert!(!original.is_empty());
+        assert_eq!(scratch.glyph_indices.capacity(), 0);
+
+        let mut glyphs = std::mem::take(&mut layout.runs[0].glyphs).into_vec();
+        let suffix = glyphs.split_off(8);
+        layout.runs = [glyphs, vec![], suffix]
+            .into_iter()
+            .map(|glyphs| ShapedRun {
+                font_id: FontId(0),
+                glyphs: ShapedGlyphs::from_vec(glyphs),
+            })
+            .collect();
+        let boundaries = layout.compute_wrap_boundaries(text, px(5.), None, &mut scratch);
+        assert_eq!(scratch.glyph_indices.capacity(), 0);
+        assert!(
+            original.iter().map(|b| b.glyph_ix).eq(boundaries
+                .iter()
+                .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].index))
+        );
+        // Individually monotone runs need not be monotone in paint order.
+        layout.runs.swap(0, 2);
+        layout.compute_wrap_boundaries(text, px(5.), None, &mut scratch);
+        assert!(scratch.glyph_indices.capacity() > 0);
     }
 
     #[test]

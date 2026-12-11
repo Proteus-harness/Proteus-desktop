@@ -176,6 +176,9 @@ impl Transcript {
             drop(self.entries.splice(..0, incoming));
         } else {
             let mut prefix: Vec<_> = incoming.collect();
+            // The decoded page can reuse its wire allocation. If the existing
+            // rows don't fit in that buffer, reserve just their final count.
+            prefix.reserve_exact(self.entries.len());
             prefix.append(&mut self.entries);
             self.entries = prefix;
         }
@@ -490,12 +493,19 @@ impl Transcript {
             entry.text = match offset {
                 Some(offset) => {
                     let keep = delta_keep(&entry.text, offset);
+                    // A repeated suffix still delivers the event, but need not
+                    // detach the live text from an unchanged frozen reader.
+                    if entry.streaming && &entry.text[keep..] == text {
+                        return Change::Updated(index);
+                    }
                     #[cfg(test)]
                     {
-                        self.text_work.prior_row_prefix_bytes += keep;
+                        if !text.is_empty() {
+                            self.text_work.prior_row_prefix_bytes += keep;
+                        }
                         self.text_work.delta_row_replacements += 1;
                     }
-                    splice_delta(&entry.text, keep, text)
+                    join_text(&entry.text[..keep], text)
                 }
                 None if *entry.text == *text => entry.text.clone(),
                 None => text.into(),
@@ -770,9 +780,16 @@ fn delta_keep(current: &str, offset: usize) -> usize {
     }
 }
 
-fn splice_delta(current: &Arc<str>, keep: usize, delta: &str) -> Arc<str> {
-    let mut text = String::with_capacity(keep + delta.len());
-    text.push_str(&current[..keep]);
+fn join_text(prefix: &str, delta: &str) -> Arc<str> {
+    if prefix.is_empty() {
+        return delta.into();
+    }
+    if delta.is_empty() {
+        return prefix.into();
+    }
+    let length = prefix.len().checked_add(delta.len()).expect("text length");
+    let mut text = String::with_capacity(length);
+    text.push_str(prefix);
     text.push_str(delta);
     text.into()
 }

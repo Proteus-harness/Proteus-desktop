@@ -99,12 +99,19 @@ impl Node {
 
     /// The first matching pane in reading order, without collecting the rest.
     pub(super) fn find_pane(&self, matches: &impl Fn(&Pane) -> bool) -> Option<&Pane> {
+        self.find_map_pane(&|pane| matches(pane).then_some(pane))
+    }
+
+    pub(super) fn find_map_pane<'a, R>(
+        &'a self,
+        visit: &impl Fn(&'a Pane) -> Option<R>,
+    ) -> Option<R> {
         match self {
-            Node::Pane(pane) => matches(pane).then_some(pane),
+            Node::Pane(pane) => visit(pane),
             Node::Split(split) => split
                 .children
                 .iter()
-                .find_map(|child| child.node.find_pane(matches)),
+                .find_map(|child| child.node.find_map_pane(visit)),
         }
     }
 

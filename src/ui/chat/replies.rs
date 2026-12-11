@@ -15,7 +15,10 @@ use crate::ui::extensions::{Host, content};
 use crate::ui::workspace::Workspace;
 
 #[derive(Default)]
-pub(super) struct Replies(HashMap<u64, Reply>);
+pub(super) struct Replies {
+    mounted: HashMap<u64, Reply>,
+    body_context: content::BodyContext,
+}
 
 #[derive(Clone)]
 pub(super) enum Part {
@@ -74,6 +77,11 @@ struct Reply {
     _resize: Subscription,
 }
 
+/// Attachment-only user rows have no text surface, even before their next layout.
+pub(super) fn blank_user_text(text: &str) -> bool {
+    text.trim_start().is_empty()
+}
+
 fn media_type(role: Role) -> Option<&'static str> {
     match role {
         Role::User => Some(PLAIN),
@@ -87,6 +95,12 @@ impl Reply {
     /// Never send the new source to the view for the previous format.
     fn sync(&mut self, entry: &Entry, cx: &mut Context<Chat>) -> bool {
         if media_type(entry.role) != Some(self.media_type) {
+            return false;
+        }
+        if entry.role == Role::User
+            && !Arc::ptr_eq(&self.text, &entry.text)
+            && blank_user_text(&entry.text)
+        {
             return false;
         }
         self.set_text(&entry.text, cx);
@@ -106,7 +120,7 @@ impl Reply {
 
 impl Replies {
     pub(super) fn discard(&mut self, key: u64) {
-        self.0.remove(&key);
+        self.mounted.remove(&key);
     }
 
     pub(super) fn part(
@@ -131,7 +145,7 @@ impl Replies {
             return Part::Plain(text.clone());
         };
         let languages = &routes.languages;
-        if let Some(reply) = self.0.get_mut(&key)
+        if let Some(reply) = self.mounted.get_mut(&key)
             && reply.renderer == renderer
             && reply.media_type == media_type
         {
@@ -151,7 +165,7 @@ impl Replies {
         let payload = Content {
             language: media_type.into(),
             source: text.into(),
-            context: serde_json::Value::Null,
+            context: self.body_context.for_routes(languages),
             source_revision: Some(0),
         };
         let host =
@@ -159,7 +173,7 @@ impl Replies {
         let host = if readonly { host.content_only() } else { host };
         let defer_body_source = media_type == MARKDOWN && !entry.streaming;
         let view = cx.new(|cx| {
-            content::ContentView::body(host, key.to_string(), payload, languages, window, cx)
+            content::ContentView::body(host, key.to_string(), payload, window, cx)
                 .observe_body_layout()
                 .defer_body_source(defer_body_source)
         });
@@ -172,7 +186,7 @@ impl Replies {
                     .update(cx, |scroller, cx| scroller.toggled(row..row + 1, true, cx));
             }
         });
-        self.0.insert(
+        self.mounted.insert(
             key,
             Reply {
                 text: text.clone(),
@@ -193,7 +207,7 @@ impl Replies {
         window: &mut Window,
         cx: &mut Context<Chat>,
     ) {
-        for reply in self.0.values() {
+        for reply in self.mounted.values() {
             reply
                 .view
                 .update(cx, |view, cx| view.rehost(workspace.clone(), window, cx));
@@ -201,16 +215,16 @@ impl Replies {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.mounted.is_empty()
     }
 
     pub(super) fn sync_entry(&mut self, entry: &Entry, cx: &mut Context<Chat>) {
         if self
-            .0
+            .mounted
             .get_mut(&entry.key)
             .is_some_and(|reply| !reply.sync(entry, cx))
         {
-            self.0.remove(&entry.key);
+            self.mounted.remove(&entry.key);
         }
     }
 
@@ -221,7 +235,7 @@ impl Replies {
         cx: &mut Context<Chat>,
     ) {
         // Releasing historical rows closes their surfaces and child workers.
-        self.0.retain(|key, reply| {
+        self.mounted.retain(|key, reply| {
             let Some(&row) = rows.get(key) else {
                 return false;
             };
@@ -375,13 +389,13 @@ mod tests {
                         Content {
                             language: format.into(),
                             source: (&text).into(),
-                            context: serde_json::Value::Null,
+                            context: serde_json::Value::Null.into(),
                             source_revision: Some(0),
                         },
                         window,
                         cx,
                     );
-                    chat.replies.0.insert(
+                    chat.replies.mounted.insert(
                         key,
                         Reply {
                             text,
@@ -407,7 +421,10 @@ mod tests {
                         }));
                     assert_eq!(edit, Change::Updated(0));
                     chat.apply_change(edit, cx);
-                    assert_eq!(chat.replies.0[&key].view.entity_id(), renderer.entity_id());
+                    assert_eq!(
+                        chat.replies.mounted[&key].view.entity_id(),
+                        renderer.entity_id()
+                    );
                     assert_eq!(renderer.read(cx).test_payload(), ("Edited answer", Some(1)));
 
                     // The same retained surface may have skipped offscreen deltas.

@@ -27,7 +27,7 @@
 //! and an interior.
 
 use crate::{Bounds, PathCurve, PathTile, Point, ScaledPixels, point};
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 /// A tile lists every curve within this distance of its bounds. Any other curve
 /// is more than half a pixel away from the tile, so it cannot contribute partial winding.
@@ -64,8 +64,9 @@ impl FastFloat for f32 {
 pub(crate) struct PathTiles {
     bounds: Bounds<ScaledPixels>,
     tiles: Vec<PathTile>,
-    /// Every tile's curve list, concatenated.
-    curves: Vec<PathCurve>,
+    /// Every tile's curve list, concatenated. Clipped scenes share this table
+    /// without copying or renumbering it; an actual translation owns a new one.
+    curves: Arc<Vec<PathCurve>>,
 }
 
 impl PathTiles {
@@ -113,26 +114,26 @@ impl PathTiles {
                     ..*tile
                 })
                 .collect(),
-            curves: self
-                .curves
-                .iter()
-                .map(|curve| PathCurve {
-                    p0: mv(curve.p0),
-                    p1: mv(curve.p1),
-                    ..*curve
-                })
-                .collect(),
+            curves: Arc::new(
+                self.curves
+                    .iter()
+                    .map(|curve| PathCurve {
+                        p0: mv(curve.p0),
+                        p1: mv(curve.p1),
+                        ..*curve
+                    })
+                    .collect(),
+            ),
         }
     }
 
-    /// Drops the tiles that lie entirely outside `mask`.
-    pub(crate) fn retain_visible(&mut self, mask: Bounds<ScaledPixels>) {
-        self.tiles.retain(|tile| {
-            tile.top_left.x < mask.right().0
-                && tile.top_left.y < mask.bottom().0
-                && tile.bottom_right.x > mask.origin.x.0
-                && tile.bottom_right.y > mask.origin.y.0
-        });
+    /// Clipping changes which tiles are painted, never their curve indices.
+    pub(crate) fn clipped(&self, visible: impl Fn(&PathTile) -> bool) -> Self {
+        Self {
+            bounds: self.bounds,
+            tiles: self.tiles.iter().copied().filter(visible).collect(),
+            curves: Arc::clone(&self.curves),
+        }
     }
 }
 
@@ -154,7 +155,7 @@ pub(crate) fn bin(curves: &[PathCurve], even_odd: bool, scale: f32) -> PathTiles
         PathTiles {
             bounds: Bounds::from_corners(device(min), device(max)),
             tiles,
-            curves,
+            curves: Arc::new(curves),
         }
     })
 }
@@ -755,6 +756,43 @@ mod tests {
     fn rectangle_is_nine_tiles() {
         let path = square(100., 40., 900., 600.);
         assert_eq!(path.bin(1.25).tiles().len(), 9);
+    }
+
+    #[test]
+    fn a_clipped_scene_owns_only_its_tiles_and_shares_the_curve_table() {
+        use crate::fast::path_cache::visible;
+        use std::rc::Rc;
+
+        let binned = Rc::new(square(100., 40., 900., 600.).bin(1.25));
+        let mask = |left, right| {
+            Bounds::from_corners(
+                point(ScaledPixels(left), ScaledPixels(-100.)),
+                point(ScaledPixels(right), ScaledPixels(1000.)),
+            )
+        };
+        assert!(Rc::ptr_eq(
+            &visible(binned.clone(), mask(-100., 2000.)),
+            &binned
+        ));
+        let clipped = visible(binned.clone(), mask(170., 300.));
+        let invisible = visible(binned.clone(), mask(-100., -50.));
+        assert!(invisible.tiles().is_empty());
+        let expected: Vec<_> = binned
+            .tiles()
+            .iter()
+            .copied()
+            .filter(|tile| tile.top_left.x < 300. && tile.bottom_right.x > 170.)
+            .collect();
+        assert!(!expected.is_empty() && expected.len() < binned.tiles().len());
+        assert_eq!(clipped.tiles(), expected);
+        assert_eq!(clipped.bounds(), binned.bounds());
+        assert!(!binned.curves().is_empty());
+        assert!(std::ptr::eq(clipped.curves(), binned.curves()));
+        drop(binned);
+        drop(invisible);
+        let moved = clipped.translated(point(4., -2.));
+        assert_eq!(moved.curves()[0].p0.x, clipped.curves()[0].p0.x + 4.);
+        assert!(!std::ptr::eq(moved.curves(), clipped.curves()));
     }
 
     /// A path far larger than the window is binned coarsely, and painting it

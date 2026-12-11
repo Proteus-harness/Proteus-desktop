@@ -118,7 +118,7 @@ pub struct Workspace {
     /// Saved tails visible before their live session is available.
     pub(super) opening_views: HashMap<String, Entity<Chat>>,
     /// Only the latest explicit new-chat request may select its result.
-    pub(super) creating_chat: Option<Rc<()>>,
+    pub(super) creating_chat: Option<super::chats::CreationTicket>,
     /// Tab id of the chat that commands and extensions address.
     pub(super) active_chat: Option<String>,
     /// Error of a workspace call while no chat is open.
@@ -225,7 +225,7 @@ impl Workspace {
     /// contribution views or chat-owned extension processes.
     pub(super) fn release_hidden_chat_activities(&self, layout: &TabLayout, cx: &mut App) {
         for (id, chat) in &self.chats {
-            if self.settings.is_some() || !layout.visible().any(|visible| visible == id.as_str()) {
+            if self.settings.is_some() || !layout.is_visible(id) {
                 chat.view
                     .update(cx, |chat, cx| chat.release_extension_activities(cx));
             }

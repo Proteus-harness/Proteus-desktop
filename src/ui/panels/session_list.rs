@@ -161,8 +161,10 @@ impl SessionList {
                     .clone()
                     .with_uniform_item_height(row_height(window));
             }
-            self.slots = slots;
         }
+        // IDs compare by value, but the current items and keyboard targets already
+        // share these Rc keys. Do not keep a previous frame's equal allocations.
+        self.slots = slots;
         // Only moving list items need their dimensions recalculated at each
         // frame. The splice above also invalidates the final, settled extent.
         for (index, _) in self

@@ -184,12 +184,14 @@ impl SessionMarks {
 
     /// Build a summary-only forest. Pins and archive membership belong to
     /// each session independently; neither action moves its descendants.
-    pub fn arrange<'a>(&self, sessions: &'a [ConversationSummary], view: &View) -> Listing<'a> {
+    pub fn arrange<'a>(&'a self, sessions: &'a [ConversationSummary], view: &View) -> Listing<'a> {
         let search = view.search.trim().to_lowercase();
         let searching = !search.is_empty();
-        let unmarked = SessionMark::default();
+        static UNMARKED: std::sync::LazyLock<SessionMark> =
+            std::sync::LazyLock::new(SessionMark::default);
+        let unmarked = &*UNMARKED;
         let marks = if self.0.is_empty() {
-            vec![&unmarked; sessions.len()]
+            vec![unmarked; sessions.len()]
         } else {
             let mut id = String::new();
             sessions
@@ -201,7 +203,7 @@ impl SessionMarks {
                         id.push_str(prefix);
                         id.push_str(value);
                     });
-                    self.0.get(id.as_str()).unwrap_or(&unmarked)
+                    self.0.get(id.as_str()).unwrap_or(unmarked)
                 })
                 .collect()
         };
@@ -279,7 +281,7 @@ impl SessionMarks {
                 included[index].then(|| Row {
                     index,
                     summary,
-                    mark: mark.clone(),
+                    mark,
                     on_active_path: view.active == Some(&summary.key),
                     children: Vec::new(),
                 })
@@ -400,7 +402,7 @@ pub struct Row<'a> {
     /// Position in the summaries passed to `arrange`.
     pub index: usize,
     pub summary: &'a ConversationSummary,
-    pub mark: SessionMark,
+    pub mark: &'a SessionMark,
     /// This visible row is selected or contains the selected row.
     pub on_active_path: bool,
     pub children: Vec<Row<'a>>,
@@ -651,7 +653,8 @@ mod tests {
             changed("/s/a2", "/a", Some(20), None),
             changed("/s/c1", "/c", None, None),
         ];
-        let listing = SessionMarks::default().arrange(&sessions, &view(false, ""));
+        let marks = SessionMarks::default();
+        let listing = marks.arrange(&sessions, &view(false, ""));
         let projects: Vec<_> = listing
             .projects
             .iter()
@@ -831,7 +834,8 @@ mod tests {
             changed("/s/c", "/w", None, Some(" \n\t ")),
             changed("/s/d", "/w", None, Some("Обзор")),
         ];
-        let listing = SessionMarks::default().arrange(&sessions, &view(false, " НОВАЯ СЕССИЯ "));
+        let marks = SessionMarks::default();
+        let listing = marks.arrange(&sessions, &view(false, " НОВАЯ СЕССИЯ "));
         assert_eq!(shown(&listing), ["/s/a", "/s/b", "/s/c"].map(key));
     }
 
@@ -924,7 +928,8 @@ mod tests {
             linked(3, Some(2), "cycle b"),
             linked(4, Some(4), "self"),
         ];
-        let listing = SessionMarks::default().arrange(&sessions, &view(false, ""));
+        let marks = SessionMarks::default();
+        let listing = marks.arrange(&sessions, &view(false, ""));
         let roots = &listing.projects[0].rows;
         assert_eq!(roots.len(), 3);
         for id in 1..=4 {

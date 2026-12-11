@@ -184,7 +184,7 @@ impl From<&Arc<str>> for ContentSource {
 pub struct Content {
     pub language: String,
     pub source: ContentSource,
-    pub context: Value,
+    pub context: Arc<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_revision: Option<u64>,
 }
@@ -580,7 +580,7 @@ mod tests {
                     let content = Content {
                         language: "text/markdown".into(),
                         source: source.clone(),
-                        context: context.clone(),
+                        context: context.clone().into(),
                         source_revision,
                     };
                     let theme = json!({"palette": ["α", 0.5]});
@@ -593,9 +593,9 @@ mod tests {
 
                     let mut former = content.clone();
                     if !former.context.is_object() {
-                        former.context = json!({});
+                        former.context = json!({}).into();
                     }
-                    former.context["theme"] = theme;
+                    Arc::make_mut(&mut former.context)["theme"] = theme;
                     assert_eq!(
                         serde_json::to_vec(&payload).unwrap(),
                         serde_json::to_vec(&former).unwrap()

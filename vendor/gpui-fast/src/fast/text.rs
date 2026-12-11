@@ -839,7 +839,7 @@ impl LineShaping {
         let layout = self.shape_line_uncached(platform_text_system, text, font_size, runs);
         self.recent
             .lock()
-            .insert(hash, text, font_size, runs, copy_layout(&layout));
+            .insert(hash, text, font_size, runs, &layout);
         layout
     }
 
@@ -962,7 +962,7 @@ impl RecentShapes {
             self.old.remove(&hash);
         }
         let layout = copy_layout(&shape.layout);
-        self.push(hash, shape);
+        self.push(hash, shape, glyph_cost(&layout));
         Some(layout)
     }
 
@@ -972,9 +972,15 @@ impl RecentShapes {
         text: &str,
         font_size: Pixels,
         runs: &[FontRun],
-        layout: LineLayout,
+        layout: &LineLayout,
     ) {
         if self.fonts_generation != FONTS_GENERATION.load(Ordering::Relaxed) {
+            return;
+        }
+        // A long line is still shaped and kept by its active frame. Do not
+        // duplicate it into a recent generation that cannot fit it.
+        let glyphs = glyph_cost(layout);
+        if glyphs > RECENT_GLYPHS_PER_GENERATION {
             return;
         }
         self.push(
@@ -983,25 +989,29 @@ impl RecentShapes {
                 text: text.into(),
                 font_size,
                 runs: SmallVec::from(runs),
-                layout,
+                layout: copy_layout(layout),
             },
+            glyphs,
         );
     }
 
-    fn push(&mut self, hash: u64, shape: RecentShape) {
-        if self.current_glyphs >= RECENT_GLYPHS_PER_GENERATION {
+    fn push(&mut self, hash: u64, shape: RecentShape, glyphs: usize) {
+        if self.current_glyphs + glyphs > RECENT_GLYPHS_PER_GENERATION {
             self.old = mem::take(&mut self.current);
             self.current_glyphs = 0;
         }
-        self.current_glyphs += shape
-            .layout
-            .runs
-            .iter()
-            .map(|run| run.glyphs.len())
-            .sum::<usize>()
-            .max(1);
+        self.current_glyphs += glyphs;
         self.current.entry(hash).or_default().push(shape);
     }
+}
+
+fn glyph_cost(layout: &LineLayout) -> usize {
+    layout
+        .runs
+        .iter()
+        .map(|run| run.glyphs.len())
+        .sum::<usize>()
+        .max(1)
 }
 
 /// A copy of a shaped line. (`LineLayout` is public, and cloning it isn't

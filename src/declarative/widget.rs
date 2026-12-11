@@ -247,7 +247,9 @@ pub enum Node {
         icon: Option<String>,
         #[serde(default)]
         hint: Option<String>,
-        items: Vec<super::control::MenuItem>,
+        // Each render captures a handle; the popup uses this exact menu snapshot.
+        #[serde(deserialize_with = "shared_vec")]
+        items: Arc<Vec<super::control::MenuItem>>,
     },
     /// Native selectable HTML text; parsing Markdown belongs to the producer.
     RichText {

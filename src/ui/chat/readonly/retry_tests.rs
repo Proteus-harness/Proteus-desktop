@@ -51,7 +51,7 @@ fn serve_tail() -> (Api, std::thread::JoinHandle<()>) {
 
 fn open(cx: &mut VisualTestContext, api: Api) -> (Entity<Workspace>, Entity<Chat>, String) {
     let parent = crate::tabs::chat(std::path::Path::new("/saved/parent"));
-    let id = Target {
+    let target = Target {
         owner: parent.clone(),
         parent: parent.clone(),
         child_thread_id: Some("finished".into()),
@@ -59,8 +59,9 @@ fn open(cx: &mut VisualTestContext, api: Api) -> (Entity<Workspace>, Entity<Chat
             session_dir: "/saved/child".into(),
             session_id: uuid::Uuid::from_u128(42),
         },
-    }
-    .id();
+    };
+    // Persisted IDs need not use the current serializer's field layout.
+    let id = format!("{PREFIX}{}", serde_json::to_string_pretty(&target).unwrap());
     cx.update(|window, cx| {
         let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
         let chat = workspace.update(cx, |ws, cx| {
@@ -68,7 +69,7 @@ fn open(cx: &mut VisualTestContext, api: Api) -> (Entity<Workspace>, Entity<Chat
             // A detached document pane owns no parent runtime/catalog requests.
             ws.layout.open(&id, |_| false);
             assert!(ws.spaces.set_active(Some(&parent), ws.layout.clone()));
-            ws.ensure_subagent_document(&id, window, cx)
+            ws.ensure_document(&id, window, cx)
                 .unwrap()
                 .view
                 .downcast::<Chat>()

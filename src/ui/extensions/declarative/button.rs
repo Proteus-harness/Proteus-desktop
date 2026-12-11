@@ -53,7 +53,7 @@ pub(super) fn menu(
     else {
         unreachable!("menu node expected");
     };
-    let (items, view) = (items.clone(), cx.weak_entity());
+    let (items, view) = (std::sync::Arc::clone(items), cx.weak_entity());
     let icon = icon.as_deref().or(label.is_empty().then_some("ellipsis"));
     let button = kit::button(ElementId::Name(format!("decl-menu-{path}").into()));
     let button = sized(button, fit)

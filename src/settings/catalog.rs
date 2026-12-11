@@ -460,12 +460,21 @@ pub fn tool_pack<'a>(
 }
 
 /// The Tools filter, like Settings search, requires every query word.
-/// Keep the normalized query for all rows in this render.
+/// Normalize on input change and reuse across rows and redraws.
+#[derive(Default)]
 pub struct ToolQuery(String);
 
 impl ToolQuery {
     pub fn new(query: &str) -> Self {
         Self(query.trim().to_lowercase())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 
     pub fn matches_tool(&self, tool: &ConfigBuilderTool) -> bool {

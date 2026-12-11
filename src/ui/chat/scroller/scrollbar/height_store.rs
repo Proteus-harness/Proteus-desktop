@@ -67,12 +67,29 @@ impl Snapshot {
     }
 }
 
+#[derive(Default)]
 struct Pending {
     writes: BTreeMap<Hash, (Instant, Snapshot)>,
     reads: VecDeque<(Key, async_channel::Sender<Option<Snapshot>>)>,
     closing: bool,
     finished: bool,
     invalidate: bool,
+}
+
+impl Pending {
+    fn queue_read(&mut self, key: Key) -> Option<async_channel::Receiver<Option<Snapshot>>> {
+        if self.reads.len() >= MAX_READS {
+            // Closing or rebinding a view drops its receiver. Only waiting
+            // readers need a slot; preserve their individual keys and order.
+            self.reads.retain(|(_, reply)| !reply.is_closed());
+            if self.reads.len() >= MAX_READS {
+                return None;
+            }
+        }
+        let (send, receive) = async_channel::bounded(1);
+        self.reads.push_back((key, send));
+        Some(receive)
+    }
 }
 
 struct Shared {
@@ -135,13 +152,7 @@ pub(super) fn invalidate() {
 impl Store {
     fn start(root: PathBuf, preferences: Option<PathBuf>) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
-            state: Mutex::new(Pending {
-                writes: BTreeMap::new(),
-                reads: VecDeque::new(),
-                closing: false,
-                finished: false,
-                invalidate: false,
-            }),
+            state: Mutex::default(),
             changed: Condvar::new(),
             snapshots: Arc::new(AtomicUsize::new(0)),
             disabled: AtomicBool::new(false),
@@ -182,11 +193,10 @@ impl Store {
 
     pub fn load(&self, key: Key) -> Option<async_channel::Receiver<Option<Snapshot>>> {
         let mut state = self.shared.state.lock().unwrap();
-        if self.disabled() || state.closing || state.reads.len() >= MAX_READS {
+        if self.disabled() || state.closing {
             return None;
         }
-        let (send, receive) = async_channel::bounded(1);
-        state.reads.push_back((key, send));
+        let receive = state.queue_read(key)?;
         self.shared.changed.notify_one();
         Some(receive)
     }

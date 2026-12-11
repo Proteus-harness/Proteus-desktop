@@ -44,10 +44,7 @@ impl TabMotion {
     /// Notes the tabs that `new` opened or closed compared with `old`. A
     /// tab that took the place of a closed one, as the next preview does,
     /// is swapped in place without either moving.
-    pub(super) fn record(&mut self, old: &TabLayout, new: &TabLayout, animate: bool) {
-        if !animate {
-            return;
-        }
+    pub(super) fn record(&mut self, old: &TabLayout, new: &TabLayout) {
         let before = old.panes();
         let after = new.panes();
         // Selection, focus and resize do not open or close tabs. Do not
@@ -324,7 +321,7 @@ mod tests {
         let mut new = old.clone();
         new.open_preview("files:b.rs", |_| false);
         let mut motion = TabMotion::default();
-        motion.record(&old, &new, true);
+        motion.record(&old, &new);
         let now = Instant::now();
         assert_eq!(motion.entering("files:b.rs", now), None);
         assert!(motion.leaving(PaneId(0), now).next().is_none());
@@ -333,7 +330,7 @@ mod tests {
         let mut next = new.clone();
         next.keep("files:b.rs");
         next.open_preview("files:c.rs", |_| false);
-        motion.record(&new, &next, true);
+        motion.record(&new, &next);
         assert!(motion.entering("files:c.rs", Instant::now()).is_some());
     }
 
@@ -348,7 +345,7 @@ mod tests {
         // Two different slots prevent the preview-replacement rule.
         next.move_tab("files:opened.rs", PaneId(0), Some("files:kept.rs"));
         let mut motion = TabMotion::default();
-        motion.record(&old, &next, true);
+        motion.record(&old, &next);
         let now = Instant::now();
         let age = motion.entering["files:opened.rs"].age(now);
         let leaving_age = motion.leaving[0].tween.age(now);
@@ -357,7 +354,7 @@ mod tests {
         let previous = next.clone();
         next.activate(PaneId(0), "files:kept.rs");
         assert_ne!(next.active(PaneId(0)), previous.active(PaneId(0)));
-        motion.record(&previous, &next, true);
+        motion.record(&previous, &next);
         assert_eq!(motion.leaving.len(), 1);
         assert_eq!(motion.leaving[0].id, "files:closed.rs");
         assert_eq!(motion.entering.len(), 1);

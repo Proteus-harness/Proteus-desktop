@@ -57,12 +57,10 @@ impl TabLayout {
 
     /// Eligible tabs on each side of `id`, in the owning pane's strip order.
     fn unpinned_neighbors(&self, id: &str) -> (&[String], &[String]) {
-        for pane in self.panes() {
-            if let Some(at) = pane.position(id) {
-                return pane.unpinned_neighbors_at(at);
-            }
-        }
-        (&[], &[])
+        let Some((pane, at)) = self.tab_position(id) else {
+            return (&[], &[]);
+        };
+        pane.unpinned_neighbors_at(at)
     }
 
     /// Closes the unpinned tabs of the pane of `id` besides `id`, which

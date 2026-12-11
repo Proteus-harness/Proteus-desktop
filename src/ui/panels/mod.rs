@@ -193,16 +193,18 @@ impl Workspace {
     /// the active chat.
     pub(super) fn toggle_panel(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shown_panel(cx).is_some_and(|panel| panel.name == name);
-        let layout = self.tab_layout(cx);
-        let back = self
-            .active_chat
-            .clone()
-            .and_then(|chat| Some((layout.pane_of(&chat)?, chat)));
-        match back {
-            Some((pane, chat)) if shown && self.panel_focused(name, window, cx) => {
-                self.activate_tab(pane, &chat, window, cx)
-            }
-            _ => self.open_panel(name, window, cx),
+        // Retaining other tabs or applying a split's pending size cannot
+        // change the pane id of an available tab.
+        if shown
+            && self.panel_focused(name, window, cx)
+            && let Some(chat) = self.active_chat.as_deref()
+            && super::tabs::tab_available(chat, cx)
+            && let Some(pane) = self.layout.pane_of(chat)
+        {
+            let chat = chat.to_owned();
+            self.activate_tab(pane, &chat, window, cx);
+        } else {
+            self.open_panel(name, window, cx);
         }
     }
 

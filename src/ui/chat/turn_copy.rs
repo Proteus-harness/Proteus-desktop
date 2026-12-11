@@ -94,23 +94,24 @@ impl Parts {
             "В этом ходе нет текста ответа для копирования"
         );
         let mut shared = self.newest_first.into_iter().rev();
-        let mut text;
-        if let Some((newer, owned)) = self.owned {
-            if shared.len() == 0 {
-                return Ok(owned);
+        let mut text = match self.owned {
+            // The first chronological bytes are already in the correct output buffer.
+            Some((newer, mut owned)) if newer == shared.len() => {
+                owned.reserve_exact(self.bytes - owned.len());
+                owned
             }
-            text = String::with_capacity(self.bytes);
-            let older = shared.len() - newer;
-            for part in shared.by_ref().take(older) {
-                append_part(&mut text, &part);
+            other => {
+                let mut output = String::with_capacity(self.bytes);
+                if let Some((newer, owned)) = other {
+                    let older = shared.len() - newer;
+                    for part in shared.by_ref().take(older) {
+                        append_part(&mut output, &part);
+                    }
+                    append_part(&mut output, &owned);
+                }
+                output
             }
-            append_part(&mut text, &owned);
-            // Remaining shared parts are newer; don't retain the wire buffer
-            // while writing them into the output.
-            drop(owned);
-        } else {
-            text = String::with_capacity(self.bytes);
-        }
+        };
         for part in shared {
             append_part(&mut text, &part);
         }

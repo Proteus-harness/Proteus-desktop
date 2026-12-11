@@ -412,7 +412,15 @@ impl Chat {
             .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
             .entries();
         if reconcile {
-            self.row_positions.clear();
+            // A reconnect or an archived-to-live splice can replace a long run with a
+            // small tail. Do not keep its large, empty hash table for the life of the tab.
+            // Keep ordinary paging and similarly sized updates on the reusable table.
+            let capacity = self.row_positions.capacity();
+            if capacity > 1024 && entries.len() < capacity / 4 {
+                self.row_positions = Default::default();
+            } else {
+                self.row_positions.clear();
+            }
             self.row_positions.extend(
                 entries
                     .iter()
@@ -426,8 +434,11 @@ impl Chat {
                 || !self.open_chains.is_empty()
             {
                 self.replies.reconcile(entries, &self.row_positions, cx);
-                self.tool_diffs
-                    .retain(|key, _| self.row_positions.contains_key(key));
+                self.tool_diffs.retain(|key, diff| {
+                    self.row_positions
+                        .get(key)
+                        .is_some_and(|&row| diff.relevant_to(&entries[row]))
+                });
                 self.expanded
                     .retain(|key| self.row_positions.contains_key(key));
                 self.full_blocks
@@ -442,6 +453,13 @@ impl Chat {
                 && let Some(entry) = entries.get(row)
             {
                 self.replies.sync_entry(entry, cx);
+                if self
+                    .tool_diffs
+                    .get(&entry.key)
+                    .is_some_and(|diff| !diff.relevant_to(entry))
+                {
+                    self.tool_diffs.remove(&entry.key);
+                }
             }
             if let Some(key) = layout.fresh_key {
                 self.row_positions.insert(key, entries.len() - 1);

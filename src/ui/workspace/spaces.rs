@@ -119,7 +119,11 @@ impl Workspace {
         // A legacy window could contain several unrelated main chats. Move
         // only this tab out of its former tree; never duplicate its entity.
         self.spaces.extract_chat_except(&key.tab_id(), &root);
-        self.layout = self.spaces.active_layout().clone();
+        // A successful switch already restored the destination. Extraction
+        // only touches other areas; keep the old fallback for a rejected root.
+        if !switched || self.spaces.active_root() != Some(root.as_str()) {
+            self.layout = self.spaces.active_layout().clone();
+        }
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         switched
     }
@@ -129,15 +133,19 @@ impl Workspace {
             return false;
         }
         self.creating_chat = None;
-        self.spaces.save_active(self.layout.clone());
+        // Tab edits already checkpoint the active area. Keep its shared tree
+        // unless the live layout (including visit and close history) diverged.
+        if self.spaces.active_layout() != &self.layout {
+            self.spaces.save_active(self.layout.clone());
+        }
         let previous = self.spaces.active_root().map(str::to_owned);
         let views = self.take_space_views();
         self.parked_spaces.insert(previous, views);
         self.spaces.select(root);
-        self.layout = self.spaces.active_layout().clone();
+        let layout = self.spaces.active_layout_snapshot();
+        self.layout = layout.as_ref().clone();
         self.restore_space_views(Some(root.to_owned()));
         let notice = self.notice.take();
-        let layout = self.layout.clone();
         let session_opened = self.sync_chats(&layout, cx);
         self.notice = notice;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
@@ -190,6 +198,8 @@ impl Workspace {
                 .is_none_or(|target| !ids.contains(&tabs::chat(&target.session.session_dir)))
         };
         self.spaces.retain_documents(keep_document);
+        self.windows
+            .reuse_unchanged_layout(cx.entity_id(), &mut self.spaces);
         self.documents.retain(|id, _| keep_document(id));
         for parked in self.parked_spaces.values_mut() {
             parked.documents.retain(|id, _| keep_document(id));

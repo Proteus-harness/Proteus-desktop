@@ -26,7 +26,7 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Routes {
     languages: OnceCell<Vec<content::LanguageBinding>>,
-    context: OnceCell<serde_json::Value>,
+    context: OnceCell<Arc<serde_json::Value>>,
 }
 
 #[derive(Default)]
@@ -68,11 +68,6 @@ impl Slots {
         let mut changed = self.remove_missing(specifications);
         // Only materialize the shared context if a child can consume it.
         let languages = routes.languages.get_or_init(|| content::languages(cx));
-        let context = || {
-            routes
-                .context
-                .get_or_init(|| content::inline_context(languages))
-        };
         for specification in specifications {
             let renderer = languages
                 .iter()
@@ -84,10 +79,11 @@ impl Slots {
             {
                 slot.view.update(cx, |view, cx| {
                     view.set_layout_parent(parent);
+                    let context = routes.context.get_or_init(|| view.inline_routes(languages));
                     view.set_inline_source(
                         &specification.language,
                         &specification.source,
-                        context(),
+                        context,
                         cx,
                     );
                 });
@@ -99,7 +95,9 @@ impl Slots {
                     format!("{id}:{}", specification.id),
                     &specification.language,
                     &specification.source,
-                    context(),
+                    routes
+                        .context
+                        .get_or_init(|| content::inline_context(languages)),
                     window,
                     cx,
                 )

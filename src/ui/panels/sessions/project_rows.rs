@@ -55,7 +55,8 @@ mod tests {
                 activity: None,
             })
             .collect();
-        let listing = SessionMarks::default().arrange(
+        let marks = SessionMarks::default();
+        let listing = marks.arrange(
             &summaries,
             &View {
                 archived: false,

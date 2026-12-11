@@ -23,6 +23,20 @@ fn closing_walks_the_whole_recently_visited_history() {
 }
 
 #[test]
+fn display_keeps_visit_order_but_leaves_reopening_to_the_live_layout() {
+    let mut layout = five();
+    layout.activate(PaneId(0), "e");
+    layout.activate(PaneId(0), "b");
+    layout.close("d");
+    let mut display = layout.display_snapshot();
+    display.retain(|id| id != "b");
+    assert_eq!(display.active(PaneId(0)), Some("e"));
+    assert_eq!(display.closed_ids().next(), None);
+    assert_eq!(layout.active(PaneId(0)), Some("b"));
+    assert_eq!(layout.take_closed(|_| true).unwrap().id, "d");
+}
+
+#[test]
 fn preview_replacement_does_not_leave_a_closed_history_entry() {
     let mut layout = five();
     layout.activate(PaneId(0), "b");

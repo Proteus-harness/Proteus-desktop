@@ -2,7 +2,7 @@
 //! Keep an input attached to its agent even when the stored reference changes.
 
 use super::editors::EditorRevision;
-use super::{LoadState, SettingsView, models::model_target_spot};
+use super::{LoadState, SettingsView, spot::model_target};
 use crate::settings::Draft;
 use crate::settings::models::{ModelTarget, ModelText, edit_model_text, model_text};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -54,7 +54,7 @@ impl SettingsView {
         );
         let mut missing = Vec::new();
         for target in targets.filter(|target| target.choice_writable(snapshot)) {
-            if target != ModelTarget::Root && !self.is_open(&model_target_spot(&target)) {
+            if target != ModelTarget::Root && !self.is_open(&model_target(&target)) {
                 continue;
             }
             let Some(model) = target.configured(&self.draft) else {

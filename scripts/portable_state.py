@@ -6,36 +6,17 @@ import shutil
 from pathlib import Path
 
 import package_record
-from runtime_paths import (binary_paths, desktop_compatibility, validate_command, validate_extension_protocol,
+from runtime_paths import (binary_paths, desktop_compatibility, extension_manifests, validate_command, validate_extension_protocol,
                            verify_feature_requirements, verify_installed_extension_id)
 from storage_compatibility import verify_storage
 from extension_packages import source_packages
 
-from component_names import HOOK_LAUNCHERS, SOURCE_NAMES, primary_license_files
+from component_names import DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, SOURCE_NAMES, primary_license_files
 
 COMPONENTS = tuple(SOURCE_NAMES)
 # Owned Cargo executables; unlike module workers they have no package manifest.
 COMPONENT_BINARIES = {"core": "proteus", "desktop": "proteus-native"}
-READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()),
-                     "proteus-native", "install-shortcut")
-
-
-def _installed_extension_manifests(root, *, require_visible):
-    if not require_visible:
-        # A replacement may repair an incomplete input base.
-        yield from root.glob("*/extension.json")
-        return
-    for package in root.iterdir():
-        if not package.is_dir():
-            continue
-        if not package.name.startswith("."):
-            # Every visible bundled directory reserves its ID in Desktop, even
-            # if it has no manifest. Read the expected path, not just glob hits.
-            yield package / "extension.json"
-        else:
-            # Hidden scratch directories are not required packages. Preserve
-            # existing completeness checks on any manifests they already carry.
-            yield from package.glob("extension.json")
+READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
 
 
 def read_record(base, *, verify_compatibility=False, desktop_update=None, retain_desktop=False):
@@ -65,7 +46,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
                 raise ValueError(f"missing notices for {name}")
         if not isinstance(record["version"], str):
             raise ValueError("missing version")
-        manifests = list(_installed_extension_manifests(
+        manifests = list(extension_manifests(
             base / "share/extensions", require_visible=verify_compatibility or desktop_update is not None,
         ))
         modules = list((base / "share/modules").glob("*/module.json"))
@@ -87,9 +68,12 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
                 raise ValueError(f"missing executable for {path}")
             if is_extension:
                 extension_specs.append((path, spec))
-            elif verify_compatibility and "exports" in spec:
-                # Only the final storage probe needs this module after its command check.
-                module_exports.append((path, command, spec["exports"]))
+            elif verify_compatibility:
+                exports = spec.get("exports", {})
+                # Only a storage export has a probe. Leave malformed exports to
+                # the existing final validator, after extension checks.
+                if not isinstance(exports, dict) or "session_storage" in exports:
+                    module_exports.append((path, command, exports))
         # Like the compatibility gate, require each protocol to be present
         # and usable in a set. This completeness check does not compare it
         # with the Desktop protocol or reject an older repairable base.

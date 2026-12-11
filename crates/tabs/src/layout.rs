@@ -102,6 +102,19 @@ impl TabLayout {
         }
     }
 
+    /// Scratch layout for display and hit testing, never a checkpoint.
+    /// Filtering unavailable tabs needs each pane's visit order to pick
+    /// the next active tab, but only the live window can reopen closed tabs.
+    pub fn display_snapshot(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            preview: self.preview.clone(),
+            last_chat: self.last_chat.clone(),
+            closed: Vec::new(),
+            ..*self
+        }
+    }
+
     /// Panes in reading order.
     pub fn panes(&self) -> Vec<&Pane> {
         self.root.panes()
@@ -122,10 +135,14 @@ impl TabLayout {
         self.root.find_pane(&|pane| pane.id == id)
     }
 
-    pub fn pane_of(&self, tab: &str) -> Option<PaneId> {
+    /// The pane and strip index of an open tab, found together in reading order.
+    pub fn tab_position(&self, tab: &str) -> Option<(&Pane, usize)> {
         self.root
-            .find_pane(&|pane| pane.has(tab))
-            .map(|pane| pane.id)
+            .find_map_pane(&|pane| Some((pane, pane.position(tab)?)))
+    }
+
+    pub fn pane_of(&self, tab: &str) -> Option<PaneId> {
+        self.tab_position(tab).map(|(pane, _)| pane.id)
     }
 
     pub fn contains(&self, tab: &str) -> bool {
@@ -149,16 +166,9 @@ impl TabLayout {
 
     /// Whether the tab is active in any pane, without collecting the panes.
     pub fn is_visible(&self, id: &str) -> bool {
-        fn is_active(node: &Node, id: &str) -> bool {
-            match node {
-                Node::Pane(pane) => pane.active.as_deref() == Some(id),
-                Node::Split(split) => split
-                    .children
-                    .iter()
-                    .any(|child| is_active(&child.node, id)),
-            }
-        }
-        is_active(&self.root, id)
+        self.root
+            .find_pane(&|pane| pane.active.as_deref() == Some(id))
+            .is_some()
     }
 
     /// Whether moving `tab` to an edge of `pane` changes anything and is

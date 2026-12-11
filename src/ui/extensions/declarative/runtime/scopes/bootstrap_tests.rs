@@ -147,7 +147,7 @@ fn late_project_metadata_starts_the_extension_and_admits_its_first_render() {
                 Some(Arc::new(Content {
                     language: "fixture".into(),
                     source: "first render".into(),
-                    context: json!({}),
+                    context: json!({}).into(),
                     source_revision: Some(1),
                 })),
                 window,

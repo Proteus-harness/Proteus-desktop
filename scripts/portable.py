@@ -21,7 +21,7 @@ import package_record
 from sources import copy_tracked, source_resolver
 from limits import limit
 from cargo_binary import build_binary
-from component_names import PINNED_COMPONENTS, SOURCE_NAMES
+from component_names import DESKTOP_ENTRYPOINTS, PINNED_COMPONENTS, SOURCE_NAMES
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules, require_node
 from package_publication import publish, update_lock
@@ -70,7 +70,7 @@ def install_desktop(stage, flags, build_env):
     remove_packaged_tree(stage / "share/icons")
     install_file(NATIVE / "assets/icon.png", stage / "share/icons/proteus-native.png")
     install_file(NATIVE / "assets/proteus-logo.svg", stage / "share/icons/proteus-native.svg")
-    for name in ("proteus-native", "install-shortcut"):
+    for name in DESKTOP_ENTRYPOINTS:
         install_file(ASSETS / name, stage / name, True)
     install_file(ASSETS / "system_proxy.py", stage / "share/system_proxy.py")
     (stage / "share/codex_executable.py").unlink(missing_ok=True)

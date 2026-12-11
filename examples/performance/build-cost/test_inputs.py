@@ -15,6 +15,11 @@ class InputScopeTests(unittest.TestCase):
     def test_read_only_core_sdk_is_recorded_without_building_its_cargo_graph(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            # measure() is stubbed, but the runner still resolves and fingerprints
+            # the sampler. Supply a real, inert source in the requested checkout.
+            sampler = root / "sampler/examples/performance/common/proc_sampler.py"
+            sampler.parent.mkdir(parents=True)
+            sampler.touch()
             paths = {name: root / name for name in ("harness", "modules")}
             for index, selected in enumerate((["modules"], ["core", "modules"], ["desktop"])):
                 with self.subTest(components=selected):

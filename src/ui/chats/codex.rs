@@ -83,7 +83,7 @@ impl Workspace {
                         } else {
                             crate::conversations::merge_codex_page(
                                 &mut this.sessions,
-                                &page.data,
+                                page.data,
                                 &this.deleting_sessions,
                             );
                         }
@@ -143,7 +143,6 @@ impl Workspace {
         if !self.begin_navigation(cx) {
             return;
         }
-        let requested_layout = self.layout.clone();
         let creation = self.begin_chat_creation();
         self.call_codex_in(
             window,
@@ -154,7 +153,7 @@ impl Workspace {
             },
             move |this, (opened, models), window, cx| {
                 this.replace_codex_models(models);
-                if this.finish_chat_creation(&creation, &requested_layout) {
+                if this.finish_chat_creation(&creation) {
                     let key = ChatKey::Codex(opened.handle.thread_id().to_owned());
                     this.select_chat_space(&key, cx);
                     let id = this.insert_codex_chat(opened, true, window, cx);
@@ -178,18 +177,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = tabs::codex(&thread);
-        if let Some(pending) = self.opening.get(&id) {
-            if let Some(open) = open {
-                let previous = pending.get().unwrap_or(open);
-                pending.set(Some(OpenDocument {
-                    preview: previous.preview && open.preview,
-                    focus: previous.focus || open.focus,
-                }));
-            }
+        let Some(pending) = pending::claim(&mut self.opening, &id, open) else {
             return;
-        }
-        let pending = Rc::new(Cell::new(open));
-        self.opening.insert(id.clone(), pending.clone());
+        };
         self.call_codex_in(
             window,
             cx,
@@ -280,16 +270,9 @@ impl Workspace {
     ) {
         self.session_catalog_epoch = self.session_catalog_epoch.wrapping_add(1);
         self.deleting_sessions.retain(|key| !keys.contains(key));
-        let layout = self.tab_layout(cx);
-        let was_active = self
-            .spaces
-            .active_root()
-            .and_then(tabs::chat_key)
-            .is_some_and(|key| keys.contains(&key))
-            || layout
-                .active(layout.focused)
-                .and_then(tabs::chat_key)
-                .is_some_and(|key| keys.contains(&key));
+        let removed = |id: &str| tabs::chat_key(id).is_some_and(|key| keys.contains(&key));
+        let was_active = self.spaces.active_root().is_some_and(removed)
+            || self.focused_tab(cx).as_deref().is_some_and(removed);
         self.sessions.retain(|summary| !keys.contains(&summary.key));
         self.opening
             .retain(|id, _| tabs::chat_key(id).is_none_or(|key| !keys.contains(&key)));

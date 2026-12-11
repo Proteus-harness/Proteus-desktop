@@ -5,7 +5,7 @@ use super::{prefs, workspace::Workspace};
 use crate::conversations::{AgentKind, ConversationSummary};
 use crate::tabs::ChatKey;
 use gpui_kit::*;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 impl Workspace {
@@ -76,8 +76,7 @@ impl Workspace {
                         }
                         return;
                     }
-                    merge_project_codex_rows(&mut this.sessions, &summaries);
-                    drop(summaries);
+                    merge_project_codex_rows(&mut this.sessions, summaries);
                     this.finish_project_navigation(
                         project,
                         AgentKind::Codex,
@@ -199,7 +198,6 @@ impl Workspace {
         if !self.begin_navigation(cx) {
             return;
         }
-        let requested = self.layout.clone();
         let creation = self.begin_chat_creation();
         self.call_in(
             window,
@@ -213,7 +211,7 @@ impl Workspace {
             move |this, opened, window, cx| {
                 this.session_projects
                     .insert(opened.session_dir.clone(), opened.workspace_path);
-                if this.finish_chat_creation(&creation, &requested) {
+                if this.finish_chat_creation(&creation) {
                     this.add_chat(opened.session_dir, None, window, cx);
                 }
             },
@@ -242,27 +240,31 @@ fn session_project<'a>(
 /// last record and its position, unlike regular sidebar metadata refresh.
 fn merge_project_codex_rows(
     sessions: &mut Vec<ConversationSummary>,
-    incoming: &[crate::agents::codex::Summary],
+    incoming: Vec<crate::agents::codex::Summary>,
 ) {
-    // For a handful of rows, direct ID comparisons are cheaper than a map.
+    // For a handful of rows, direct ID comparisons are cheaper than an index.
     if incoming.len() <= 4 {
         for row in incoming {
             sessions.retain(|old| !matches!(&old.key, ChatKey::Codex(id) if *id == row.id));
-            sessions.push(crate::conversations::from_codex(row));
+            sessions.push(crate::conversations::from_codex_owned(row));
         }
         return;
     }
-    let positions: HashMap<_, _> = incoming
-        .iter()
-        .enumerate()
-        .map(|(index, row)| (row.id.as_str(), index))
-        .collect();
-    sessions.retain(
-        |row| !matches!(&row.key, ChatKey::Codex(id) if positions.contains_key(id.as_str())),
+    // Mark the last occurrence, then release the borrowed IDs before moving
+    // the surviving summaries. The last occurrence also owns the row's order.
+    let mut seen = HashSet::with_capacity(incoming.len());
+    let mut keep = vec![false; incoming.len()];
+    for (i, row) in incoming.iter().enumerate().rev() {
+        keep[i] = seen.insert(row.id.as_str());
+    }
+    sessions.retain(|row| !matches!(&row.key, ChatKey::Codex(id) if seen.contains(id.as_str())));
+    drop(seen);
+    sessions.extend(
+        incoming
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(row, keep)| keep.then(|| crate::conversations::from_codex_owned(row))),
     );
-    sessions.extend(incoming.iter().enumerate().filter_map(|(index, row)| {
-        (positions[row.id.as_str()] == index).then(|| crate::conversations::from_codex(row))
-    }));
 }
 
 /// Folder navigation chooses a main conversation belonging to the requested
@@ -399,12 +401,12 @@ mod tests {
             old_a,
         ];
         let initial = sessions.clone();
-        merge_project_codex_rows(&mut sessions, &[]);
+        merge_project_codex_rows(&mut sessions, vec![]);
         assert_eq!(sessions, initial);
 
         merge_project_codex_rows(
             &mut sessions,
-            &[make("a", "stale"), make("b", "other"), make("a", "final")],
+            vec![make("a", "stale"), make("b", "other"), make("a", "final")],
         );
         assert_eq!(sessions[..2], untouched);
         assert_eq!(sessions[2].key, b);

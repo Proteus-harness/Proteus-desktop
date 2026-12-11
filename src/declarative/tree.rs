@@ -62,6 +62,14 @@ impl Row {
         self.menu.as_ref()
     }
 
+    /// A closing fold paints the row but cannot open its context menu.
+    pub(crate) fn closing_snapshot(&self) -> Self {
+        Self {
+            menu: None,
+            ..self.clone()
+        }
+    }
+
     pub fn header(&self) -> bool {
         self.kind == Kind::Header
     }
@@ -146,6 +154,28 @@ mod tests {
         assert_eq!(missing, empty);
         assert!(empty.menu().is_none());
         assert!(serde_json::from_value::<Row>(json!({"id":"i","label":"i","menu":null})).is_err());
+    }
+
+    #[test]
+    fn closing_snapshot_keeps_row_visuals_without_holding_its_actions() {
+        let make = |menu: bool| -> Row {
+            let mut value = json!({"id":"src/a", "label":"a", "detail":"src", "depth":1,
+                "icon":"file", "tone":"warning", "checked":"mixed", "selected":true,
+                "stats":{"added":2,"deleted":1}, "strike":true, "hint":"/src/a"});
+            if menu {
+                value["menu"] = json!([{"label":"Rename","action":"rename",
+                    "value":{"parent":"src"},"prompt":{"title":"New name"}}]);
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let row = make(true);
+        let popup = Arc::clone(row.menu().unwrap());
+        let closing = row.closing_snapshot();
+        assert_eq!(closing, make(false));
+        drop(row);
+        assert_eq!(Arc::strong_count(&popup), 1);
+        assert_eq!(popup[0].action, "rename");
+        assert_eq!(popup[0].prompt.as_ref().unwrap().title, "New name");
     }
 
     #[test]

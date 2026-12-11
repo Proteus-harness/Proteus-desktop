@@ -40,8 +40,8 @@ pub(super) struct Binding {
 pub(super) struct Send {
     generation: u64,
     local: String,
-    text: String,
-    echoed: bool,
+    // Keep the exact composer contents only until the canonical echo.
+    draft: Option<String>,
 }
 
 impl Drop for Binding {
@@ -230,14 +230,17 @@ impl Chat {
             Event::ItemUpsert(item) => {
                 if let ItemKind::User { text } = &item.kind {
                     if let Some(send) = &mut binding.sending {
-                        if !send.echoed && send.text.trim() == text.trim() {
+                        if send
+                            .draft
+                            .take_if(|draft| draft.trim() == text.trim())
+                            .is_some()
+                        {
                             self.session.transcript.external_reidentify(
                                 "",
                                 &send.local,
                                 &item.turn_id,
                                 &item.id,
                             );
-                            send.echoed = true;
                         }
                     }
                 }
@@ -276,7 +279,11 @@ impl Chat {
                         request.params.get("turnId").and_then(Value::as_str) != Some(&id)
                     });
                     binding.prune_requests();
-                    if binding.sending.as_ref().is_some_and(|send| send.echoed) {
+                    if binding
+                        .sending
+                        .as_ref()
+                        .is_some_and(|send| send.draft.is_none())
+                    {
                         binding.sending = None;
                     }
                     if let Some(error) = error {
@@ -420,8 +427,7 @@ impl Chat {
         binding.sending = Some(Send {
             generation,
             local: local.clone(),
-            text: draft.clone(),
-            echoed: false,
+            draft: Some(draft),
         });
         let (handle, model, effort) = (
             binding.handle.clone(),
@@ -454,10 +460,10 @@ impl Chat {
                 match result {
                     Ok(turn) => this.session.external.as_mut().unwrap().acknowledged(turn),
                     Err(error) => {
-                        let echoed = send.echoed;
-                        let local = send.local.clone();
+                        // A late echo can still match after a transport failure.
+                        let recovery = send.draft.as_ref().map(|draft| (send.local.clone(), draft.clone()));
                         this.session.external.as_mut().unwrap().failed_send();
-                        if !echoed {
+                        if let Some((local, draft)) = recovery {
                             let change = this.session.transcript.external_remove("", &local);
                             if binding.archive.is_none() { this.apply_change(change, cx); }
                             if this.has_draft(cx) { this.saved_drafts.push(super::draft::SavedDraft::new(draft, Default::default())); }

@@ -476,3 +476,22 @@ fn queued_running_and_unread_snapshots_share_one_admission_limit() {
     assert_eq!(loaded.spans[0].pixels, 36.);
     assert_eq!(store.shared.snapshots.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn dropped_height_readers_release_slots_without_displacing_live_ones() {
+    let mut pending = Pending::default();
+    let mut receivers: Vec<_> = (0..MAX_READS)
+        .map(|n| pending.queue_read(key(&n.to_string())).unwrap())
+        .collect();
+    assert!(pending.queue_read(key("new")).is_none());
+    drop(receivers.remove(1));
+    let _replacement = pending.queue_read(key("new")).unwrap();
+    assert_eq!(pending.reads.len(), MAX_READS);
+    let expected: Vec<_> = (0..MAX_READS)
+        .filter(|n| *n != 1)
+        .map(|n| key(&n.to_string()))
+        .chain(std::iter::once(key("new")))
+        .collect();
+    assert!(pending.reads.iter().map(|(k, _)| k).eq(&expected));
+    assert_eq!(receivers.len(), MAX_READS - 1);
+}

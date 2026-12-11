@@ -470,8 +470,10 @@ impl Geometry {
             map.rebase(keep_prefix.unwrap_or(0), total)
         });
         self.range = None;
-        self.heights.clear();
-        self.stale.clear();
+        // With no previous range the next nonempty layout rebuilds both
+        // buffers. A parked chat need not own their obsolete allocations.
+        self.heights = Vec::new();
+        self.stale = Vec::new();
         self.resident_delta = 0.;
         self.prefix_dirty = true;
         self.anchor = None;
@@ -657,6 +659,18 @@ mod tests {
                 >= 250
         );
         assert_eq!(geometry.heights.len(), 200);
+    }
+
+    #[test]
+    fn rebase_releases_obsolete_row_buffers_while_parked() {
+        let mut geometry = Geometry {
+            heights: vec![Some(px(36.)); 50],
+            stale: vec![false; 50],
+            ..Default::default()
+        };
+        geometry.rebase(None);
+        assert_eq!(geometry.heights.capacity(), 0);
+        assert_eq!(geometry.stale.capacity(), 0);
     }
 
     #[test]

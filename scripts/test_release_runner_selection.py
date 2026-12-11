@@ -71,7 +71,8 @@ class SelectionTests(unittest.TestCase):
             ["-p", "proteus-tabs", "--", "--package", "proteus-native"],
         ):
             with self.subTest(args=args):
-                self.assertTrue(self.runner.headless_only(args))
+                cargo, *_ = self.runner.runner_options(args)
+                self.assertTrue(self.runner.headless_only(cargo))
 
     def test_known_non_selection_cargo_arguments(self):
         for extra in (
@@ -101,10 +102,11 @@ class SelectionTests(unittest.TestCase):
         positive = ["-p", "proteus-codex-client"]
         for target in (["--test", "transport"], ["--test=transport"]):
             with self.subTest(target=target):
-                self.assertTrue(self.runner.headless_only([
+                cargo, *_ = self.runner.runner_options([
                     *positive, *target, "initializes_and_routes_concurrent_out_of_order_replies",
                     "--", "--exact",
-                ]))
+                ])
+                self.assertTrue(self.runner.headless_only(cargo))
         for extra in (
             ["--test"], ["--test="], ["--test", "--release"], ["--test=--workspace"],
             ["--test=trans*"], ["--test", "*"], ["--test", "transport", "--test=other"],
@@ -123,7 +125,8 @@ class SelectionTests(unittest.TestCase):
         for args in ([], ["--lib"], ["tests::diff"], ["--help"], ["full"],
                      ["--", "-p", "proteus-diff"], ["--", "--package=proteus-tabs"]):
             with self.subTest(args=args):
-                self.assertFalse(self.runner.headless_only(args))
+                cargo, *_ = self.runner.runner_options(args)
+                self.assertFalse(self.runner.headless_only(cargo))
 
     def test_unknown_and_mixed_packages_keep_full_path(self):
         for package in ("proteus-native", "proteus-unknown", "proteus-*",
@@ -295,7 +298,8 @@ class RunnerTests(unittest.TestCase):
             runner.main(["--extensions", *args])
             self.assertIsNone(runner.require_extensions.call_args.kwargs.get("native"))
             runner.subprocess.call.assert_called_once()
-            selection = [] if runner.explicit_selection(args) else ["--workspace"]
+            cargo, *_ = runner.runner_options(args)
+            selection = [] if runner.explicit_selection(cargo) else ["--workspace"]
             self.assertEqual(runner.subprocess.call.call_args.args[0],
                              ["cargo", "test", "--locked", *selection, *args])
         runner = load_runner()

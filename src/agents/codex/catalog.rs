@@ -29,21 +29,27 @@ impl CatalogCursor {
         requested: Option<&str>,
         next: Option<String>,
     ) -> Result<(), Error> {
+        self.loaded = true;
         if requested.is_none() {
             self.seen.clear();
         }
-        if let Some(requested) = requested {
-            self.seen.insert(requested.to_owned());
+        let repeated = match (requested, &next) {
+            (Some(requested), Some(next)) => {
+                self.seen.insert(requested.to_owned());
+                self.seen.contains(next)
+            }
+            _ => false,
+        };
+        self.next = next.filter(|_| !repeated);
+        if self.next.is_none() {
+            // No continuation can consult the cursor trail after this page.
+            self.seen = HashSet::new();
         }
-        if next.as_ref().is_some_and(|next| self.seen.contains(next)) {
-            self.next = None;
-            self.loaded = true;
+        if repeated {
             return Err(Error::Protocol(
                 "Codex thread catalog repeated a cursor".into(),
             ));
         }
-        self.next = next;
-        self.loaded = true;
         Ok(())
     }
 }
@@ -73,6 +79,23 @@ impl CodexService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_pages_release_the_cursor_trail_until_an_explicit_refresh() {
+        for last in [None, Some("a".to_owned())] {
+            let mut cursor = CatalogCursor::default();
+            cursor.accept(None, Some("a".into())).unwrap();
+            cursor.accept(Some("a"), Some("b".into())).unwrap();
+            let cycle = last.is_some();
+            assert_eq!(cursor.accept(Some("b"), last).is_err(), cycle);
+            assert_eq!(cursor.seen.capacity(), 0);
+            assert!(!cursor.has_more());
+            assert_eq!(cursor.request(false), None);
+            assert_eq!(cursor.request(true), Some(None));
+            cursor.accept(None, Some("a".into())).unwrap();
+            assert_eq!(cursor.request(false), Some(Some("a".into())));
+        }
+    }
 
     #[test]
     fn pages_keep_opaque_cursor_and_reject_cycles_without_repeating_requests() {

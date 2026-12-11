@@ -54,6 +54,15 @@ class ReadyTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "explicit build"):
             runtime.require_extensions(self.root, hint="explicit build")
 
+    def test_only_owned_bundle_requires_a_manifest_in_each_visible_directory(self):
+        folder = package(self.root)
+        binary(folder / "bin/sample")
+        (folder.parent / "quota").mkdir()
+        with self.assertRaisesRegex(SystemExit, r"quota/extension\.json"):
+            runtime.require_extensions(folder.parent, hint="fixture", bundled=True)
+        # An explicit development root can also contain unrelated directories.
+        self.assertEqual(runtime.require_extensions(folder.parent, hint="fixture"), folder.parent)
+
     def test_manifest_commands_must_exist_and_be_executable(self):
         folder = package(self.root)
         for mode in (None, 0o644, 0o755):

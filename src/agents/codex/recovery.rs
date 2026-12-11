@@ -1,5 +1,5 @@
 //! Restore only definitively rejected deletions, using the existing route.
-use super::{CodexService, Error, ThreadHandle, array, metadata};
+use super::{CodexService, Error, ThreadHandle, array, resumed_metadata};
 use serde_json::{Value, json};
 
 impl CodexService {
@@ -13,10 +13,7 @@ impl CodexService {
                 "thread/resume",
                 json!({"threadId": id, "excludeTurns": true}),
             )?;
-            let metadata = metadata(&response)?;
-            if metadata.id != id {
-                return Err(Error::Protocol("Codex resumed a different thread".into()));
-            }
+            let (metadata, cursor) = resumed_metadata(response, id)?;
             let current_turn = if metadata.active {
                 let turns = self.client.request(
                     "thread/turns/list",
@@ -30,11 +27,7 @@ impl CodexService {
             } else {
                 None
             };
-            let history = ThreadHandle::load_history(
-                &self.client,
-                id,
-                response.get("itemsBackwardsCursor").and_then(Value::as_str),
-            )?;
+            let history = ThreadHandle::load_history(&self.client, id, cursor.as_deref())?;
             Ok::<_, Error>((current_turn, history.data))
         })();
         match snapshot {

@@ -113,29 +113,44 @@ pub fn upsert_summary(summaries: &mut Vec<ConversationSummary>, summary: Convers
 /// single upserts. Index only the incoming opaque IDs, not the entire catalog.
 pub fn merge_codex_page(
     summaries: &mut Vec<ConversationSummary>,
-    page: &[crate::agents::codex::Summary],
+    mut page: Vec<crate::agents::codex::Summary>,
     deleting: &HashSet<ChatKey>,
 ) {
-    let mut pending: HashMap<_, _> = page.iter().map(|row| (row.id.as_str(), row)).collect();
-    for row in summaries.iter_mut() {
+    let mut pending: HashMap<_, _> = page
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.id.as_str(), index))
+        .collect();
+    let mut writes = Vec::with_capacity(pending.len());
+    for (index, row) in summaries.iter().enumerate() {
         if let ChatKey::Codex(id) = &row.key
-            && let Some(update) = pending.remove(id.as_str())
+            && let Some(source) = pending.remove(id.as_str())
         {
             if !deleting.contains(&row.key) {
-                *row = from_codex(update);
+                writes.push((source, Some(index)));
             }
             if pending.is_empty() {
-                return;
+                break;
             }
         }
     }
-    // A repeated new ID appends at its first occurrence, with its last value.
-    for item in page {
-        if let Some(update) = pending.remove(item.id.as_str()) {
-            let row = from_codex(update);
-            if !deleting.contains(&row.key) {
-                summaries.push(row);
-            }
+    // New IDs append in first-seen order, with the last incoming value.
+    for item in &page {
+        if pending.is_empty() {
+            break;
+        }
+        if let Some(source) = pending.remove(item.id.as_str()) {
+            writes.push((source, None));
+        }
+    }
+    // The lookup borrows IDs only. Move the winning rows after it is gone.
+    drop(pending);
+    for (source, target) in writes {
+        let row = from_codex_owned(std::mem::take(&mut page[source]));
+        if let Some(target) = target {
+            summaries[target] = row;
+        } else if !deleting.contains(&row.key) {
+            summaries.push(row);
         }
     }
 }
@@ -337,7 +352,7 @@ mod tests {
                 upsert_summary(&mut expected, row);
             }
         }
-        merge_codex_page(&mut rows, &page, &deleting);
+        merge_codex_page(&mut rows, page.into(), &deleting);
         assert_eq!(rows, expected);
     }
 
@@ -433,10 +448,8 @@ mod tests {
         ["server-model", "chosen-model"]
             .into_iter()
             .map(|name| crate::agents::codex::Model {
-                id: format!("catalog:{name}"),
                 model: name.into(),
                 title: name.into(),
-                description: String::new(),
                 default: name == "server-model",
                 default_effort: "medium".into(),
                 efforts: vec!["low".into(), "medium".into(), "high".into()],

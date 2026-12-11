@@ -71,6 +71,13 @@ pub(in crate::ui) fn tool_args(tool: &AppTranscriptTool) -> &Value {
     tool.effective_args.as_ref().unwrap_or(&tool.args)
 }
 
+/// The single eligibility rule for rendering and retaining embedded diffs.
+pub(super) fn displayed_patch(tool: &AppTranscriptTool) -> Option<&str> {
+    (tool.name == tool_display::APPLY_PATCH)
+        .then(|| tool_display::patch_text(tool_args(tool)))
+        .flatten()
+}
+
 pub(super) fn status_icon(status: &str, connected: bool) -> AnyElement {
     match display_status(status, connected) {
         "done" => Icon::new(IconName::Check)
@@ -380,9 +387,7 @@ fn tool_details(
     let args = tool_args(tool);
     let code_mode = tool.name == tool_display::CODE_MODE;
     let details = v_flex().w_full().min_w_0().pl_5().gap_2();
-    let patch = (tool.name == tool_display::APPLY_PATCH)
-        .then(|| tool_display::patch_text(args))
-        .flatten();
+    let patch = displayed_patch(tool);
     let mut plan = (tool.name == tool_display::UPDATE_PLAN)
         .then(|| tool_display::plan_steps(args))
         .into_iter()

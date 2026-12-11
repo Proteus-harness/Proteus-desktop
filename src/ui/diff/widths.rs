@@ -9,12 +9,17 @@ use std::rc::Rc;
 /// In particular, a later duplicate old path must not supply an earlier match.
 pub(super) fn retain_unchanged_files(
     previous: &[Rc<File>],
-    files: &[Rc<File>],
+    files: &mut [Rc<File>],
     indices: &mut [Option<usize>],
 ) {
     debug_assert_eq!(files.len(), indices.len());
-    for (file, index) in files.iter().zip(indices) {
+    for (file, index) in files.iter_mut().zip(indices) {
         *index = index.filter(|&index| &previous[index] == file);
+        if let Some(i) = *index {
+            // A retained row or Copy button may still own this parsed file.
+            // Keep one copy of its lines, source block and row maps.
+            *file = Rc::clone(&previous[i]);
+        }
     }
 }
 
@@ -100,7 +105,13 @@ mod tests {
             .iter()
             .map(|file| previous.iter().position(|old| old.path == file.path))
             .collect();
-        retain_unchanged_files(previous, files, &mut paths);
+        let mut files = files.to_vec();
+        retain_unchanged_files(previous, &mut files, &mut paths);
+        for (file, i) in files.iter().zip(&paths) {
+            if let Some(i) = i {
+                assert!(Rc::ptr_eq(file, &previous[*i]));
+            }
+        }
         paths
     }
 

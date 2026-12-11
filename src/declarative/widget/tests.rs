@@ -430,6 +430,30 @@ fn reads_tree_layout_options_and_rejects_bad_indents() {
 }
 
 #[test]
+fn menu_capture_keeps_its_snapshot_when_the_view_is_replaced() {
+    let menu = |value: &str| {
+        parse(
+            json!({"type":"menu", "items":[{"label":"Use", "action":"switch",
+            "value":value, "confirm":{"title":value}}]}),
+        )
+        .unwrap()
+    };
+    let old = menu("old");
+    let Node::Menu { items, .. } = &old else {
+        unreachable!()
+    };
+    let popup = Arc::clone(items);
+    assert!(Arc::ptr_eq(items, &popup));
+    drop(old);
+    let Node::Menu { items, .. } = menu("new") else {
+        unreachable!()
+    };
+    assert_eq!(popup[0].value, Some(json!("old")));
+    assert_eq!(popup[0].confirm.as_ref().unwrap().title, "old");
+    assert_eq!(items[0].value, Some(json!("new")));
+}
+
+#[test]
 fn reads_menu_options_prompts_and_split_buttons() {
     let node = parse(
         json!({"type": "button", "label": "Commit", "action": "commit",

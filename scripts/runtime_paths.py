@@ -105,11 +105,34 @@ def _extension_program_available(command, directory, path):
     return any(os.path.isfile(file) and os.access(file, os.X_OK) for file in candidates)
 
 
-def require_extensions(directory, *, hint, path=None, native=None):
+def extension_manifests(root, *, require_visible):
+    if not require_visible:
+        # A replacement may repair an incomplete input base.
+        yield from root.glob("*/extension.json")
+        return
+    for package in root.iterdir():
+        if not package.is_dir():
+            continue
+        if not package.name.startswith("."):
+            # Every visible bundled directory reserves its ID in Desktop, even
+            # if it has no manifest. Read the expected path, not just glob hits.
+            yield package / "extension.json"
+        else:
+            # Hidden scratch directories are not required packages. Preserve
+            # existing completeness checks on any manifests they already carry.
+            yield from package.glob("extension.json")
+
+
+def require_extensions(directory, *, hint, path=None, native=None, bundled=False):
     """Check every declared package command before starting Cargo or a UI."""
     directory = Path(directory)
     desktop = desktop_compatibility(native) if native is not None else None
-    manifests = sorted(directory.glob("*/extension.json"))
+    try:
+        manifests = sorted(extension_manifests(directory, require_visible=bundled))
+    except (FileNotFoundError, NotADirectoryError):
+        manifests = []
+    except OSError as error:
+        raise SystemExit(f"Cannot inspect extension packages in {directory}: {error}. {hint}") from error
     if not manifests:
         raise SystemExit(f"No ready extension packages in {directory}. {hint}")
 

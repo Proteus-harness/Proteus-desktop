@@ -6,11 +6,24 @@ use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::{HighlightStyle, SharedString};
 use std::{borrow::Cow, ops::Range};
 
-pub(super) type Highlights = Vec<(Range<usize>, HighlightStyle)>;
+type Span = (Range<usize>, HighlightStyle);
+
+/// A file side owns one span buffer; line endings index borrowed slices for paint.
+struct Side {
+    ends: Vec<usize>,
+    spans: Box<[Span]>,
+}
+
+impl Side {
+    fn line(&self, index: usize) -> &[Span] {
+        let start = if index == 0 { 0 } else { self.ends[index - 1] };
+        &self.spans[start..self.ends[index]]
+    }
+}
 
 pub(super) struct Syntax {
-    before: Vec<Highlights>,
-    after: Vec<Highlights>,
+    before: Side,
+    after: Side,
 }
 
 impl Syntax {
@@ -20,11 +33,11 @@ impl Syntax {
             after: side(file, false, theme),
         }
     }
-    pub fn line(&self, index: usize, old: bool) -> &Highlights {
+    pub fn line(&self, index: usize, old: bool) -> &[Span] {
         if old {
-            &self.before[index]
+            self.before.line(index)
         } else {
-            &self.after[index]
+            self.after.line(index)
         }
     }
 }
@@ -81,7 +94,7 @@ fn append_expanded(source: &mut String, line: &str) {
     }
 }
 
-fn side(file: &File, old: bool, theme: &HighlightTheme) -> Vec<Highlights> {
+fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
     let mut source = String::new();
     let mut ranges = vec![None; file.lines.len()];
     for (index, line) in file.lines.iter().enumerate() {
@@ -108,11 +121,15 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Vec<Highlights> {
     let mut highlighter = SyntaxHighlighter::new(&language(path));
     highlighter.update(None, &Rope::from_str(&source), None);
     let styles = highlighter.styles(&(0..source.len()), theme);
-    let mut result = vec![Vec::new(); file.lines.len()];
+    let mut ends = Vec::with_capacity(file.lines.len());
+    let mut spans = Vec::new();
     // Both sequences are ordered; do not rescan every token for every line.
     let mut at = 0;
-    for (index, range) in ranges.into_iter().enumerate() {
-        let Some(range) = range else { continue };
+    for range in ranges {
+        let Some(range) = range else {
+            ends.push(spans.len());
+            continue;
+        };
         while at < styles.len() && styles[at].0.end <= range.start {
             at += 1;
         }
@@ -123,17 +140,21 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Vec<Highlights> {
             let start = span.start.max(range.start) - range.start;
             let end = span.end.min(range.end) - range.start;
             if start < end {
-                result[index].push((start..end, *style));
+                spans.push((start..end, *style));
             }
         }
+        ends.push(spans.len());
     }
-    result
+    Side {
+        ends,
+        spans: spans.into_boxed_slice(),
+    }
 }
 
 pub(super) fn code(
     id: gpui_kit::ElementId,
     text: SharedString,
-    highlights: &Highlights,
+    highlights: &[Span],
 ) -> gpui_kit::Div {
     use gpui_kit::base::SelectableText;
     use gpui_kit::*;
@@ -152,7 +173,7 @@ pub(super) fn code(
                 .absolute()
                 .top_0()
                 .left_0()
-                .child(StyledText::new(text).with_highlights(highlights.clone())),
+                .child(StyledText::new(text).with_highlights(highlights.iter().cloned())),
         )
 }
 

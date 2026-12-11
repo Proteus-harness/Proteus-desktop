@@ -118,12 +118,37 @@ pub(in crate::ui) fn body_routes<const N: usize>(
     (renderers, languages)
 }
 
+/// Only body routes are shared, never a producer's custom data or a window's
+/// theme. The chat keeps no table alive once its last consumer disappears.
+#[derive(Default)]
+pub(in crate::ui) struct BodyContext(std::sync::Weak<serde_json::Value>);
+
+impl BodyContext {
+    pub(in crate::ui) fn for_routes(
+        &mut self,
+        languages: &[LanguageBinding],
+    ) -> Arc<serde_json::Value> {
+        let value = match self.0.upgrade() {
+            Some(current) => match context_with_languages(&current, languages) {
+                Cow::Borrowed(_) => return current,
+                Cow::Owned(next) => next,
+            },
+            None => context_with_languages(&serde_json::Value::Null, languages).into_owned(),
+        };
+        let next = Arc::new(value);
+        self.0 = Arc::downgrade(&next);
+        next
+    }
+}
+
 fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde_json::Value> {
     context_with_languages(value, &languages(cx))
 }
 
-pub(super) fn inline_context(languages: &[LanguageBinding]) -> serde_json::Value {
-    context_with_languages(&serde_json::json!({"presentation": "inline"}), languages).into_owned()
+pub(super) fn inline_context(languages: &[LanguageBinding]) -> Arc<serde_json::Value> {
+    context_with_languages(&serde_json::json!({"presentation": "inline"}), languages)
+        .into_owned()
+        .into()
 }
 
 /// Keep arbitrary producer context borrowed while the current routing is the
@@ -186,16 +211,32 @@ fn updated_content(
     source: impl AsRef<str> + Into<ContentSource>,
     context: Cow<'_, serde_json::Value>,
 ) -> Option<Arc<Content>> {
+    let context = if std::ptr::eq(current.context.as_ref(), context.as_ref()) {
+        &current.context
+    } else {
+        &Arc::new(context.into_owned())
+    };
+    updated_with_context(current, language, source, context)
+}
+
+/// Every inline child of one accepted tree receives the same immutable
+/// routing snapshot. Keep its owner only when the payload actually changes.
+fn updated_with_context(
+    current: &Content,
+    language: &str,
+    source: impl AsRef<str> + Into<ContentSource>,
+    context: &Arc<serde_json::Value>,
+) -> Option<Arc<Content>> {
     if current.language == language
         && current.source.as_str() == source.as_ref()
-        && (std::ptr::eq(&current.context, context.as_ref()) || current.context == *context)
+        && current.context == *context
     {
         return None;
     }
     Some(Arc::new(Content {
         language: language.into(),
         source: source.into(),
-        context: context.into_owned(),
+        context: Arc::clone(context),
         source_revision: Some(current.source_revision.unwrap_or_default().wrapping_add(1)),
     }))
 }
@@ -334,12 +375,10 @@ impl ContentView {
     pub(in crate::ui) fn body(
         host: Host,
         id: String,
-        mut content: Content,
-        languages: &[LanguageBinding],
+        content: Content,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        content.context = context_with_languages(&content.context, languages).into_owned();
         let mut view = Self::new(host, id, content, window, cx);
         view.body = true;
         view
@@ -409,21 +448,25 @@ impl ContentView {
         id: String,
         language: &str,
         source: &str,
-        context: &serde_json::Value,
+        context: &Arc<serde_json::Value>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
         // A package removed after the routing snapshot leaves its text fallback.
         let runtime = super::runtime(&host, window, cx)?;
-        let content = Self::child_payload(language, source, context.clone());
+        let content = Self::child_payload(language, source, Arc::clone(context));
         Some(cx.new(|cx| Self::with_runtime(runtime, host, id, content, window, cx)))
     }
 
-    fn child_payload(language: &str, source: &str, context: serde_json::Value) -> Content {
+    fn child_payload(
+        language: &str,
+        source: &str,
+        context: impl Into<Arc<serde_json::Value>>,
+    ) -> Content {
         Content {
             language: language.into(),
             source: source.into(),
-            context,
+            context: context.into(),
             source_revision: Some(0),
         }
     }
@@ -464,14 +507,24 @@ impl ContentView {
         self.update_payload(next, cx);
     }
 
+    /// A retained inline slot already has the previous tree's inline-only
+    /// context. Validate that routing once before sharing it with siblings.
+    pub(super) fn inline_routes(&self, languages: &[LanguageBinding]) -> Arc<serde_json::Value> {
+        let current = &self.content.context;
+        match context_with_languages(current, languages) {
+            Cow::Borrowed(_) => Arc::clone(current),
+            Cow::Owned(value) => Arc::new(value),
+        }
+    }
+
     pub(super) fn set_inline_source(
         &mut self,
         language: &str,
         source: &str,
-        context: &serde_json::Value,
+        context: &Arc<serde_json::Value>,
         cx: &mut Context<Self>,
     ) {
-        let next = updated_content(&self.content, language, source, Cow::Borrowed(context));
+        let next = updated_with_context(&self.content, language, source, context);
         self.update_payload(next, cx);
     }
 
@@ -679,7 +732,9 @@ impl Render for FormattedText {
                 let content = Content {
                     language: self.format.clone(),
                     source: self.source.to_string().into(),
-                    context: serde_json::Value::Null,
+                    context: populate_context(&serde_json::Value::Null, cx)
+                        .into_owned()
+                        .into(),
                     source_revision: Some(0),
                 };
                 cx.new(|cx| {
@@ -687,7 +742,6 @@ impl Render for FormattedText {
                         Host::new(self.workspace.clone(), id),
                         "text".into(),
                         content,
-                        &languages(cx),
                         window,
                         cx,
                     )

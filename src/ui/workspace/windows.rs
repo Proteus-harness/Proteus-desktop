@@ -413,6 +413,23 @@ impl WindowGroup {
         .detach();
     }
 
+    /// A deletion broadcast can change nothing in this window. Its cleanup
+    /// still reconciles pane state, so compare the final value, not tab IDs.
+    pub(super) fn reuse_unchanged_layout(&self, id: EntityId, layout: &mut ChatSpaces) {
+        if layout.roots().next().is_none() {
+            return;
+        }
+        let group = self.0.borrow();
+        if let Some((_, saved)) = group
+            .windows
+            .iter()
+            .find(|(view, _)| view.entity_id() == id)
+            && saved == layout
+        {
+            *layout = saved.clone();
+        }
+    }
+
     pub(in crate::ui) fn persist(&self, id: EntityId, layout: &ChatSpaces, cx: &mut App) {
         let saved = {
             let mut group = self.0.borrow_mut();

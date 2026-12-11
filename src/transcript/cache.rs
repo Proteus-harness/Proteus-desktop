@@ -1,37 +1,81 @@
 //! Payload accounting and list edits for moving between overlapping windows.
-use super::{Change, Entry};
+use super::{Change, Entry, Transcript};
+use proteus_contracts::app_protocol::{
+    AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool,
+};
+use proteus_contracts::domain::ImageRef;
 use serde_json::Value;
 
 impl Entry {
     pub fn retained_bytes(&self) -> usize {
-        // Keep the historical inline charge even when display windows
-        // share standalone tool and child-progress payloads.
-        use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
-        std::mem::size_of::<Entry<AppTranscriptTool, AppTranscriptSubagent>>()
-            + self.text.len()
-            + self
-                .images
-                .iter()
-                .map(|image| {
-                    image.id.len()
-                        + image.name.len()
-                        + image.mime_type.len()
-                        + image.path.as_os_str().len()
-                })
-                .sum::<usize>()
-            + self.tool.as_deref().map_or(0, tool_bytes)
-            + self.subagent.as_ref().map_or(0, |agent| {
-                agent.child_thread_id.len()
-                    + agent
-                        .session
-                        .as_ref()
-                        .map_or(0, |session| session.session_dir.as_os_str().len())
-                    + agent.role.len()
-                    + agent.description.as_ref().map_or(0, String::len)
-                    + agent.status.len()
-                    + agent.tools.iter().map(tool_bytes).sum::<usize>()
-            })
+        retained_bytes(
+            self.text.len(),
+            &self.images,
+            self.tool.as_deref(),
+            self.subagent.as_deref(),
+        )
     }
+}
+
+impl Transcript {
+    /// Speculative startup pages must fit together with the already visible tail.
+    pub(crate) fn prepend_within_bytes(
+        &mut self,
+        messages: Vec<AppTranscriptMessage>,
+        budget: usize,
+    ) -> Option<Change> {
+        let incoming = messages.iter().map(|row| {
+            retained_bytes(
+                row.text.len(),
+                &row.images,
+                row.tool.as_ref(),
+                row.subagent.as_ref(),
+            )
+        });
+        let fits = incoming
+            .chain(self.entries.iter().map(Entry::retained_bytes))
+            .try_fold(budget, |left, charge| left.checked_sub(charge))
+            .is_some();
+        if !fits {
+            // Preserve the shared row-key sequence without constructing rows just to evict them.
+            self.next_key
+                .fetch_add(messages.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
+        Some(self.prepend(messages))
+    }
+}
+
+fn retained_bytes(
+    text_len: usize,
+    images: &[ImageRef],
+    tool: Option<&AppTranscriptTool>,
+    subagent: Option<&AppTranscriptSubagent>,
+) -> usize {
+    // Keep the historical inline charge even when display windows share frozen payloads.
+    std::mem::size_of::<Entry<AppTranscriptTool, AppTranscriptSubagent>>()
+        + text_len
+        + images
+            .iter()
+            .map(|image| {
+                image.id.len()
+                    + image.name.len()
+                    + image.mime_type.len()
+                    + image.path.as_os_str().len()
+            })
+            .sum::<usize>()
+        + tool.map_or(0, tool_bytes)
+        + subagent.map_or(0, |agent| {
+            agent.child_thread_id.len()
+                + agent
+                    .session
+                    .as_ref()
+                    .map_or(0, |session| session.session_dir.as_os_str().len())
+                + agent.role.len()
+                + agent.description.as_ref().map_or(0, String::len)
+                + agent.status.len()
+                + agent.tools.iter().map(tool_bytes).sum::<usize>()
+        })
 }
 
 fn tool_bytes(tool: &proteus_contracts::app_protocol::AppTranscriptTool) -> usize {

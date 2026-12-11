@@ -58,13 +58,10 @@ impl Chat {
         binding.page_rows.clear();
         binding.oldest_page = 0;
         binding.newest_page = 0;
-        if let Some(old) = old {
-            for change in
-                crate::transcript::window_changes(old.entries(), self.session.transcript.entries())
-            {
-                self.apply_change(change, cx);
-            }
-        }
+        let changes = old.map_or_else(Vec::new, |old| {
+            crate::transcript::window_changes(old.entries(), self.session.transcript.entries())
+        });
+        self.apply_changes(changes, cx);
         self.scroller.update(cx, |state, cx| {
             state.set_archived(false, cx);
             state.history_ready(cx);

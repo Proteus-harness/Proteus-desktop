@@ -243,10 +243,7 @@ impl CodexService {
         let response = self
             .client
             .request("thread/resume", json!({"threadId":id,"excludeTurns":true}))?;
-        let metadata = metadata(&response)?;
-        if metadata.id != id {
-            return Err(Error::Protocol("Codex resumed a different thread".into()));
-        }
+        let (metadata, cursor) = resumed_metadata(response, id)?;
         if metadata.active {
             let turns = self.client.request(
                 "thread/turns/list",
@@ -262,8 +259,7 @@ impl CodexService {
             self.router.lock().unwrap().seed_turn(id, current);
         }
         // Legacy threads can still be paginated through items/list. Never request full turns.
-        let history =
-            handle.history(response.get("itemsBackwardsCursor").and_then(Value::as_str))?;
+        let history = handle.history(cursor.as_deref())?;
         Ok(Opened {
             handle,
             events,
@@ -457,6 +453,20 @@ fn unsupported_request() -> RpcError {
         message: "This Codex client does not support this server request".into(),
         data: None,
     }
+}
+
+/// Keep only what the following turn and history reads need, not their entire
+/// preceding response. The cursor is opaque and may be absent on older peers.
+fn resumed_metadata(mut response: Value, id: &str) -> Result<(Summary, Option<String>), Error> {
+    let metadata = metadata(&response)?;
+    if metadata.id != id {
+        return Err(Error::Protocol("Codex resumed a different thread".into()));
+    }
+    let cursor = match response.get_mut("itemsBackwardsCursor") {
+        Some(Value::String(cursor)) => Some(std::mem::take(cursor)),
+        _ => None,
+    };
+    Ok((metadata, cursor))
 }
 
 fn metadata(response: &Value) -> Result<Summary, Error> {

@@ -24,9 +24,22 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    pub fn push(&mut self, request: Request) -> bool {
+    fn prune_pending(&mut self) {
         self.pending
             .retain(|request| request.owner.strong_count() > 0);
+    }
+
+    /// A closed view may be the last one to touch this queue. Release its
+    /// waiting keys now, without touching reservations held by active workers.
+    pub(super) fn release_closed(&mut self) {
+        self.prune_pending();
+        if self.pending.is_empty() {
+            self.pending = VecDeque::new();
+        }
+    }
+
+    pub fn push(&mut self, request: Request) -> bool {
+        self.prune_pending();
         if self.pending.len() >= MAX_PENDING {
             self.capacity_wakeup_needed = true;
             return false;
@@ -87,8 +100,8 @@ pub(super) fn drain(cx: &mut App) {
         };
         let input = request
             .chat
-            .update(cx, |chat, _| {
-                let current = chat.sent_images.by_id.get(&request.key.id)?;
+            .update(cx, |chat, cx| {
+                let current = chat.sent_images.by_id.get_mut(&request.key.id)?;
                 if !current.matches(&request.key, request.ticket) {
                     return None;
                 }
@@ -96,6 +109,10 @@ pub(super) fn drain(cx: &mut App) {
                 if api.connection_id() != request.key.connection
                     || chat.session.dir != request.key.dir
                 {
+                    return None;
+                }
+                if SHARED.with(|shared| current.use_cached(&mut shared.borrow_mut().cache)) {
+                    cx.notify();
                     return None;
                 }
                 Some(api.clone())
@@ -198,6 +215,60 @@ mod tests {
         queue.running -= 1; // first worker completes, even if its owner is gone
         assert!(queue.begin());
         assert_eq!(queue.running, MAX_RUNNING);
+    }
+
+    #[::core::prelude::v1::test]
+    fn closing_views_releases_only_their_queued_keys_not_active_workers() {
+        use super::super::{SentImages, Slot, Stored};
+        use std::{rc::Rc, sync::Arc};
+
+        let mut closing = SentImages::default();
+        let mut live = SentImages::default();
+        let previous = SHARED.with_borrow_mut(|shared| {
+            let queue = &mut shared.queue;
+            let previous = std::mem::take(queue);
+            assert!(queue.begin() && queue.begin());
+            for ticket in 1u64..=4 {
+                let view = if ticket % 2 == 0 {
+                    &mut live
+                } else {
+                    &mut closing
+                };
+                let key = Key {
+                    connection: 1,
+                    dir: "session".into(),
+                    id: ticket.to_string(),
+                    edge: 96,
+                };
+                let slot = Slot {
+                    key: Rc::new(key.clone()),
+                    ticket,
+                    owner: Arc::new(()),
+                    rearm_on_failure: false,
+                    state: Stored::Loading,
+                };
+                assert!(queue.push(Request {
+                    chat: WeakEntity::new_invalid(),
+                    owner: Arc::downgrade(&slot.owner),
+                    key,
+                    ticket,
+                }));
+                view.by_id.insert(ticket.to_string(), slot);
+            }
+            previous
+        });
+        drop(closing);
+        SHARED.with_borrow_mut(|shared| {
+            let queue = &mut shared.queue;
+            assert!(queue.pending.iter().map(|req| req.ticket).eq([2, 4]));
+            assert!(queue.next().is_none());
+        });
+        drop(live);
+        SHARED.with_borrow_mut(|shared| {
+            let queue = std::mem::replace(&mut shared.queue, previous);
+            assert_eq!(queue.pending.capacity(), 0);
+            assert_eq!(queue.running, MAX_RUNNING);
+        });
     }
 
     #[::core::prelude::v1::test]

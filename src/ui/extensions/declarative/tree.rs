@@ -145,7 +145,10 @@ impl Tree {
             let gone = if open {
                 Vec::new()
             } else {
-                self.rows[child_rows].to_vec()
+                self.rows[child_rows]
+                    .iter()
+                    .map(Row::closing_snapshot)
+                    .collect()
             };
             let animation_key = Self::fold_key(self.entity, id);
             motion::toggled_in(self.entity, animation_key.clone(), open, cx);

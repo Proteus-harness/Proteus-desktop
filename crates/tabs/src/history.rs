@@ -45,7 +45,7 @@ impl TabLayout {
     }
 
     /// Most recent closed pages, used to check availability before a UI action.
-    pub fn closed_ids(&self) -> impl Iterator<Item = &str> {
+    pub fn closed_ids(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.closed.iter().map(|tab| tab.id.as_str())
     }
 
@@ -53,10 +53,9 @@ impl TabLayout {
         if self.preview.as_deref() == Some(id) {
             return;
         }
-        let Some(pane) = self.pane_of(id).and_then(|pane| self.pane(pane)) else {
+        let Some((pane, index)) = self.tab_position(id) else {
             return;
         };
-        let index = pane.position(id).expect("tab is open");
         let closed = ClosedTab {
             id: id.to_string(),
             pane: pane.id,

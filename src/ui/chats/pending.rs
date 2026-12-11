@@ -1,7 +1,30 @@
 //! Loading fills an existing selection; network completion never navigates.
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
+use super::OpenDocument;
 use crate::tabs::{ChatSpaces, TabLayout};
+
+/// Only the first caller starts a resume. A later click may keep the tab or
+/// request focus; rendering the loading view alone changes neither.
+pub(super) fn claim(
+    opening: &mut HashMap<String, Rc<Cell<Option<OpenDocument>>>>,
+    id: &str,
+    open: Option<OpenDocument>,
+) -> Option<Rc<Cell<Option<OpenDocument>>>> {
+    if let Some(pending) = opening.get(id) {
+        if let Some(open) = open {
+            let previous = pending.get().unwrap_or(open);
+            pending.set(Some(OpenDocument {
+                preview: previous.preview && open.preview,
+                focus: previous.focus || open.focus,
+            }));
+        }
+        return None;
+    }
+    let pending = Rc::new(Cell::new(open));
+    opening.insert(id.to_owned(), pending.clone());
+    Some(pending)
+}
 
 /// Consume only this load's acknowledgement. An old request of the same
 /// thread cannot consume a newer request or restore a tab the user closed.
@@ -30,15 +53,26 @@ pub(super) fn may_focus(
     requested && !settings_open && layout.active(layout.focused) == Some(id)
 }
 
-pub(super) fn take_creation(current: &mut Option<Rc<()>>, ticket: &Rc<()>) -> bool {
-    if current
-        .as_ref()
-        .is_some_and(|active| Rc::ptr_eq(active, ticket))
-    {
-        current.take();
-        true
-    } else {
-        false
+/// The workspace and its completion each hold one half. Dropping either
+/// releases the saved layout, not the request: creating the chat still succeeds.
+pub(in crate::ui) struct CreationTicket(Rc<Cell<Option<TabLayout>>>);
+
+impl CreationTicket {
+    pub(super) fn begin(current: &mut Option<Self>, layout: &TabLayout) -> Self {
+        let snapshot = Rc::new(Cell::new(Some(layout.clone())));
+        *current = Some(Self(Rc::clone(&snapshot)));
+        Self(snapshot)
+    }
+
+    pub(super) fn take(&self, current: &mut Option<Self>) -> Option<TabLayout> {
+        let _workspace = current.take_if(|active| Rc::ptr_eq(&active.0, &self.0))?;
+        self.0.take()
+    }
+}
+
+impl Drop for CreationTicket {
+    fn drop(&mut self) {
+        self.0.take();
     }
 }
 
@@ -156,12 +190,37 @@ mod tests {
 
     #[test]
     fn only_latest_new_chat_may_select_even_when_layout_did_not_change() {
-        let first = Rc::new(());
-        let latest = Rc::new(());
-        let mut current = Some(latest.clone());
-        assert!(!take_creation(&mut current, &first));
-        assert!(take_creation(&mut current, &latest));
-        assert!(!take_creation(&mut current, &first));
-        assert!(!take_creation(&mut current, &latest));
+        let layout = TabLayout::default();
+        let mut current = None;
+        let first = CreationTicket::begin(&mut current, &layout);
+        let latest = CreationTicket::begin(&mut current, &layout);
+        assert!(first.take(&mut current).is_none());
+        assert_eq!(latest.take(&mut current), Some(layout));
+        assert!(first.take(&mut current).is_none());
+        assert!(latest.take(&mut current).is_none());
+    }
+
+    #[test]
+    fn completing_in_a_different_window_keeps_both_choices() {
+        let layout = TabLayout::default();
+        let (mut one, mut two) = (None, None);
+        let a = CreationTicket::begin(&mut one, &layout);
+        let b = CreationTicket::begin(&mut two, &layout);
+        assert!(a.take(&mut two).is_none());
+        assert!(a.take(&mut one).is_some());
+        assert!(b.take(&mut two).is_some());
+    }
+
+    #[test]
+    fn either_side_dropping_releases_the_pending_layout() {
+        let layout = TabLayout::default();
+        let mut current = None;
+        let completion = CreationTicket::begin(&mut current, &layout);
+        drop(current.take());
+        assert!(completion.take(&mut current).is_none());
+
+        let completion = CreationTicket::begin(&mut current, &layout);
+        drop(completion);
+        assert!(current.as_ref().unwrap().0.take().is_none());
     }
 }

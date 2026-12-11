@@ -382,3 +382,44 @@ fn only_connected_after_a_link_error_rearms_existing_failures_and_attempts() {
         assert!(!chat.sent_images.by_id["loading"].rearm_on_failure);
     });
 }
+
+#[::core::prelude::v1::test]
+fn queued_preview_joins_only_a_live_exact_cache_entry() {
+    let mut cache = cache::Cache::default();
+    let mut first = retry_slot("same", Stored::Loading);
+    assert!(!first.use_cached(&mut cache));
+    let original = cache.insert(
+        (*first.key).clone(),
+        decode::Preview {
+            image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )])),
+            pixels: 1,
+        },
+        &first.owner,
+        None,
+    );
+    let mut next = retry_slot("same", Stored::Loading);
+    next.rearm_on_failure = true;
+    assert!(next.use_cached(&mut cache));
+    assert!(!next.rearm_on_failure);
+    let Stored::Ready(weak) = &next.state else {
+        panic!("cache hit must be ready")
+    };
+    assert!(Arc::ptr_eq(&weak.upgrade().unwrap(), &original));
+    drop(first);
+    assert!(cache.get(&next.key, &next.owner).is_some());
+    for variant in 0..4 {
+        let mut other = retry_slot("same", Stored::Loading);
+        let key = Rc::make_mut(&mut other.key);
+        match variant {
+            0 => key.connection += 1,
+            1 => key.dir.push("other"),
+            2 => key.id.push('x'),
+            _ => key.edge += 1,
+        }
+        assert!(!other.use_cached(&mut cache));
+    }
+    drop(next);
+    assert!(!retry_slot("same", Stored::Loading).use_cached(&mut cache));
+}

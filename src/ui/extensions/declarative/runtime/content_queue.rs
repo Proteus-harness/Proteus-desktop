@@ -250,7 +250,7 @@ mod tests {
         Arc::new(Content {
             language: "fixture".into(),
             source: format!("revision {revision}\n{}", "αβ😀\n".repeat(1024)).into(),
-            context: serde_json::json!({"custom": "preserved"}),
+            context: serde_json::json!({"custom": "preserved"}).into(),
             source_revision: Some(revision),
         })
     }

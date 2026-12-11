@@ -230,9 +230,9 @@ impl SettingsView {
     fn reset_preference(&mut self, field: Preference, window: &mut Window, cx: &mut Context<Self>) {
         prefs::update_settings(cx, |prefs| field.reset(prefs));
         match field {
-            Preference::InterfaceFont => self.fonts.reset_interface(window, cx),
-            Preference::ChatFont => self.fonts.reset_chat(window, cx),
-            Preference::UserChatFont => self.fonts.reset_user_chat(window, cx),
+            Preference::InterfaceFont => self.fonts.interface.reset(window, cx),
+            Preference::ChatFont => self.fonts.chat.reset(window, cx),
+            Preference::UserChatFont => self.fonts.user_chat.reset(window, cx),
             _ => self.sizes.reset(field, window, cx),
         }
         cx.notify();
@@ -328,7 +328,7 @@ impl SettingsView {
             .into_any_element(),
         ];
         let typography = [
-            self.text_row(current, &INTERFACE_FONT, self.fonts.interface(), cx)
+            self.text_row(current, &INTERFACE_FONT, self.fonts.interface.element(), cx)
                 .into_any_element(),
             self.text_row(
                 current,
@@ -478,9 +478,9 @@ impl SettingsView {
             )
             .into_any_element()];
         let sizes = [
-            self.text_row(current, &CHAT_FONT, self.fonts.chat(), cx)
+            self.text_row(current, &CHAT_FONT, self.fonts.chat.element(), cx)
                 .into_any_element(),
-            self.text_row(current, &USER_CHAT_FONT, self.fonts.user_chat(), cx)
+            self.text_row(current, &USER_CHAT_FONT, self.fonts.user_chat.element(), cx)
                 .into_any_element(),
             self.text_row(
                 current,

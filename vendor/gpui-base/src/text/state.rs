@@ -1424,22 +1424,28 @@ fn parse_content(
         })
         .flatten();
 
-    let mut source = String::new();
-    if let Some(span) = last_span {
-        Arc::make_mut(&mut content.document.blocks).pop();
-        node_cx.offset = span.start;
-        source.push_str(&content.document.source[span.start..]);
-        source.push_str(&options.pending_text);
-    } else {
-        if options.append {
-            node_cx.offset = content.document.source.len();
+    let mut new_document = {
+        // Only a continued block needs its old suffix joined to the update.
+        let continued;
+        let source = if let Some(span) = last_span {
+            Arc::make_mut(&mut content.document.blocks).pop();
+            node_cx.offset = span.start;
+            continued = [
+                &content.document.source[span.start..],
+                options.pending_text.as_str(),
+            ]
+            .concat();
+            continued.as_str()
+        } else {
+            if options.append {
+                node_cx.offset = content.document.source.len();
+            }
+            options.pending_text.as_str()
+        };
+        match format {
+            TextViewFormat::Markdown => format::markdown::parse(source, &mut node_cx),
+            TextViewFormat::Html => format::html::parse(source, &mut node_cx),
         }
-        source.push_str(&options.pending_text);
-    }
-
-    let mut new_document = match format {
-        TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
-        TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 
     if options.append

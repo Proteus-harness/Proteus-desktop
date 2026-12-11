@@ -209,10 +209,7 @@ pub(crate) fn visible(
     if tiles.tiles().iter().all(visible) {
         return tiles;
     }
-    // A copy: moving by nothing keeps every coordinate.
-    let mut tiles = tiles.translated(crate::point(0., 0.));
-    tiles.retain_visible(mask);
-    Rc::new(tiles)
+    Rc::new(tiles.clipped(visible))
 }
 
 /// Lets go of every kept path on this thread.

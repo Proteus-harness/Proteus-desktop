@@ -8,7 +8,6 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::SettingsView;
 use crate::preferences::{FontPreferences, Preferences};
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
@@ -64,70 +63,54 @@ impl Target {
 }
 
 pub(super) struct Fonts {
-    interface: Entity<FontControl>,
-    chat: Entity<FontControl>,
-    user_chat: Entity<FontControl>,
+    pub(super) interface: FontSelector,
+    pub(super) chat: FontSelector,
+    pub(super) user_chat: FontSelector,
 }
 
 impl Fonts {
-    pub fn new(_: &mut Window, cx: &mut Context<SettingsView>) -> (Self, Vec<Subscription>) {
-        let interface = cx.new(|cx| FontControl::new(Target::Interface, cx));
-        let chat = cx.new(|cx| FontControl::new(Target::Chat, cx));
-        let user_chat = cx.new(|cx| FontControl::new(Target::UserChat, cx));
-        let changes = vec![
-            cx.subscribe(&interface, |_, _, _: &FontChanged, cx| cx.notify()),
-            cx.subscribe(&chat, |_, _, _: &FontChanged, cx| cx.notify()),
-            cx.subscribe(&user_chat, |_, _, _: &FontChanged, cx| cx.notify()),
-        ];
-        (
-            Self {
-                interface,
-                chat,
-                user_chat,
-            },
-            changes,
-        )
+    pub fn new<V: 'static>(cx: &mut Context<V>) -> Self {
+        Self {
+            interface: FontSelector::new(Target::Interface, cx),
+            chat: FontSelector::new(Target::Chat, cx),
+            user_chat: FontSelector::new(Target::UserChat, cx),
+        }
     }
 
-    pub fn reset_interface(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        self.interface.update(cx, |state, cx| {
+    pub fn close(&self, window: &mut Window, cx: &mut App) {
+        for selector in [&self.interface, &self.chat, &self.user_chat] {
+            selector
+                .control
+                .update(cx, |state, cx| state.close(window, cx));
+        }
+    }
+}
+
+/// The control and its subscription belong to the same mounted selector.
+pub(super) struct FontSelector {
+    _changed: Subscription,
+    control: Entity<FontControl>,
+}
+
+impl FontSelector {
+    fn new<V: 'static>(target: Target, cx: &mut Context<V>) -> Self {
+        let control = cx.new(|cx| FontControl::new(target, cx));
+        let changed = cx.subscribe(&control, |_, _, _: &FontChanged, cx| cx.notify());
+        Self {
+            _changed: changed,
+            control,
+        }
+    }
+
+    pub(super) fn reset(&self, window: &mut Window, cx: &mut App) {
+        self.control.update(cx, |state, cx| {
             state.close(window, cx);
             cx.notify();
         });
     }
 
-    pub fn reset_chat(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        self.chat.update(cx, |state, cx| {
-            state.close(window, cx);
-            cx.notify();
-        });
-    }
-
-    pub fn reset_user_chat(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        self.user_chat.update(cx, |state, cx| {
-            state.close(window, cx);
-            cx.notify();
-        });
-    }
-
-    pub fn close(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        self.interface
-            .update(cx, |state, cx| state.close(window, cx));
-        self.chat.update(cx, |state, cx| state.close(window, cx));
-        self.user_chat
-            .update(cx, |state, cx| state.close(window, cx));
-    }
-
-    pub fn interface(&self) -> AnyElement {
-        self.interface.clone().into_any_element()
-    }
-
-    pub fn user_chat(&self) -> AnyElement {
-        self.user_chat.clone().into_any_element()
-    }
-
-    pub fn chat(&self) -> AnyElement {
-        self.chat.clone().into_any_element()
+    pub(super) fn element(&self) -> AnyElement {
+        self.control.clone().into_any_element()
     }
 }
 

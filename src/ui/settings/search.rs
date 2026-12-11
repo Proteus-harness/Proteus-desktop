@@ -241,22 +241,21 @@ impl SettingsView {
                 &[name, mode.instructions.as_deref().unwrap_or("")],
             );
         }
-        let model_targets = std::iter::once((
-            ModelTarget::Root,
-            "Основной агент",
-            "",
-            ModelTarget::Root.configured(&self.draft),
-        ))
-        .chain(snapshot.model_roles.iter().map(|role| {
-            let (target, model) = super::models::model_role_display(role, &self.draft);
-            (target, role.name.as_str(), role.description.as_str(), model)
-        }));
-        for (target, title, description, model) in model_targets {
-            let key = super::models::model_target_spot(&target);
+        let model_targets = std::iter::once((None, "", ModelTarget::Root.configured(&self.draft)))
+            .chain(snapshot.model_roles.iter().map(|role| {
+                (
+                    Some(role.name.as_str()),
+                    role.description.as_str(),
+                    self.draft.model_for_role(role),
+                )
+            }));
+        for (role, description, model) in model_targets {
+            let key = spot::model(role);
+            let title = role.unwrap_or("Основной агент");
             let place = format!("Модели · {title}");
             let hit = |title: &str| {
                 let hit = Hit::new(title, place.clone(), PageId::Models).spot(key.clone());
-                if target == ModelTarget::Root {
+                if role.is_none() {
                     hit
                 } else {
                     hit.open(vec![key.clone()])

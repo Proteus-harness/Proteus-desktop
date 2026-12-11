@@ -114,9 +114,20 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
     let timeline = chat.thread_view.read(cx).timeline.downgrade();
     let visible = chat.scroller.read(cx).timeline_rows();
     cx.spawn(async move |chat, cx| {
-        let result = cx
+        // The foreground needs only the identity verdict, not the page payload.
+        let matched = cx
             .background_executor()
-            .spawn(async move { api.history_page(&dir, &requested) })
+            .spawn(async move {
+                api.history_page(&dir, &requested).is_ok_and(|page| {
+                    page.revision == requested.revision
+                        && row
+                            .checked_sub(page.start)
+                            .and_then(|index| page.messages.get(index))
+                            .is_some_and(|entry| {
+                                entry.role == "user" && entry.message_id == Some(message)
+                            })
+                })
+            })
             .await;
         chat.update(cx, |chat, cx| {
             if chat.session.key != key
@@ -135,15 +146,6 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
             {
                 return;
             }
-            let matched = result.is_ok_and(|page| {
-                page.revision == revision
-                    && row
-                        .checked_sub(page.start)
-                        .and_then(|index| page.messages.get(index))
-                        .is_some_and(|entry| {
-                            entry.role == "user" && entry.message_id == Some(message)
-                        })
-            });
             if matched {
                 jump(chat, row, cx);
             } else {

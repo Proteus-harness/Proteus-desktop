@@ -81,18 +81,18 @@ impl TabLayout {
     /// Forgets locks that stopped meaning anything after a change, e.g. of
     /// a pane left alone in the tree.
     pub(super) fn forget_stale_locks(&mut self) {
-        let stale: Vec<PaneId> = self
-            .panes()
-            .into_iter()
-            .filter(|pane| pane.locked)
-            .map(|pane| pane.id)
-            .filter(|&pane| !self.is_locked(pane))
-            .collect();
-        for pane in stale {
-            if let Some(pane) = self.root.pane_mut(pane) {
-                pane.locked = false;
+        fn visit(node: &mut Node, fixed: bool) {
+            match node {
+                Node::Pane(pane) => pane.locked &= fixed,
+                Node::Split(split) => {
+                    for child in &mut split.children {
+                        visit(&mut child.node, child.size.is_fixed());
+                    }
+                }
             }
         }
+        // Only the immediate split can hold a pane at a fixed size.
+        visit(&mut self.root, false);
     }
 
     /// Whether `pane` is empty and holds the room of fixed neighbours, some

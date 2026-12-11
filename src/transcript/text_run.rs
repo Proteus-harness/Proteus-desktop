@@ -339,17 +339,7 @@ impl<'a> DeltaEdit<'a> {
     }
 
     fn finish(self) -> std::sync::Arc<str> {
-        let length = self.keep.checked_add(self.tail.len()).expect("text length");
-        if self.keep == 0 {
-            return self.tail.as_str().into();
-        }
-        if self.tail.is_empty() {
-            return (&self.base[..self.keep]).into();
-        }
-        let mut text = String::with_capacity(length);
-        text.push_str(&self.base[..self.keep]);
-        text.push_str(&self.tail);
-        text.into()
+        super::join_text(&self.base[..self.keep], &self.tail)
     }
 }
 

@@ -182,10 +182,10 @@ impl Workspace {
     pub(in crate::ui) fn ensure_subagent_document(
         &mut self,
         id: &str,
+        target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SurfaceView> {
-        let target = Target::parse(id)?;
         if self.spaces.active_root() != Some(target.owner.as_str()) {
             return None;
         }
@@ -209,7 +209,7 @@ impl Workspace {
         let owner = cx.weak_entity();
         let extras = self.composer_extras(cx);
         let chat = cx.new(|cx| {
-            let mut chat = Chat::saved_subagent(api, owner, target, source, extras, window, cx);
+            let mut chat = Chat::saved_subagent(api, owner, id, target, source, extras, window, cx);
             chat.readonly_thread_bound(child);
             chat
         });
@@ -328,8 +328,10 @@ impl Workspace {
                             .get("child_thread_id")
                             .and_then(|id| id.as_str())
                             == Some(child)
-                            && crate::transcript::subagent::task_session(tool).as_ref()
-                                == Some(&target.session)
+                            && crate::transcript::subagent::task_session_matches(
+                                tool,
+                                &target.session,
+                            )
                     })
                 })
         })
@@ -403,7 +405,7 @@ fn document_binding<'a>(
     entries: &'a [crate::transcript::Entry],
     session: &AppSubagentSession,
 ) -> Option<(&'a str, &'a str)> {
-    use crate::transcript::subagent::{status, task_session, task_status};
+    use crate::transcript::subagent::{status, task_session_matches, task_status};
     let mut newest_task = None;
     for entry in entries.iter().rev() {
         if let Some(agent) = &entry.subagent
@@ -414,7 +416,7 @@ fn document_binding<'a>(
         }
         if newest_task.is_none()
             && let Some(tool) = &entry.tool
-            && task_session(tool).as_ref() == Some(session)
+            && task_session_matches(tool, session)
             && let Some(child) = tool
                 .metadata
                 .get("child_thread_id")

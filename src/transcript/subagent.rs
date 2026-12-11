@@ -150,11 +150,29 @@ pub fn task_caption(tool: &AppTranscriptTool) -> (&str, Option<&str>) {
     }
 }
 
-pub fn task_session(tool: &AppTranscriptTool) -> Option<AppSubagentSession> {
+fn task_binding(tool: &AppTranscriptTool) -> Option<&serde_json::Value> {
     if !is_task(tool) {
         return None;
     }
-    decode_session(tool.metadata.get("subagent_session")?)
+    tool.metadata.get("subagent_session")
+}
+
+pub fn task_session(tool: &AppTranscriptTool) -> Option<AppSubagentSession> {
+    decode_session(task_binding(tool)?)
+}
+
+/// A parent scan usually sees several siblings first. Reject a definitely different
+/// path without allocating it. A possible match still needs the complete typed binding.
+pub fn task_session_matches(tool: &AppTranscriptTool, session: &AppSubagentSession) -> bool {
+    let Some(value) = task_binding(tool) else {
+        return false;
+    };
+    if let Some(dir) = value.get("session_dir").and_then(serde_json::Value::as_str)
+        && std::path::Path::new(dir) != session.session_dir
+    {
+        return false;
+    }
+    decode_session(value).as_ref() == Some(session)
 }
 
 fn decode_session(value: &serde_json::Value) -> Option<AppSubagentSession> {
@@ -269,8 +287,10 @@ mod tests {
             result: None,
             metadata: json!({"tool": "task", "child_thread_id": "child", "subagent_session": session}),
         };
-        assert_eq!(task_session(&tool), Some(session));
+        assert!(task_session_matches(&tool, &session));
+        assert_eq!(task_session(&tool).as_ref(), Some(&session));
         tool.metadata["subagent_session"]["extra"] = json!({"ignored": false});
+        assert!(!task_session_matches(&tool, &session));
         assert!(task_session(&tool).is_none());
         tool.metadata["subagent_session"]
             .as_object_mut()

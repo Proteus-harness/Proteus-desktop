@@ -39,6 +39,12 @@ struct Arrange {
 pub(in crate::ui) struct TabArrangement(Rc<RefCell<Arrange>>);
 
 impl TabArrangement {
+    pub(super) fn forget(&self, id: &str) {
+        self.update(|state| {
+            state.bounds.remove(id);
+        });
+    }
+
     fn update<R>(&self, f: impl FnOnce(&mut Arrange) -> R) -> R {
         f(&mut self.0.borrow_mut())
     }

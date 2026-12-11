@@ -7,7 +7,6 @@ use super::widgets::{
     section, select_menu,
 };
 use super::{SettingsView, spot};
-use crate::settings::Draft;
 use crate::settings::catalog::PageId;
 use crate::settings::models::{ModelTarget, ModelText, model_problems, model_text};
 use crate::ui::kit;
@@ -17,30 +16,6 @@ use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderModelPreset, ConfigBuilderModelRole, ConfigBuilderSnapshot,
 };
 use std::collections::HashSet;
-
-pub(super) fn model_target_spot(target: &ModelTarget) -> String {
-    match target {
-        ModelTarget::Root => spot::model("root"),
-        ModelTarget::Role(name) => spot::model_role(name),
-    }
-}
-
-/// The role card and search use the same preset, including read-only roles
-/// whose choice is not copied into the editable draft.
-pub(super) fn model_role_display<'a>(
-    role: &ConfigBuilderModelRole,
-    draft: &'a Draft,
-) -> (ModelTarget, Option<&'a ConfigBuilderModelPreset>) {
-    let target = ModelTarget::Role(role.name.clone());
-    let model = if role.editable {
-        target.configured(draft)
-    } else {
-        role.model
-            .as_ref()
-            .and_then(|alias| draft.models.get(alias))
-    };
-    (target, model)
-}
 
 impl SettingsView {
     pub(super) fn models_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -55,7 +30,7 @@ impl SettingsView {
             self.model_settings(&target, target.configured(&self.draft), snapshot, cx),
             cx,
         );
-        let mut parts = vec![self.spotted(&model_target_spot(&target), root, cx)];
+        let mut parts = vec![self.spotted(&spot::model_target(&target), root, cx)];
         if !snapshot.model_roles.is_empty() {
             let roles = snapshot
                 .model_roles
@@ -92,8 +67,9 @@ impl SettingsView {
         snapshot: &ConfigBuilderSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (target, model) = model_role_display(role, &self.draft);
-        let key = model_target_spot(&target);
+        let target = ModelTarget::Role(role.name.clone());
+        let model = self.draft.model_for_role(role);
+        let key = spot::model_target(&target);
         let detail = |model: &ConfigBuilderModelPreset| {
             if model.model.is_empty() {
                 model.provider.clone()
@@ -260,7 +236,7 @@ impl SettingsView {
                     .px_4()
                     .py_2()
                     .child(self.settings_link(
-                        format!("models-open-providers-{}", model_target_spot(target)).into(),
+                        format!("models-open-providers-{}", spot::model_target(target)).into(),
                         "Добавить подключение",
                         spot::Destination::new(PageId::Providers),
                         cx,
@@ -308,34 +284,7 @@ impl SettingsView {
             options,
             move |provider, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let next = provider.map(|provider| {
-                        let mut model = target
-                            .configured(&this.draft)
-                            .filter(|model| model.provider == provider)
-                            .cloned()
-                            .or_else(|| {
-                                matches!(target, ModelTarget::Role(_))
-                                    .then(|| ModelTarget::Root.configured(&this.draft))
-                                    .flatten()
-                                    .filter(|model| model.provider == provider)
-                                    .cloned()
-                            })
-                            .or_else(|| {
-                                this.draft
-                                    .models
-                                    .values()
-                                    .find(|model| {
-                                        model.provider == provider && !model.model.trim().is_empty()
-                                    })
-                                    .cloned()
-                            })
-                            .unwrap_or_else(|| ConfigBuilderModelPreset {
-                                stream: true,
-                                ..Default::default()
-                            });
-                        model.provider = provider;
-                        model
-                    });
+                    let next = provider.map(|id| target.preset_for_provider(&this.draft, id));
                     this.set_target_model(&target, next, cx);
                 });
             },

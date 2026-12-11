@@ -39,7 +39,7 @@ fn source(revision: u64) -> Arc<Content> {
     Arc::new(Content {
         language: "markdown".into(),
         source: format!("source {revision}").into(),
-        context: json!({"custom": "preserved", "theme": "replaced"}),
+        context: json!({"custom": "preserved", "theme": "replaced"}).into(),
         source_revision: Some(revision),
     })
 }

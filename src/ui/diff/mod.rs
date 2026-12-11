@@ -178,7 +178,7 @@ impl DiffView {
         }
         self.patch = keep_source();
         self.info = info.to_vec();
-        let files: Vec<_> = diff::parse(patch, info).into_iter().map(Rc::new).collect();
+        let mut files: Vec<_> = diff::parse(patch, info).into_iter().map(Rc::new).collect();
         // Unchanged file order needs only the final resize. Only a splice
         // can move the anchor to a different index.
         if let Some(list) = &self.list
@@ -222,9 +222,11 @@ impl DiffView {
         let same_style = revision.is_some()
             && self.syntax_revision == revision
             && std::sync::Arc::ptr_eq(&self.syntax_theme, &theme);
-        widths::retain_unchanged_files(&self.files, &files, &mut indices);
+        widths::retain_unchanged_files(&self.files, &mut files, &mut indices);
         self.measured.reuse(&indices);
-        self.syntax = files
+        self.files = files;
+        self.syntax = self
+            .files
             .iter()
             .zip(indices)
             .map(|(file, i)| {
@@ -239,7 +241,6 @@ impl DiffView {
             .collect();
         self.syntax_theme = theme;
         self.syntax_revision = revision;
-        self.files = files;
         self.folded
             .retain(|path| self.files.iter().any(|file| &file.path == path));
         self.resized(cx);

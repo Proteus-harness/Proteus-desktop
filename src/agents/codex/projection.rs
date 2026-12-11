@@ -144,20 +144,34 @@ pub(super) fn history_item(
     turn_id: &str,
     timestamp_ms: Option<i64>,
 ) -> Option<Item> {
-    let primary_text = if matches!(
-        value.get("type").and_then(Value::as_str),
-        Some("agentMessage" | "plan")
-    ) {
-        value.get_mut("text").and_then(|field| match field {
-            Value::String(text) if text.len() <= MAX_TEXT && text.capacity() == text.len() => {
-                Some(std::mem::take(text))
-            }
-            _ => None,
-        })
-    } else {
-        None
+    let field = match value.get("type").and_then(Value::as_str) {
+        Some("agentMessage" | "plan") => value.get_mut("text"),
+        Some("commandExecution") => value.get_mut("aggregatedOutput"),
+        Some("userMessage") => single_chunk(value.get_mut("content")),
+        // Only the public summary is display text, never the reasoning payload.
+        Some("reasoning") => single_chunk(value.get_mut("summary")),
+        _ => None,
+    };
+    let primary_text = match field {
+        Some(Value::String(text)) if text.len() <= MAX_TEXT && text.capacity() == text.len() => {
+            Some(std::mem::take(text))
+        }
+        _ => None,
     };
     item_with_primary_text(&value, turn_id, true, timestamp_ms, primary_text)
+}
+
+/// With one chunk there is nothing to join. Multi-part and non-text content
+/// still go through the same borrowed projection used by live notifications.
+fn single_chunk(value: Option<&mut Value>) -> Option<&mut Value> {
+    let [chunk] = value?.as_array_mut()?.as_mut_slice() else {
+        return None;
+    };
+    if chunk.is_string() {
+        Some(chunk)
+    } else {
+        chunk.get_mut("text")
+    }
 }
 
 fn item_with_primary_text(
@@ -176,13 +190,13 @@ fn item_with_primary_text(
         .to_owned();
     let kind = match name {
         "userMessage" => ItemKind::User {
-            text: joined(value.get("content")),
+            text: primary_text.unwrap_or_else(|| joined(value.get("content"))),
         },
         "agentMessage" => ItemKind::Assistant {
             text: primary_text.unwrap_or_else(|| text(value, "text")),
         },
         "reasoning" => ItemKind::Reasoning {
-            text: joined(value.get("summary")),
+            text: primary_text.unwrap_or_else(|| joined(value.get("summary"))),
         },
         "plan" => ItemKind::Plan {
             text: primary_text.unwrap_or_else(|| text(value, "text")),
@@ -190,7 +204,7 @@ fn item_with_primary_text(
         "commandExecution" => ItemKind::Tool {
             name: "shell".into(),
             input: json!({"command":text(value,"command"),"cwd":text(value,"cwd"),"processId":value.get("processId")}),
-            output: text(value, "aggregatedOutput"),
+            output: primary_text.unwrap_or_else(|| text(value, "aggregatedOutput")),
         },
         "fileChange" => ItemKind::Tool {
             name: "apply_patch".into(),
@@ -309,11 +323,11 @@ pub fn notification(method: &str, params: &Value) -> Option<Event> {
 }
 
 pub(super) fn model(value: &Value) -> Option<Model> {
+    // The wire ID is required for a catalog row, but turn/start uses `model`.
+    value.get("id")?.as_str()?;
     Some(Model {
-        id: value.get("id")?.as_str()?.into(),
         model: text(value, "model"),
         title: text(value, "displayName"),
-        description: text(value, "description"),
         default: value
             .get("isDefault")
             .and_then(Value::as_bool)
@@ -336,6 +350,15 @@ pub(super) fn model(value: &Value) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_catalog_requires_wire_id_but_keeps_execution_name() {
+        for invalid in [json!({}), json!({"id": null}), json!({"id": 7})] {
+            assert!(model(&invalid).is_none());
+        }
+        let row = model(&json!({"id":"catalog-key", "model":"execution-name"})).unwrap();
+        assert_eq!(row.model, "execution-name");
+    }
+
     #[test]
     fn spawned_thread_uses_real_source_lineage_when_top_level_parent_is_absent() {
         let value = json!({"id":"child:opaque", "parentThreadId":null, "source":{"subAgent":{"thread_spawn":{
@@ -463,5 +486,29 @@ mod tests {
         let s = "я".repeat(MAX_TEXT);
         let output = clipped(&s);
         assert!(output.len() < MAX_TEXT + 100);
+    }
+}
+
+#[cfg(test)]
+mod owned_shell_history_tests {
+    use super::*;
+
+    #[test]
+    fn tight_command_output_keeps_its_wire_allocation_and_fields() {
+        let mut raw = json!({
+            "id": "opaque", "type": "commandExecution", "status": "running",
+            "command": "fixture", "cwd": "/sample", "processId": 3,
+            "aggregatedOutput": "a short saved result"
+        });
+        // Only a tight buffer can be reused by the retained view.
+        raw["aggregatedOutput"] = Value::String("saved 🦀 output".into());
+        let before = raw["aggregatedOutput"].as_str().unwrap().as_ptr();
+        let expected = item(&raw, "turn", true, Some(17));
+        let got = history_item(raw, "turn", Some(17));
+        assert_eq!(got, expected);
+        let ItemKind::Tool { output, .. } = got.unwrap().kind else {
+            panic!("tool output expected");
+        };
+        assert_eq!(output.as_ptr(), before);
     }
 }

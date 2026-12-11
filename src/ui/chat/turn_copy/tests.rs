@@ -242,3 +242,17 @@ fn copied_text_budget_counts_separators_and_never_truncates() {
     assert_eq!(parts.finish().unwrap().as_str(), text.as_ref());
     assert!(Parts::default().finish().is_err());
 }
+
+#[test]
+fn large_owned_prefix_and_newer_resident_text_have_one_separator_each() {
+    let older = "Я".repeat(MIN_OWNED_PART / 2);
+    let mut parts = Parts::default();
+    parts.push(" last 🦀 ".into()).unwrap();
+    parts.push("".into()).unwrap();
+    parts.push("middle".into()).unwrap();
+    parts.push_owned(older.clone()).unwrap();
+    assert_eq!(
+        parts.finish().unwrap(),
+        format!("{older}\n\nmiddle\n\n last 🦀 ")
+    );
+}

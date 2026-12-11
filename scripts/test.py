@@ -58,7 +58,7 @@ def neutral_build_option(arg, remaining):
 
 
 def headless_only(args):
-    """Recognize a conservative subset of Cargo arguments, never libtest args.
+    """Recognize a conservative subset of the Cargo side of the command.
 
     Unknown options and any broader/foreign selection retain the full gate.
     This is a package check, not a replacement for workspace qualification.
@@ -68,8 +68,6 @@ def headless_only(args):
     integration = False
     arguments = iter(args)
     for arg in arguments:
-        if arg == "--":
-            break
         option, separator, value = arg.partition("=")
         short = short_package_tail(arg)
         package_value_follows = arg == "--package" or short == ""
@@ -104,15 +102,16 @@ def headless_only(args):
 def runner_options(args):
     """Consume wrapper flags only before Cargo's libtest delimiter."""
     cargo, extensions, build = [], False, False
-    boundary = args.index("--") if "--" in args else len(args)
-    for arg in args[:boundary]:
+    for i, arg in enumerate(args):
+        if arg == "--":
+            return cargo, args[i:], extensions, build
         if arg == "--extensions":
             extensions = True
         elif arg == "--build-extensions":
             extensions, build = True, True
         else:
             cargo.append(arg)
-    return cargo + args[boundary:], extensions, build
+    return cargo, [], extensions, build
 
 
 CONFORMANCE = "declarative::protocol::tests::shipped_processes_conform_to_the_public_ui_protocol"
@@ -134,24 +133,23 @@ def conformance_args(args):
 
 def explicit_selection(args):
     """Cargo owns package/manifest selection; never widen an explicit request."""
-    before = args[:args.index("--")] if "--" in args else args
     # Cargo accepts clusters such as -vp and -rqp=package: q/r/v take no value.
     return any(arg in ("--package", "--workspace", "--all", "--manifest-path")
                or arg.startswith(("--package=", "--manifest-path="))
                or short_package_tail(arg) is not None
-               for arg in before)
+               for arg in args)
 
 
 def main(args):
     # Cargo help runs no tests; it does not need licenses, Zig or a build scope.
     if len(args) == 1 and args[0] in ("-h", "--help"):
         return subprocess.call(["cargo", "test", args[0]], cwd=ROOT)
-    args, extensions_enabled, build_extensions = runner_options(args)
-    conformance = conformance_args(args) if extensions_enabled else None
+    cargo, libtest, extensions_enabled, build_extensions = runner_options(args)
+    conformance = conformance_args(cargo) if extensions_enabled and not libtest else None
     limit()
     env = os.environ.copy()
     env.pop("PROTEUS_TEST_WIRE_COMPLETED", None)
-    headless = headless_only(args)
+    headless = headless_only(cargo)
     env.setdefault("RUST_TEST_THREADS", "4")
     problems = check(ROOT)
     if problems:
@@ -174,11 +172,10 @@ def main(args):
     if headless:
         print("Targeted headless package check; not the client workspace gate.", file=sys.stderr)
     else:
-        env = prepare_desktop(ROOT, args, env)
-    selection = [] if explicit_selection(args) else ["--workspace"]
-    cargo_args = args[:args.index("--")] if "--" in args else args
-    command = ["cargo", "test"] if "--locked" in cargo_args else ["cargo", "test", "--locked"]
-    result = subprocess.call([*command, *selection, *args], cwd=ROOT, env=env)
+        env = prepare_desktop(ROOT, cargo, env)
+    selection = [] if explicit_selection(cargo) else ["--workspace"]
+    command = ["cargo", "test"] if "--locked" in cargo else ["cargo", "test", "--locked"]
+    result = subprocess.call([*command, *selection, *cargo, *libtest], cwd=ROOT, env=env)
     if result == 0 and conformance is not None:
         # libtest exits successfully even if a moved/renamed exact filter ran
         # zero tests. Only the completed wire test may confirm this gate.

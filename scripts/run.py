@@ -93,7 +93,11 @@ def configure_runtime(config, application, env):
         if extension_path == "":
             raise SystemExit("PROTEUS_EXTENSIONS_DIR is empty; unset it to use the base extensions or specify a directory.")
         directory = Path(extension_path).expanduser().resolve()
-    require_extensions(directory, hint="Use --base PATH with ready extensions, set PROTEUS_EXTENSIONS_DIR, or explicitly pass --build-extensions.", path=env["PATH"], native=ROOT)
+    require_extensions(
+        directory, path=env["PATH"], native=ROOT,
+        bundled=not config.build_extensions and "PROTEUS_EXTENSIONS_DIR" not in env,
+        hint="Use --base PATH with ready extensions, set PROTEUS_EXTENSIONS_DIR, or explicitly pass --build-extensions.",
+    )
     env["PROTEUS_EXTENSIONS_DIR"] = str(directory)
 
 
