@@ -239,11 +239,9 @@ impl SettingsView {
         let root = catalog.root.clone();
         let revision = catalog.revision.clone();
         self.catalogs.selected = Some((source.clone(), entry.id.clone()));
-        self.catalogs.readme_generation = self.catalogs.readme_generation.wrapping_add(1);
-        let readme_generation = self.catalogs.readme_generation;
-        self.catalogs.closing = None;
-        self.catalogs.readme = None;
-        self.catalogs.readme_changes = None;
+        self.catalogs.details_generation = self.catalogs.details_generation.wrapping_add(1);
+        let details_generation = self.catalogs.details_generation;
+        self.catalogs.release_detail_content();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let id = entry.id.clone();
@@ -265,7 +263,7 @@ impl SettingsView {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.catalogs.readme_generation != readme_generation
+                if this.catalogs.details_generation != details_generation
                     || this.catalogs.selected.as_ref() != Some(&(source, id))
                 {
                     return;
@@ -279,9 +277,7 @@ impl SettingsView {
                                 text,
                             )
                         });
-                        this.catalogs.readme_changes =
-                            Some(cx.observe(&state, |_, _, cx| cx.notify()));
-                        this.catalogs.readme = Some(state);
+                        this.catalogs.readme = Some(super::Readme::new(state, cx));
                     }
                     Ok(None) => {}
                     Err(error) => this.catalog_message(Err(error)),

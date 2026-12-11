@@ -215,64 +215,52 @@ pub(super) fn embedded_code(
     horizontal_overflow: bool,
     cx: &mut Context<DeclarativeView>,
 ) -> AnyElement {
+    use super::code_geometry::Width;
     use gpui_kit::component::ActiveTheme as _;
-    let rows = code_block::preview_rows(text);
-    // The compact readonly editor has no vertical input insets. Its height
-    // follows the preview rows, with the same mono font and leading. The
-    // original source (including its final LF) remains in the editor/copy.
-    // An actual horizontal overflow reserves its track below the text, so
-    // the scrollbar never overlays the final source row. Short fences keep
-    // precisely their text height, without a fake blank row or overscroll.
-    let height = super::code_geometry::embedded_editor_height(
-        rows,
-        cx.theme().mono_font_size * 1.5,
-        horizontal_overflow,
-        super::code_geometry::horizontal_track_height(cx),
-    );
-    // Rope clones share the current revision; materialize only on activation.
-    // The fallback similarly shares its one text allocation with the body.
-    let source = state.map(|state| state.read(cx).text().clone());
-    let fallback = source
-        .is_none()
-        .then(|| SharedString::from(text.to_owned()));
-    let body = state
-        .map(|state| {
-            code_block::readonly_editor(state, cx)
-                // Align the number column with unnumbered source text: the
-                // shell and editor together leave 16 px before its digits.
-                .when(code_block::line_numbers(language, wrap), |editor| {
-                    editor.pl_1p5()
-                })
+    let copy_id = SharedString::from(format!("code-copy-{id}"));
+    match state {
+        Some(state) => {
+            // The editor owns both its logical row count and the snapshot
+            // that Copy must keep, including a terminal LF.
+            let editor = state.read(cx);
+            let height = super::code_geometry::embedded_editor_height(
+                editor.presentation_buffer_line_count(),
+                cx.theme().mono_font_size * 1.5,
+                horizontal_overflow,
+                super::code_geometry::horizontal_track_height(cx),
+            );
+            let source = editor.text().clone();
+            let numbered = code_block::line_numbers(language, wrap);
+            let body = code_block::readonly_editor(state, cx)
+                .when(numbered, |editor| editor.pl_1p5())
                 .h(height)
-                .into_any_element()
-        })
-        .unwrap_or_else(|| {
-            code_block::source(
-                SharedString::from(format!("code-source-{id}")),
-                fallback.as_ref().unwrap().clone(),
+                .into_any_element();
+            code_block::shell(
+                copy_id,
+                language,
+                move |_, _| source.to_string().into(),
+                None,
+                body,
                 cx,
             )
-        });
-    let width = match state {
-        Some(state) => super::code_geometry::Width::Editor(
-            state.clone(),
-            code_block::line_numbers(language, wrap),
-        ),
-        None => super::code_geometry::Width::Source(fallback.as_ref().unwrap().clone()),
-    };
-    code_block::shell(
-        SharedString::from(format!("code-copy-{id}")),
-        language,
-        move |_, _| match &source {
-            Some(source) => source.to_string().into(),
-            None => fallback.as_ref().unwrap().clone(),
-        },
-        None,
-        body,
-        cx,
-    )
-    .fit(width)
-    .into_any_element()
+            .fit(Width::Editor(state.clone(), numbered))
+            .into_any_element()
+        }
+        None => {
+            // The plain body lays out its own rows; it needs no editor
+            // geometry. Share its one source with measuring and copying.
+            let source = SharedString::from(text.to_owned());
+            let body = code_block::source(
+                SharedString::from(format!("code-source-{id}")),
+                source.clone(),
+                cx,
+            );
+            let copy = source.clone();
+            code_block::shell(copy_id, language, move |_, _| copy.clone(), None, body, cx)
+                .fit(Width::Source(source))
+                .into_any_element()
+        }
+    }
 }
 
 #[cfg(test)]

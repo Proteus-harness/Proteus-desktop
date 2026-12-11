@@ -84,7 +84,7 @@ impl Finder {
         }
     }
 
-    fn add(&mut self, hit: Hit, texts: &[&str]) {
+    fn add(&mut self, hit: Hit, texts: &[&str]) -> Option<&mut spot::Destination> {
         let title = hit.title.to_lowercase();
         let mut missing = self
             .terms
@@ -94,15 +94,15 @@ impl Finder {
             // Only a description match is still possible. Its rank is last,
             // so it cannot displace any of the first LIMIT retained hits.
             if self.hits.len() >= LIMIT {
-                return;
+                return None;
             }
             let rest = match texts {
-                [] => return,
+                [] => return None,
                 [only] => Cow::Owned(only.to_lowercase()),
                 _ => folded_description(texts, &mut self.description),
             };
             if !rest.contains(first.as_str()) || missing.any(|term| !rest.contains(term.as_str())) {
-                return;
+                return None;
             }
             3
         } else if title
@@ -121,7 +121,9 @@ impl Finder {
         if *retained < LIMIT {
             *retained += 1;
             self.hits.push((rank, hit));
+            return self.hits.last_mut().map(|(_, hit)| &mut hit.target);
         }
+        None
     }
 
     fn finish(mut self) -> Vec<Hit> {
@@ -513,20 +515,8 @@ impl Scope<'_> {
         );
         let parent_depth = way.len();
         for field in fields.iter().filter(|field| editable_field(field)) {
-            let path = match parent {
-                None => FieldPath::new(self.slot, self.module, &field.key),
-                Some(parent) => parent.child(&field.key),
-            };
-            if field.advanced {
-                way.push(format!(
-                    "advanced:{}",
-                    crate::settings::section_scope(&scope, field)
-                ));
-            }
-            finder.add(
-                Hit::new(&field.title, place, self.page.clone())
-                    .open(way.clone())
-                    .spot(spot::field(&path)),
+            let target = finder.add(
+                Hit::new(&field.title, place, self.page.clone()),
                 &[
                     &field.key,
                     &field.description,
@@ -540,9 +530,28 @@ impl Scope<'_> {
                         .map_or("", |section| section.description.as_str()),
                 ],
             );
-            if let ConfigValueSchema::Object { fields: nested } = &field.value
-                && !nested.is_empty()
-            {
+            let nested = match &field.value {
+                ConfigValueSchema::Object { fields } if !fields.is_empty() => Some(fields),
+                _ => None,
+            };
+            if target.is_none() && nested.is_none() {
+                continue;
+            }
+            let path = match parent {
+                None => FieldPath::new(self.slot, self.module, &field.key),
+                Some(parent) => parent.child(&field.key),
+            };
+            if field.advanced {
+                way.push(format!(
+                    "advanced:{}",
+                    crate::settings::section_scope(&scope, field)
+                ));
+            }
+            if let Some(target) = target {
+                target.open.clone_from(way);
+                target.spot = Some(spot::field(&path));
+            }
+            if let Some(nested) = nested {
                 way.push(format!(
                     "group:{}",
                     crate::settings::form_scope(self.slot, self.module, &path.keys)

@@ -42,18 +42,12 @@ impl<F: Fn(&mut App) -> Option<String> + 'static> CopyButton<F> {
     }
 }
 
-#[derive(Default)]
-struct Feedback {
-    copied: bool,
-    revision: u64,
-}
-
 impl<F: Fn(&mut App) -> Option<String> + 'static> RenderOnce for CopyButton<F> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let feedback = window.use_keyed_state((self.id.clone(), "copy-feedback"), cx, |_, _| {
-            Feedback::default()
+            None::<Task<()>>
         });
-        let copied = feedback.read(cx).copied;
+        let copied = feedback.read(cx).is_some();
         let button = super::button(self.id).disabled(self.disabled);
         let button = if let Some(label) = self.label {
             button
@@ -87,23 +81,17 @@ impl<F: Fn(&mut App) -> Option<String> + 'static> RenderOnce for CopyButton<F> {
                 return;
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            let revision = feedback.update(cx, |feedback, cx| {
-                feedback.copied = true;
-                feedback.revision = feedback.revision.wrapping_add(1);
-                cx.notify();
-                feedback.revision
-            });
-            let feedback = feedback.downgrade();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                let _ = feedback.update(cx, |feedback, cx| {
-                    if feedback.revision == revision {
-                        feedback.copied = false;
+            feedback.update(cx, |reset, cx| {
+                // Replacing the task restarts feedback; dropping the button cancels it.
+                *reset = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let _ = this.update(cx, |reset, cx| {
+                        *reset = None;
                         cx.notify();
-                    }
-                });
-            })
-            .detach();
+                    });
+                }));
+                cx.notify();
+            });
         })
     }
 }

@@ -1,4 +1,4 @@
-"""Component names used by Portable provenance, license paths and release sources."""
+"""Shared names for Portable sources, notices and standalone module launchers."""
 
 SOURCE_NAMES = {
     "desktop": "Proteus-desktop",
@@ -8,7 +8,18 @@ SOURCE_NAMES = {
 }
 
 
+# repositories.json uses the historical key "harness" for the Core component.
+PINNED_COMPONENTS = {"harness": "core", "modules": "modules", "extensions": "extensions"}
+
+
 def primary_license_files(directory):
     """Root license names copied into each component's Portable notice directory."""
     return (name for name in ("LICENSE", "LICENSE-GPL", "LICENSE-APACHE")
             if (directory / name).is_file())
+
+
+# These launchers ship outside module.json; installation and cleanup share this inventory.
+HOOK_LAUNCHERS = {
+    "proteus-hook-worker": "share/modules/hook-process/worker.mjs",
+    "proteus-claude-hooks-inspect": "share/modules/claude-command-hooks/inspect.mjs",
+}

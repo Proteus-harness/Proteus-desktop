@@ -10,6 +10,8 @@ use proteus_contracts::domain::{Event, ImageRef, MessageId};
 
 #[derive(Default)]
 pub(super) struct Feedback {
+    // Only sends not yet echoed by the server. Their unique run IDs also
+    // let late HTTP failures distinguish already-delivered drafts by absence.
     sends: Vec<PendingSend>,
     run: Option<String>,
     phase: Phase,
@@ -21,7 +23,7 @@ pub(super) struct PendingSend {
     pub images: Vec<String>,
     accepted: bool,
     message_id: Option<MessageId>,
-    /// An observed send no longer needs to correlate queue snapshots.
+    /// Taken only within one queue update, so a receipt can match at most once in it.
     queue_baseline: Option<HashSet<MessageId>>,
 }
 
@@ -70,16 +72,15 @@ impl Feedback {
     }
 
     pub fn visible_sends(&self) -> impl Iterator<Item = &PendingSend> {
-        self.sends.iter().filter(|send| !send.observed())
+        self.sends.iter()
     }
 
     /// A delayed connection may have many local sends. The footer shows only
     /// the latest one and a count, while retaining every complete receipt.
     pub fn latest_receipt(&self) -> Option<(&PendingSend, usize)> {
-        self.visible_sends()
-            .enumerate()
-            .last()
-            .map(|(before, send)| (send, before))
+        self.sends
+            .split_last()
+            .map(|(last, rest)| (last, rest.len()))
     }
 
     /// Successful HTTP acceptance alone does not remove the visible receipt:
@@ -89,19 +90,18 @@ impl Feedback {
         let Some(index) = self.sends.iter().position(|send| send.id == id) else {
             return false;
         };
-        if success && !self.sends[index].observed() {
+        if success {
             self.sends[index].accepted = true;
             self.sends[index].message_id = message_id;
             return false;
         }
-        let send = self.sends.remove(index);
-        !success && !send.observed()
+        self.sends.remove(index);
+        true
     }
 
     pub fn submitted(&mut self, text: &str, images: &[ImageRef]) {
-        if let Some(send) = self.sends.iter_mut().find(|send| {
-            !send.observed()
-                && send.text == text
+        if let Some(index) = self.sends.iter().position(|send| {
+            send.text == text
                 && send.images.len() == images.len()
                 && send
                     .images
@@ -109,9 +109,8 @@ impl Feedback {
                     .zip(images)
                     .all(|(name, image)| *name == image.name)
         }) {
-            send.observe();
+            self.sends.remove(index);
         }
-        self.prune();
     }
 
     pub fn queued(&mut self, messages: &[AppQueuedUserMessage]) {
@@ -130,7 +129,7 @@ impl Feedback {
                     && send.text == message.text
                     && send.images.len() == message.image_count
                 {
-                    send.observe();
+                    send.queue_baseline = None;
                     matched = true;
                 } else {
                     waiting_for_echo = true;
@@ -140,7 +139,7 @@ impl Feedback {
                 break;
             }
         }
-        self.prune();
+        self.sends.retain(|send| send.queue_baseline.is_some());
     }
 
     /// A reconnect snapshot is an authoritative handoff even when the user
@@ -153,18 +152,14 @@ impl Feedback {
         has_running_tool: impl FnOnce() -> bool,
         mut has_message: impl FnMut(MessageId) -> bool,
     ) {
-        for send in &mut self.sends {
-            if execution
+        self.sends.retain(|send| {
+            !(execution
                 .active
                 .iter()
                 .chain(&execution.last)
                 .any(|run| run.run_id == send.id)
-                || send.message_id.is_some_and(&mut has_message)
-            {
-                send.observe();
-            }
-        }
-        self.prune();
+                || send.message_id.is_some_and(&mut has_message))
+        });
         self.execution(execution);
         // Only a running turn can show a tool caption. Idle and canceling
         // snapshots should not walk the transcript just for this hint.
@@ -239,22 +234,9 @@ impl Feedback {
         // resurrect a failed indicator before a new run or reconnect.
         self.phase = Phase::Idle;
     }
-
-    fn prune(&mut self) {
-        self.sends
-            .retain(|send| !(send.accepted && send.observed()));
-    }
 }
 
 impl PendingSend {
-    fn observed(&self) -> bool {
-        self.queue_baseline.is_none()
-    }
-
-    fn observe(&mut self) {
-        self.queue_baseline = None;
-    }
-
     pub fn preview(&self) -> &str {
         preview(&self.text)
     }

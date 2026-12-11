@@ -17,7 +17,7 @@ impl Effects {
         let Some(plan) = row_layout(session.transcript.entries(), change) else {
             return;
         };
-        match plan.primary {
+        match change {
             Change::Pushed => {
                 self.appends += 1;
                 self.dirty_rows

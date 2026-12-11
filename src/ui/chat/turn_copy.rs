@@ -28,7 +28,6 @@ enum Source {
     },
     Codex {
         handle: ThreadHandle,
-        turn: String,
         anchor: Anchor,
         cursor: Option<String>,
         seen: HashSet<String>,
@@ -137,16 +136,9 @@ impl Chat {
             entries[end].role != Role::User,
             "У этого сообщения ещё нет ответа"
         );
-        let codex_turn = self
-            .codex
-            .as_ref()
-            .map(|_| {
-                transcript
-                    .external_identity(end_key)
-                    .map(|(turn, _)| turn.to_owned())
-                    .ok_or_else(|| anyhow!("Не удалось определить ход Codex"))
-            })
-            .transpose()?;
+        // The oldest accepted row supplies both the page anchor and the only turn
+        // the background reader may copy. Keep its identity borrowed until paging.
+        let mut codex_anchor = None;
         let mut parts = Parts::default();
         let mut complete = false;
         for entry in entries[..=end].iter().rev() {
@@ -154,14 +146,19 @@ impl Chat {
                 complete = true;
                 break;
             }
-            if let Some(turn) = &codex_turn {
-                let (row_turn, _) = transcript
-                    .external_identity(entry.key)
-                    .ok_or_else(|| anyhow!("Не удалось определить границу хода Codex"))?;
-                if row_turn != turn {
+            if self.codex.is_some() {
+                let identity = transcript.external_identity(entry.key).ok_or_else(|| {
+                    if codex_anchor.is_none() {
+                        anyhow!("Не удалось определить ход Codex")
+                    } else {
+                        anyhow!("Не удалось определить границу хода Codex")
+                    }
+                })?;
+                if codex_anchor.is_some_and(|(turn, _)| turn != identity.0) {
                     complete = true;
                     break;
                 }
+                codex_anchor = Some(identity);
             }
             ensure!(
                 !entry.streaming,
@@ -175,8 +172,7 @@ impl Chat {
             None
         } else if let Some(binding) = &self.codex {
             let first = &entries[0];
-            let (turn, item) = transcript
-                .external_identity(first.key)
+            let (turn, item) = codex_anchor
                 .ok_or_else(|| anyhow!("Не удалось определить начало истории Codex"))?;
             // Archived windows trim whole pages, so this cursor still addresses
             // their oldest page. A moving live tail is resolved by opaque anchor.
@@ -189,7 +185,6 @@ impl Chat {
             });
             Some(Source::Codex {
                 handle: binding.handle.clone(),
-                turn: codex_turn.unwrap(),
                 anchor: Anchor {
                     turn: turn.to_owned(),
                     item: item.to_owned(),
@@ -232,12 +227,11 @@ impl Plan {
             }
             Some(Source::Codex {
                 handle,
-                turn,
                 anchor,
                 cursor,
                 seen,
             }) => {
-                read_codex(&mut self.parts, &turn, anchor, cursor, seen, |cursor| {
+                read_codex(&mut self.parts, anchor, cursor, seen, |cursor| {
                     handle.history(cursor).map_err(Into::into)
                 })?;
             }
@@ -287,7 +281,6 @@ fn read_core(
 
 fn read_codex(
     parts: &mut Parts,
-    turn: &str,
     anchor: Anchor,
     mut cursor: Option<String>,
     mut items: HashSet<String>,
@@ -329,7 +322,7 @@ fn read_codex(
             continue;
         };
         for item in page.data.into_iter().take(end).rev() {
-            if item.turn_id != turn || matches!(&item.kind, ItemKind::User { .. }) {
+            if item.turn_id != anchor.turn || matches!(&item.kind, ItemKind::User { .. }) {
                 return Ok(());
             }
             ensure!(

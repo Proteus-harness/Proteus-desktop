@@ -28,13 +28,35 @@ pub struct Launcher {
     focus: FocusHandle,
     preparation: Option<super::Preparation>,
     startup: StartupIntent,
-    _workspace_requests: Option<Subscription>,
     _appearance: Subscription,
 }
 
 enum Stage {
-    Picking { error: Option<SharedString> },
-    Ready(Entity<Workspace>),
+    Picking {
+        error: Option<SharedString>,
+    },
+    Ready {
+        _requests: Subscription,
+        view: Entity<Workspace>,
+    },
+}
+
+impl Stage {
+    fn ready(view: Entity<Workspace>, window: &Window, cx: &mut Context<Launcher>) -> Self {
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, request: &WorkspaceRequest, window, cx| match request {
+                WorkspaceRequest::Open(path) => this.open(path.clone(), window, cx),
+                WorkspaceRequest::ChooseFolder => this.choose_folder(window, cx),
+                WorkspaceRequest::OpenConfig(path) => this.select_config(path.clone(), window, cx),
+            },
+        );
+        Self::Ready {
+            _requests: subscription,
+            view,
+        }
+    }
 }
 
 impl Launcher {
@@ -46,30 +68,21 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Self {
         prefs::initialize_visual_window(window, cx);
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, request: &WorkspaceRequest, window, cx| match request {
-                WorkspaceRequest::Open(path) => this.open(path.clone(), window, cx),
-                WorkspaceRequest::ChooseFolder => this.choose_folder(window, cx),
-                WorkspaceRequest::OpenConfig(path) => this.select_config(path.clone(), window, cx),
-            },
-        );
+        let stage = Stage::ready(view, window, cx);
         Self {
             _appearance: prefs::observe_appearance(window, cx),
             tooltips: super::tip::layer(window, cx),
-            stage: Stage::Ready(view),
+            stage,
             target,
             focus: cx.focus_handle(),
             preparation: None,
             startup: StartupIntent::Restore,
-            _workspace_requests: Some(subscription),
         }
     }
 
     pub(in crate::ui) fn ready_workspace(&self) -> Option<Entity<Workspace>> {
         match &self.stage {
-            Stage::Ready(view) => Some(view.clone()),
+            Stage::Ready { view, .. } => Some(view.clone()),
             Stage::Picking { .. } => None,
         }
     }
@@ -132,7 +145,6 @@ impl Launcher {
             preparation,
             startup,
             focus,
-            _workspace_requests: None,
         };
         if let Some(workspace) = workspace {
             launcher.open(workspace, window, cx);
@@ -149,13 +161,15 @@ impl Launcher {
                 prefs::update(cx, |prefs| prefs.recent.forget(&path));
                 match &mut self.stage {
                     Stage::Picking { error } => *error = Some(message.into()),
-                    Stage::Ready(view) => view.update(cx, |this, cx| this.report(message, cx)),
+                    Stage::Ready { view, .. } => {
+                        view.update(cx, |this, cx| this.report(message, cx))
+                    }
                 }
                 cx.notify();
                 return;
             }
         };
-        if let Stage::Ready(view) = &self.stage {
+        if let Stage::Ready { view, .. } = &self.stage {
             let current = view.read(cx);
             // A workspace whose server is gone opens again: that restarts it.
             let failed = matches!(current.status, Status::Failed(_));
@@ -228,16 +242,7 @@ impl Launcher {
                 cx,
             )
         });
-        self._workspace_requests = Some(cx.subscribe_in(
-            &view,
-            window,
-            |this, _, request: &WorkspaceRequest, window, cx| match request {
-                WorkspaceRequest::Open(path) => this.open(path.clone(), window, cx),
-                WorkspaceRequest::ChooseFolder => this.choose_folder(window, cx),
-                WorkspaceRequest::OpenConfig(path) => this.select_config(path.clone(), window, cx),
-            },
-        ));
-        self.stage = Stage::Ready(view);
+        self.stage = Stage::ready(view, window, cx);
         cx.notify();
     }
 
@@ -257,7 +262,7 @@ impl Launcher {
             };
             this.update_in(cx, |this, window, cx| match &this.stage {
                 // Opening a folder selects its existing chat when available.
-                Stage::Ready(view) => {
+                Stage::Ready { view, .. } => {
                     view.update(cx, |view, cx| view.open_project(path, window, cx))
                 }
                 Stage::Picking { .. } => this.open(path, window, cx),
@@ -385,7 +390,9 @@ impl Focusable for Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.stage {
-            Stage::Ready(workspace) => div()
+            Stage::Ready {
+                view: workspace, ..
+            } => div()
                 .relative()
                 .size_full()
                 .child(super::wheel::layer())
@@ -396,7 +403,6 @@ impl Render for Launcher {
                 let launcher = cx.weak_entity();
                 let chooser = launcher.clone();
                 let projects = Projects::new(
-                    None,
                     move |path, window, cx| {
                         launcher
                             .update(cx, |this, cx| this.open(path, window, cx))

@@ -37,5 +37,5 @@ class ReplacePackagedTreeTests(unittest.TestCase):
                     patch.object(portable.shutil, 'rmtree', side_effect=cannot_remove), \
                     patch.object(portable, 'copy_tracked') as overlay:
                 with self.assertRaisesRegex(PermissionError, 'read-only profile tree'):
-                    portable.install_core(stage, stage, [])
+                    portable.install_core(stage, stage, [], None)
                 overlay.assert_not_called()

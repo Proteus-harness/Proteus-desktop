@@ -257,3 +257,25 @@ fn many_pending_sends_have_one_latest_receipt_without_losing_earlier_drafts() {
     assert!(feedback.complete("99", false, None));
     assert_eq!(feedback.latest_receipt().unwrap().0.id, "98");
 }
+
+#[test]
+fn delivered_receipt_releases_its_payload_before_the_http_reply() {
+    let mut feedback = Feedback::default();
+    for (id, text) in [
+        ("submitted", "a"),
+        ("queued", "b"),
+        ("running", "c"),
+        ("waiting", "d"),
+    ] {
+        feedback.begin(id.into(), text.into(), &[], &[]);
+    }
+    feedback.submitted("a", &[]);
+    feedback.queued(&[AppQueuedUserMessage::new(new_message_id(), "b")]);
+    feedback.snapshot(&running("running"), || false, |_| false);
+    assert_eq!(feedback.sends.len(), 1);
+    assert_eq!(feedback.sends[0].id, "waiting");
+    for id in ["submitted", "queued", "running"] {
+        assert!(!feedback.complete(id, false, None));
+    }
+    assert!(feedback.complete("waiting", false, None));
+}

@@ -225,7 +225,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.native = self.root / "desktop"
         self.native.mkdir()
-        protocol = self.native / "src/declarative/protocol.rs"
+        protocol = self.native / "src/declarative/protocol/advertised.rs"
         protocol.parent.mkdir(parents=True)
         protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &[];\n')
         self.portable = portable_module()
@@ -237,15 +237,16 @@ class PortableSelectionTests(unittest.TestCase):
         self.resolved = []
         self.built = []
         self.executed = []
-        for name in ("resolve", "limit", "build_binary", "prepare_desktop", "run", "install_file",
+        for name in ("source_resolver", "limit", "build_binary", "prepare_desktop", "run", "install_file",
                      "install_component_notices", "assemble_modules", "require_node", "source_record", "version"):
             patcher = patch.object(self.portable, name)
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
-        self.resolve.side_effect = self.fake_resolve
+        self.resolve = Mock(side_effect=self.fake_resolve)
+        self.source_resolver.return_value = self.resolve
         self.build_binary.side_effect = self.fake_build
-        self.prepare_desktop.side_effect = lambda root, flags: {
-            **os.environ, "ZIG": "/prepared/zig",
+        self.prepare_desktop.side_effect = lambda root, flags, env: {
+            **(os.environ if env is None else env), "ZIG": "/prepared/zig",
         }
         self.run.side_effect = self.fake_run
         self.install_file.side_effect = self.copy_file
@@ -337,7 +338,10 @@ class PortableSelectionTests(unittest.TestCase):
         with patch.dict(os.environ, {"PROTEUS_FORGE_BINARY": "", "CARGO_TARGET_DIR": target}):
             self.invoke()
         self.assertEqual(self.built, [("proteus-native", ["--release"])])
-        self.prepare_desktop.assert_called_once_with(self.native, ["--release"])
+        self.prepare_desktop.assert_called_once()
+        root, flags, env = self.prepare_desktop.call_args.args
+        self.assertEqual((root, flags), (self.native, ["--release"]))
+        self.assertEqual(env["CARGO_PROFILE_RELEASE_STRIP"], "none")
         self.assertEqual(self.build_binary.call_args.kwargs["environ"]["CARGO_TARGET_DIR"], target)
         self.assertEqual(self.resolved, [])
         self.run.assert_not_called()
@@ -501,16 +505,22 @@ class PortableSelectionTests(unittest.TestCase):
         path = self.base / "share/release-sources.json"
         base = json.loads(path.read_text())
         original = {"forge": "forge previous"}
-        current = {"forge": "forge current"}
+        current = {"rustc": "fixture rustc", "cargo": "fixture cargo", "forge": "forge current"}
         base["component_build_environment"] = {"extensions": original, "desktop": original}
         self.write_json(path, base)
-        with patch.object(self.portable, "forge_build_environment", return_value=current):
+        with (patch.dict(os.environ, PROTEUS_FORGE_VERSION="forge current"),
+              patch("release_metadata.command", side_effect=("fixture rustc", "fixture cargo")) as tools):
             self.invoke("--components", "modules", "extensions")
+            self.assertEqual(tools.call_args_list, [call([name, "--version"], self.native)
+                                                    for name in ("rustc", "cargo")])
         self.assertEqual(self.record()["component_build_environment"],
                          {"desktop": original, "modules": current, "extensions": current})
         updated = self.record()
         self.write_json(path, updated)
-        self.invoke("--components", "extensions")
+        with (patch.dict(os.environ, PROTEUS_FORGE_VERSION=""),
+              patch("release_metadata.command") as tools):
+            self.invoke("--components", "extensions")
+            tools.assert_not_called()
         self.assertEqual(self.record()["component_build_environment"],
                          {"desktop": original, "modules": current})
 
@@ -545,8 +555,13 @@ class PortableSelectionTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), (self.portable.PORTABLE / path.relative_to(self.base)).read_bytes())
 
     def test_plan_has_no_source_resolution_build_limits_or_base_requirement(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.portable.main(["--plan", "--components", "modules", "--base", str(self.root / "absent")])
+        base = self.root / "loop"
+        base.symlink_to(base.name)
+        for flags in (["--components", "modules"], ["--reuse-binaries"], ["--full"]):
+            with self.subTest(flags=flags), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.portable.main(["--plan", *flags, "--base", str(base)])
+                self.source_resolver.assert_not_called()
+                self.assertIn("Base: not used" if flags == ["--full"] else str(base), output.getvalue())
         for mock in (self.build_binary, self.prepare_desktop, self.run, self.resolve, self.limit, self.require_node):
             mock.assert_not_called()
         self.assertFalse(self.portable.BUILD.exists())
@@ -607,16 +622,18 @@ class PortableSelectionTests(unittest.TestCase):
             path.mkdir(parents=True)
             (path / "LICENSE").write_text("fixture notice")
         self.install_component_notices.side_effect = notices
-        def core(stage, root, flags):
+        def core(stage, root, flags, env):
             self.fake_build(root, "proteus-core", "proteus", flags, root / "Cargo.toml",
-                            environ={"CARGO_PROFILE_RELEASE_STRIP": "none"})
+                            environ=env)
             self.copy_file(self.client, stage / "bin/proteus", executable=True)
             path = stage / "share/configs/profile"
             path.parent.mkdir(parents=True)
             path.write_text("fresh")
+        unused = self.root / "unused-base"
+        unused.symlink_to(unused.name)
         with patch.object(self.portable, "install_core", side_effect=core), \
              patch.object(self.portable, "write_manifest", side_effect=metadata):
-            self.invoke("--full", base=self.root / "absent")
+            self.invoke("--full", base=unused)
         self.assertEqual([name for name, flags in self.built], ["proteus-native", "proteus-core"])
         self.assertEqual(self.resolved, ["harness", "modules", "extensions"])
         self.assertEqual(len(self.executed), 2)
@@ -634,7 +651,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.build_binary.assert_not_called()
 
     def test_publication_failure_restores_previous_package(self):
-        from portable_state import publish
+        from package_publication import publish
         destination = self.root / "published"
         destination.mkdir()
         (destination / "working").write_text("old")
@@ -677,29 +694,6 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertNotIn("Portable:", result.stdout)
         self.assertFalse(self.portable.PORTABLE.exists())
         self.assertEqual(list(self.portable.BUILD.glob("Proteus.next-*")), [])
-
-
-class ExistingBinaryTests(unittest.TestCase):
-    def test_reuse_target_is_relative_to_each_checkout_without_cargo(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for target in (Path("target"), Path("relative cache"), root / "absolute cache"):
-                with self.subTest(target=target):
-                    output = root / target / "fast/proteus-native"
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    output.write_bytes(b"existing")
-                    with patch.dict(os.environ, {"CARGO_TARGET_DIR": str(target)}), \
-                         patch.object(cargo_binary.subprocess, "run") as run:
-                        self.assertEqual(cargo_binary.existing_binary(root, "fast", "proteus-native"), output)
-                    run.assert_not_called()
-
-    def test_missing_reused_output_fails_before_assembly(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.dict(os.environ, {"CARGO_TARGET_DIR": "missing"}), \
-             patch.object(cargo_binary.subprocess, "run") as run:
-            with self.assertRaisesRegex(SystemExit, "No existing binary"):
-                cargo_binary.existing_binary(directory, "fast", "proteus-native")
-            run.assert_not_called()
 
 
 if __name__ == "__main__":

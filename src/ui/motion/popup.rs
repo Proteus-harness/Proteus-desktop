@@ -142,9 +142,14 @@ impl Presence {
 }
 
 pub(in crate::ui) struct Popup<T> {
-    value: Option<T>,
-    presence: Presence,
+    mounted: Option<Mounted<T>>,
     generation: u64,
+}
+
+/// Drawing state lives exactly as long as the visible or closing popup.
+struct Mounted<T> {
+    value: T,
+    presence: Presence,
     anchor: Option<Bounds<Pixels>>,
     position: Rc<Cell<Option<ResolvedPosition>>>,
 }
@@ -152,24 +157,24 @@ pub(in crate::ui) struct Popup<T> {
 impl<T> Default for Popup<T> {
     fn default() -> Self {
         Self {
-            value: None,
-            presence: Presence::default(),
+            mounted: None,
             generation: 0,
-            anchor: None,
-            position: Rc::default(),
         }
     }
 }
 
 impl<T> Popup<T> {
     pub fn is_open(&self) -> bool {
-        self.value.is_some() && self.presence.open
+        self.current().is_some()
     }
     pub fn value(&self) -> Option<&T> {
-        self.value.as_ref()
+        self.mounted.as_ref().map(|m| &m.value)
     }
     pub fn current(&self) -> Option<&T> {
-        self.is_open().then(|| self.value.as_ref()).flatten()
+        self.mounted
+            .as_ref()
+            .filter(|m| m.presence.open)
+            .map(|m| &m.value)
     }
     pub fn generation(&self) -> u64 {
         self.generation
@@ -182,11 +187,17 @@ impl<T> Popup<T> {
         self.show_at(value, Instant::now())
     }
     fn show_at(&mut self, value: T, now: Instant) -> u64 {
-        self.value = Some(value);
-        self.anchor = None;
-        self.position = Rc::default();
+        // A reopen reverses the current transition, but gets fresh geometry so
+        // an outstanding position callback cannot move the replacement popup.
+        let mut presence = self.mounted.take().map(|m| m.presence).unwrap_or_default();
+        presence.target(true, now);
+        self.mounted = Some(Mounted {
+            value,
+            presence,
+            anchor: None,
+            position: Rc::default(),
+        });
         self.generation = self.generation.wrapping_add(1);
-        self.presence.target(true, now);
         self.generation
     }
 
@@ -194,7 +205,9 @@ impl<T> Popup<T> {
         self.close_at(Instant::now())
     }
     fn close_at(&mut self, now: Instant) -> bool {
-        self.value.is_some() && self.presence.target(false, now)
+        self.mounted
+            .as_mut()
+            .is_some_and(|m| m.presence.target(false, now))
     }
 
     pub fn close_if(&mut self, generation: u64) -> bool {
@@ -203,14 +216,15 @@ impl<T> Popup<T> {
 
     /// The owner/anchor disappeared, rather than a normal dismissal.
     pub fn clear(&mut self) {
-        self.value = None;
-        self.presence = Presence::default();
+        self.mounted = None;
         self.generation = self.generation.wrapping_add(1);
     }
 
     fn update_anchor(&mut self, bounds: Bounds<Pixels>) {
-        if self.is_open() || self.anchor.is_none() {
-            self.anchor = Some(bounds);
+        if let Some(mounted) = &mut self.mounted
+            && (mounted.presence.open || mounted.anchor.is_none())
+        {
+            mounted.anchor = Some(bounds);
         }
     }
 
@@ -235,26 +249,26 @@ impl<T> Popup<T> {
     }
 
     fn frame_at(&mut self, now: Instant, effect: Effect) -> Option<PopupFrame> {
-        self.value.as_ref()?;
+        let mounted = self.mounted.as_mut()?;
         if effect == Effect::None {
-            self.presence.from = destination(self.presence.open);
-            self.presence.at = now;
+            mounted.presence.from = destination(mounted.presence.open);
+            mounted.presence.at = now;
         }
-        let progress = self.presence.sample(now);
-        if !self.presence.open && progress == 0. {
-            self.value = None;
+        let progress = mounted.presence.sample(now);
+        if !mounted.presence.open && progress == 0. {
+            self.mounted = None;
             return None;
         }
         Some(PopupFrame {
-            open: self.presence.open,
+            open: mounted.presence.open,
             placement: Placement::Bottom,
             align: Align::Start,
             gap: px(8.),
             border_color: None,
             progress,
             effect,
-            anchor: self.anchor.unwrap_or_default(),
-            position: self.position.clone(),
+            anchor: mounted.anchor.unwrap_or_default(),
+            position: mounted.position.clone(),
         })
     }
 }

@@ -76,6 +76,8 @@ pub(super) struct LayoutSlot {
 }
 
 pub(in crate::ui) struct SessionList {
+    // Cancel the filter callbacks with their owning list.
+    _filter_events: Subscription,
     pub filter: Entity<InputState>,
     /// What the filter holds, trimmed.
     pub search: String,
@@ -95,10 +97,7 @@ pub(in crate::ui) struct SessionList {
 }
 
 impl SessionList {
-    pub(in crate::ui) fn new(
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> (Self, Subscription) {
+    pub(in crate::ui) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по сессиям"));
         let events = cx.subscribe_in(
             &filter,
@@ -113,7 +112,8 @@ impl SessionList {
                 _ => {}
             },
         );
-        let list = Self {
+        Self {
+            _filter_events: events,
             filter,
             search: String::new(),
             cursor: None,
@@ -124,8 +124,7 @@ impl SessionList {
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             branches: HashSet::new(),
-        };
-        (list, events)
+        }
     }
 
     pub(super) fn fold_limit(&self, window: &Window) -> usize {

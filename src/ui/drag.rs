@@ -5,12 +5,19 @@ use crate::ui::kit::Frame as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Press {
+    #[default]
+    Idle,
+    Down(WindowId),
+    Cancelled(WindowId),
+}
+
 /// Key of the dragged element, e.g. `tab:chat` or `badge:plan`.
 #[derive(Default)]
 struct DragSource {
     key: Option<SharedString>,
-    press_window: Option<WindowId>,
-    cancelled_release: Option<WindowId>,
+    press: Press,
     epoch: u64,
 }
 
@@ -34,7 +41,9 @@ pub(super) fn init(cx: &mut App) {
 pub(super) fn start(key: impl Into<SharedString>, cx: &mut App) {
     let state = cx.default_global::<DragSource>();
     state.key = Some(key.into());
-    state.cancelled_release = None;
+    if matches!(state.press, Press::Cancelled(_)) {
+        state.press = Press::Idle;
+    }
 }
 
 /// Whether the element with `key` is being dragged.
@@ -56,16 +65,15 @@ pub(super) fn cancel(window: &mut Window, cx: &mut App) -> bool {
     let window_id = window.window_handle().window_id();
     let pressed = cx
         .try_global::<DragSource>()
-        .is_some_and(|state| state.press_window == Some(window_id));
+        .is_some_and(|state| state.press == Press::Down(window_id));
     let stopped = cx.stop_active_drag(window);
     if !stopped && !pressed {
         return false;
     }
     let state = cx.default_global::<DragSource>();
     state.key = None;
-    state.press_window = None;
+    state.press = Press::Cancelled(window_id);
     state.epoch = state.epoch.wrapping_add(1);
-    state.cancelled_release = Some(window_id);
     window.refresh();
     true
 }
@@ -81,21 +89,17 @@ pub(super) fn begin_press(window: &Window, cx: &mut App) {
     // A new native drag may belong to a control that does not need a
     // source marker. Never lend it the previous gesture's source key.
     state.key = None;
-    state.press_window = Some(window.window_handle().window_id());
-    state.cancelled_release = None;
+    state.press = Press::Down(window.window_handle().window_id());
 }
 
 pub(super) fn discard_release(window: &Window, cx: &mut App) -> bool {
     let window_id = window.window_handle().window_id();
     let state = cx.default_global::<DragSource>();
-    if state.press_window == Some(window_id) {
-        state.press_window = None;
+    let discard = state.press == Press::Cancelled(window_id);
+    if discard || state.press == Press::Down(window_id) {
+        state.press = Press::Idle;
     }
-    if state.cancelled_release == Some(window_id) {
-        state.cancelled_release = None;
-        return true;
-    }
-    false
+    discard
 }
 
 /// Finish pointer gestures before a closing popup can consume MouseUp. Keep

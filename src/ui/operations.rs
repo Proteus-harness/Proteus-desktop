@@ -14,7 +14,6 @@ use uuid::Uuid;
 use super::extensions::{OpenDocument, SurfaceView};
 use super::kit::{self, ButtonLabel as _};
 use super::workspace::Workspace;
-use crate::api::Api;
 
 pub(super) const TAB: &str = "standalone-operations";
 
@@ -71,6 +70,12 @@ impl ExecutionState {
         }
         self.result = Some(result);
     }
+}
+
+/// A saved-result read must not claim the submission that is eligible for retry.
+enum Operation {
+    Submit(SubmitAggregateExecution),
+    Read(ExecutionId),
 }
 
 struct Operations {
@@ -198,7 +203,7 @@ impl Operations {
                 let request = self
                     .state
                     .update(cx, |state, _| state.submission_for(values));
-                self.run(true, move |api| api.submit_aggregate(&request), cx);
+                self.run(Operation::Submit(request), cx);
             }
             Err(error) => self.input_error(error, cx),
         }
@@ -215,24 +220,27 @@ impl Operations {
             Uuid::parse_str(&saved_id).ok().map(ExecutionId::from_uuid)
         };
         if let Some(id) = id {
-            self.run(false, move |api| api.execution_result(id), cx);
+            self.run(Operation::Read(id), cx);
         } else {
             self.input_error(anyhow::anyhow!("Введите ID выполнения в формате UUID"), cx);
         }
     }
 
-    fn run(
-        &mut self,
-        is_submission: bool,
-        request: impl FnOnce(&Api) -> Result<ExecutionResult> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    fn run(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        let is_submission = matches!(operation, Operation::Submit(_));
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         let (group, request) = {
             let workspace = workspace.read(cx);
-            (workspace.windows.clone(), workspace.core_job(request, cx))
+            let request = workspace.core_job(
+                move |api| match operation {
+                    Operation::Submit(request) => api.submit_aggregate(&request),
+                    Operation::Read(id) => api.execution_result(id),
+                },
+                cx,
+            );
+            (workspace.windows.clone(), request)
         };
         self.input_error = None;
         self.state.update(cx, |state, cx| {

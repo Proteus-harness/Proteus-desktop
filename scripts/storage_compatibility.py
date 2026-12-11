@@ -8,11 +8,11 @@ import subprocess
 import tempfile
 
 
-def verify_storage(base, module_specs):
-    for manifest, spec in module_specs:
-        for backend in spec.get("exports", {}).get("session_storage", []):
+def verify_storage(base, module_exports):
+    for manifest, command, exports in module_exports:
+        for backend in exports.get("session_storage", []):
             try:
-                _verify_backend(base.resolve(), spec["command"], backend)
+                _verify_backend(base.resolve(), command, backend)
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
                 detail = str(error).split("\n", 1)[0][:600]
                 raise SystemExit(

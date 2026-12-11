@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-use crate::tabs::{Pane, PaneId, TabLayout};
-use crate::ui::{drag, prefs};
+use crate::tabs::{Pane, PaneId};
+use crate::ui::prefs;
 
 /// How far above and below a strip the pointer still counts as over it.
 const REACH_Y: Pixels = px(8.);
@@ -46,8 +46,6 @@ impl TabArrangement {
 
 /// How one strip is drawn this frame.
 pub(super) struct Frame {
-    /// The tab being dragged, if a tab is.
-    pub dragging: Option<String>,
     /// Gap among the other tabs of this strip that stays open.
     pub open_gap: Option<usize>,
     pub generation: u64,
@@ -58,35 +56,27 @@ pub(super) struct Frame {
 pub(super) fn frame(
     arrangement: &TabArrangement,
     pane: &Pane,
-    layout: &TabLayout,
+    dragging: Option<&str>,
     cx: &App,
 ) -> Frame {
-    let dragging = drag::current(cx)
-        .and_then(|key| key.strip_prefix("tab:"))
-        .filter(|id| layout.contains(id))
-        .map(str::to_string);
     arrangement.update(|state| {
-        if state.dragging != dragging {
+        if state.dragging.as_deref() != dragging {
             if dragging.is_none() {
                 state.bounds.clear();
             }
-            state.dragging = dragging.clone();
+            state.dragging = dragging.map(str::to_owned);
             state.generation += 1;
             state.target = Target::Home;
         }
         let open_gap = match state.target {
             Target::At(at, index) if at == pane.id => Some(index),
             Target::At(..) => None,
-            Target::Home => dragging
-                .as_deref()
-                .and_then(|id| pane.tabs.iter().position(|tab| tab == id)),
+            Target::Home => dragging.and_then(|id| pane.tabs.iter().position(|tab| tab == id)),
         };
         let gap_width = dragging
-            .as_ref()
             .and_then(|id| state.bounds.get(id))
             .map_or(px(120. * prefs::scale(cx)), |bounds| bounds.size.width);
         Frame {
-            dragging,
             open_gap,
             generation: state.generation,
             gap_width,
@@ -230,7 +220,7 @@ mod tests {
         );
         app.update(|cx| {
             prefs::init_in_memory(cx);
-            frame(&second, &pane, &TabLayout::default(), cx);
+            frame(&second, &pane, None, cx);
         });
         assert_eq!(drop_before(&first, &pane, "a"), Some(Some("c".into())));
         assert_eq!(first.0.borrow().bounds["a"].size.width, px(80.));

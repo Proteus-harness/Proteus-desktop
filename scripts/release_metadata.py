@@ -1,5 +1,4 @@
 """Source identity and notices shared by local portable and release packaging."""
-import json
 import os
 import platform
 import re
@@ -7,6 +6,7 @@ import shutil
 import subprocess
 import tomllib
 
+import package_record
 from component_names import SOURCE_NAMES, primary_license_files
 
 
@@ -19,8 +19,12 @@ def command(args, cwd):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
+def package_version(path):
+    return tomllib.loads(path.read_text())["package"]["version"]
+
+
 def version(desktop):
-    value = tomllib.loads((desktop / "Cargo.toml").read_text())["package"]["version"]
+    value = package_version(desktop / "Cargo.toml")
     if not re.fullmatch(VERSION_PATTERN, value):
         raise SystemExit(f"Invalid portable version: {value}")
     return value
@@ -58,19 +62,21 @@ def source_record(name, root):
     }
 
 
+def _compiler_environment(root, forge):
+    record = {tool: command([tool, "--version"], root) for tool in ("rustc", "cargo")}
+    if forge:
+        record["forge"] = forge
+    return record
+
+
 def forge_build_environment(root):
-    if forge := os.environ.get("PROTEUS_FORGE_VERSION"):
-        return {
-            "rustc": command(["rustc", "--version"], root),
-            "cargo": command(["cargo", "--version"], root),
-            "forge": forge,
-        }
-    return {}
+    forge = os.environ.get("PROTEUS_FORGE_VERSION")
+    return _compiler_environment(root, forge) if forge else {}
 
 
-def manifest(desktop, core, modules, extensions):
-    from runtime_paths import desktop_compatibility
-    roots = {"desktop": desktop, "core": core, "modules": modules, "extensions": extensions}
+def manifest(roots):
+    from runtime_paths import NODE_MINIMUM, desktop_compatibility
+    desktop = roots["desktop"]
     sources = {name: source_record(name, roots[component])
                for component, name in SOURCE_NAMES.items()}
     return {
@@ -79,16 +85,14 @@ def manifest(desktop, core, modules, extensions):
         "platform": {"os": platform.system(), "architecture": platform.machine(),
                      "libc": list(platform.libc_ver())},
         "build_environment": {
-            "rustc": command(["rustc", "--version"], desktop),
-            "cargo": command(["cargo", "--version"], desktop),
-            **({"forge": forge} if (forge := os.environ.get("PROTEUS_FORGE_VERSION")) else {}),
+            **_compiler_environment(desktop, os.environ.get("PROTEUS_FORGE_VERSION")),
             "node": command(["node", "--version"], desktop),
             "python": platform.python_version(),
         },
         "sources": sources,
         **desktop_compatibility(desktop),
         "runtime_requirements": {
-            "node": ">=22.18", "python": ">=3.11", "git": "system",
+            "node": f">={NODE_MINIMUM}", "python": ">=3.11", "git": "system",
             "ripgrep": "system", "bubblewrap": "Linux restricted profiles only",
             "desktop": "Linux graphical session and GPUI shared libraries",
         },
@@ -161,9 +165,8 @@ NOTICE_README = (
     )
 
 
-def write_manifest(portable, desktop, core, modules, extensions):
-    record = manifest(desktop, core, modules, extensions)
-    destination = portable / "share/release-sources.json"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(record, indent=2) + "\n")
+def write_manifest(portable, roots):
+    record = manifest(roots)
+    package_record.path(portable).parent.mkdir(parents=True, exist_ok=True)
+    package_record.write(portable, record)
     return record

@@ -2,6 +2,7 @@
 //! One row of [`Tree`]: an item like a Zed list item or a section header
 //! like the Zed git panel's, with indent guides.
 
+use super::rows::RowTarget;
 use super::toggle;
 use super::tree::Tree;
 use crate::declarative::tree::{Check, Row};
@@ -70,8 +71,9 @@ impl Tree {
                     .bg(if lit { lit_line } else { line })
             })
         });
-        let checkbox = row.checked.map(|state| match index {
-            Some(index) => self.checkbox(index, state, cx).into_any_element(),
+        let target = index.map(|index| RowTarget::new(index, &row.id));
+        let checkbox = row.checked.map(|state| match &target {
+            Some(target) => self.checkbox(target.clone(), state, cx).into_any_element(),
             None => toggle::checkbox(id.clone(), state, cx).into_any_element(),
         });
         let anchor = TooltipAnchor::default();
@@ -118,10 +120,13 @@ impl Tree {
                 |element| element.child(crate::ui::selection::focus(cx)),
             )
             .when_some(hint, |element, hint| element.tip_text(hint));
-        let Some(index) = index else {
+        let Some(target) = target else {
             return element.into_any_element();
         };
         let element = element.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            let Some(index) = this.resolve_target(&target) else {
+                return;
+            };
             let row = this.row_data(index);
             if row.header() {
                 let event = if row.expanded == Some(true) {
@@ -225,11 +230,15 @@ impl Tree {
             )
     }
 
-    fn checkbox(&self, index: usize, state: Check, cx: &mut Context<Self>) -> Stateful<Div> {
-        toggle::checkbox(("tree-check", index), state, cx).on_click(cx.listener(
+    fn checkbox(&self, target: RowTarget, state: Check, cx: &mut Context<Self>) -> Stateful<Div> {
+        toggle::checkbox(("tree-check", target.index), state, cx).on_click(cx.listener(
             move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.act_at(index, "check", cx);
+                if let Some(index) = this.resolve_target(&target)
+                    && this.row_data(index).checked.is_some()
+                {
+                    this.act_at(index, "check", cx);
+                }
             },
         ))
     }

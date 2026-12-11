@@ -97,7 +97,8 @@ other = []
              patch.object(portable, "prepare_desktop") as prepare, \
              patch.object(portable, "install_file"), \
              patch.object(portable.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")):
-            portable.install_core(self.root / "stage", self.root / "core", ["--release"])
+            portable.install_core(self.root / "stage", self.root / "core", ["--release"],
+                                  {"CARGO_PROFILE_RELEASE_STRIP": "none"})
         prepare.assert_not_called()
         self.assertEqual(build.call_args.kwargs["environ"]["CARGO_PROFILE_RELEASE_STRIP"], "none")
 

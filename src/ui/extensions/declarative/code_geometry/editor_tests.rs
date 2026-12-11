@@ -19,8 +19,10 @@ impl Render for Fence {
         let width = Width::Editor(self.editor.clone(), true);
         self.measured
             .set(width.measure(&"measured-fence".into(), window, cx));
+        let rows = self.editor.read(cx).presentation_buffer_line_count();
+        assert_eq!(rows, code_block::preview_rows(&self.source));
         let height = embedded_editor_height(
-            code_block::preview_rows(&self.source),
+            rows,
             cx.theme().mono_font_size * 1.5,
             false,
             horizontal_track_height(cx),

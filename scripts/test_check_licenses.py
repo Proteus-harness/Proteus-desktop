@@ -139,6 +139,13 @@ class CheckLicensesTests(unittest.TestCase):
                     self.assertEqual(len(errors), 1, errors)
                     self.assertIn(f"{manifest}: license must be one of", errors[0])
 
+    def test_conflicting_license_name_does_not_depend_on_its_link_target(self):
+        crate = self.crate("crates/fixture", "Apache-2.0")
+        self.link_license(crate, "Apache-2.0")
+        other = crate / "LICENSE-GPL"
+        other.symlink_to("missing")
+        self.assertEqual(check_licenses.check(self.root), [f"{other}: contradicts license Apache-2.0"])
+
     def test_gpl_and_apache_links_still_required_including_vendor(self):
         for path, license in (("crates/app", "GPL-3.0-or-later"),
                               ("vendor/apache-library", "Apache-2.0")):
@@ -248,6 +255,27 @@ class CheckLicensesTests(unittest.TestCase):
         with patch.object(os, "scandir", observe):
             self.assertEqual(check_licenses.check(self.root), [])
         self.assertEqual(scanned, [])
+
+    def test_manifest_lookup_reuses_walk_for_directories_without_candidates(self):
+        empty = self.root / "only-sources/deep"
+        empty.mkdir(parents=True)
+        (empty / "lib.rs").touch()
+        alias = self.root / "variant"
+        alias.mkdir()
+        (alias / "cargo.TOML").write_text("[workspace]\n")
+        linked = self.root / "linked"
+        linked.mkdir()
+        (linked / "Cargo.toml").symlink_to(self.root / "Cargo.toml")
+        expected = sorted(path for directory in (self.root, alias, linked)
+                          for path in directory.glob("Cargo.toml"))
+        literal = Path.glob
+        looked_up = []
+        def observe(directory, pattern):
+            looked_up.append(directory)
+            return literal(directory, pattern)
+        with patch.object(Path, "glob", observe):
+            self.assertEqual(sorted(check_licenses.package_manifests(self.root)), expected)
+        self.assertCountEqual(looked_up, (self.root, alias, linked))
 
     def test_workspace_root_manifest_is_read_once(self):
         manifest = self.root / "Cargo.toml"

@@ -166,7 +166,13 @@ pub(super) fn keyboard_target(
 
 impl Position {
     pub fn sample(&self, now: Instant) -> Pixels {
-        self.from + (self.target - self.from) * motion::ease_enter(self.tween.linear(now))
+        let progress = self.tween.linear(now);
+        if progress == 1. {
+            // Interpolation can round away from a fractional endpoint and keep
+            // requesting frames even after the tween has finished.
+            return self.target;
+        }
+        self.from + (self.target - self.from) * motion::ease_enter(progress)
     }
 }
 
@@ -354,5 +360,32 @@ mod tests {
         }
         assert_eq!(virtual_displacement(2, 6, true, 6), Less);
         assert_eq!(virtual_displacement(8, 4, true, 4), Equal);
+    }
+
+    #[::core::prelude::v1::test]
+    fn fractional_destination_stops_requesting_frames_at_the_deadline() {
+        let now = Instant::now();
+        let mut shift = super::Shift::default();
+        shift.update(px(8192.), now, false);
+        let target = px(19.2);
+        assert!(shift.update(target, now, true).1);
+        assert_eq!(
+            shift.update(target, now + motion::FAST, true),
+            (target, false)
+        );
+
+        let sizes = heights(&[("a", 8192.), ("b", 19.2), ("c", 40.)]);
+        let mut arrangement = Arrangement::default();
+        arrangement.layout(ids(&["a", "b", "c"]), &sizes, px(0.), now, true);
+        arrangement.layout(ids(&["b", "c", "a"]), &sizes, px(0.), now, true);
+        let (shown, moving) = arrangement.layout(
+            ids(&["b", "c", "a"]),
+            &sizes,
+            px(0.),
+            now + motion::BASE,
+            true,
+        );
+        assert_eq!(shown["c"], target);
+        assert!(!moving);
     }
 }

@@ -129,9 +129,9 @@ impl Workspace {
                     .xsmall(),
                 false,
                 {
-                    let (dir, mark) = (dir.clone(), mark.clone());
+                    let dir = dir.clone();
                     let workspace = workspace.clone();
-                    move |menu, _, _| session_menu::build(menu, &dir, mark.clone(), &workspace)
+                    move |menu, _, cx| session_menu::build(menu, &dir, &workspace, cx)
                 },
             );
             h_flex()
@@ -187,11 +187,15 @@ impl Workspace {
                 Some(input) => div()
                     .flex_1()
                     .min_w_0()
-                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            this.finish_rename(false, cx);
-                            this.session_list.focus.focus(window, cx);
+                    .capture_key_down(cx.listener({
+                        let editor = input.entity_id();
+                        move |this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape"
+                                && this.finish_rename(editor, false, cx)
+                            {
+                                cx.stop_propagation();
+                                this.session_list.focus.focus(window, cx);
+                            }
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -284,9 +288,7 @@ impl Workspace {
             row
         };
         let row = row
-            .right_click_menu(move |menu, _, _| {
-                session_menu::build(menu, &dir, mark.clone(), &workspace)
-            })
+            .right_click_menu(move |menu, _, cx| session_menu::build(menu, &dir, &workspace, cx))
             .trigger_style(StyleRefinement::default().w_full());
         let Some((card_id, card_title, last_change, details)) = card else {
             return row.into_any_element();

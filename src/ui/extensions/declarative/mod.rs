@@ -263,24 +263,6 @@ pub(super) fn surface(
     surface_view(view, cx)
 }
 
-/// Production surface composed into a host scroller (for example Activity).
-/// It keeps the normal shared runtime and session routing.
-pub(super) fn embedded_surface(
-    host: Host,
-    kind: SurfaceKind,
-    argument: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) -> SurfaceView {
-    let runtime = runtime(&host, window, cx).expect("catalog lists installed extensions only");
-    let view = cx.new(|cx| {
-        let mut view = DeclarativeView::new(runtime, host, kind, argument, window, cx);
-        view.embedded = true;
-        view
-    });
-    surface_view(view, cx)
-}
-
 /// Shared native focus and rehost adapter. Host isolation and runtime choice
 /// stay with the caller that constructs the declarative view.
 fn surface_view(view: Entity<DeclarativeView>, cx: &App) -> SurfaceView {

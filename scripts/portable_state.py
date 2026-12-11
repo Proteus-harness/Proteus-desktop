@@ -1,20 +1,23 @@
-"""Ready-package validation, provenance and transactional publication; no builds."""
-from contextlib import contextmanager
-import fcntl
+"""Ready-package validation, provenance and component staging; no builds."""
 import hashlib
 import json
 import os
 import shutil
-import stat
 from pathlib import Path
 
-from runtime_paths import (desktop_compatibility, validate_command, validate_extension_protocol,
+import package_record
+from runtime_paths import (binary_paths, desktop_compatibility, validate_command, validate_extension_protocol,
                            verify_feature_requirements, verify_installed_extension_id)
 from storage_compatibility import verify_storage
+from extension_packages import source_packages
 
-from component_names import SOURCE_NAMES, primary_license_files
+from component_names import HOOK_LAUNCHERS, SOURCE_NAMES, primary_license_files
 
 COMPONENTS = tuple(SOURCE_NAMES)
+# Owned Cargo executables; unlike module workers they have no package manifest.
+COMPONENT_BINARIES = {"core": "proteus", "desktop": "proteus-native"}
+READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()),
+                     "proteus-native", "install-shortcut")
 
 
 def _installed_extension_manifests(root, *, require_visible):
@@ -42,12 +45,11 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
     base only needs to be complete, so replacing both can repair a mismatch.
     """
     try:
-        record = json.loads((base / "share/release-sources.json").read_text())
-        required = ("bin/proteus", "bin/proteus-native", "proteus-native",
-                    "install-shortcut", "share/system_proxy.py")
+        record = package_record.read(base)
+        required = (*READY_EXECUTABLES, "share/system_proxy.py")
         if any(not (base / name).is_file() for name in required):
             raise ValueError("missing runtime or launcher")
-        for name in ("bin/proteus", "bin/proteus-native", "proteus-native", "install-shortcut"):
+        for name in READY_EXECUTABLES:
             if not os.access(base / name, os.X_OK):
                 raise ValueError(f"not executable: {name}")
         if any(not (base / "share" / name).is_dir()
@@ -71,7 +73,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
                 path.is_file() for path in (base / "share/configs").rglob("*")):
             raise ValueError("empty runtime assets")
         extension_specs = []
-        module_specs = []
+        module_exports = []
         for path in manifests + modules:
             spec = json.loads(path.read_text())
             is_extension = path.name == "extension.json"
@@ -85,8 +87,9 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
                 raise ValueError(f"missing executable for {path}")
             if is_extension:
                 extension_specs.append((path, spec))
-            else:
-                module_specs.append((path, spec))
+            elif verify_compatibility and "exports" in spec:
+                # Only the final storage probe needs this module after its command check.
+                module_exports.append((path, command, spec["exports"]))
         # Like the compatibility gate, require each protocol to be present
         # and usable in a set. This completeness check does not compare it
         # with the Desktop protocol or reject an older repairable base.
@@ -113,12 +116,15 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
             raise SystemExit("Packaged Desktop requires nonempty share/settings-migration.py; "
                              "include desktop in --components to restore it")
     if verify_compatibility:
-        _verify_packaged_extensions(record, extension_specs)
+        _verify_extensions_for_record(
+            record, extension_specs,
+            "Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions",
+        )
     if verify_compatibility or desktop_update is not None:
         for path, spec in extension_specs:
             verify_installed_extension_id(path, spec.get("id"))
     if verify_compatibility:
-        verify_storage(base, module_specs)
+        verify_storage(base, module_exports)
     return record
 
 
@@ -149,38 +155,31 @@ def _required_desktop_protocol(record):
         raise SystemExit(f"Invalid ready Desktop provenance: {error}; explicitly rebuild Desktop first") from error
 
 
-def _verify_packaged_extensions(record, specs):
-    """Validate the final package, without blocking repairs of the input base."""
+def _verify_extensions_for_record(record, specs, mismatch):
     expected = _required_desktop_protocol(record)
     protocols, requirements = _extension_compatibility(specs)
     if protocols != {expected}:
-        raise SystemExit("Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions")
+        raise SystemExit(mismatch)
     verify_feature_requirements(requirements, record.get("desktop_features"))
 
 
 def verify_extension_source(extensions, record):
-    expected = _required_desktop_protocol(record)
-    protocols, requirements = _extension_compatibility(_extension_specs(extensions / "packages"))
-    if protocols != {expected}:
-        raise SystemExit("Selected extensions use another protocol than the ready Desktop; "
-                         "explicitly select --components desktop extensions")
-    verify_feature_requirements(requirements, record.get("desktop_features"))
+    _verify_extensions_for_record(
+        record, _extension_specs(source_packages(extensions)),
+        "Selected extensions use another protocol than the ready Desktop; explicitly select --components desktop extensions",
+    )
 
 
 def binary_hashes(stage, module_digests):
+    stage = stage.resolve()
     result = {}
-    for binary in sorted((stage / "bin").iterdir()):
-        if binary.is_file():
-            if binary in module_digests:
-                result[binary.name] = module_digests[binary]
-                continue
-            with binary.open("rb") as stream:
-                result[binary.name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    # Extension executables live outside bin; record those actual shipped bytes too.
-    for path in sorted((stage / "share/extensions").glob("*/extension.json")):
-        program = path.parent / json.loads(path.read_text())["command"][0]
-        with program.open("rb") as stream:
-            result[str(program.relative_to(stage))] = hashlib.file_digest(stream, "sha256").hexdigest()
+    for program in binary_paths(stage):
+        key = program.name if program.parent == stage / "bin" else str(program.relative_to(stage))
+        if program in module_digests:
+            result[key] = module_digests[program]
+        else:
+            with program.open("rb") as stream:
+                result[key] = hashlib.file_digest(stream, "sha256").hexdigest()
     return result
 
 
@@ -213,7 +212,7 @@ def clear_modules(stage):
         retired_programs.discard(OPENCODE_LAUNCHER)
     for program in retired_programs:
         (stage / program).unlink(missing_ok=True)
-    for name in ("proteus-hook-worker", "proteus-claude-hooks-inspect"):
+    for name in HOOK_LAUNCHERS:
         (stage / "bin" / name).unlink(missing_ok=True)
     for item in root.glob("*"):
         if item == preserved:
@@ -222,51 +221,3 @@ def clear_modules(stage):
             shutil.rmtree(item)
         else:
             item.unlink()
-
-
-@contextmanager
-def update_lock(destination):
-    """Serialize cooperating updates of one Linux portable, including its base read."""
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    # Keep this inode after close: unlinking would split existing waiters from
-    # new entrants. The sibling stays stable while the package is renamed.
-    path = destination.parent / f".{destination.name}.update.lock"
-    with path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        # Do not build or stage an update that is already unable to publish.
-        _publish_state(destination)
-        yield
-
-
-def _publish_state(destination):
-    previous = destination.with_name(destination.name + ".previous")
-    # The rollback name is occupied even if its link target is unavailable.
-    try:
-        previous.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        raise SystemExit(f"Unresolved previous package at {previous}; inspect it before retrying")
-    # Only a directory can be moved aside and retired by rmtree after commit.
-    try:
-        mode = destination.lstat().st_mode
-    except FileNotFoundError:
-        return previous, False
-    if not stat.S_ISDIR(mode):
-        raise SystemExit(f"Expected package directory at {destination}; inspect it before retrying")
-    return previous, True
-
-
-def publish(stage, destination):
-    """Rollback on a failed final rename; the old package survives all build failures."""
-    previous, had_previous = _publish_state(destination)
-    if had_previous:
-        destination.rename(previous)
-    try:
-        stage.rename(destination)
-    except BaseException:
-        if had_previous:
-            previous.rename(destination)
-        raise
-    if had_previous:
-        shutil.rmtree(previous)

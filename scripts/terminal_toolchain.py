@@ -21,7 +21,9 @@ import subprocess
 import tarfile
 
 ZIG_VERSION = "0.17.0"
-ZIG_URL = "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz"
+ZIG_DISTRIBUTION = f"zig-x86_64-linux-{ZIG_VERSION}"
+ZIG_ARCHIVE = f"{ZIG_DISTRIBUTION}.tar.xz"
+ZIG_URL = f"https://ziglang.org/download/{ZIG_VERSION}/{ZIG_ARCHIVE}"
 ZIG_SHA256 = "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
 # Exact upstream revisions and Zig package content hashes from Ghostty 83fb956.
 # Primary project archives avoid the deps.files.ghostty.org mirror, which may
@@ -45,15 +47,8 @@ PACKAGES = [
 
 
 def _archive_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    buffer = memoryview(bytearray(256 * 1024))
     with path.open("rb") as stream:
-        while True:
-            count = stream.readinto(buffer)
-            if not count:
-                break
-            digest.update(buffer[:count])
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @contextmanager
@@ -142,10 +137,8 @@ def receipt_valid(receipt: object, specification: dict) -> bool:
         return False
 
 
-def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = None) -> dict[str, str]:
-    root = (root or Path(__file__).resolve().parents[1]).resolve()
+def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, str]:
     environment = dict(os.environ if environ is None else environ)
-    tools = root / "build/tools"
     explicit = environment.get("ZIG")
     zig = explicit or shutil.which("zig", path=environment.get("PATH"))
     verified = None
@@ -159,9 +152,9 @@ def _prepare_locked(root: Path | None = None, environ: dict[str, str] | None = N
     if not zig:
         if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
             raise RuntimeError(f"Install Zig {ZIG_VERSION} and set ZIG for this platform")
-        archive = tools / "zig-x86_64-linux-0.17.0.tar.xz"
+        archive = tools / ZIG_ARCHIVE
         download(ZIG_URL, archive, ZIG_SHA256)
-        binary = tools / "zig-x86_64-linux-0.17.0/zig"
+        binary = tools / ZIG_DISTRIBUTION / "zig"
         # The binary path already exists while tar is still writing its bytes.
         # Only a completed extraction may be reused on the next build.
         extracting = tools / (binary.parent.name + ".extracting")
@@ -240,7 +233,7 @@ def prepare(root: Path | None = None, environ: dict[str, str] | None = None) -> 
     # Serialize the shared download, normalization and receipt paths.
     with (tools / ".ghostty-setup.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _prepare_locked(root, environ)
+        return _prepare_locked(tools, environ)
 
 
 def main() -> None:

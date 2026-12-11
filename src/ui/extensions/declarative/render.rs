@@ -325,11 +325,8 @@ impl DeclarativeView {
                 id, flush, mono, ..
             } => {
                 let mono = mono.then(|| cx.theme().mono_font_family.clone());
-                let settings = self
-                    .fields
-                    .inputs
-                    .get(id)
-                    .is_some_and(|input| input.settings);
+                let input = self.fields.inputs.get(id);
+                let settings = input.is_some_and(|input| input.settings);
                 div()
                     .w_full()
                     .min_w_0()
@@ -343,7 +340,7 @@ impl DeclarativeView {
                         }
                     })
                     .when_some(mono, |field, family| field.font_family(family))
-                    .children(self.fields.inputs.get(id).map(|input| {
+                    .children(input.map(|input| {
                         match &input.state {
                             super::fields::Text::Line(state) => kit::input(state)
                                 .w_full()
@@ -357,9 +354,8 @@ impl DeclarativeView {
                                     kit::textarea(state, cx)
                                 };
                                 super::fields::textarea::render(
-                                    self,
+                                    input,
                                     id,
-                                    input.grow,
                                     state,
                                     area.small().w_full(),
                                     cx,
@@ -482,7 +478,7 @@ impl DeclarativeView {
             Node::Steps { id, .. } => div()
                 .w_full()
                 .p_1()
-                .children(self.steps.get(id).cloned())
+                .children(self.fields.steps.get(id).cloned())
                 .into_any_element(),
             Node::Sortable { id, items, action } => {
                 let rows = items

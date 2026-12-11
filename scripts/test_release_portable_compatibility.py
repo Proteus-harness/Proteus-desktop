@@ -44,7 +44,7 @@ def load(name, filename):
 def load_portable():
     state = load("_compatibility_state", "portable_state.py")
     replacements = {
-        "sources": module("sources", resolve=forbidden, copy_tracked=forbidden),
+        "sources": module("sources", source_resolver=forbidden, copy_tracked=forbidden),
         "limits": module("limits", limit=forbidden),
         "cargo_binary": module("cargo_binary", build_binary=forbidden),
         "desktop_toolchain": module("desktop_toolchain", prepare_desktop=forbidden),
@@ -183,10 +183,10 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.set_native()
         extension_files(self.source["extensions"] / "packages")
         seed(p.PORTABLE, self.state)
-        p.resolve = Mock(side_effect=self.source.__getitem__)
+        p.source_resolver = Mock(return_value=self.source.__getitem__)
         p.limit = Mock()
-        p.install_desktop = Mock(side_effect=lambda stage, flags: desktop_files(stage))
-        p.install_core = Mock(side_effect=lambda stage, core, flags: core_files(stage))
+        p.install_desktop = Mock(side_effect=lambda stage, flags, env: desktop_files(stage))
+        p.install_core = Mock(side_effect=lambda stage, core, flags, env: core_files(stage))
         p.assemble_modules = Mock()
         p.require_node = Mock()
         p.install_component_notices = lambda stage, name, root: put(stage / "share/licenses" / name / "LICENSE")
@@ -208,7 +208,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.archive = Mock(wraps=p.archive)
 
     def set_native(self):
-        put(self.portable.NATIVE / "src/declarative/protocol.rs",
+        put(self.portable.NATIVE / "src/declarative/protocol/advertised.rs",
             f"pub const PROTOCOL: u32 = {self.protocol};\n"
             f"pub const FEATURES: &[&str] = &{json.dumps(self.features)};\n")
 
@@ -232,7 +232,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertFalse(self.portable.PORTABLE.with_suffix(".previous").exists())
 
     def test_core_refresh_cannot_publish_only_empty_config_directories(self):
-        def install(stage, core, flags):
+        def install(stage, core, flags, env):
             core_files(stage)
             config = stage / "share/configs/default.config.toml"
             config.unlink()
@@ -444,13 +444,13 @@ class PortableCompatibilityTests(unittest.TestCase):
                     helper.touch()
                 self.assert_rejected_unchanged(["--components", "core"], "settings-migration.py")
                 self.portable.install_core.assert_not_called()
-                self.portable.resolve.assert_not_called()
+                self.portable.source_resolver.assert_not_called()
                 self.run_main(["--components", "desktop"])
                 self.assertTrue(helper.read_bytes())
                 self.portable.publish.reset_mock()
 
     def test_incomplete_desktop_assembly_preserves_working_settings_helper(self):
-        def broken(stage, flags):
+        def broken(stage, flags, env):
             desktop_files(stage)
             (stage / "share/settings-migration.py").unlink()
 
@@ -473,7 +473,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p = self.portable
         self.features = ["old.snapshot.v1"]
         self.set_native()
-        protocol_file = p.NATIVE / "src/declarative/protocol.rs"
+        protocol_file = p.NATIVE / "src/declarative/protocol/advertised.rs"
         original = Path.read_text
         reads = []
 
@@ -482,7 +482,7 @@ class PortableCompatibilityTests(unittest.TestCase):
                 reads.append(path)
             return original(path, *args, **kwargs)
 
-        def rebuild(stage, flags):
+        def rebuild(stage, flags, env):
             desktop_files(stage)
             self.features = [FEATURE, FEATURE]
             self.set_native()
@@ -499,7 +499,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         native = self.portable.NATIVE
         self.features = [FEATURE, FEATURE]
         self.set_native()
-        protocol_file = native / "src/declarative/protocol.rs"
+        protocol_file = native / "src/declarative/protocol/advertised.rs"
         original = Path.read_text
         reads = []
 
@@ -517,7 +517,8 @@ class PortableCompatibilityTests(unittest.TestCase):
         extension_files(folder, required=[FEATURE])
         with patch.dict(sys.modules, {"portable_state": self.state}), \
              patch.object(Path, "read_text", observe):
-            manifest = release.manifest(native, self.root, self.root, self.root)
+            manifest = release.manifest({"desktop": native, "core": self.root,
+                                         "modules": self.root, "extensions": self.root})
             self.assertEqual(reads, [protocol_file])
             self.assertEqual(manifest["desktop_protocol"], self.protocol)
             self.assertEqual(manifest["desktop_features"], [FEATURE])
@@ -571,7 +572,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.features = [FEATURE]
         self.set_native()
         self.run_main(["--reuse-binaries"])
-        self.portable.resolve.assert_not_called()
+        self.portable.source_resolver.assert_not_called()
         self.portable.install_desktop.assert_not_called()
         self.portable.install_core.assert_not_called()
         self.portable.run.assert_not_called()
@@ -617,7 +618,7 @@ class PortableCompatibilityTests(unittest.TestCase):
     def test_incompatible_reuse_is_rejected(self):
         extension_files(self.portable.PORTABLE / "share/extensions", 4, [FEATURE])
         self.assert_rejected_unchanged(["--reuse-binaries"], "unsupported.*" + FEATURE)
-        self.portable.resolve.assert_not_called()
+        self.portable.source_resolver.assert_not_called()
         self.portable.run.assert_not_called()
 
     def test_each_compatibility_gate_reads_its_extension_manifests_once(self):
@@ -792,7 +793,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         base = self.portable.PORTABLE
         before = snapshot(base)
 
-        def fail(stage, _flags):
+        def fail(stage, _flags, _env):
             self.assertFalse((stage / "bin/proteus-native").exists())
             raise OSError(errno.ENOSPC, "synthetic out of disk space")
 
@@ -838,6 +839,17 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.install_desktop.assert_not_called()
         self.portable.install_core.assert_not_called()
         self.portable.publish.assert_called_once()
+
+    def test_partial_hash_inventory_uses_the_release_extension_path_contract(self):
+        p = self.portable
+        # Both targets stay in the fixture. Debug packaging must reject the same
+        # linked program directory as release-symbol and smoke enumeration.
+        sample = p.PORTABLE / "share/extensions/sample"
+        (sample / "bin").rename(sample / "actual-bin")
+        (sample / "bin").symlink_to("actual-bin", target_is_directory=True)
+        with self.assertRaisesRegex(SystemExit, "linked executable directory"):
+            self.run_main(["--components", "core", "--debug"])
+        p.publish.assert_not_called()
 
     def test_partial_release_hashes_stripped_worker_once_for_both_records(self):
         p = self.portable
@@ -1019,7 +1031,7 @@ class PortableCompatibilityTests(unittest.TestCase):
                     self.assertIn("pinned Core, Modules and Extensions", output)
                     self.assertIn("Desktop uses this checkout", output)
                 self.assertEqual(snapshot(self.root), before)
-        self.portable.resolve.assert_not_called()
+        self.portable.source_resolver.assert_not_called()
         self.portable.publish.assert_not_called()
         self.portable.run.assert_not_called()
 

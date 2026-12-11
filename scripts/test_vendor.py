@@ -19,8 +19,6 @@ import subprocess
 import sys
 import tomllib
 
-from desktop_toolchain import prepare_desktop
-
 ROOT = Path(__file__).resolve().parent.parent
 FEATURES = {
     "ghostty-vt": [],
@@ -52,18 +50,22 @@ def source_links(source, destination):
         elif link.exists():
             raise ValueError(f"Refusing to replace a non-link in vendor projection: {link}")
         link.symlink_to(target, target_is_directory=entry.is_dir())
+    return entries.keys()
 
 
-def development_profiles(original, profiles):
+def development_profiles(original, local_profiles, profiles):
     """Share the host's dev/test settings without importing release overrides."""
-    # Published manifests use ordinary table headings. Replace only the
-    # projected dev/test tables; upstream source and release tables stay intact.
-    lines, skip = [], False
-    for line in original.splitlines(keepends=True):
-        if re.match(r"\s*\[", line):
-            skip = bool(re.match(r"\s*\[profile\.(?:dev|test)(?:\.|\])", line))
-        if not skip:
-            lines.append(line)
+    if isinstance(local_profiles, dict) and local_profiles.keys() & {"dev", "test"}:
+        # Published manifests with existing overrides use ordinary table headings.
+        lines, skip = [], False
+        for line in original.splitlines(keepends=True):
+            if re.match(r"\s*\[", line):
+                skip = bool(re.match(r"\s*\[profile\.(?:dev|test)(?:\.|\])", line))
+            if not skip:
+                lines.append(line)
+    else:
+        # No profile section to replace. A heading inside a string is package data.
+        lines = [original]
 
     def table(path, values):
         heading = ".".join(json.dumps(part) for part in path)
@@ -83,14 +85,17 @@ def development_profiles(original, profiles):
     return "".join(lines)
 
 
-def read_host_manifest(root):
-    return tomllib.loads((root / "Cargo.toml").read_text())
+def host_inputs(root):
+    """Read the profile/patch policy and the lock seed for these projections."""
+    config = tomllib.loads((root / "Cargo.toml").read_text())
+    seed = (root / "Cargo.lock").read_bytes()
+    return config, seed, hashlib.sha256(seed).digest()
 
 
-def toml_path(path):
+def toml_string(value):
     # TOML accepts Unicode scalars, not JSON's UTF-16 surrogate pairs.
     # DEL is legal in JSON strings but must stay escaped in TOML.
-    return json.dumps(str(path), ensure_ascii=False).replace("\x7f", r"\u007f")
+    return json.dumps(os.fspath(value), ensure_ascii=False).replace("\x7f", r"\u007f")
 
 
 def manifest(package, root=ROOT, *, host=None):
@@ -98,35 +103,43 @@ def manifest(package, root=ROOT, *, host=None):
     source = root / "vendor" / package
     destination = root / "build/verification/vendor" / package
     destination.mkdir(parents=True, exist_ok=True)
-    source_links(source, destination)
+    linked = source_links(source, destination)
     original = (source / "Cargo.toml").read_text()
     metadata = tomllib.loads(original)
-    # Cargo discovers an implicit src/lib.rs through the projected src link.
-    # There is no library path to rewrite in that case.
-    lib = metadata.get("lib", {}).get("path")
-    if lib is not None:
-        original = original.replace('path = ' + json.dumps(lib),
-                                    'path = ' + toml_path(source / lib), 1)
-    if isinstance(metadata["package"].get("build"), str):
-        build = metadata["package"]["build"]
-        original = original.replace('build = ' + json.dumps(build),
-                                    'build = ' + toml_path(source / build), 1)
-    if host is None:
-        host = read_host_manifest(root)
-    original = development_profiles(original, host.get("profile", {}))
-    patches = host["patch"]["crates-io"]
+    # Targets inside a projected source entry already resolve to the original
+    # checkout. Leave the TOML alone, including examples mentioning the path.
+    build = metadata["package"].get("build")
+    for key, value in (("path", metadata.get("lib", {}).get("path")),
+                       ("build", build if isinstance(build, str) else None)):
+        if value is None:
+            continue
+        parts = Path(value).parts
+        if parts and parts[0] in linked and ".." not in parts:
+            continue
+        # A target outside those links still needs its original source base.
+        original = original.replace(f"{key} = " + json.dumps(value),
+                                    f"{key} = " + toml_string(source / value), 1)
+    config, seed, digest = host_inputs(root) if host is None else host
+    original = development_profiles(original, metadata.get("profile", {}), config.get("profile", {}))
+    patches = config["patch"]["crates-io"]
     original += "\n[workspace]\n\n[patch.crates-io]\n"
+    own_source = source.resolve()
     for name, value in sorted(patches.items()):
-        if name != package:
-            original += f'{name} = {{ path = {toml_path(root / value["path"])} }}\n'
+        directory = root / value["path"]
+        if directory.resolve() == own_source:
+            continue
+        # Cargo keys may alias a package (including a second version of this
+        # crate). Preserve its identity; only the selected source is omitted.
+        identity = "".join(f"{field} = {toml_string(value[field])}, "
+                           for field in ("package", "version") if field in value)
+        key = name if re.fullmatch(r'[A-Za-z0-9_-]+', name) else toml_string(name)
+        original += f'{key} = {{ {identity}path = {toml_string(directory)} }}\n'
     path = destination / "Cargo.toml"
     if not path.exists() or path.read_text() != original:
         path.write_text(original)
     lock = destination / "Cargo.lock"
     # Cargo extends the seed with dev dependencies. Preserve that private graph
     # only while the production lock it was derived from is unchanged.
-    seed = (root / "Cargo.lock").read_bytes()
-    digest = hashlib.sha256(seed).digest()
     stamp = destination.with_name(f".{package}-lock-seed")
     if not lock.exists() or not stamp.exists() or stamp.read_bytes() != digest:
         stamp.unlink(missing_ok=True)
@@ -153,7 +166,7 @@ def main(argv=None):
     packages = dict.fromkeys(args.packages)
     # One snapshot for projection-only batches. Real builds can take time,
     # so keep reading live settings before each subsequent Cargo invocation.
-    host = read_host_manifest(ROOT) if args.prepare_only and len(packages) > 1 else None
+    host = host_inputs(ROOT) if args.prepare_only and len(packages) > 1 else None
     for package in packages:
         path = manifest(package, host=host)
         command = ["cargo", "test", "--manifest-path", str(path),
@@ -173,7 +186,9 @@ def main(argv=None):
         env = dict(os.environ)
         env.setdefault("CARGO_BUILD_JOBS", "2")
         if package == "ghostty-vt":
-            env = prepare_desktop(ROOT, environ=env)
+            # This standalone package needs Zig regardless of Desktop's default engine.
+            from terminal_toolchain import prepare
+            env = prepare(ROOT, env)
         if package == "gpui-base" and args.full:
             print("Base audit baseline had 26 existing shared failures; a full run is not a green release gate.", file=sys.stderr)
         result = subprocess.run(command, cwd=ROOT, env=env)

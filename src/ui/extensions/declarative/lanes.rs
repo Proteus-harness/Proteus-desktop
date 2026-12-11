@@ -14,19 +14,20 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub(super) type Lanes = Rows<LaneRows>;
 #[derive(Default)]
 pub(super) struct LaneRows {
     lanes: usize,
-    columns: Vec<Column>,
+    columns: Rc<[Column]>,
     weights: Vec<f32>,
     visible: Vec<bool>,
 }
 #[derive(Clone)]
 struct ColumnDrag {
     owner: EntityId,
+    columns: Weak<[Column]>,
     index: usize,
 }
 impl Render for ColumnDrag {
@@ -36,16 +37,21 @@ impl Render for ColumnDrag {
 }
 impl Lanes {
     pub fn set_columns(&mut self, columns: &[Column], cx: &mut Context<Self>) {
-        if self.kind.columns == columns {
+        if self.kind.columns.as_ref() == columns {
             return;
         }
-        self.kind.columns = columns.to_vec();
+        self.kind.columns = Rc::from(columns);
         self.kind.weights = columns.iter().map(|c| c.weight).collect();
         self.kind.visible = vec![true; columns.len()];
         cx.notify();
     }
 }
 impl LaneRows {
+    /// The extension can replace the schema while an old menu or drag is alive.
+    fn same_columns(&self, columns: &Weak<[Column]>) -> bool {
+        columns.ptr_eq(&Rc::downgrade(&self.columns))
+    }
+
     fn total(&self) -> f32 {
         let sum: f32 = self
             .weights
@@ -155,7 +161,6 @@ impl Kind for LaneRows {
         self.lanes = rows.iter().map(|r| r.width()).max().unwrap_or(1);
     }
     fn draw(&self, row: &Rc<Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
         h_flex()
             .id(("lanes-row", index))
             .relative()
@@ -173,6 +178,9 @@ impl Kind for LaneRows {
             ))
             .children(self.slots().map(|(i, column, width)| {
                 let cell = Self::slot(i, width, cx);
+                if column.kind == ColumnKind::Graph {
+                    return cell.child(self.graph(row, cx));
+                }
                 let text = row.cells.get(i).cloned().unwrap_or_default();
                 let content = h_flex()
                     .size_full()
@@ -180,7 +188,7 @@ impl Kind for LaneRows {
                     .px_2()
                     .min_w_0()
                     .when(column.kind == ColumnKind::Mono, |r| {
-                        r.font_family(theme.mono_font_family.clone()).text_xs()
+                        r.font_family(cx.theme().mono_font_family.clone()).text_xs()
                     })
                     .when(column.kind == ColumnKind::Person, |r| {
                         r.child(super::person::avatar(&text, 14., cx))
@@ -190,11 +198,7 @@ impl Kind for LaneRows {
                             .min_w_0()
                             .child(crate::ui::fade::caption("cell-caption", text)),
                     );
-                if column.kind == ColumnKind::Graph {
-                    cell.child(self.graph(row, cx))
-                } else {
-                    cell.child(content)
-                }
+                cell.child(content)
             }))
             .when(ring, |r| r.child(crate::ui::selection::focus(cx)))
             .when_some(row.hint.clone(), |r, hint| r.tip_text(hint))
@@ -205,7 +209,7 @@ impl Kind for LaneRows {
             .on_drag_move::<ColumnDrag>(cx.listener(
                 |this, event: &DragMoveEvent<ColumnDrag>, _, cx| {
                     let drag = event.drag(cx);
-                    if drag.owner != cx.entity_id() {
+                    if drag.owner != cx.entity_id() || !this.kind.same_columns(&drag.columns) {
                         return;
                     }
                     let i = drag.index;
@@ -236,15 +240,13 @@ impl Kind for LaneRows {
                 },
             ))
             .children(self.grips().map(|(i, left)| {
-                column_grip(cx.entity_id(), i, cx)
+                column_grip(cx.entity_id(), Rc::downgrade(&self.columns), i, cx)
                     .left(relative(left))
                     .ml(prefs::scaled(-1.))
             }))
     }
     fn header(&self, cx: &mut Context<Lanes>) -> Option<AnyElement> {
         let view = cx.weak_entity();
-        let labels = self.columns.clone();
-        let visible = self.visible.clone();
         let header = h_flex()
             .id("graph-columns")
             .w_full()
@@ -260,17 +262,25 @@ impl Kind for LaneRows {
             }));
         Some(
             header
-                .right_click_menu(move |menu, _, _| {
-                    labels.iter().enumerate().fold(menu, |menu, (i, c)| {
+                .right_click_menu(move |menu, _, cx| {
+                    let Some(owner) = view.upgrade() else {
+                        return menu;
+                    };
+                    let rows = &owner.read(cx).kind;
+                    let schema = Rc::downgrade(&rows.columns);
+                    rows.columns.iter().enumerate().fold(menu, |menu, (i, c)| {
                         let view = view.clone();
+                        let columns = schema.clone();
                         menu.item(
                             PopupMenuItem::new(c.label.clone())
-                                .checked(visible[i])
+                                .checked(rows.visible[i])
                                 .disabled(c.kind == ColumnKind::Graph)
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |v, cx| {
-                                        v.kind.visible[i] = !v.kind.visible[i];
-                                        cx.notify();
+                                        if v.kind.same_columns(&columns) {
+                                            v.kind.visible[i] = !v.kind.visible[i];
+                                            cx.notify();
+                                        }
                                     });
                                 }),
                         )
@@ -282,15 +292,22 @@ impl Kind for LaneRows {
     }
 }
 
-fn column_grip(owner: EntityId, index: usize, cx: &App) -> Div {
+fn column_grip(owner: EntityId, columns: Weak<[Column]>, index: usize, cx: &App) -> Div {
     let name = SharedString::from(format!("column-divider-{owner:?}-{index}"));
     let grip = divider::grip(name.clone(), Axis::Row, cx)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .on_drag(ColumnDrag { owner, index }, move |d, _, _, cx| {
-            drag::start(name.clone(), cx);
-            cx.new(|_| d.clone())
-        });
+        .on_drag(
+            ColumnDrag {
+                owner,
+                columns,
+                index,
+            },
+            move |d, _, _, cx| {
+                drag::start(name.clone(), cx);
+                cx.new(|_| d.clone())
+            },
+        );
     divider::resizable(Axis::Row, grip, cx)
         .absolute()
         .top_0()

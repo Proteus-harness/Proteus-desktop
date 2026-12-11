@@ -22,11 +22,10 @@ impl Workspace {
             let (chat, page) = settings.read(cx).location();
             Destination::Settings { chat, page }
         } else {
-            let layout = self.tab_layout(cx);
-            let Some(id) = layout.active(layout.focused) else {
+            let Some(id) = self.focused_tab(cx) else {
                 return;
             };
-            Destination::Tab(id.to_string())
+            Destination::Tab(id.into_owned())
         };
         self.navigation.visit(destination);
     }

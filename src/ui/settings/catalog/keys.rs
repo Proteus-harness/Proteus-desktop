@@ -121,20 +121,18 @@ impl SettingsView {
     }
 
     fn install_selected_catalog(&mut self, cx: &mut Context<Self>) {
-        let Some((source, id)) = self.catalogs.selected.clone() else {
+        let Some((source, id)) = &self.catalogs.selected else {
             return;
         };
         let installed = &prefs::current(cx).catalogs.installed;
-        let Some(entry) = self
-            .catalog_items(installed)
-            .into_iter()
+        let Some((source, entry)) = self
+            .iter_catalog_items(installed)
             .find(|item| {
-                *item.source == source
-                    && item.entry.id == id
+                item.key() == (source, id.as_str())
                     && !item.bundled
                     && item.status != Status::Installed
             })
-            .map(|item| item.entry.clone())
+            .map(|item| (item.source.clone(), item.entry.clone()))
         else {
             return;
         };

@@ -25,8 +25,10 @@ def memory_mib():
 
 
 def limit():
+    if os.environ.get(MARK) or os.environ.get("CI"):
+        return
     share = int(os.environ.get("PROTEUS_BUILD_SHARE", "40"))
-    if share >= 100 or os.environ.get(MARK) or os.environ.get("CI"):
+    if share >= 100:
         return
     os.environ[MARK] = "1"
     try:

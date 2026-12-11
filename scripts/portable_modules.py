@@ -5,15 +5,18 @@ import shutil
 import stat
 import subprocess
 
+from component_names import HOOK_LAUNCHERS
 from sources import copy_tracked
+from runtime_paths import NODE_MINIMUM
 
 
 def require_node():
     version = subprocess.check_output(
         ["node", "-p", "process.versions.node"], text=True,
     ).strip()
-    if tuple(map(int, version.split(".")[:2])) < (22, 18):
-        raise SystemExit("Portable hook modules require Node.js 22.18+ on PATH")
+    minimum = tuple(map(int, NODE_MINIMUM.split(".")))
+    if tuple(map(int, version.split(".")[:len(minimum)])) < minimum:
+        raise SystemExit(f"Portable hook modules require Node.js {NODE_MINIMUM}+ on PATH")
 
 
 def install_launcher(portable, name, entry):
@@ -41,5 +44,5 @@ def assemble(core, modules, portable):
     for name, expected in pin["sha256"].items():
         if hashlib.sha256((sdk / name).read_bytes()).hexdigest() != expected:
             raise SystemExit(f"Portable hook SDK pin mismatch: {name}")
-    install_launcher(portable, "proteus-hook-worker", "share/modules/hook-process/worker.mjs")
-    install_launcher(portable, "proteus-claude-hooks-inspect", "share/modules/claude-command-hooks/inspect.mjs")
+    for name, entry in HOOK_LAUNCHERS.items():
+        install_launcher(portable, name, entry)

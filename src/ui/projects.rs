@@ -3,7 +3,7 @@
 
 use super::{prefs, workspace::Workspace};
 use crate::conversations::{AgentKind, ConversationSummary};
-use crate::tabs::{self, ChatKey};
+use crate::tabs::ChatKey;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -127,17 +127,6 @@ impl Workspace {
         }
     }
 
-    /// Project of the chat shown by `chat`; the server's folder until the
-    /// session list knows it.
-    fn chat_project(&self, chat: EntityId) -> PathBuf {
-        let key = self
-            .chats
-            .iter()
-            .find(|(_, open)| open.view.entity_id() == chat)
-            .and_then(|(tab, _)| tabs::chat_key(tab));
-        self.project_for_key(key.as_ref()).to_path_buf()
-    }
-
     /// Reuse a blank chat in the same project. Another project gets its own
     /// area: even a message-empty chat may own files and a live terminal.
     pub(super) fn new_chat_in(
@@ -170,13 +159,11 @@ impl Workspace {
             }
         };
         prefs::update(cx, |prefs| prefs.recent.touch(&project));
-        let blank = self.active_chat_view().and_then(|chat| {
-            let key = self.active_chat_key()?;
-            (AgentKind::for_key(&key) == agent && chat.read(cx).is_blank(cx))
-                .then(|| (chat.entity_id(), key))
-        });
-        if let Some((chat, _)) = &blank
-            && self.chat_project(*chat) == project
+        if let Some(chat) = self.active_chat_view()
+            && let Some(key) = self.active_chat_key()
+            && AgentKind::for_key(&key) == agent
+            && chat.read(cx).is_blank(cx)
+            && self.project_for_key(Some(&key)) == project
         {
             return self.focus_active_chat(window, cx);
         }

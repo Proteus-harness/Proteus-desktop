@@ -110,7 +110,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_incompatible_extension_protocol_fails_before_a_desktop_build(self):
         native = self.root / "native"
-        source = native / "src/declarative/protocol.rs"
+        source = native / "src/declarative/protocol/advertised.rs"
         source.parent.mkdir(parents=True)
         source.write_text('pub const PROTOCOL: u32 = 5;\npub const FEATURES: &[&str] = &["supported.v1"];')
         folder = package(self.root)
@@ -120,7 +120,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_equal_protocol_still_rejects_missing_additive_features(self):
         native = self.root / "native"
-        source = native / "src/declarative/protocol.rs"
+        source = native / "src/declarative/protocol/advertised.rs"
         source.parent.mkdir(parents=True)
         source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
         folder = package(self.root)
@@ -136,9 +136,15 @@ class ReadyTests(unittest.TestCase):
 
     def test_ready_preflight_accepts_named_features_in_the_protocol(self):
         native = self.root / "native"
-        source = native / "src/declarative/protocol.rs"
+        source = native / "src/declarative/protocol/advertised.rs"
         source.parent.mkdir(parents=True)
+        (native / "src/declarative/protocol.rs").write_text(
+            '//! Example: pub const PROTOCOL: u32 = 3;\n'
+            '//! Example: pub const FEATURES: &[&str] = &["not.supported"];\n'
+        )
         source.write_text(
+            '//! Historical example: pub const PROTOCOL: u32 = 2;\n'
+            '//! Historical example: pub const FEATURES: &[&str] = &["removed"];\n'
             'pub const PROTOCOL: u32 = 4;\n'
             'pub const PANEL_VISIBILITY: &str = "surfaces.panel.visibility.v1";\n'
             'pub const UNUSED: &str = "future.v1";\n'
@@ -157,7 +163,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_ready_preflight_reuses_each_manifest_and_keeps_feature_precedence(self):
         native = self.root / "native"
-        source = native / "src/declarative/protocol.rs"
+        source = native / "src/declarative/protocol/advertised.rs"
         source.parent.mkdir(parents=True)
         source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
         first = package(self.root)
@@ -192,7 +198,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_ready_preflight_does_not_import_the_portable_publisher(self):
         native = self.root / "native"
-        source = native / "src/declarative/protocol.rs"
+        source = native / "src/declarative/protocol/advertised.rs"
         source.parent.mkdir(parents=True)
         source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
         folder = package(self.root)
@@ -217,6 +223,7 @@ class RunTests(unittest.TestCase):
         self.sources.ROOT = Path("/synthetic/desktop")
         self.sources.resolve = Mock(return_value=Path("/synthetic/extensions"))
         self.runtime = types.ModuleType("runtime_paths")
+        self.runtime.portable_destination = runtime.portable_destination
         self.runtime.executable = Mock(return_value=Path("/ready/proteus"))
         self.runtime.require_extensions = Mock()
         self.runtime.require_modules = Mock()
@@ -354,14 +361,14 @@ class RunCliTests(unittest.TestCase):
         scripts = native / "scripts"
         scripts.mkdir(parents=True)
         for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
-                     "terminal_toolchain"):
+                     "terminal_toolchain", "extension_packages"):
             shutil.copyfile(HERE / f"{name}.py", scripts / f"{name}.py")
         cls.launcher = scripts / "run.py"
         # Keep toolchain selection real, without a Ghostty download or build.
         (native / "Cargo.toml").write_text('[package]\nname = "proteus-native"\n')
-        protocol = native / "src/declarative/protocol.rs"
+        protocol = native / "src/declarative/protocol/advertised.rs"
         protocol.parent.mkdir(parents=True)
-        shutil.copyfile(HERE.parent / "src/declarative/protocol.rs", protocol)
+        shutil.copyfile(HERE.parent / "src/declarative/protocol/advertised.rs", protocol)
         cls.protocol = runtime.desktop_compatibility(native)["desktop_protocol"]
 
     def setUp(self):

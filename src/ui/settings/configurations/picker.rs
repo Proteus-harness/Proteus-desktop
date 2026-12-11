@@ -63,8 +63,16 @@ pub(in crate::ui) fn config_selector(
         })
 }
 
+/// Once ordered and indexed for search, a row only needs its face and its selection target.
+#[derive(Clone, PartialEq)]
+struct ConfigRow {
+    path: PathBuf,
+    title: SharedString,
+    detail: Option<SharedString>,
+}
+
 struct ConfigPicker {
-    picker: Entity<Picker<catalog::ConfigFile>>,
+    picker: Entity<Picker<ConfigRow>>,
     pick: OpenAgent,
     problem: Option<String>,
     _load: Task<()>,
@@ -86,45 +94,26 @@ impl ConfigPicker {
                 "Загружаю список…".into(),
                 window,
                 cx,
-                move |file: catalog::ConfigFile, window, cx| {
-                    select(Some(file.path), window, cx);
+                move |row: ConfigRow, window, cx| {
+                    select(Some(row.path), window, cx);
                 },
             )
             .render_label(|option, _, cx| {
-                let file = &option.value;
-                let caption = file.duplicate_name.then(|| {
-                    if file.title.is_some() {
-                        file.relative.clone()
-                    } else {
-                        std::path::Path::new(&file.relative)
-                            .parent()
-                            .map(|folder| folder.display().to_string())
-                            .unwrap_or_default()
-                    }
-                });
+                let row = &option.value;
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_2()
-                    .child(
+                    .child(div().flex_1().min_w_0().child(faded(row.title.clone())))
+                    .children(row.detail.clone().map(|caption| {
                         div()
-                            .flex_1()
                             .min_w_0()
-                            .child(faded(file.display_name().to_owned())),
-                    )
-                    .children(
-                        caption
-                            .filter(|caption| !caption.is_empty())
-                            .map(|caption| {
-                                div()
-                                    .min_w_0()
-                                    .max_w(prefs::scaled(160.))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(faded(caption))
-                            }),
-                    )
-                    .tip_text(file.path.display().to_string())
+                            .max_w(prefs::scaled(160.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(faded(caption))
+                    }))
+                    .tip_text(row.path.display().to_string())
                     .into_any_element()
             })
             .search_label("Поиск конфигов")
@@ -183,7 +172,7 @@ impl Render for ConfigPicker {
     }
 }
 
-fn choices(files: Vec<catalog::ConfigFile>) -> Vec<Choice<catalog::ConfigFile>> {
+fn choices(files: Vec<catalog::ConfigFile>) -> Vec<Choice<ConfigRow>> {
     let mut entrypoints = Vec::with_capacity(files.len());
     let mut helpers = Vec::new();
     for file in files {
@@ -192,12 +181,25 @@ fn choices(files: Vec<catalog::ConfigFile>) -> Vec<Choice<catalog::ConfigFile>> 
         } else {
             &mut helpers
         };
+        let detail = if !file.duplicate_name {
+            None
+        } else if file.title.is_some() {
+            Some(file.relative.as_str())
+        } else {
+            std::path::Path::new(&file.relative)
+                .parent()
+                .and_then(|parent| parent.to_str())
+        };
         rows.push(Choice {
             // Search still finds the source filename/path when the row has a
             // friendly title. No path is painted into its primary caption.
             label: format!("{} {} {}", file.display_name(), file.name, file.relative).into(),
             selected: file.current,
-            value: file,
+            value: ConfigRow {
+                detail: detail.filter(|s| !s.is_empty()).map(Into::into),
+                title: file.title.unwrap_or(file.name).into(),
+                path: file.path,
+            },
             group: None,
         });
     }
@@ -235,14 +237,20 @@ mod tests {
         assert_eq!(
             primary
                 .iter()
-                .map(|choice| choice.value.name.as_str())
+                .map(|choice| choice.value.path.as_path())
                 .collect::<Vec<_>>(),
-            ["main.toml", "child.toml", "current-helper.toml"]
+            [
+                std::path::Path::new("profiles/demo/configs/main.toml"),
+                std::path::Path::new("child.toml"),
+                std::path::Path::new("current-helper.toml"),
+            ]
         );
         assert_eq!(
             primary[0].label.as_ref(),
             "Demo profile main.toml profiles/demo/configs/main.toml"
         );
+        assert_eq!(primary[0].value.title.as_ref(), "Demo profile");
+        assert!(primary[0].value.detail.is_none());
         assert!(!primary[0].selected && !primary[1].selected);
         assert!(primary[2].selected);
     }

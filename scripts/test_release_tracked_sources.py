@@ -49,7 +49,7 @@ class TrackedSourcesTests(unittest.TestCase):
 
     def install_core(self):
         with patch.object(portable, "build_binary", return_value=self.build):
-            portable.install_core(self.stage, self.core, [])
+            portable.install_core(self.stage, self.core, [], None)
 
     def test_real_installers_copy_current_tracked_bytes_and_modes_only(self):
         config = "configs/nested/space ☕\nfixture.toml"

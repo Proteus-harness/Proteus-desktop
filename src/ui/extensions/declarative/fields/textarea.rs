@@ -35,25 +35,21 @@ pub(super) fn resize(state: &Entity<TextareaState>, min_rows: usize, grow: bool,
 }
 
 pub(in crate::ui::extensions::declarative) fn render(
-    view: &DeclarativeView,
+    input: &super::TextInput,
     id: &str,
-    grow: bool,
     state: &Entity<TextareaState>,
     area: impl IntoElement,
     cx: &Context<DeclarativeView>,
 ) -> AnyElement {
-    let Some(preview) = grow
+    let Some(preview) = input
+        .grow
         .then(|| editor_preview(state.read(cx).text()))
         .flatten()
     else {
         // The editor propagates wheel events when it fits, or at its edge.
         return area.into_any_element();
     };
-    let open = view
-        .fields
-        .inputs
-        .get(id)
-        .is_some_and(|input| input.preview_open);
+    let open = input.preview_open;
     let key: SharedString = format!("extension-input-{}-input-preview:{id}", cx.entity_id()).into();
     let (toggle, input_id) = (key.clone(), id.to_owned());
     let (keyboard_toggle, keyboard_id) = (key.clone(), id.to_owned());

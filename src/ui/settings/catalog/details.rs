@@ -283,12 +283,12 @@ impl SettingsView {
                             .text_color(theme.muted_foreground)
                             .child(format!("Источник: {}", item.catalog.title)),
                     )
-                    .children(self.catalogs.readme.as_ref().map(|state| {
+                    .children(self.catalogs.readme.as_ref().map(|readme| {
                         div()
                             .pt_4()
                             .border_t_1()
                             .border_color(theme.transparent)
-                            .child(state.clone())
+                            .child(readme.view.clone())
                     })),
             )
             .overflow_y_scrollbar()

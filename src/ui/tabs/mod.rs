@@ -21,6 +21,7 @@ pub(super) use split::{SplitDrag, SplitResize};
 pub(super) use tab::BAR_HEIGHT;
 
 use gpui_kit::*;
+use std::borrow::Cow;
 
 use super::extensions::{self, Host, HostEvent, OpenDocument, SurfaceView};
 use super::prefs;
@@ -42,15 +43,32 @@ impl Workspace {
         layout
     }
 
-    pub(super) fn update_tabs(
+    /// Read the visible destination without cloning the whole layout. Filtering
+    /// other tabs cannot remove a pane whose active tab is still available.
+    /// If the tab vanished, let the normal layout choose its replacement.
+    pub(super) fn focused_tab(&self, cx: &App) -> Option<Cow<'_, str>> {
+        if let Some(id) = self
+            .layout
+            .active(self.layout.focused)
+            .filter(|id| tab_available(id, cx))
+        {
+            return Some(Cow::Borrowed(id));
+        }
+        let layout = self.tab_layout(cx);
+        layout
+            .active(layout.focused)
+            .map(|id| Cow::Owned(id.to_owned()))
+    }
+
+    pub(super) fn update_tabs<R>(
         &mut self,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut TabLayout),
-    ) {
+        change: impl FnOnce(&mut TabLayout) -> R,
+    ) -> R {
         let mut layout = self.layout.clone();
         layout.retain(|id| tab_available(id, cx));
         let old = layout.clone();
-        change(&mut layout);
+        let result = change(&mut layout);
         self.tab_motion
             .record(&old, &layout, crate::ui::motion::plays(cx));
         self.documents.retain(|id, _| layout.contains(id));
@@ -61,6 +79,7 @@ impl Workspace {
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         cx.emit(HostEvent::NavigationChanged);
         cx.notify();
+        result
     }
 
     /// The view of a document tab, built on first use.
@@ -239,9 +258,11 @@ impl Workspace {
 
     pub(super) fn close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_navigation();
-        let layout = self.tab_layout(cx);
-        let closed_active = layout.active(layout.focused) == Some(id);
-        self.update_tabs(cx, |tabs| tabs.close(id));
+        let closed_active = self.update_tabs(cx, |tabs| {
+            let active = tabs.active(tabs.focused) == Some(id);
+            tabs.close(id);
+            active
+        });
         if closed_active {
             self.focus_active(window, cx);
         }
@@ -277,10 +298,7 @@ impl Workspace {
             })
             .map(str::to_string)
             .collect();
-        let mut closed = None;
-        self.update_tabs(cx, |tabs| {
-            closed = tabs.take_closed(|id| available.contains(id))
-        });
+        let closed = self.update_tabs(cx, |tabs| tabs.take_closed(|id| available.contains(id)));
         let Some(closed) = closed else { return };
         if self.show_external_tab(&closed.id, cx) {
             return;
@@ -362,14 +380,13 @@ impl Workspace {
         if self.settings.is_some() {
             return;
         }
-        let mut next = None;
         let area = self
             .tab_area
             .get()
             .filter(|a| a.width > px(0.) && a.height > px(0.));
         let scale = prefs::scale(cx);
-        self.update_tabs(cx, |tabs| {
-            next = if let Some(area) = area {
+        let next = self.update_tabs(cx, |tabs| {
+            if let Some(area) = area {
                 let rects = tabs.rects_spaced(
                     area.width.as_f32() / scale,
                     area.height.as_f32() / scale,
@@ -378,7 +395,7 @@ impl Workspace {
                 tabs.focus_neighbor_in(edge, &rects)
             } else {
                 tabs.focus_neighbor(edge)
-            };
+            }
         });
         if let Some(id) = next {
             self.focus_tab(&id, window, cx);
@@ -390,8 +407,7 @@ impl Workspace {
         if self.settings.is_some() {
             return;
         }
-        let mut next = None;
-        self.update_tabs(cx, |tabs| next = tabs.step(offset));
+        let next = self.update_tabs(cx, |tabs| tabs.step(offset));
         if let Some(id) = next {
             self.focus_tab(&id, window, cx);
         }

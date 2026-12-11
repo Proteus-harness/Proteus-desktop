@@ -84,31 +84,31 @@ impl Images {
 
     /// Prunes old scale/dimension owners before any paint-time allocation.
     /// Other views still using the old DPI keep their own ownership.
-    pub(super) fn rasterize(&mut self, root: &Node, scale: f32, _cx: &App) -> bool {
-        self.rasterize_with(root, scale)
-    }
-
-    fn rasterize_with(&mut self, root: &Node, scale: f32) -> bool {
+    pub(super) fn sync_raster_owners(&mut self, root: &Node, scale: f32) -> bool {
         let old_error = self.error();
         self.scale = scale;
-        let mut used = HashSet::new();
-        root.visit(&mut |node| {
-            if let Node::Svg {
-                source,
-                width,
-                height,
-                ..
-            } = node
-            {
-                if let Some(key) = self.key(source, *width, *height) {
-                    used.insert(key);
+        // Before the first canvas, only the scale is needed to form its key.
+        // Painting failures can outlive their owners and must also be pruned.
+        if !self.owners.get_mut().is_empty() || !self.failures.borrow().is_empty() {
+            let mut used = HashSet::new();
+            root.visit(&mut |node| {
+                if let Node::Svg {
+                    source,
+                    width,
+                    height,
+                    ..
+                } = node
+                {
+                    if let Some(key) = self.key(source, *width, *height) {
+                        used.insert(key);
+                    }
                 }
-            }
-        });
-        self.owners.get_mut().retain(|key, _| used.contains(key));
-        self.failures
-            .borrow_mut()
-            .retain(|key, _| used.contains(key));
+            });
+            self.owners.get_mut().retain(|key, _| used.contains(key));
+            self.failures
+                .borrow_mut()
+                .retain(|key, _| used.contains(key));
+        }
         RASTERS.with(|cache| cache.borrow_mut().prune());
         old_error != self.error()
     }
@@ -309,7 +309,7 @@ mod tests {
         let mut second = Images::default();
         for images in [&mut first, &mut second] {
             images.prepare_with(&node(red), &renderer);
-            images.rasterize_with(&node(red), 1.);
+            images.sync_raster_owners(&node(red), 1.);
         }
         let bitmap = first.get_with(red, 20., 20., &renderer, None).unwrap();
         let old_canvas = first.get(red, 20., 20.).unwrap();
@@ -321,7 +321,7 @@ mod tests {
         ));
         drop(bitmap);
 
-        first.rasterize_with(&node(red), 2.);
+        first.sync_raster_owners(&node(red), 2.);
         assert!(
             old_canvas.resolve(&renderer, None).is_none(),
             "an old-DPI Canvas cannot reuse another view's live cache entry"
@@ -371,7 +371,7 @@ mod tests {
         };
         let mut images = Images::default();
         images.prepare_with(&root, &renderer);
-        images.rasterize_with(&root, 1.);
+        images.sync_raster_owners(&root, 1.);
         let requests: Vec<_> = children
             .iter()
             .map(|node| {

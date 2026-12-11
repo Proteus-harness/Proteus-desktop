@@ -145,6 +145,7 @@ pub(super) struct Fields {
     pub codes: HashMap<String, Code>,
     pub terminals: HashMap<String, Entity<TerminalView>>,
     pub graphs: HashMap<String, Entity<super::graph::Graph>>,
+    pub steps: HashMap<String, Entity<super::steps::Stepper>>,
     pub trees: HashMap<String, Entity<Tree>>,
     pub lanes: HashMap<String, Entity<Lanes>>,
     pub lists: HashMap<String, Entity<List>>,
@@ -155,6 +156,17 @@ pub(super) struct Fields {
 }
 
 impl Fields {
+    pub(super) fn popup_stepper(&self, cx: &App) -> Option<Entity<super::steps::Stepper>> {
+        if self.steps.len() != 1 {
+            return None;
+        }
+        self.steps
+            .values()
+            .next()
+            .filter(|stepper| !stepper.read(cx).disabled())
+            .cloned()
+    }
+
     fn set_input_preview(&mut self, id: &str, open: bool) {
         if let Some(input) = self.inputs.get_mut(id) {
             input.preview_open = open;
@@ -236,7 +248,9 @@ impl DeclarativeView {
         self.fields
             .graphs
             .retain(|id, _| ids.contains(&(4, id.as_str())));
-        self.steps.retain(|id, _| ids.contains(&(5, id.as_str())));
+        self.fields
+            .steps
+            .retain(|id, _| ids.contains(&(5, id.as_str())));
         self.fields
             .lanes
             .retain(|id, _| ids.contains(&(6, id.as_str())));
@@ -330,7 +344,7 @@ impl DeclarativeView {
                 disabled,
                 action,
             } => {
-                if let Some(stepper) = self.steps.get(id) {
+                if let Some(stepper) = self.fields.steps.get(id) {
                     stepper.update(cx, |stepper, cx| {
                         if stepper.sync_options(
                             options,
@@ -353,7 +367,7 @@ impl DeclarativeView {
                             send,
                         )
                     });
-                    self.steps.insert(id.clone(), stepper);
+                    self.fields.steps.insert(id.clone(), stepper);
                 }
             }
             Node::Picker {

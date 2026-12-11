@@ -25,28 +25,53 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
-# Exec expands field codes; TryExec is a literal path. GLib looks up the
-# first Exec word before expanding %%: pass such a path as env's argument.
-exec_line="\"${here}/proteus-native\""
-case "${here}" in
-  *%*) exec_line="/usr/bin/env $(printf '%s' "${exec_line}" | sed 's/%/%%/g')" ;;
+launcher="${here}/proteus-native"
+# Desktop-entry strings decode backslashes before Exec parses its quoted word.
+try_exec=$(printf '%s' "${launcher}" | sed 's/\\/\\\\/g')
+exec_arg=$(printf '%s' "${try_exec}" | sed 's/\\/\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g')
+exec_line="\"${exec_arg}\""
+case "${launcher}" in
+  *%*) exec_line="/usr/bin/env ${exec_line}" ;;
 esac
 mkdir -p "$(dirname "${entry}")" "$(dirname "${icon}")"
-cp "${here}/share/icons/proteus-native.svg" "${icon}"
-cat > "${entry}" <<EOF
+# Stage both writes before replacing either live file. Keep links to user
+# destinations working, and keep each final rename on the destination filesystem.
+entry_file=$(readlink -f "${entry}")
+icon_file=$(readlink -f "${icon}")
+for file in "${entry_file}" "${icon_file}"; do
+  if [ -e "${file}" ] && { [ ! -f "${file}" ] || [ ! -w "${file}" ]; }; then
+    printf 'Cannot update shortcut file: %s\n' "${file}" >&2
+    exit 1
+  fi
+done
+entry_stage=$(mktemp -d -- "${entry_file%/*}/.proteus-shortcut.XXXXXXXX")
+icon_stage=
+cleanup() {
+  rm -rf -- "${entry_stage}"
+  if [ -n "${icon_stage}" ]; then rm -rf -- "${icon_stage}"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+icon_stage=$(mktemp -d -- "${icon_file%/*}/.proteus-shortcut.XXXXXXXX")
+cp "${here}/share/icons/proteus-native.svg" "${icon_stage}/icon"
+cat > "${entry_stage}/entry" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Proteus
 Comment=Native client of the Proteus agent
 Comment[ru]=Приложение агента Proteus
 Exec=${exec_line}
-TryExec=${here}/proteus-native
+TryExec=${try_exec}
 Icon=${app_id}
 Terminal=false
 Categories=Development;
 Keywords=Agent;AI;Chat;Coding;
 StartupWMClass=${app_id}
 EOF
+if [ -f "${entry_file}" ]; then chmod --reference="${entry_file}" "${entry_stage}/entry"; fi
+if [ -f "${icon_file}" ]; then chmod --reference="${icon_file}" "${icon_stage}/icon"; fi
+mv -fT -- "${icon_stage}/icon" "${icon_file}"
+mv -fT -- "${entry_stage}/entry" "${entry_file}"
 update-desktop-database "$(dirname "${entry}")" 2>/dev/null || true
 gtk-update-icon-cache -f -t "${data}/icons/hicolor" 2>/dev/null || true
 echo "Installed: ${entry}"

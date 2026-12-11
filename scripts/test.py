@@ -10,6 +10,7 @@ from limits import limit
 from check_licenses import check
 from runtime_paths import require_extensions
 from desktop_toolchain import prepare_desktop
+from extension_packages import build_dev_packages, source_packages
 
 
 HEADLESS_PACKAGES = {
@@ -20,8 +21,12 @@ HEADLESS_PACKAGES = {
 BUILD_OUTPUT_OPTIONS = {"--target-dir", "--profile", "--color", "--message-format"}
 
 
-# Cargo's flag-only reports do not alter selected packages, features or tests.
-CARGO_REPORT_FLAGS = {"--timings", "--future-incompat-report"}
+# These flags take no value and do not change which packages or tests Cargo runs.
+CARGO_BUILD_FLAGS = frozenset({
+    "--timings", "--future-incompat-report", "--locked", "--frozen", "--offline",
+    "-q", "--quiet", "-v", "-vv", "--verbose", "-r", "--release",
+})
+HEADLESS_FLAGS = CARGO_BUILD_FLAGS | {"--lib", "--doc", "--no-run", "--no-fail-fast"}
 
 
 def short_package_tail(arg):
@@ -32,41 +37,52 @@ def short_package_tail(arg):
     return cluster[1:] if cluster.startswith("p") else None
 
 
+def neutral_build_option(arg, remaining):
+    """Consume only options whose value cannot change the selected Cargo tests."""
+    option, separator, value = arg.partition("=")
+    if option in BUILD_OUTPUT_OPTIONS:
+        if not separator:
+            value = next(remaining, "")
+        return bool(value) and not value.startswith("-")
+    if option in ("-j", "--jobs"):
+        if not separator:
+            value = next(remaining, "")
+    elif arg.startswith("-j"):
+        value = arg[2:]
+    else:
+        return False
+    if value == "default":
+        return True
+    digits = value[1:] if value.startswith(("+", "-")) else value
+    return digits.isascii() and digits.isdecimal() and bool(digits.lstrip("0"))
+
+
 def headless_only(args):
     """Recognize a conservative subset of Cargo arguments, never libtest args.
 
     Unknown options and any broader/foreign selection retain the full gate.
     This is a package check, not a replacement for workspace qualification.
     """
-    flags = {*CARGO_REPORT_FLAGS, "--lib", "--doc", "--no-run", "--no-fail-fast", "--locked",
-             "--frozen", "--offline", "-q", "--quiet", "-v", "-vv", "--verbose",
-             "-r", "--release"}
-    valued = {"-j", "--jobs"} | BUILD_OUTPUT_OPTIONS
     packages = []
     filters = 0
-    index = 0
     integration = False
-    while index < len(args):
-        arg = args[index]
+    arguments = iter(args)
+    for arg in arguments:
         if arg == "--":
             break
         option, separator, value = arg.partition("=")
         short = short_package_tail(arg)
         package_value_follows = arg == "--package" or short == ""
-        if package_value_follows or arg in valued:
-            index += 1
-            if index == len(args) or args[index].startswith("-") or not args[index]:
+        if package_value_follows:
+            package = next(arguments, "")
+            if not package or package.startswith("-"):
                 return False
-            if package_value_follows:
-                packages.append(args[index])
+            packages.append(package)
         elif option == "--package" and separator:
             packages.append(value)
         elif option == "--test":
             if not separator:
-                index += 1
-                if index == len(args):
-                    return False
-                value = args[index]
+                value = next(arguments, "")
             # Only a single literal target is proven here, not a Cargo glob
             # or a request to select several test executables.
             if integration or not value.isidentifier():
@@ -74,17 +90,14 @@ def headless_only(args):
             integration = True
         elif short is not None:
             packages.append(short.removeprefix("="))
-        elif arg in flags:
+        elif arg in HEADLESS_FLAGS:
             pass
-        elif option in valued and separator and value and not value.startswith("-"):
-            pass
-        elif arg.startswith("-j") and arg[2:].isdigit():
+        elif neutral_build_option(arg, arguments):
             pass
         elif not arg.startswith("-") and arg and not filters:
             filters += 1
         else:
             return False
-        index += 1
     return bool(packages) and all(package in HEADLESS_PACKAGES for package in packages)
 
 
@@ -111,35 +124,9 @@ def conformance_args(args):
     Explicit Cargo scopes and libtest arguments remain entirely caller-owned.
     The default release gate reuses its built Native target for this one test.
     """
-    build_flags = {*CARGO_REPORT_FLAGS, "-r", "--release", "--locked", "--offline", "--frozen", "-q", "--quiet",
-                   "-v", "-vv", "--verbose"}
     arguments = iter(args)
     for arg in arguments:
-        if arg in build_flags:
-            continue
-        option, separator, value = arg.partition("=")
-        if option in BUILD_OUTPUT_OPTIONS:
-            # These configure the build/output, not the selected tests. Forward
-            # the original args to both invocations; Cargo validates the value.
-            if not separator:
-                value = next(arguments, "")
-            if not value or value.startswith("-"):
-                return None
-            continue
-        jobs = value
-        if option in ("-j", "--jobs"):
-            if not separator:
-                jobs = next(arguments, "")
-        elif arg.startswith("-j"):
-            jobs = arg[2:]
-        else:
-            return None
-        # Cargo also accepts "default" and signed nonzero job counts. These
-        # change parallelism, never the set of tests selected.
-        if jobs == "default":
-            continue
-        digits = jobs[1:] if jobs.startswith(("+", "-")) else jobs
-        if not digits.isascii() or not digits.isdecimal() or not digits.lstrip("0"):
+        if arg not in CARGO_BUILD_FLAGS and not neutral_build_option(arg, arguments):
             return None
     return [*args, "-p", "proteus-native", "--bin", "proteus-native",
             CONFORMANCE, "--", "--ignored", "--exact"]
@@ -174,17 +161,16 @@ def main(args):
         problems = check(extensions)
         if problems:
             raise SystemExit("\n".join(problems))
-        if build_extensions:
-            subprocess.run([sys.executable, str(extensions / "package.py"), "--dev"], check=True, env=env)
+        directory = build_dev_packages(extensions, env) if build_extensions else source_packages(extensions)
         # The default wire check always targets this Desktop checkout. Explicit
         # scopes may test another manifest, so keep their ready-file check only.
         require_extensions(
-            extensions / "packages",
+            directory,
             hint="Prepare extensions explicitly: python3 scripts/test.py --build-extensions.",
             path=env.get("PATH"), native=ROOT if conformance is not None else None,
         )
         env["PROTEUS_TEST_EXTENSIONS_SOURCE"] = str(extensions)
-        env["PROTEUS_EXTENSIONS_DIR"] = str(extensions / "packages")
+        env["PROTEUS_EXTENSIONS_DIR"] = str(directory)
     if headless:
         print("Targeted headless package check; not the client workspace gate.", file=sys.stderr)
     else:

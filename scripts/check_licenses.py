@@ -72,9 +72,11 @@ def walk_sources(root, excluded):
 def package_manifests(root):
     # Git administrative data is not part of the source checkout.
     excluded = {"build", "target", ".git"}
-    for directory, _, _ in walk_sources(root, excluded):
-        # Keep native literal matching (including on case-insensitive mounts).
-        yield from directory.glob("Cargo.toml")
+    for directory, subdirs, files in walk_sources(root, excluded):
+        # walk already saw the names. Only a possible manifest needs pathlib's
+        # native literal matching, including on case-insensitive mounts.
+        if any(name.casefold() == "cargo.toml" for name in chain(subdirs, files)):
+            yield from directory.glob("Cargo.toml")
 
 
 def apache_sources(crate):
@@ -121,8 +123,14 @@ def check(root):
             if not link.is_symlink() or Path(link.readlink()) != expected:
                 errors.append(f"{link}: must be a symlink to {expected}")
             for other in LICENSES.values():
-                if other != LICENSES[value] and (crate / other).exists():
-                    errors.append(f"{crate / other}: contradicts license {value}")
+                if other == LICENSES[value]:
+                    continue
+                notice = crate / other
+                try:
+                    notice.lstat()  # The name itself conflicts, even if its target is absent.
+                except FileNotFoundError:
+                    continue
+                errors.append(f"{notice}: contradicts license {value}")
         if value == "Apache-2.0":
             for source in sorted(apache_sources(crate)):
                 for origin in ADAPTED.findall(source.read_text()):

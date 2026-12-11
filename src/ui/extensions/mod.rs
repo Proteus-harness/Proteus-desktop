@@ -281,7 +281,7 @@ pub(super) fn fits(place: BadgePlace, entry: &Installed) -> bool {
 }
 
 /// Enabled, non-hidden badge placements in saved order, from one catalog snapshot.
-pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Installed)> {
+pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
     let catalog = catalog();
     let extensions = &prefs::visual(cx).extensions;
     let known: Vec<_> = badge_ids_in(&catalog).collect();
@@ -292,7 +292,7 @@ pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static Installed)> 
         .filter_map(|id| {
             let entry = catalog.iter().copied().find(|entry| entry.id() == id)?;
             let place = badge_place(entry, cx);
-            (place != BadgePlace::Hidden).then_some((place, entry))
+            (place != BadgePlace::Hidden).then_some((place, id))
         })
         .collect()
 }

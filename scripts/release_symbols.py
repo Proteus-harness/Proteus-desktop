@@ -1,39 +1,12 @@
 """Split Linux ELF symbols from staged portable executables."""
 
 import filecmp
-import json
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
 import tempfile
-
-
-def binary_paths(stage, *, include_bin=True):
-    """Find the shipped binaries without traversing linked directories."""
-    stage = stage.resolve()
-    for directory in (stage / "bin", stage / "share/extensions"):
-        if directory.resolve() != directory:
-            raise SystemExit(f"Unexpected linked binary directory: {directory}")
-    if include_bin:
-        yield from (path for path in sorted((stage / "bin").glob("*")) if path.is_file())
-    for manifest in sorted((stage / "share/extensions").glob("*/extension.json")):
-        if manifest.resolve() != manifest:
-            raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
-        try:
-            command = json.loads(manifest.read_text())["command"]
-            if not isinstance(command, list) or not command:
-                raise ValueError("missing executable")
-            relative = Path(command[0])
-            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
-                raise ValueError(f"invalid executable path: {relative}")
-            program = manifest.parent / relative
-            if program.parent.resolve() != program.parent:
-                raise ValueError(f"linked executable directory: {program.parent}")
-        except (OSError, TypeError, KeyError, ValueError) as error:
-            raise SystemExit(f"Cannot locate extension executable in {manifest}: {error}") from error
-        yield program
 
 
 def is_elf(path):
@@ -61,7 +34,12 @@ def _reported_build_id(output, path):
     return matches[0].lower()
 
 
-_SYMBOL_SECTIONS = frozenset((".symtab", ".debug_info", ".zdebug_info"))
+# Only two section properties can change a packaging decision. Unknown section
+# names are not metadata we need to copy out of readelf's output.
+_SECTION_FACT = re.compile(
+    r"^[ \t]*\[[ \t]*[0-9]+\][ \t]+(?:(?P<symbols>\.symtab|\.z?debug_info)|(?P<debuglink>\.gnu_debuglink))[ \t]",
+    re.M,
+)
 
 
 def _elf_metadata(path):
@@ -70,15 +48,14 @@ def _elf_metadata(path):
     output = _binutils("readelf", "-nSW", path)
     headers, _, notes = output.partition("\nDisplaying notes found ")
     identifier = _reported_build_id(notes, path)
-    sections = set(re.findall(r"^[ \t]*\[[ \t]*[0-9]+\][ \t]+(\.\S+)[ \t]", headers, re.M))
-    return identifier, sections
+    return identifier, {match.lastgroup for match in _SECTION_FACT.finditer(headers)}
 
 
 def build_id(path, *, require_symbols=False):
     if not require_symbols:
         return _reported_build_id(_binutils("readelf", "-nW", path), path)
-    identifier, sections = _elf_metadata(path)
-    if sections.isdisjoint(_SYMBOL_SECTIONS):
+    identifier, facts = _elf_metadata(path)
+    if "symbols" not in facts:
         raise SystemExit(f"Separate debug file has no symbols: {path}; regenerate it from the unstripped binary")
     return identifier
 
@@ -87,19 +64,38 @@ def debug_file(debug_root, identifier):
     return debug_root / ".build-id" / identifier[:2] / f"{identifier[2:]}.debug"
 
 
+def _matches_symbols(path, identifier):
+    return is_elf(path) and build_id(path, require_symbols=True) == identifier
+
+
+def release_symbol_files(inventory, debug_root):
+    if not isinstance(inventory, dict) or not inventory or any(
+        not isinstance(identifier, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){2,}", identifier)
+        for identifier in inventory.values()
+    ):
+        raise SystemExit("Portable smoke evidence has no valid ELF build IDs; rerun release smoke")
+    files = []
+    for identifier in sorted(set(inventory.values())):
+        path = debug_file(debug_root, identifier)
+        if path.resolve() != path or not _matches_symbols(path, identifier):
+            raise SystemExit(f"Missing or mismatched symbols for ELF build ID {identifier}: {path}")
+        files.append(path)
+    return files
+
+
 def split_symbols(programs, debug_root):
     """Save each ELF's symbols before replacing the staged executable."""
     replaced = set()
     for program in programs:
         if not is_elf(program):
             continue
-        identifier, sections = _elf_metadata(program)
+        identifier, facts = _elf_metadata(program)
         debug = debug_file(debug_root, identifier)
-        if ".gnu_debuglink" in sections:
-            if not is_elf(debug) or build_id(debug, require_symbols=True) != identifier:
+        if "debuglink" in facts:
+            if not _matches_symbols(debug, identifier):
                 raise SystemExit(f"Missing or mismatched separate symbols for {program}: {debug}")
             continue
-        if sections.isdisjoint(_SYMBOL_SECTIONS):
+        if "symbols" not in facts:
             raise SystemExit(f"{program} has no symbols to extract; rebuild with Cargo strip = \"none\"")
 
         mode = stat.S_IMODE(program.stat().st_mode)

@@ -26,8 +26,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let workspace = cx.weak_entity();
         let ready = matches!(self.status, Status::Ready);
+        let workspace = ready.then(|| cx.weak_entity());
         let busy = self
             .chats
             .values()
@@ -38,7 +38,7 @@ impl Workspace {
             .items_center()
             .child(logo_button(
                 busy,
-                logo_menu(None, ready.then_some(workspace)),
+                move |menu, _| menu.when_some(workspace.as_ref(), workspace_items),
                 cx,
             ))
             .when_some(self.profile_path(cx), |left, path| {
@@ -80,16 +80,20 @@ pub(in crate::ui) fn picker_top_bar(
     cx: &mut App,
 ) -> impl IntoElement {
     title_bar(
-        logo_button(false, logo_menu(Some(projects), None), cx),
+        logo_button(
+            false,
+            move |menu, cx| projects.items(menu, cx).separator(),
+            cx,
+        ),
         div(),
         window,
         cx,
     )
 }
 
-fn logo_button<M>(busy: bool, menu: M, cx: &App) -> impl IntoElement + use<M>
+fn logo_button<M>(busy: bool, items: M, cx: &App) -> impl IntoElement + use<M>
 where
-    M: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    M: Fn(PopupMenu, &App) -> PopupMenu + 'static,
 {
     crate::ui::context::menu_button(
         "top-logo-menu",
@@ -105,47 +109,37 @@ where
             })
             .child(logo(LOGO_CELL)),
         false,
-        menu,
+        move |menu, _, cx| {
+            items(menu, cx).label(crate::version::LABEL).item(
+                PopupMenuItem::new("Выход")
+                    .icon(Icon::new(Lucide::LogOut))
+                    .on_click(|_, _, cx| cx.quit()),
+            )
+        },
     )
 }
 
-/// Projects of the picker screen, the settings of a running workspace, the
-/// version and quitting.
-fn logo_menu(
-    projects: Option<Projects>,
-    settings: Option<WeakEntity<Workspace>>,
-) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    move |mut menu, _, cx| {
-        if let Some(projects) = &projects {
-            menu = projects.items(menu, cx).separator();
-        }
-        if let Some(workspace) = settings.clone() {
-            let operations = workspace.clone();
-            menu = menu
-                .item(
-                    PopupMenuItem::new("Задачи")
-                        .icon(Icon::new(Lucide::ListChecks))
-                        .on_click(move |_, window, cx| {
-                            operations
-                                .update(cx, |this, cx| this.open_operations(window, cx))
-                                .ok();
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new("Настройки")
-                        .icon(Icon::new(Lucide::Settings))
-                        .on_click(move |_, window, cx| {
-                            workspace
-                                .update(cx, |this, cx| this.toggle_settings(window, cx))
-                                .ok();
-                        }),
-                )
-                .separator();
-        }
-        menu.label(crate::version::LABEL).item(
-            PopupMenuItem::new("Выход")
-                .icon(Icon::new(Lucide::LogOut))
-                .on_click(|_, _, cx| cx.quit()),
-        )
-    }
+/// Commands available only in a ready workspace.
+fn workspace_items(menu: PopupMenu, workspace: &WeakEntity<Workspace>) -> PopupMenu {
+    let operations = workspace.clone();
+    let workspace = workspace.clone();
+    menu.item(
+        PopupMenuItem::new("Задачи")
+            .icon(Icon::new(Lucide::ListChecks))
+            .on_click(move |_, window, cx| {
+                operations
+                    .update(cx, |this, cx| this.open_operations(window, cx))
+                    .ok();
+            }),
+    )
+    .item(
+        PopupMenuItem::new("Настройки")
+            .icon(Icon::new(Lucide::Settings))
+            .on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |this, cx| this.toggle_settings(window, cx))
+                    .ok();
+            }),
+    )
+    .separator()
 }

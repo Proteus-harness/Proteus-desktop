@@ -10,7 +10,6 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use crate::sessions::SessionMark;
 use crate::ui::prefs;
 use crate::ui::workspace::Workspace;
 
@@ -33,9 +32,14 @@ pub(super) fn pin_label(pinned: bool) -> &'static str {
 pub(super) fn build(
     menu: PopupMenu,
     dir: &ChatKey,
-    mark: SessionMark,
     workspace: &WeakEntity<Workspace>,
+    cx: &App,
 ) -> PopupMenu {
+    // Read when the menu opens. Each click retains only its labelled intent.
+    let (pinned, archived) = prefs::current(cx)
+        .sessions
+        .get_ref(dir)
+        .map_or((false, false), |mark| (mark.pinned, mark.archived));
     let item =
         |label: &'static str,
          run: fn(&mut Workspace, ChatKey, &mut Window, &mut Context<Workspace>)| {
@@ -46,11 +50,11 @@ pub(super) fn build(
                     .ok();
             })
         };
-    let pin = PopupMenuItem::new(pin_label(mark.pinned)).on_click({
+    let pin = PopupMenuItem::new(pin_label(pinned)).on_click({
         let dir = dir.clone();
-        move |_, _, cx| prefs::update(cx, |p| p.sessions.set_pinned(&dir, !mark.pinned))
+        move |_, _, cx| prefs::update(cx, |p| p.sessions.set_pinned(&dir, !pinned))
     });
-    let archive = if mark.archived {
+    let archive = if archived {
         item("Вернуть из архива", |_, dir, _, cx| {
             prefs::update(cx, |p| p.sessions.set_archived(&dir, false))
         })
@@ -79,19 +83,21 @@ impl Workspace {
     ) {
         let title = self.session_title(&dir, cx);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
-        let events =
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => {
-                        this.finish_rename(true, cx);
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    if this.finish_rename(input.entity_id(), true, cx) {
                         this.session_list.focus.focus(window, cx);
                     }
-                    InputEvent::Blur => this.finish_rename(true, cx),
-                    _ => {}
-                },
-            );
+                }
+                InputEvent::Blur => {
+                    this.finish_rename(input.entity_id(), true, cx);
+                }
+                _ => {}
+            },
+        );
         input.update(cx, |input, cx| {
             input.focus(window, cx);
             input.select_all(window, cx);
@@ -104,16 +110,26 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ends editing a name; `save` keeps what was typed.
-    pub(super) fn finish_rename(&mut self, save: bool, cx: &mut Context<Self>) {
-        let Some(renaming) = self.renaming.take() else {
-            return;
+    /// Only the input that owns the edit may commit or cancel it. Reopening
+    /// the same session creates a different input.
+    pub(super) fn finish_rename(
+        &mut self,
+        input: EntityId,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(renaming) = self
+            .renaming
+            .take_if(|edit| edit.input.entity_id() == input)
+        else {
+            return false;
         };
         if save {
             let value = renaming.input.read(cx).value().to_string();
             prefs::update(cx, |p| p.sessions.rename(&renaming.key, &value));
         }
         cx.notify();
+        true
     }
 
     fn confirm_delete(&mut self, dir: ChatKey, window: &mut Window, cx: &mut Context<Self>) {

@@ -126,45 +126,38 @@ fn codex_resolves_opaque_anchor_then_reads_only_the_same_turn() {
     let mut parts = Parts::default();
     parts.push("tail".into()).unwrap();
     let mut requested = vec![];
-    read_codex(
-        &mut parts,
-        "turn/opaque",
-        anchor(),
-        None,
-        seen(),
-        |cursor| {
-            requested.push(cursor.map(str::to_owned));
-            Ok(match cursor {
-                None => Page {
-                    data: vec![assistant("new turn", "new", "not copied")],
-                    next_cursor: Some("seek:opaque".into()),
-                },
-                Some("seek:opaque") => Page {
-                    data: vec![
-                        assistant("turn/opaque", "middle", "middle"),
-                        assistant("turn/opaque", "anchor:opaque", "tail"),
-                        assistant("new turn", "newer", "not copied"),
-                    ],
-                    next_cursor: Some("older:opaque".into()),
-                },
-                Some("older:opaque") => Page {
-                    data: vec![
-                        assistant("previous turn", "previous", "not copied"),
-                        assistant("turn/opaque", "first", " first\n"),
-                        item(
-                            "turn/opaque",
-                            "reason",
-                            ItemKind::Reasoning {
-                                text: "not copied".into(),
-                            },
-                        ),
-                    ],
-                    next_cursor: Some("must-not-read".into()),
-                },
-                _ => panic!("read beyond the copied turn"),
-            })
-        },
-    )
+    read_codex(&mut parts, anchor(), None, seen(), |cursor| {
+        requested.push(cursor.map(str::to_owned));
+        Ok(match cursor {
+            None => Page {
+                data: vec![assistant("new turn", "new", "not copied")],
+                next_cursor: Some("seek:opaque".into()),
+            },
+            Some("seek:opaque") => Page {
+                data: vec![
+                    assistant("turn/opaque", "middle", "middle"),
+                    assistant("turn/opaque", "anchor:opaque", "tail"),
+                    assistant("new turn", "newer", "not copied"),
+                ],
+                next_cursor: Some("older:opaque".into()),
+            },
+            Some("older:opaque") => Page {
+                data: vec![
+                    assistant("previous turn", "previous", "not copied"),
+                    assistant("turn/opaque", "first", " first\n"),
+                    item(
+                        "turn/opaque",
+                        "reason",
+                        ItemKind::Reasoning {
+                            text: "not copied".into(),
+                        },
+                    ),
+                ],
+                next_cursor: Some("must-not-read".into()),
+            },
+            _ => panic!("read beyond the copied turn"),
+        })
+    })
     .unwrap();
     assert_eq!(
         requested,
@@ -180,30 +173,23 @@ fn codex_resolves_opaque_anchor_then_reads_only_the_same_turn() {
 #[test]
 fn codex_rejects_missing_changed_anchor_and_cursor_cycles() {
     for failure in ["missing", "changed", "cycle"] {
-        let result = read_codex(
-            &mut Parts::default(),
-            "turn/opaque",
-            anchor(),
-            None,
-            seen(),
-            |_| {
-                Ok(match failure {
-                    "missing" => Page {
-                        data: vec![],
-                        next_cursor: None,
-                    },
-                    "changed" => Page {
-                        data: vec![assistant("turn/opaque", "anchor:opaque", "changed")],
-                        next_cursor: None,
-                    },
-                    "cycle" => Page {
-                        data: vec![],
-                        next_cursor: Some("same".into()),
-                    },
-                    _ => unreachable!(),
-                })
-            },
-        );
+        let result = read_codex(&mut Parts::default(), anchor(), None, seen(), |_| {
+            Ok(match failure {
+                "missing" => Page {
+                    data: vec![],
+                    next_cursor: None,
+                },
+                "changed" => Page {
+                    data: vec![assistant("turn/opaque", "anchor:opaque", "changed")],
+                    next_cursor: None,
+                },
+                "cycle" => Page {
+                    data: vec![],
+                    next_cursor: Some("same".into()),
+                },
+                _ => unreachable!(),
+            })
+        });
         assert!(result.is_err(), "accepted {failure}");
     }
 }
@@ -214,7 +200,7 @@ fn codex_non_answer_anchor_does_not_contribute_text() {
     parts.push("tail".into()).unwrap();
     let mut anchor = anchor();
     anchor.answer = None;
-    read_codex(&mut parts, "turn/opaque", anchor, None, seen(), |_| {
+    read_codex(&mut parts, anchor, None, seen(), |_| {
         Ok(Page {
             data: vec![
                 assistant("turn/opaque", "prior", "part"),
@@ -236,20 +222,13 @@ fn codex_non_answer_anchor_does_not_contribute_text() {
 #[test]
 fn codex_rejects_overlap_with_already_copied_rows() {
     let mut calls = 0;
-    let result = read_codex(
-        &mut Parts::default(),
-        "turn/opaque",
-        anchor(),
-        None,
-        seen(),
-        |_| {
-            calls += 1;
-            Ok(Page {
-                data: vec![assistant("turn/opaque", "anchor:opaque", "tail")],
-                next_cursor: Some(format!("page:{calls}")),
-            })
-        },
-    );
+    let result = read_codex(&mut Parts::default(), anchor(), None, seen(), |_| {
+        calls += 1;
+        Ok(Page {
+            data: vec![assistant("turn/opaque", "anchor:opaque", "tail")],
+            next_cursor: Some(format!("page:{calls}")),
+        })
+    });
     assert!(result.is_err());
     assert_eq!(calls, 2);
 }

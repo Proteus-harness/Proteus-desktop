@@ -156,10 +156,7 @@ impl SettingsView {
 
     /// The scroll position of the shown page.
     pub(super) fn page_scroll(&self) -> ScrollHandle {
-        self.scrolls
-            .get(&page_key(&self.page))
-            .cloned()
-            .unwrap_or_default()
+        self.scrolls.get(&self.page).cloned().unwrap_or_default()
     }
 
     /// `element`, marked and kept in view while it is the found row.
@@ -196,10 +193,6 @@ impl SettingsView {
             }))
             .into_any_element()
     }
-}
-
-pub(super) fn page_key(page: &PageId) -> String {
-    format!("{page:?}")
 }
 
 /// Moves the page so `target` is inside it with some room above, for the

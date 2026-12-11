@@ -6,18 +6,22 @@ from pathlib import Path
 import shutil
 
 
-def portable_destination(ordinary, *, forge):
+# Node floor shared by shipped hook launchers and the portable manifest.
+NODE_MINIMUM = "22.18"
+
+
+def portable_destination(ordinary=Path("build/Proteus"), *, forge):
     """Choose the output bundle; an explicit --base only selects input."""
     return ordinary.with_name("Proteus-Forge") if forge else ordinary
 
 
 def desktop_compatibility(native):
     """Capture protocol and features from the same Desktop source read."""
-    source = (native / "src/declarative/protocol.rs").read_text()
-    protocol = re.search(r"pub const PROTOCOL: u32 = (\d+);", source)
+    source = (native / "src/declarative/protocol/advertised.rs").read_text()
+    protocol = re.search(r"^[ \t]*pub const PROTOCOL: u32 = (\d+);", source, re.M)
     if not protocol:
         raise SystemExit("Cannot determine Desktop extension protocol")
-    features = re.search(r'pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.S)
+    features = re.search(r'^[ \t]*pub const FEATURES: &\[&str\] = &\[(.*?)\];', source, re.M | re.S)
     supported = set()
     if features:
         named = dict(re.findall(r'^\s*(?:pub )?const (\w+): &str = "([^"\n]+)";', source, re.M))
@@ -122,7 +126,11 @@ def require_extensions(directory, *, hint, path=None, native=None):
     specs = read_manifests()
     if desktop is not None:
         # Check features for all packages before any command or protocol error.
-        specs = list(specs)
+        # Retain only launcher inputs while later packages are read. Menus,
+        # settings and other extension metadata belong to Desktop, not this check.
+        fields = ("required_features", "command", "protocol", "id")
+        specs = [(manifest, {key: spec[key] for key in fields if key in spec})
+                 for manifest, spec in specs]
         requirements = ((manifest, spec.get("required_features", [])) for manifest, spec in specs)
         verify_feature_requirements(requirements, desktop["desktop_features"])
     for manifest, spec in specs:
@@ -139,6 +147,32 @@ def require_extensions(directory, *, hint, path=None, native=None):
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"Extension {manifest.parent.name}: {error}. {hint}") from error
     return directory
+
+
+def binary_paths(stage, *, include_bin=True):
+    """Find the shipped binaries without traversing linked directories."""
+    stage = stage.resolve()
+    for directory in (stage / "bin", stage / "share/extensions"):
+        if directory.resolve() != directory:
+            raise SystemExit(f"Unexpected linked binary directory: {directory}")
+    if include_bin:
+        yield from (path for path in sorted((stage / "bin").iterdir()) if path.is_file())
+    for manifest in sorted((stage / "share/extensions").glob("*/extension.json")):
+        if manifest.resolve() != manifest:
+            raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
+        try:
+            command = json.loads(manifest.read_text())["command"]
+            if not isinstance(command, list) or not command:
+                raise ValueError("missing executable")
+            relative = Path(command[0])
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"invalid executable path: {relative}")
+            program = manifest.parent / relative
+            if program.parent.resolve() != program.parent:
+                raise ValueError(f"linked executable directory: {program.parent}")
+        except (OSError, TypeError, KeyError, ValueError) as error:
+            raise SystemExit(f"Cannot locate extension executable in {manifest}: {error}") from error
+        yield program
 
 
 def require_modules(base, *, path=None):

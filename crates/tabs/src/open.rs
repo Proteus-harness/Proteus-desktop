@@ -22,10 +22,15 @@ impl TabLayout {
             self.activate(pane, id);
             return;
         }
+        self.open_new(id, false, can_split);
+    }
+
+    /// Place a known-absent tab directly in its final pin group.
+    pub(super) fn open_new(&mut self, id: &str, pinned: bool, can_split: impl Fn(PaneId) -> bool) {
         match self.open_target(id, can_split) {
-            Target::Pane(pane) => self.put(id, pane, None, false),
+            Target::Pane(pane) => self.put(id, pane, None, pinned),
             Target::Split(pane) => {
-                let new = self.new_pane(id, false);
+                let new = self.new_pane(id, pinned);
                 self.root.insert_beside(pane, Edge::Right, new);
             }
         }
@@ -39,7 +44,7 @@ impl TabLayout {
         } else if self.pane(pane).is_some() {
             self.put(id, pane, None, false);
         } else {
-            self.open(id, can_split);
+            self.open_new(id, false, can_split);
         }
     }
 
@@ -93,12 +98,8 @@ impl TabLayout {
                 let ix = target.position(&old).expect("tab is open");
                 target.tabs[ix] = id.to_string();
                 target.history.retain(|tab| tab != &old);
-                if target.active.as_deref() == Some(old.as_str()) {
-                    target.show(id);
-                    self.focused = pane;
-                } else {
-                    self.activate(pane, id);
-                }
+                target.show(id);
+                self.focused = pane;
             }
             None => self.open(id, can_split),
         }

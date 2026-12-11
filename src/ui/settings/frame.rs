@@ -114,7 +114,7 @@ impl SettingsView {
         }
         let snapshot = self.snapshot();
         let handle = self.page_scroll();
-        super::reveal::begin(handle.clone());
+        super::reveal::begin(&self.focus_reveal, handle.clone());
         let body = match &self.page {
             PageId::Providers => self.providers_page(cx),
             PageId::Models => self.models_page(cx),

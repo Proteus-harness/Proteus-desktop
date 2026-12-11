@@ -51,17 +51,36 @@ impl Graph {
         edges: Arc<Vec<Edge>>,
         cx: &mut Context<Self>,
     ) {
-        if self.nodes == nodes && self.edges == edges {
+        if self.nodes != nodes {
+            let present = |id: &str| nodes.iter().any(|node| node.id == id);
+            self.positions.retain(|id, _| present(id));
+            if matches!(&self.drag, Some(Drag::Node(id, ..)) if !present(id)) {
+                self.drag = None;
+            }
+            if self.nodes.is_empty() && !nodes.is_empty() {
+                self.fit = true;
+            }
+        } else if self.edges == edges {
             return;
-        }
-        self.positions
-            .retain(|id, _| nodes.iter().any(|node| &node.id == id));
-        if self.nodes.is_empty() && !nodes.is_empty() {
-            self.fit = true;
         }
         self.nodes = nodes;
         self.edges = edges;
         cx.notify();
+    }
+
+    fn begin_node_drag(&mut self, index: usize, id: &str, start: Point<Pixels>) {
+        // A retained hit target may outlive a graph update. Resolve its id
+        // against the current nodes, using the painted index as a hint.
+        let node = self
+            .nodes
+            .get(index)
+            .filter(|node| node.id == id)
+            .or_else(|| {
+                let mut matches = self.nodes.iter().filter(|node| node.id == id);
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            });
+        self.drag = node.map(|node| Drag::Node(node.id.clone(), start, self.position(node)));
     }
 
     fn position(&self, node: &Node) -> Point<f32> {
@@ -146,12 +165,9 @@ impl Graph {
 }
 
 impl Render for Graph {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.fit {
             self.fit();
-            if self.fit {
-                cx.on_next_frame(window, |_, _, cx| cx.notify());
-            }
         }
         let zoom = self.zoom;
         let offset = self.offset;
@@ -163,8 +179,15 @@ impl Render for Graph {
             theme.primary,
         );
         let lines = self.edge_lines(border, primary);
+        let area = self.area.clone();
+        let view = cx.entity_id();
         let edges = canvas(
-            |_, _, _| {},
+            move |bounds, window, _| {
+                // The initial fit needs measured bounds, not speculative redraws.
+                if area.replace(Some(bounds)).is_none() {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            },
             move |bounds, _, window, _| {
                 for (from, to, color, _, self_loop) in &lines {
                     paint_edge(
@@ -184,7 +207,8 @@ impl Render for Graph {
         let nodes: Vec<_> = self
             .nodes
             .iter()
-            .map(|node| {
+            .enumerate()
+            .map(|(index, node)| {
                 let at = self.position(node);
                 let (select, drag) = (node.id.clone(), node.id.clone());
                 let accent = super::tone::tone_color(node.tone, cx);
@@ -226,7 +250,7 @@ impl Render for Graph {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.drag = Some(Drag::Node(drag.clone(), event.position, at));
+                            this.begin_node_drag(index, &drag, event.position);
                             cx.stop_propagation();
                         }),
                     )
@@ -236,10 +260,6 @@ impl Render for Graph {
                     .into_any_element()
             })
             .collect();
-        let area = self.area.clone();
-        let probe = canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
-            .absolute()
-            .size_full();
         let graph = div()
             .id("extension-graph")
             .relative()
@@ -248,7 +268,6 @@ impl Render for Graph {
             .w_full()
             .overflow_hidden()
             .bg(background)
-            .child(probe)
             .child(edges)
             .children(nodes)
             .on_mouse_down(
@@ -471,8 +490,13 @@ mod fit_tests {
                 assert_eq!(graph.zoom, 1.);
                 assert_eq!(graph.offset, point(px(150.), px(148.)));
 
+                graph.begin_node_drag(0, "first", point(px(0.), px(0.)));
+                assert!(matches!(graph.drag, Some(Drag::Node(..))));
                 graph.set_data(Arc::default(), Arc::default(), cx);
                 assert!(graph.positions.is_empty());
+                assert!(graph.drag.is_none());
+                graph.begin_node_drag(0, "first", point(px(0.), px(0.)));
+                assert!(graph.drag.is_none());
                 assert_eq!(nodes[0].id, "first");
             });
         });

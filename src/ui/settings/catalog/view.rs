@@ -40,19 +40,16 @@ impl SettingsView {
             window,
             cx,
         );
-        if !opened
-            && phase == 0.
-            && let Some(closing) = self.catalogs.closing.clone()
-        {
+        if !opened && phase == 0. && self.catalogs.closing.is_some() {
+            let generation = self.catalogs.details_generation;
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |this, cx| {
                     if this.catalogs.selected.is_none()
-                        && this.catalogs.closing.as_ref() == Some(&closing)
+                        && this.catalogs.closing.is_some()
+                        && this.catalogs.details_generation == generation
                     {
-                        this.catalogs.closing = None;
-                        this.catalogs.readme = None;
-                        this.catalogs.readme_changes = None;
+                        this.catalogs.release_detail_content();
                         cx.notify();
                     }
                 });

@@ -47,7 +47,7 @@ def load_portable():
     state = load_source('_serialization_state', 'portable_state.py')
     # Scope fake imports to loading only, retaining any pre-existing modules.
     replacements = {
-        'sources': module('sources', resolve=forbidden, copy_tracked=forbidden),
+        'sources': module('sources', source_resolver=forbidden, copy_tracked=forbidden),
         'limits': module('limits', limit=forbidden),
         'cargo_binary': module('cargo_binary', build_binary=forbidden),
         'desktop_toolchain': module('desktop_toolchain', prepare_desktop=forbidden),
@@ -60,7 +60,7 @@ def load_portable():
     }
     with patch.dict(sys.modules, replacements):
         portable = load_source('_serialization_portable', 'portable.py')
-    return portable, state
+    return portable
 
 
 def read_fixture(base, *, verify_compatibility=False, desktop_update=None, retain_desktop=False):
@@ -82,16 +82,16 @@ def assemble_fixture(stage, selected, roots, profile, record=None):
 
 
 def configure(root):
-    portable, state = load_portable()
+    portable = load_portable()
     portable.NATIVE = root
     portable.BUILD = root / 'build'
     portable.PORTABLE = portable.BUILD / 'Proteus'
     portable.read_record = read_fixture
-    portable.resolve = lambda name: root / 'unused-source' / name
+    portable.source_resolver = lambda *, pinned: lambda name: root / 'unused-source' / name
     portable.verify_extension_source = lambda *args: None
     portable.limit = lambda: None
     portable.assemble = assemble_fixture
-    return portable, state
+    return portable
 
 
 def lock_path(destination):
@@ -114,8 +114,8 @@ class PortableSerializationTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def test_overlapping_default_base_updates_preserve_both_components(self):
-        first, _ = configure(self.root)
-        second, _ = configure(self.root)
+        first = configure(self.root)
+        second = configure(self.root)
         seed(first.PORTABLE, 'old')
         first_staged = threading.Event()
         release_first = threading.Event()
@@ -168,7 +168,7 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertEqual((first.PORTABLE / 'modules.txt').read_text(), 'old')
 
     def test_resource_wrapper_precedes_source_resolution(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
         calls = []
         original_read = portable.read_record
@@ -190,7 +190,7 @@ class PortableSerializationTests(unittest.TestCase):
 
         portable.limit = relaunch
         portable.read_record = read
-        portable.resolve = resolve
+        portable.source_resolver = lambda *, pinned: resolve
         args = ['--components', 'core', '--no-archive']
         with self.assertRaises(Reexec):
             portable.main(args)
@@ -204,7 +204,7 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertEqual(calls, ['read_base', 'limit', 'resolve_harness', 'validate_stage'])
 
     def test_lock_covers_snapshot_assembly_publication_and_archive(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
         (portable.PORTABLE / "core-link.txt").symlink_to("core.txt")
         calls = []
@@ -231,7 +231,7 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertFalse(is_locked(portable.PORTABLE))
 
     def test_archive_failure_preserves_previous_and_cleans_temporary(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
         archive = portable.archive()
         archive.chmod(0o640)
@@ -268,7 +268,7 @@ class PortableSerializationTests(unittest.TestCase):
 
     def test_archive_bytes_ignore_build_clock_and_local_ownership(self):
         def packed(root, stamp):
-            portable, _ = configure(root)
+            portable = configure(root)
             seed(portable.PORTABLE, 'same')
             member = portable.PORTABLE / 'core.txt'
             member.chmod(0o751)
@@ -292,7 +292,7 @@ class PortableSerializationTests(unittest.TestCase):
             self.assertEqual(link.linkname, 'core.txt')
 
     def test_new_archive_keeps_normal_creation_permissions(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
         reference = portable.BUILD / 'ordinary-created-file'
         reference.write_bytes(b'')
@@ -304,7 +304,7 @@ class PortableSerializationTests(unittest.TestCase):
         relative = Path('share/release-sources.json')
         for mode in ('partial', 'full', 'reuse'):
             with self.subTest(mode=mode):
-                portable, _ = configure(self.root / mode)
+                portable = configure(self.root / mode)
                 seed(portable.PORTABLE, 'old')
                 (portable.PORTABLE / relative).write_text('{"version":"0.1.0-old"}')
 
@@ -337,13 +337,13 @@ class PortableSerializationTests(unittest.TestCase):
                     self.assertEqual(json.load(saved.extractfile(f'Proteus/{relative}'))['version'], version)
 
     def test_plan_does_not_create_build_or_lock(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         portable.read_record = forbidden
         portable.main(['--components', 'core', '--plan'])
         self.assertFalse(portable.BUILD.exists())
 
     def test_forge_publishes_to_a_separate_bundle_and_archive(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
         ordinary_archive = portable.archive()
         with patch.dict(portable.os.environ, {'PROTEUS_FORGE_BINARY': '/fixture/forge'}):
@@ -360,11 +360,11 @@ class PortableSerializationTests(unittest.TestCase):
             self.assertEqual(saved.extractfile('Proteus/core.txt').read(), b'old')
 
     def test_pending_backup_stops_before_build_or_base_read(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         previous = portable.PORTABLE.with_suffix('.previous')
         seed(previous, 'recoverable')
         seed(portable.PORTABLE, 'current')
-        portable.read_record = portable.resolve = portable.assemble = portable.limit = forbidden
+        portable.read_record = portable.source_resolver = portable.assemble = portable.limit = forbidden
         for args in ([], ['--full'], ['--reuse-binaries']):
             with self.subTest(args=args), self.assertRaisesRegex(SystemExit, 'Unresolved previous'):
                 portable.main(args)
@@ -373,10 +373,10 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'current')
 
     def test_regular_file_at_destination_is_not_built_over_or_moved(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         portable.BUILD.mkdir()
         portable.PORTABLE.write_text('keep this file')
-        portable.read_record = portable.resolve = portable.assemble = portable.limit = forbidden
+        portable.read_record = portable.source_resolver = portable.assemble = portable.limit = forbidden
         for args in ([], ['--full'], ['--reuse-binaries']):
             with self.subTest(args=args), self.assertRaisesRegex(SystemExit, 'Expected package directory'):
                 portable.main(args)
@@ -385,7 +385,7 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertFalse(portable.PORTABLE.with_suffix('.previous').exists())
 
     def test_file_appearing_during_assembly_aborts_before_publication(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
 
         def assemble(*args):
             assemble_fixture(*args)
@@ -399,7 +399,7 @@ class PortableSerializationTests(unittest.TestCase):
         self.assertFalse(is_locked(portable.PORTABLE))
 
     def test_backup_appearing_during_assembly_is_still_preserved(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'current')
         previous = portable.PORTABLE.with_suffix('.previous')
 
@@ -416,7 +416,7 @@ class PortableSerializationTests(unittest.TestCase):
     def test_unavailable_backup_target_still_reserves_the_previous_name(self):
         for installed in (False, True):
             with self.subTest(installed=installed):
-                portable, _ = configure(self.root / str(installed))
+                portable = configure(self.root / str(installed))
                 if installed:
                     seed(portable.PORTABLE, 'current')
                 previous = portable.PORTABLE.with_suffix('.previous')
@@ -438,7 +438,7 @@ class PortableSerializationTests(unittest.TestCase):
                     self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'current')
 
     def test_build_failure_releases_lock_and_preserves_base(self):
-        portable, _ = configure(self.root)
+        portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
 
         def fail(*args):
@@ -458,7 +458,7 @@ class PortableSerializationTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 root = self.root / mode
                 root.mkdir()
-                portable, _ = configure(root)
+                portable = configure(root)
                 external = root / 'external'
                 seed(external, 'external')
                 original_publish = portable.publish
@@ -476,7 +476,7 @@ class PortableSerializationTests(unittest.TestCase):
                 self.assertFalse(is_locked(portable.PORTABLE))
 
     def test_lock_excludes_another_process_and_keeps_same_inode(self):
-        portable, state = configure(self.root)
+        portable = configure(self.root)
         code = (
             'import fcntl,sys\n'
             'with open(sys.argv[1], "a") as f:\n'
@@ -490,13 +490,13 @@ class PortableSerializationTests(unittest.TestCase):
                 cwd=self.root, capture_output=True, text=True, timeout=5,
             )
 
-        with state.update_lock(portable.PORTABLE):
+        with portable.update_lock(portable.PORTABLE):
             inode = lock_path(portable.PORTABLE).stat().st_ino
             result = probe()
             self.assertEqual(result.returncode, 23, result.stderr)
         result = probe()
         self.assertEqual(result.returncode, 0, result.stderr)
-        with state.update_lock(portable.PORTABLE):
+        with portable.update_lock(portable.PORTABLE):
             self.assertEqual(lock_path(portable.PORTABLE).stat().st_ino, inode)
 
 

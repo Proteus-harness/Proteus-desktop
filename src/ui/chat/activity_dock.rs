@@ -91,8 +91,12 @@ impl DockState {
             .cloned()
     }
 
-    fn toggle(&mut self, id: ActivityId) {
-        self.selected = (self.selected.as_ref() != Some(&id)).then_some(id);
+    fn toggle(&mut self, id: &ActivityId) -> Option<ActivityId> {
+        let previous = self.selected.take();
+        if previous.as_ref() != Some(id) {
+            self.selected = Some(id.clone());
+        }
+        previous
     }
 }
 
@@ -187,7 +191,8 @@ impl Chat {
                 .extension_activities
                 .get_mut(entry.id())
                 .expect("visible contribution was built above");
-            if contribution.close_requested(cx)
+            let (close_requested, summary) = contribution.poll_summary(cx);
+            if close_requested
                 && self.activity_dock.selected.as_ref() == Some(&ActivityId::Extension(entry.id()))
             {
                 self.activity_dock.selected = None;
@@ -196,7 +201,7 @@ impl Chat {
                 label,
                 icon,
                 current,
-            }) = contribution.summary(cx)
+            }) = summary
             {
                 activities.push(Activity {
                     id: ActivityId::Extension(entry.id()),
@@ -205,7 +210,7 @@ impl Chat {
                     summary: current,
                 });
             } else {
-                contribution.details(false, window, cx);
+                contribution.clear_details();
             }
         }
         self.activity_dock
@@ -251,8 +256,7 @@ impl Chat {
                     cx,
                 ))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let old = this.activity_dock.selected.clone();
-                    this.activity_dock.toggle(id.clone());
+                    let old = this.activity_dock.toggle(&id);
                     this.animate_dock_change(old, cx);
                     this.focus(window, cx);
                     cx.notify();
@@ -269,7 +273,7 @@ impl Chat {
             if !open && !motion::moving(&key, open, cx) {
                 if let ActivityId::Extension(id) = activity.id {
                     if let Some(contribution) = self.extension_activities.get_mut(id) {
-                        contribution.details(false, window, cx);
+                        contribution.clear_details();
                     }
                 }
                 continue;
@@ -278,8 +282,8 @@ impl Chat {
                 ActivityId::Extension(id) => self
                     .extension_activities
                     .get_mut(id)
-                    .and_then(|contribution| contribution.details(true, window, cx))
-                    .map(|surface| div().p_3().child(surface.view).into_any_element()),
+                    .and_then(|contribution| contribution.details(window, cx))
+                    .map(|view| div().p_3().child(view).into_any_element()),
                 ActivityId::Approval(_) if approval_target.as_ref() == Some(&activity.id) => {
                     approval_preview.take()
                 }
@@ -396,14 +400,14 @@ mod tests {
         let mut state = DockState::default();
         state.sync(vec![extension("contribution")]);
         assert_eq!(state.selected(), None);
-        state.toggle(extension("contribution"));
+        state.toggle(&extension("contribution"));
         state.sync(vec![
             approval("a"),
             question("q"),
             extension("contribution"),
         ]);
         assert_eq!(state.selected(), Some(&approval("a")));
-        state.toggle(question("q"));
+        state.toggle(&question("q"));
         state.sync(vec![
             approval("a"),
             approval("b"),
@@ -421,9 +425,9 @@ mod tests {
     fn folded_requests_stay_folded_but_keyboard_target_keeps_stable_identity() {
         let mut state = DockState::default();
         state.sync(vec![approval("a"), approval("b")]);
-        state.toggle(approval("b"));
+        state.toggle(&approval("b"));
         assert_eq!(state.pending_target(), Some(approval("b")));
-        state.toggle(approval("b"));
+        state.toggle(&approval("b"));
         state.sync(vec![approval("a"), approval("b")]);
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), Some(approval("a")));
@@ -444,7 +448,7 @@ mod tests {
         assert_eq!(state.pending_target(), Some(question("editing")));
         state.sync(vec![question("editing"), extension("two")]);
         assert_eq!(state.selected(), Some(&question("editing")));
-        state.toggle(extension("two"));
+        state.toggle(&extension("two"));
         assert_eq!(state.pending_target(), Some(question("editing")));
         state.sync(vec![question("editing")]);
         assert_eq!(state.selected(), Some(&question("editing")));
@@ -456,7 +460,7 @@ mod tests {
         state.sync(vec![extension("one"), extension("two")]);
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), None);
-        state.toggle(extension("one"));
+        state.toggle(&extension("one"));
         state.sync(vec![extension("two")]);
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), None);
@@ -470,7 +474,7 @@ mod tests {
         assert!(!state.present(false, false));
         state.sync(vec![extension("contribution")]);
         assert!(state.present(false, false));
-        state.toggle(extension("contribution"));
+        state.toggle(&extension("contribution"));
         state.sync(Vec::new());
         assert_eq!(state.selected(), None);
         assert!(!state.present(false, false));
@@ -485,18 +489,18 @@ mod tests {
         let mut state = DockState::default();
         let rendered = [approval("approval"), extension("present")];
         state.sync_rendered(rendered.iter());
-        state.toggle(approval("approval"));
+        state.toggle(&approval("approval"));
         state.sync_rendered(rendered.iter());
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), Some(approval("approval")));
 
-        state.toggle(extension("vanished"));
+        state.toggle(&extension("vanished"));
         state.sync_rendered(rendered.iter());
         assert_eq!(state.selected(), Some(&approval("approval")));
 
         let only_extension = &rendered[1..];
         state.sync_rendered(only_extension.iter());
-        state.toggle(question("vanished"));
+        state.toggle(&question("vanished"));
         state.sync_rendered(only_extension.iter());
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), None);

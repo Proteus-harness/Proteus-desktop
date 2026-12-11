@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 import release_symbols
 
-from release_symbols import binary_paths, build_id, debug_file, split_symbols
+from runtime_paths import binary_paths
+from release_symbols import build_id, debug_file, split_symbols
 
 
 class ELFMetadataTests(unittest.TestCase):
@@ -30,8 +31,20 @@ class ELFMetadataTests(unittest.TestCase):
         )
         with patch.object(release_symbols, "_binutils", return_value=output) as readelf:
             self.assertEqual(release_symbols._elf_metadata(original),
-                             ("a1b2", {".debug_info.dwo", ".zdebug_info"}))
+                             ("a1b2", {"symbols"}))
             readelf.assert_called_once_with("readelf", "-nSW", original)
+
+    def test_only_exact_numbered_sections_decide_packaging(self):
+        notes = "\nDisplaying notes found in: .note.gnu.build-id\n    Build ID: A1B2\n"
+        for name, expected in (
+            (".symtab", {"symbols"}), (".debug_info", {"symbols"}), (".zdebug_info", {"symbols"}),
+            (".gnu_debuglink", {"debuglink"}), (".debug_info.dwo", set()), (".dynsym", set()),
+            (".gnu_debuglink.save", set()), (".symtab_shndx", set()), (".zdebug_info.old", set()),
+        ):
+            with self.subTest(section=name):
+                output = f"  [13] {name} PROGBITS more columns\n" + notes
+                with patch.object(release_symbols, "_binutils", return_value=output):
+                    self.assertEqual(release_symbols._elf_metadata(Path("fixture")), ("a1b2", expected))
 
     def test_combined_output_still_rejects_missing_or_ambiguous_id(self):
         for identifiers in ("", "  Build ID: abcde\n", "  Build ID: a1b2\n  Build ID: c3d4\n"):

@@ -46,10 +46,13 @@ impl Runtime {
             .views
             .iter()
             .filter_map(|(id, attached)| {
-                let host = self.host_for(id)?;
-                (attached.surface == SurfaceKind::Document
-                    && attached.argument.as_deref() == Some(from)
-                    && host.session_dir(cx).as_deref() == Some(session)
+                if attached.surface != SurfaceKind::Document
+                    || attached.argument.as_deref() != Some(from)
+                {
+                    return None;
+                }
+                let host = attached.host_in(&self.scopes);
+                (host.session_dir(cx).as_deref() == Some(session)
                     && host
                         .api(cx)
                         .is_some_and(|api| api.connection_id() == connection))

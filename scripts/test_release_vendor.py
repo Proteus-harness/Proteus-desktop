@@ -56,6 +56,24 @@ class VendorHarnessTests(unittest.TestCase):
         manifest("gpui-fast-wgpu", root)
         self.assertEqual(private_lock.read_text(), "new resolved dev graph")
 
+    def test_local_patch_uses_its_cargo_package_not_its_table_key(self):
+        root = self.temporary()
+        source = root / "vendor/gpui-fast-wgpu"
+        source.mkdir(parents=True)
+        (source / "Cargo.toml").write_text('[package]\nname="gpui-fast-wgpu"\nversion="2.0.0"\n')
+        (root / "Cargo.toml").write_text(
+            '[patch.crates-io]\n'
+            'self_alias = { package="gpui-fast-wgpu", path="vendor/gpui-fast-wgpu" }\n'
+            'gpui-fast-wgpu = { path="legacy" }\n'
+            'sibling = { package="helper", version="=1.2.3", path="vendor/helper" }\n'
+        )
+        (root / "Cargo.lock").write_text("fixture lock")
+        patches = tomllib.loads(manifest("gpui-fast-wgpu", root).read_text())["patch"]["crates-io"]
+        self.assertEqual(patches, {
+            "gpui-fast-wgpu": {"path": str(root / "legacy")},
+            "sibling": {"package": "helper", "version": "=1.2.3", "path": str(root / "vendor/helper")},
+        })
+
     def test_projected_cargo_paths_round_trip_non_bmp_checkout_name(self):
         root = self.temporary() / "Проверка 🦀"
         source = root / "vendor/gpui-fast-wgpu"
@@ -71,6 +89,22 @@ class VendorHarnessTests(unittest.TestCase):
         self.assertEqual(parsed["package"]["build"], str(source / "build.rs"))
         self.assertEqual(parsed["patch"]["crates-io"]["gpui-base"]["path"], str(root / "vendor/gpui-base"))
 
+    def test_projected_manifest_preserves_profile_examples_in_descriptions(self):
+        root = self.temporary()
+        source = root / "vendor/gpui-fast-wgpu"
+        source.mkdir(parents=True)
+        description = "Example settings:\n[profile.test]\ndebug = true\n[not a table]"
+        (source / "Cargo.toml").write_text(
+            '[package]\nname = "gpui-fast-wgpu"\nversion = "0.1.0"\n'
+            + 'description = """' + description + '"""\n'
+            + '[profile.release]\nlto = true\n'
+        )
+        (root / "Cargo.toml").write_text('[patch.crates-io]\n[profile.test]\ndebug = false\n')
+        (root / "Cargo.lock").write_text("version = 4\n")
+        projected = tomllib.loads(manifest("gpui-fast-wgpu", root).read_text())
+        self.assertEqual(projected["package"]["description"], description)
+        self.assertEqual(projected["profile"], {"test": {"debug": False}, "release": {"lto": True}})
+
     def test_source_inputs_and_host_development_profiles_remain_stable(self):
         root = self.temporary()
         source = root / "vendor/gpui-component"
@@ -78,6 +112,10 @@ class VendorHarnessTests(unittest.TestCase):
         original = '''[package]
 name = "gpui-component"
 version = "0.0.0"
+description = """Cargo inputs:
+path = "src/lib.rs"
+build = "build.rs"
+"""
 build = "build.rs"
 [lib]
 path = "src/lib.rs"
@@ -87,7 +125,7 @@ debug = true
 lto = false
 '''
         (source / "Cargo.toml").write_text(original)
-        for name in ("build.rs", "GHOSTTY.lock"):
+        for name in ("build.rs", "GHOSTTY.lock", "src/lib.rs"):
             (source / name).write_text("synthetic source input")
         (root / "Cargo.toml").write_text('''[patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
@@ -103,6 +141,7 @@ lto = "thin"
         (root / "Cargo.lock").write_text("synthetic lock")
         target = manifest("gpui-component", root)
         parsed = tomllib.loads(target.read_text())
+        self.assertEqual(parsed["package"]["description"], tomllib.loads(original)["package"]["description"])
         host = tomllib.loads((root / "Cargo.toml").read_text())
         for name in ("dev", "test"):
             self.assertEqual(parsed["profile"][name], host["profile"][name])
@@ -185,9 +224,17 @@ path = "src/lib.rs"
             (source / "Cargo.toml").write_text(
                 f'[package]\nname = "{name}"\nversion = "0.0.0"\n[lib]\npath = "src/lib.rs"\n'
             )
-        (root / "Cargo.lock").write_text("fixture lock")
+        seed = root / "Cargo.lock"
+        seed.write_text("fixture lock")
         host = root / "Cargo.toml"
-        reads = []
+        reads, seed_reads = [], []
+        real_read_bytes = Path.read_bytes
+
+        def read_bytes(path):
+            if path == seed:
+                seed_reads.append(path)
+            return real_read_bytes(path)
+
         real_read_text = Path.read_text
 
         def read_text(path, *args, **kwargs):
@@ -203,31 +250,55 @@ path = "src/lib.rs"
             patch("test_vendor.ROOT", root),
             patch("test_vendor.manifest", new=partial(manifest, root=root)),
             patch.object(Path, "read_text", read_text),
+            patch.object(Path, "read_bytes", read_bytes),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             with patch("test_vendor.subprocess.run", side_effect=AssertionError("unexpected Cargo")):
                 for index, level in enumerate((1, 3), start=1):
                     write_host(level)
+                    seed.write_text(f"seed {level}")
                     self.assertEqual(main([*packages, "--full", "--prepare-only"]), 0)
-                    self.assertEqual(len(reads), index)
+                    self.assertEqual((len(reads), len(seed_reads)), (index, index))
                     for name in packages:
                         projected = root / "build/verification/vendor" / name / "Cargo.toml"
                         self.assertEqual(tomllib.loads(projected.read_text())["profile"]["dev"]["opt-level"], level)
+                        self.assertEqual(projected.with_name("Cargo.lock").read_text(), f"seed {level}")
 
             # With real Cargo requested, a settings edit during the first
             # invocation must still be visible in the next package.
-            selected_levels = []
+            selected_levels, selected_seeds = [], []
 
             def fake_cargo(command, **kwargs):
                 projected = Path(command[command.index("--manifest-path") + 1])
                 selected_levels.append(tomllib.loads(projected.read_text())["profile"]["dev"]["opt-level"])
+                selected_seeds.append(projected.with_name("Cargo.lock").read_text())
                 write_host(5)
+                seed.write_text("new live seed")
                 return subprocess.CompletedProcess(command, 0)
 
             with patch("test_vendor.subprocess.run", side_effect=fake_cargo):
                 self.assertEqual(main([*packages, "--full"]), 0)
             self.assertEqual(selected_levels, [3, 5])
-            self.assertEqual(len(reads), 4)
+            self.assertEqual(selected_seeds, ["seed 3", "new live seed"])
+            self.assertEqual((len(reads), len(seed_reads)), (4, 4))
+
+    def test_ghostty_package_selects_its_own_toolchain(self):
+        root = self.temporary()
+        # Deliberately no terminal feature or default in the host manifest.
+        (root / "Cargo.toml").write_text('[features]\nother = []\n')
+        supplied = {"ZIG": "/prepared/zig"}
+        with (patch("test_vendor.ROOT", root),
+              patch("test_vendor.manifest", return_value=root / "projected.toml"),
+              patch("terminal_toolchain.prepare", return_value=supplied) as prepare,
+              patch("test_vendor.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as cargo,
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(main(["ghostty-vt", "--full", "--prepare-only"]), 0)
+            prepare.assert_not_called()
+            cargo.assert_not_called()
+            self.assertEqual(main(["ghostty-vt", "--full"]), 0)
+            self.assertEqual(prepare.call_count, 1)
+            self.assertEqual(prepare.call_args.args[0], root)
+            self.assertIs(cargo.call_args.kwargs["env"], supplied)
 
     def test_offline_cargo_reuses_warm_build_and_observes_original_inputs(self):
         root = self.temporary()

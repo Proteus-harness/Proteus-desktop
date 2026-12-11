@@ -2,7 +2,7 @@
 //! each card cell tracks a focus handle of its own, and the cell holding the
 //! focused control scrolls into view once per focus change.
 
-use std::cell::{Cell, RefCell};
+use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::*;
@@ -10,20 +10,30 @@ use gpui_kit::*;
 /// Room kept between a revealed cell and the edge of the page.
 const MARGIN: f32 = 24.;
 
-thread_local! {
-    /// Cell handles, reused by position from frame to frame.
-    static CELLS: RefCell<Vec<FocusHandle>> = const { RefCell::new(Vec::new()) };
-    static NEXT: Cell<usize> = const { Cell::new(0) };
-    /// The scrolled page being built, if any.
-    static PAGE: RefCell<Option<ScrollHandle>> = const { RefCell::new(None) };
-    /// The last focus observed, including mouse focus.
-    static FOCUSED: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+/// Focus identities belong to this settings view, not the UI thread.
+#[derive(Default)]
+pub(super) struct Owner {
+    cells: RefCell<Vec<FocusHandle>>,
+    focused: RefCell<Option<FocusHandle>>,
 }
 
-/// Starts a page: cells built until `end` scroll `scroll`.
-pub(super) fn begin(scroll: ScrollHandle) {
-    NEXT.set(0);
-    PAGE.replace(Some(scroll));
+struct Page {
+    owner: Rc<Owner>,
+    scroll: ScrollHandle,
+    next: usize,
+}
+
+thread_local! {
+    /// Only the page currently being built is shared with row constructors.
+    static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
+}
+
+pub(super) fn begin(owner: &Rc<Owner>, scroll: ScrollHandle) {
+    PAGE.replace(Some(Page {
+        owner: owner.clone(),
+        scroll,
+        next: 0,
+    }));
 }
 
 pub(super) fn end() {
@@ -32,23 +42,27 @@ pub(super) fn end() {
 
 /// A card cell; outside a page it is a plain container.
 pub(super) fn cell(cx: &App) -> Div {
-    let Some(scroll) = PAGE.with_borrow(Clone::clone) else {
-        return div();
-    };
-    let ix = NEXT.replace(NEXT.get() + 1);
-    let handle = CELLS.with_borrow_mut(|cells| {
-        while cells.len() <= ix {
+    let Some((owner, scroll, handle)) = PAGE.with_borrow_mut(|page| {
+        let page = page.as_mut()?;
+        let mut cells = page.owner.cells.borrow_mut();
+        if page.next == cells.len() {
             cells.push(cx.focus_handle());
         }
-        cells[ix].clone()
-    });
-    let probe = handle.clone();
+        let handle = cells[page.next].clone();
+        page.next += 1;
+        Some((page.owner.clone(), page.scroll.clone(), handle))
+    }) else {
+        return div();
+    };
     div()
         .track_focus(&handle)
-        .on_prepaint(move |bounds, window, cx| reveal(&probe, &scroll, bounds, window, cx))
+        .on_prepaint(move |bounds, window, cx| {
+            reveal(&owner, &handle, &scroll, bounds, window, cx);
+        })
 }
 
 fn reveal(
+    owner: &Owner,
     cell: &FocusHandle,
     scroll: &ScrollHandle,
     bounds: Bounds<Pixels>,
@@ -56,16 +70,14 @@ fn reveal(
     cx: &mut App,
 ) {
     let Some(focused) = window.focused(cx) else {
-        FOCUSED.replace(None);
+        owner.focused.replace(None);
         return;
     };
     // Nested cells come first, so the closest one moves the page.
-    if FOCUSED.with_borrow(|shown| shown.as_ref() == Some(&focused))
-        || !cell.contains_focused(window, cx)
-    {
+    if owner.focused.borrow().as_ref() == Some(&focused) || !cell.contains(&focused, window) {
         return;
     }
-    FOCUSED.replace(Some(focused));
+    owner.focused.replace(Some(focused));
     if !window.last_input_was_keyboard() {
         return;
     }

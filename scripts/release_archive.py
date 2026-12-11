@@ -1,7 +1,13 @@
 """Deterministic tar headers for a fixed bundle or release payload."""
 from contextlib import contextmanager
 import gzip
+import os
 import tarfile
+
+
+def linux_archive_stem(bundle, version):
+    """Shared name of a Portable build and its Linux debug companion."""
+    return f"{bundle}-{version}-linux-{os.uname().machine}"
 
 
 def normalize_member(member):

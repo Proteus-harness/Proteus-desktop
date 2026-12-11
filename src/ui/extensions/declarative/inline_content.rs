@@ -17,9 +17,9 @@ use std::{
 
 struct Slot {
     language: String,
-    renderer: Option<&'static str>,
-    view: Option<Entity<ContentView>>,
-    _changed: Option<Subscription>,
+    renderer: &'static str,
+    view: Entity<ContentView>,
+    _changed: Subscription,
 }
 
 /// One accepted tree uses one routing order for its native inline slots.
@@ -80,22 +80,20 @@ impl Slots {
                 .map(|(_, renderer)| *renderer);
             if let Some(slot) = self.slots.get(&specification.id)
                 && slot.language == specification.language
-                && slot.renderer == renderer
+                && Some(slot.renderer) == renderer
             {
-                if let Some(view) = &slot.view {
-                    view.update(cx, |view, cx| {
-                        view.set_layout_parent(parent);
-                        view.set_inline_source(
-                            &specification.language,
-                            &specification.source,
-                            context(),
-                            cx,
-                        );
-                    });
-                }
+                slot.view.update(cx, |view, cx| {
+                    view.set_layout_parent(parent);
+                    view.set_inline_source(
+                        &specification.language,
+                        &specification.source,
+                        context(),
+                        cx,
+                    );
+                });
                 continue;
             }
-            let view = host.as_ref().zip(renderer).and_then(|(host, renderer)| {
+            let mounted = host.as_ref().zip(renderer).and_then(|(host, renderer)| {
                 ContentView::inline(
                     host.with_extension(renderer),
                     format!("{id}:{}", specification.id),
@@ -105,17 +103,20 @@ impl Slots {
                     window,
                     cx,
                 )
+                .map(|view| (renderer, view))
             });
-            if let Some(view) = &view {
-                view.read(cx).set_layout_parent(parent);
-            }
+            let Some((renderer, view)) = mounted else {
+                // Fallback needs no retained child. On the next tree, a host or
+                // renderer that was unavailable at mount time may be ready.
+                changed |= self.slots.remove(&specification.id).is_some();
+                continue;
+            };
+            view.read(cx).set_layout_parent(parent);
             let text = text.clone();
-            let changed_subscription = view.as_ref().map(|view| {
-                cx.observe(view, move |_, _, cx| {
-                    // Async SVG completion changes line height and the parent chat row.
-                    text.update(cx, |_, cx| cx.notify());
-                    cx.notify();
-                })
+            let changed_subscription = cx.observe(&view, move |_, _, cx| {
+                // Async SVG completion changes line height and the parent chat row.
+                text.update(cx, |_, cx| cx.notify());
+                cx.notify();
             });
             self.slots.insert(
                 specification.id.clone(),
@@ -128,13 +129,14 @@ impl Slots {
             );
             changed = true;
         }
-        if changed {
+        // Even a fallback-only document needs the HTML-to-Markdown mapper once.
+        if changed || self.extensions.is_none() {
+            // A retained Markdown snapshot can draw a mounted child, but must not own it.
             let views: HashMap<_, _> = self
                 .slots
                 .iter()
-                .filter_map(|(id, slot)| slot.view.as_ref().map(|view| (id.clone(), view.clone())))
+                .map(|(id, slot)| (id.clone(), slot.view.downgrade()))
                 .collect();
-            let views = Arc::new(views);
             self.extensions = Some(Arc::new(
                 MarkdownExtensions::default()
                     .html_inline("data-content", |id, fallback| {
@@ -145,7 +147,7 @@ impl Slots {
                         )
                     })
                     .inline_renderer("content", move |node, context, window, cx| {
-                        let view = views.get(node.data::<String>()?)?;
+                        let view = views.get(node.data::<String>()?)?.upgrade()?;
                         view.update(cx, |view, cx| view.inline_element(context, window, cx))
                     }),
             ));
@@ -158,8 +160,9 @@ impl Slots {
         window: &mut Window,
         cx: &mut Context<DeclarativeView>,
     ) {
-        for view in self.slots.values().filter_map(|slot| slot.view.as_ref()) {
-            view.update(cx, |view, cx| view.rehost(workspace.clone(), window, cx));
+        for slot in self.slots.values() {
+            slot.view
+                .update(cx, |view, cx| view.rehost(workspace.clone(), window, cx));
         }
     }
 }

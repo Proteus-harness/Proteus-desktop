@@ -9,7 +9,7 @@ use crate::ui::kit;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Opens the prompt; confirming sends `action` with `{value, text}`.
 pub(super) fn open(
@@ -33,15 +33,18 @@ pub(super) fn open(
         input
     });
     // Enter may reach both the field and the dialog; the first one sends.
-    let sent = Rc::new(Cell::new(false));
+    let pending = Cell::new(Some((action, value)));
     type Submit = Rc<dyn Fn(&Entity<InputState>, &mut App) -> bool>;
     let submit: Submit = Rc::new(move |input, cx| {
-        if sent.replace(true) {
+        let Some((action, value)) = pending.take() else {
             return false;
-        }
+        };
         let text = input.read(cx).value().to_string();
-        let value = json!({"value": value.clone(), "text": text});
-        view.update(cx, |view, cx| view.act(action.clone(), Some(value), cx))
+        let value = Value::from_iter([
+            ("value", value.unwrap_or(Value::Null)),
+            ("text", Value::String(text)),
+        ]);
+        view.update(cx, |view, cx| view.act(action, Some(value), cx))
             .ok();
         true
     });

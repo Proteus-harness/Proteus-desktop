@@ -17,21 +17,25 @@ pub(super) struct JumpButton {
 /// Visibility belongs to the retained control too: returning a cached view
 /// after visiting the tail must restart its clock even if the run is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct JumpStatus {
-    active: bool,
-    visible: bool,
+pub(super) enum JumpStatus {
+    Hidden,
+    Arrow,
+    Wave,
 }
 
 impl JumpStatus {
     pub(super) fn new(running: bool, thinking: bool, visible: bool) -> Self {
-        Self {
-            active: running || thinking,
-            visible,
+        if !visible {
+            Self::Hidden
+        } else if running || thinking {
+            Self::Wave
+        } else {
+            Self::Arrow
         }
     }
 
     pub(super) fn wave(self) -> bool {
-        self.active && self.visible
+        self == Self::Wave
     }
 }
 

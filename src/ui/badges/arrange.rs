@@ -27,7 +27,7 @@ enum Target {
     /// Away from every row the icon holds its own place.
     #[default]
     Home,
-    At(BadgePlace, usize),
+    At(BadgePlace, Option<&'static str>),
 }
 
 #[derive(Default)]
@@ -82,7 +82,19 @@ pub(super) fn frame(
         }
         let dragging = dragging.filter(|id| fits(place, id));
         let open_gap = match state.target {
-            Target::At(at, index) if at == place => Some(index),
+            Target::At(at, before) if at == place => {
+                let mut siblings = ids.iter().copied().filter(|id| Some(*id) != dragging);
+                match before {
+                    None => Some(siblings.count()),
+                    Some(before) => {
+                        let index = siblings.position(|id| id == before);
+                        index.or_else(|| {
+                            state.target = Target::Home;
+                            dragging.and_then(|id| ids.iter().position(|known| *known == id))
+                        })
+                    }
+                }
+            }
             Target::At(..) => None,
             Target::Home => dragging.and_then(|id| ids.iter().position(|known| *known == id)),
         };
@@ -158,7 +170,9 @@ impl Arrange {
 pub(super) fn hover(
     arrangement: &BadgeArrangement,
     place: BadgePlace,
-    others: impl Iterator<Item = &'static str>,
+    ids: &[&'static str],
+    generation: u64,
+    dragged: &'static str,
     row: Bounds<Pixels>,
     position: Point<Pixels>,
     window: &mut Window,
@@ -171,9 +185,14 @@ pub(super) fn hover(
         left: x,
     });
     arrangement.update(|state| {
-        let welcome = state.dragging.is_some_and(|id| fits(place, id));
+        if state.generation != generation || state.dragging != Some(dragged) {
+            return;
+        }
+        let welcome = fits(place, dragged);
         let next = if welcome && reach.contains(&position) {
-            Target::At(place, state.insertion_index(place, others, position))
+            let mut others = ids.iter().copied().filter(|id| *id != dragged);
+            let index = state.insertion_index(place, others.clone(), position);
+            Target::At(place, others.nth(index))
         } else {
             match state.target {
                 Target::At(at, _) if at == place => Target::Home,
@@ -187,10 +206,20 @@ pub(super) fn hover(
     });
 }
 
-/// Index among the other icons of `place` where a drop lands.
-pub(super) fn drop_index(arrangement: &BadgeArrangement, place: BadgePlace) -> Option<usize> {
-    match arrangement.0.borrow().target {
-        Target::At(at, index) if at == place => Some(index),
+/// Consume the anchor picked by this drag, not a sibling index from another paint.
+pub(super) fn drop_before(
+    arrangement: &BadgeArrangement,
+    place: BadgePlace,
+    generation: u64,
+    dragged: &str,
+) -> Option<Option<&'static str>> {
+    let state = arrangement.0.borrow();
+    match state.target {
+        Target::At(at, before)
+            if at == place && state.generation == generation && state.dragging == Some(dragged) =>
+        {
+            Some(before)
+        }
         _ => None,
     }
 }
@@ -198,6 +227,23 @@ pub(super) fn drop_index(arrangement: &BadgeArrangement, place: BadgePlace) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn only_the_current_drag_can_commit_the_hovered_anchor() {
+        let owner = BadgeArrangement::default();
+        let place = BadgePlace::HeaderStart;
+        owner.update(|state| {
+            state.dragging = Some("a");
+            state.generation = 2;
+            state.target = Target::At(place, Some("c"));
+        });
+        assert_eq!(drop_before(&owner, place, 2, "a"), Some(Some("c")));
+        assert_eq!(drop_before(&owner, place, 1, "a"), None);
+        assert_eq!(drop_before(&owner, place, 2, "b"), None);
+        assert_eq!(drop_before(&owner, BadgePlace::HeaderEnd, 2, "a"), None);
+        owner.update(|state| state.target = Target::At(place, None));
+        assert_eq!(drop_before(&owner, place, 2, "a"), Some(None));
+    }
 
     #[::core::prelude::v1::test]
     fn painting_the_same_badges_in_a_second_workspace_keeps_the_first_drop_position() {

@@ -6,15 +6,40 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 
 use super::view::DeclarativeView;
-use super::{Host, SurfaceKind, embedded_surface, installed, runtime};
+use super::{Host, SurfaceKind, installed, runtime};
 use crate::declarative::presentation::{Face, Presentation};
-use crate::ui::extensions::SurfaceView;
 
 pub(in crate::ui) struct ActivitySummary {
     pub label: String,
     pub icon: Lucide,
     /// The first presentation line is the package's compact contextual hint.
     pub current: Option<String>,
+}
+
+impl ActivitySummary {
+    fn from_view(id: &str, view: &DeclarativeView, cx: &App) -> Option<Self> {
+        let extension = installed(id)?;
+        if !super::super::is_enabled(id, cx) || extension.manifest.surfaces.activity.is_none() {
+            return None;
+        }
+        let error = view.error(cx);
+        let presentation = view.presentation.as_ref();
+        if error.is_none() && presentation.is_none_or(|presentation| presentation.hidden) {
+            return None;
+        }
+        let label = activity_label(presentation, &extension.manifest.title).to_owned();
+        let current = error.or_else(|| {
+            presentation
+                .and_then(|presentation| presentation.lines.first())
+                .filter(|line| !line.is_empty())
+                .cloned()
+        });
+        Some(Self {
+            label,
+            icon: super::icon(extension.manifest.icon.as_deref()),
+            current,
+        })
+    }
 }
 
 fn activity_label<'a>(presentation: Option<&'a Presentation>, package_title: &'a str) -> &'a str {
@@ -31,7 +56,7 @@ fn activity_label<'a>(presentation: Option<&'a Presentation>, package_title: &'a
 pub(in crate::ui) struct ActivityContribution {
     host: Host,
     summary: Entity<DeclarativeView>,
-    details: Option<SurfaceView>,
+    details: Option<AnyView>,
     popup_epoch: u64,
     _summary: Subscription,
 }
@@ -55,66 +80,49 @@ impl ActivityContribution {
         }
     }
 
-    pub(in crate::ui) fn close_requested(&mut self, cx: &App) -> bool {
-        let epoch = self.summary.read(cx).popup_closed(cx);
-        let changed = epoch != self.popup_epoch;
-        self.popup_epoch = epoch;
-        changed
-    }
-
-    pub(in crate::ui) fn summary(&self, cx: &App) -> Option<ActivitySummary> {
-        let extension = installed(self.host.extension())?;
-        if !super::super::is_enabled(self.host.extension(), cx)
-            || extension.manifest.surfaces.activity.is_none()
-        {
-            return None;
-        }
+    /// Consume the close signal even when the current presentation is hidden.
+    pub(in crate::ui) fn poll_summary(&mut self, cx: &App) -> (bool, Option<ActivitySummary>) {
         let view = self.summary.read(cx);
-        let error = view.error(cx);
-        let presentation = view.presentation.as_ref();
-        if error.is_none() && presentation.is_none_or(|presentation| presentation.hidden) {
-            return None;
-        }
-        let label = activity_label(presentation, &extension.manifest.title).to_owned();
-        let current = error.or_else(|| {
-            presentation
-                .and_then(|presentation| presentation.lines.first())
-                .filter(|line| !line.is_empty())
-                .cloned()
-        });
-        Some(ActivitySummary {
-            label,
-            icon: super::icon(extension.manifest.icon.as_deref()),
-            current,
-        })
+        let epoch = view.popup_closed(cx);
+        let close_requested = epoch != std::mem::replace(&mut self.popup_epoch, epoch);
+        (
+            close_requested,
+            ActivitySummary::from_view(self.host.extension(), view, cx),
+        )
     }
 
-    /// Keep a closing disclosure alive only until its shared reveal settles.
-    pub(in crate::ui) fn details(
-        &mut self,
-        keep: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<SurfaceView> {
-        if !keep {
-            self.details = None;
-            return None;
+    /// The dock releases the child once its closing reveal has settled.
+    pub(in crate::ui) fn clear_details(&mut self) {
+        self.details = None;
+    }
+
+    /// A child of the dock, not a detachable panel with a focus/rehost adapter.
+    pub(in crate::ui) fn details(&mut self, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+        if let Some(view) = &self.details {
+            return Some(view.clone());
         }
-        if self.details.is_none()
-            && installed(self.host.extension())?
-                .manifest
-                .surfaces
-                .popup
-                .is_some()
-        {
-            self.details = Some(embedded_surface(
-                self.host.clone(),
-                SurfaceKind::Popup,
-                None,
-                window,
-                cx,
-            ));
-        }
-        self.details.clone()
+        installed(self.host.extension())?
+            .manifest
+            .surfaces
+            .popup
+            .as_ref()?;
+        let runtime =
+            runtime(&self.host, window, cx).expect("catalog lists installed extensions only");
+        let view: AnyView = cx
+            .new(|cx| {
+                let mut view = DeclarativeView::new(
+                    runtime,
+                    self.host.clone(),
+                    SurfaceKind::Popup,
+                    None,
+                    window,
+                    cx,
+                );
+                view.embedded = true;
+                view
+            })
+            .into();
+        self.details = Some(view.clone());
+        Some(view)
     }
 }

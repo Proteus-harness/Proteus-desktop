@@ -197,7 +197,7 @@ fn empty_reads_notify_only_when_the_process_status_changes() {
             view.cursor = Some(4);
             view.pending = Some(pending::Pending::new(empty, view.cursor).unwrap());
             assert!(view.apply_pending(cx));
-            assert_eq!(view.finished, finished);
+            assert_eq!(view.output == OutputPhase::Drained, finished);
         });
         assert_eq!(notifications.get(), usize::from(finished));
     }
@@ -225,7 +225,7 @@ fn finished_process_tail_drains_after_racing_failed_resize() {
         view.cursor = Some(4);
         view.pending = Some(pending::Pending::new(first, view.cursor).unwrap());
         assert!(view.apply_pending(cx));
-        assert!(view.process_finished && !view.finished);
+        assert_eq!(view.output, OutputPhase::Draining);
         assert!(!view.writable());
         view.resize_finished(Grid::new(100, 30), true);
         assert!(view.error.is_none(), "late resize cannot stop output reads");
@@ -237,6 +237,6 @@ fn finished_process_tail_drains_after_racing_failed_resize() {
         view.pending = Some(pending::Pending::new(tail, view.cursor).unwrap());
         assert!(view.apply_pending(cx));
         assert_eq!(view.cursor, Some(13));
-        assert!(view.finished);
+        assert_eq!(view.output, OutputPhase::Drained);
     });
 }

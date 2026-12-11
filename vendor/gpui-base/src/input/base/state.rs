@@ -769,7 +769,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             && self.text.line_start_offset(self.text.lines_len() - 1) == self.text.len()
     }
 
-    pub(super) fn presentation_buffer_line_count(&self) -> usize {
+    /// Logical source rows presented by this input before wrapping or folding.
+    /// Uses the buffer index and applies the editor's trailing-empty-row policy.
+    pub fn presentation_buffer_line_count(&self) -> usize {
         self.text.lines_len() - usize::from(self.hides_trailing_empty_line())
     }
 

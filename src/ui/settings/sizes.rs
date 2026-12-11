@@ -8,7 +8,6 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::*;
 
-use super::SettingsView;
 use crate::preferences::{
     CHAT_TEXT, CHAT_WIDTH, HINT_SHOW_DELAY, Hints, INTERFACE_TEXT, Preference, Preferences,
     SETTINGS_WIDTH, SURFACE_RADIUS,
@@ -16,6 +15,7 @@ use crate::preferences::{
 use crate::ui::prefs;
 
 pub(super) struct SizeSliders {
+    _subscriptions: [Subscription; 6],
     pub interface_text: Entity<SliderState>,
     pub chat_text: Entity<SliderState>,
     pub chat_width: Entity<SliderState>,
@@ -25,7 +25,7 @@ pub(super) struct SizeSliders {
 }
 
 impl SizeSliders {
-    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> (Self, Vec<Subscription>) {
+    pub fn new<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> Self {
         let visual = prefs::visual(cx);
         let view = visual.view;
         let hint_delay_ms = visual.hints.show_delay_ms;
@@ -71,7 +71,7 @@ impl SizeSliders {
                 .step(10.)
                 .default_value(f32::from(hint_delay_ms))
         });
-        let subscriptions = vec![
+        let subscriptions = [
             follow_on_release(&interface_text, window, cx, |prefs, value| {
                 prefs.view.interface_text = value
             }),
@@ -91,19 +91,17 @@ impl SizeSliders {
                 prefs.hints.show_delay_ms = value
             }),
         ];
-        (
-            Self {
-                interface_text,
-                chat_text,
-                chat_width,
-                surface_radius,
-                settings_width,
-                hint_delay,
-            },
-            subscriptions,
-        )
+        Self {
+            _subscriptions: subscriptions,
+            interface_text,
+            chat_text,
+            chat_width,
+            surface_radius,
+            settings_width,
+            hint_delay,
+        }
     }
-    pub fn synchronize(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
+    pub fn synchronize(&self, window: &mut Window, cx: &mut App) {
         let visual = prefs::visual(cx);
         let view = visual.view;
         for (state, value) in [
@@ -121,7 +119,7 @@ impl SizeSliders {
         }
     }
 
-    pub fn reset(&self, field: Preference, window: &mut Window, cx: &mut Context<SettingsView>) {
+    pub fn reset(&self, field: Preference, window: &mut Window, cx: &mut App) {
         let defaults = crate::preferences::ViewPreferences::default();
         let (state, value) = match field {
             Preference::InterfaceText => (&self.interface_text, defaults.interface_text),
@@ -138,10 +136,10 @@ impl SizeSliders {
     }
 }
 
-fn follow(
+fn follow<V: 'static>(
     slider: &Entity<SliderState>,
     window: &mut Window,
-    cx: &mut Context<SettingsView>,
+    cx: &mut Context<V>,
     apply: fn(&mut Preferences, u16),
 ) -> Subscription {
     cx.subscribe_in(slider, window, move |_, _, event: &SliderEvent, _, cx| {

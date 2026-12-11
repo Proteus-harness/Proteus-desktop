@@ -26,6 +26,22 @@ use crate::catalog::{
     inventory::Inventory,
     schema::{Catalog, Kind},
 };
+use crate::ui::extensions::content::FormattedText;
+
+struct Readme {
+    view: Entity<FormattedText>,
+    _changes: Subscription,
+}
+
+impl Readme {
+    fn new(view: Entity<FormattedText>, cx: &mut Context<SettingsView>) -> Self {
+        let changes = cx.observe(&view, |_, _, cx| cx.notify());
+        Self {
+            view,
+            _changes: changes,
+        }
+    }
+}
 
 pub(super) struct State {
     pub url: Entity<InputState>,
@@ -42,10 +58,9 @@ pub(super) struct State {
     pub selected: Option<(Source, String)>,
     /// A single outgoing pane stays alive only until its closing animation ends.
     pub closing: Option<(Source, String)>,
-    /// Each open owns its README, even when the source and entry repeat.
-    readme_generation: u64,
-    pub readme: Option<Entity<crate::ui::extensions::content::FormattedText>>,
-    pub readme_changes: Option<Subscription>,
+    /// Each open owns its README and closing animation, even for the same entry.
+    details_generation: u64,
+    readme: Option<Readme>,
     pub busy: bool,
     /// The entry whose install or removal holds `busy`.
     pub working: Option<(Source, String)>,
@@ -125,6 +140,11 @@ pub(super) struct Scope {
 }
 
 impl State {
+    fn release_detail_content(&mut self) {
+        self.closing = None;
+        self.readme = None;
+    }
+
     /// Replacing a source can remove the owner of its details pane outright,
     /// so there is no row left to animate out or README to retain.
     fn replace_loaded(&mut self, source: Source, catalog: Catalog) {
@@ -137,9 +157,7 @@ impl State {
             })
         {
             self.selected = None;
-            self.closing = None;
-            self.readme = None;
-            self.readme_changes = None;
+            self.release_detail_content();
         }
         self.loaded.retain(|(old, _)| *old != source);
         self.loaded.push((source, catalog));
@@ -175,9 +193,8 @@ impl State {
                 inventory_generation: 0,
                 selected: None,
                 closing: None,
-                readme_generation: 0,
+                details_generation: 0,
                 readme: None,
-                readme_changes: None,
                 busy: false,
                 working: None,
                 loading: CatalogLoads::default(),
@@ -306,22 +323,20 @@ mod tests {
                         )
                     });
                     let id = readme.entity_id();
-                    state.readme_changes = Some(cx.observe(&readme, |_, _, _| {}));
-                    state.readme = Some(readme);
+                    state.readme = Some(Readme::new(readme, cx));
                     state.replace_loaded(b.clone(), catalog(&[]));
                     state.replace_loaded(a.clone(), catalog(&["other", "picked"]));
                     assert_eq!(
                         state.selected.as_ref().or(state.closing.as_ref()),
                         Some(&key)
                     );
-                    assert_eq!(state.readme.as_ref().unwrap().entity_id(), id);
-                    assert!(state.readme_changes.is_some());
+                    assert_eq!(state.readme.as_ref().unwrap().view.entity_id(), id);
 
                     // Another source containing the same ID is not its owner.
                     state.replace_loaded(b.clone(), catalog(&["picked"]));
                     state.replace_loaded(a.clone(), catalog(&["other"]));
                     assert!(state.selected.is_none() && state.closing.is_none());
-                    assert!(state.readme.is_none() && state.readme_changes.is_none());
+                    assert!(state.readme.is_none());
                 }
             });
         });

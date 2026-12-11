@@ -7,6 +7,14 @@ import release
 
 
 class ReleasePinReportTests(unittest.TestCase):
+    def test_check_rejects_matching_revision_outside_the_delivery_pin_format(self):
+        revision = "a" * 64  # Git can report this exact HEAD in a SHA-256 repository.
+        root = Path("/synthetic/core")
+        with patch.multiple(release, SPECS={"harness": {"rev": revision}},
+                            paths=lambda: {"harness": root}, worktree_status=lambda _: (revision, False)), \
+             self.assertRaisesRegex(SystemExit, "harness must pin a full commit SHA"):
+            release.check_sources()
+
     def test_pin_mismatch_identifies_both_revisions_without_reprobing(self):
         desktop = Path("/synthetic/desktop")
         harness = Path("/synthetic/harness")

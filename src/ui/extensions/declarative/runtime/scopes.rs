@@ -121,14 +121,17 @@ mod tests {
     }
 }
 
+impl Attached {
+    pub(super) fn host_in<'a>(&'a self, scopes: &'a HashMap<String, Scope>) -> &'a Host {
+        scopes
+            .get(&self.context)
+            .map_or(&self.host, |scope| &scope.host)
+    }
+}
+
 impl Runtime {
     pub(in crate::ui::extensions::declarative) fn host_for(&self, view: &str) -> Option<&Host> {
-        let view = self.views.get(view)?;
-        Some(
-            self.scopes
-                .get(&view.context)
-                .map_or(&view.host, |scope| &scope.host),
-        )
+        self.views.get(view).map(|view| view.host_in(&self.scopes))
     }
 
     pub(in crate::ui::extensions::declarative) fn popup_closed(&self, view: &str) -> u64 {

@@ -189,9 +189,13 @@ impl Workspace {
         if self.spaces.active_root() != Some(target.owner.as_str()) {
             return None;
         }
-        let (source, child) = self.subagent_document_state(&target, cx);
         if let Some(surface) = self.documents.get(id) {
             if let Ok(chat) = surface.view.clone().downcast::<Chat>() {
+                let (source, child) = self.subagent_document_state(
+                    &target,
+                    chat.read(cx).readonly_child_thread_id(),
+                    cx,
+                );
                 chat.update(cx, |chat, cx| {
                     chat.readonly_thread_bound(child);
                     chat.readonly_source_changed(source, false, true, cx)
@@ -200,6 +204,8 @@ impl Workspace {
             return Some(surface.clone());
         }
         let api = self.api()?;
+        let (source, child) =
+            self.subagent_document_state(&target, target.child_thread_id.as_deref(), cx);
         let owner = cx.weak_entity();
         let extras = self.composer_extras(cx);
         let chat = cx.new(|cx| {
@@ -223,11 +229,11 @@ impl Workspace {
 
     pub(in crate::ui) fn document_visible(&self, id: &str, entity: EntityId) -> bool {
         self.settings.is_none()
-            && self.layout.is_visible(id)
             && self
                 .documents
                 .get(id)
                 .is_some_and(|surface| surface.view.entity_id() == entity)
+            && self.layout.is_visible(id)
     }
 
     pub(super) fn refresh_subagent_documents(
@@ -246,9 +252,9 @@ impl Workspace {
             if target.parent != parent && !(force && target.owner == parent) {
                 continue;
             }
-            let (source, child) = self.subagent_document_state(target, cx);
-            let visible =
-                self.settings.is_none() && self.layout.visible().any(|visible| visible == id);
+            let (source, child) =
+                self.subagent_document_state(target, view.read(cx).readonly_child_thread_id(), cx);
+            let visible = self.document_visible(id, view.entity_id());
             view.update(cx, |chat, cx| {
                 chat.readonly_thread_bound(child);
                 chat.readonly_source_changed(source, force, visible, cx)
@@ -276,8 +282,7 @@ impl Workspace {
             {
                 continue;
             }
-            let visible =
-                self.settings.is_none() && self.layout.visible().any(|visible| visible == id);
+            let visible = self.document_visible(id, view.entity_id());
             view.update(cx, |chat, cx| {
                 chat.readonly_source_changed(
                     Some(crate::transcript::subagent::status(status).to_owned()),
@@ -347,7 +352,7 @@ impl Workspace {
             {
                 continue;
             }
-            let visible = self.settings.is_none() && self.layout.visible().any(|shown| shown == id);
+            let visible = self.document_visible(id, view.entity_id());
             view.update(cx, |chat, cx| {
                 chat.readonly_source_changed(
                     Some(activity_source(status).into()),
@@ -362,6 +367,7 @@ impl Workspace {
     fn subagent_document_state(
         &self,
         target: &Target,
+        known_child: Option<&str>,
         cx: &App,
     ) -> (Option<String>, Option<String>) {
         let activity = || {
@@ -386,7 +392,8 @@ impl Workspace {
         } else {
             activity().unwrap_or_else(|| lifecycle.to_owned())
         };
-        (Some(source), Some(child.to_owned()))
+        let changed_child = (Some(child) != known_child).then(|| child.to_owned());
+        (Some(source), changed_child)
     }
 }
 

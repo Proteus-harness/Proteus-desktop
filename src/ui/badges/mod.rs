@@ -73,21 +73,16 @@ impl Workspace {
 
     fn sync_visible_badges(
         &mut self,
-        visible: Vec<(BadgePlace, &'static crate::declarative::manifest::Installed)>,
+        visible: Vec<(BadgePlace, &'static str)>,
         cx: &mut Context<Self>,
         mut build: impl FnMut(&'static str, &mut Context<Self>) -> AnyView,
     ) {
         self.badges
-            .retain(|id, _| visible.iter().any(|(_, entry)| entry.id() == *id));
+            .retain(|id, _| visible.iter().any(|(_, visible_id)| visible_id == id));
         let mut strips = BadgeStrips::default();
-        for (place, entry) in visible {
-            if entry.manifest.surfaces.badge.is_none() {
-                continue;
-            }
-            self.badges
-                .entry(entry.id())
-                .or_insert_with(|| build(entry.id(), cx));
-            strips.add(place, entry.id());
+        for (place, id) in visible {
+            self.badges.entry(id).or_insert_with(|| build(id, cx));
+            strips.add(place, id);
         }
         if self.badge_strips.as_ref() == &strips {
             return;
@@ -167,8 +162,7 @@ impl Workspace {
         if frame.dragging.is_some() {
             row.push(gap(index).into_any_element());
         }
-        // Hover and drop use exactly the order which produced these bounds,
-        // even if a later reconcile has already replaced the current strips.
+        // Hit-test the strip that was painted. The drop itself uses the resulting badge ID.
         let hover_strips = self.badge_strips.clone();
         let source = frame.dragging;
         let hover_arrangement = self.badge_arrangement.clone();
@@ -216,11 +210,13 @@ impl Workspace {
         };
         Some(
             strip
-                .on_drag_move::<DraggedBadge>(move |event, window, _| {
+                .on_drag_move::<DraggedBadge>(move |event, window, cx| {
                     arrange::hover(
                         &hover_arrangement,
                         place,
-                        hover_strips.siblings(place, source),
+                        hover_strips.ids(place),
+                        generation,
+                        event.drag(cx).id,
                         event.bounds,
                         event.event.position,
                         window,
@@ -230,8 +226,7 @@ impl Workspace {
                     strip.child(drop_catcher(
                         self.badge_arrangement.clone(),
                         place,
-                        self.badge_strips.clone(),
-                        source,
+                        generation,
                     ))
                 })
                 .into_any_element(),
@@ -311,8 +306,7 @@ fn drop_zone(place: BadgePlace, hovered: bool, cx: &App) -> impl IntoElement {
 fn drop_catcher(
     arrangement: BadgeArrangement,
     place: BadgePlace,
-    strips: Rc<BadgeStrips>,
-    source: Option<&'static str>,
+    generation: u64,
 ) -> impl IntoElement {
     let (x, y) = arrange::reach(place);
     div()
@@ -322,13 +316,10 @@ fn drop_catcher(
         .left(-x)
         .right(-x)
         .on_drop(move |dragged: &DraggedBadge, _, cx| {
-            let Some(index) = arrange::drop_index(&arrangement, place) else {
+            let Some(before) = arrange::drop_before(&arrangement, place, generation, dragged.id)
+            else {
                 return;
             };
-            let before = strips
-                .siblings(place, source)
-                .filter(|id| *id != dragged.id)
-                .nth(index);
             let known = extensions::badge_ids();
             prefs::update_visual(cx, |preferences| {
                 preferences
@@ -384,21 +375,6 @@ mod tests {
         }
     }
 
-    fn fixture(id: &'static str) -> &'static crate::declarative::manifest::Installed {
-        Box::leak(Box::new(crate::declarative::manifest::Installed {
-            dir: ".".into(),
-            revision: 0,
-            manifest: serde_json::from_value(serde_json::json!({
-                "protocol": crate::declarative::protocol::PROTOCOL,
-                "id": id,
-                "title": id,
-                "command": ["fixture"],
-                "surfaces": {"badge": {"place": "header_start", "narrow": true}}
-            }))
-            .unwrap(),
-        }))
-    }
-
     #[::core::prelude::v1::test]
     fn first_reconcile_makes_header_badge_available_and_moves_keep_view_identity() {
         let mut app = ::gpui::TestAppContext::single();
@@ -410,8 +386,8 @@ mod tests {
         app.add_empty_window().update(|window, cx| {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             workspace.update(cx, |workspace, cx| {
-                let a = fixture("fixture-a");
-                let b = fixture("fixture-b");
+                let a = "fixture-a";
+                let b = "fixture-b";
                 let mut created = 0;
                 let mut build = |_, cx: &mut Context<Workspace>| {
                     created += 1;
@@ -434,8 +410,8 @@ mod tests {
                         .is_some()
                 );
                 let before = [
-                    workspace.badges[a.id()].entity_id(),
-                    workspace.badges[b.id()].entity_id(),
+                    workspace.badges[a].entity_id(),
+                    workspace.badges[b].entity_id(),
                 ];
 
                 workspace.sync_visible_badges(
@@ -447,8 +423,8 @@ mod tests {
                     &mut build,
                 );
                 let mut reordered = BadgeStrips::default();
-                reordered.add(BadgePlace::ComposerStart, a.id());
-                reordered.add(BadgePlace::ComposerStart, b.id());
+                reordered.add(BadgePlace::ComposerStart, a);
+                reordered.add(BadgePlace::ComposerStart, b);
                 assert!(workspace.badge_strips.composer_changed(&reordered));
                 workspace.sync_visible_badges(
                     vec![
@@ -461,12 +437,12 @@ mod tests {
                 assert!(!workspace.badge_strips.composer_changed(&reordered));
                 assert_eq!(
                     workspace.badge_strips.ids(BadgePlace::ComposerStart),
-                    &[a.id(), b.id()]
+                    &[a, b]
                 );
                 assert_eq!(
                     [
-                        workspace.badges[a.id()].entity_id(),
-                        workspace.badges[b.id()].entity_id()
+                        workspace.badges[a].entity_id(),
+                        workspace.badges[b].entity_id()
                     ],
                     before
                 );
@@ -487,8 +463,8 @@ mod tests {
                 assert!(workspace.render_badge_strip(end, cx).is_some());
                 assert_eq!(
                     [
-                        workspace.badges[a.id()].entity_id(),
-                        workspace.badges[b.id()].entity_id(),
+                        workspace.badges[a].entity_id(),
+                        workspace.badges[b].entity_id(),
                     ],
                     before
                 );

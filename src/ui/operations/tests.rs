@@ -5,6 +5,7 @@ use std::{
 };
 
 use super::*;
+use crate::api::Api;
 
 #[::core::prelude::v1::test]
 fn closing_the_document_keeps_the_request_and_reopening_can_read_the_result() {

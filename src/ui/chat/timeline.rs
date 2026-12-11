@@ -574,7 +574,8 @@ fn marker(
 
 fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {
     let range = document_range(chat);
-    let loaded = loaded_user_row(chat, row, range);
+    let loaded = loaded_user_row(chat.display_transcript().entries(), row, range)
+        .map(|(local, _)| local);
     let can_seek = range.is_some_and(|range| {
         row < range.total && !(range.start..range.start + range.rows).contains(&row)
     }) && chat.history.turn_cursor().is_some()
@@ -588,27 +589,38 @@ fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {
     });
 }
 
-fn loaded_user_row(chat: &Chat, row: usize, range: Option<HistoryRange>) -> Option<usize> {
+fn loaded_user_row(
+    entries: &[Entry],
+    row: usize,
+    range: Option<HistoryRange>,
+) -> Option<(usize, &Entry)> {
     let local = row.checked_sub(range.map_or(0, |range| range.start))?;
-    let entry = chat.display_transcript().entries().get(local)?;
-    (entry.role == Role::User).then_some(local)
+    let entry = entries.get(local)?;
+    (entry.role == Role::User).then_some((local, entry))
+}
+
+fn turn_preview(
+    entries: &[Entry],
+    row: usize,
+    range: Option<HistoryRange>,
+) -> Option<(String, Option<String>)> {
+    let (local, user) = loaded_user_row(entries, row, range)?;
+    let prompt = format::peek_block(&user.text, 2, 112);
+    let reply = entries[local + 1..]
+        .iter()
+        .take_while(|entry| entry.role != Role::User)
+        .filter(|entry| entry.role == Role::Assistant)
+        .find_map(|entry| {
+            let text = format::peek_block(&entry.text, 3, 224);
+            (!text.is_empty()).then_some(text)
+        });
+    Some((prompt, reply))
 }
 
 fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, bookmarked: bool, cx: &App) -> Div {
     let content = chat
         .read_with(cx, |chat, _| {
-            let row = loaded_user_row(chat, row, document_range(chat))?;
-            let entries = chat.display_transcript().entries();
-            let prompt = format::peek_block(&entries[row].text, 2, 112);
-            let reply = entries[row + 1..]
-                .iter()
-                .take_while(|entry| entry.role != Role::User)
-                .filter(|entry| entry.role == Role::Assistant)
-                .find_map(|entry| {
-                    let text = format::peek_block(&entry.text, 3, 224);
-                    (!text.is_empty()).then_some(text)
-                });
-            Some((prompt, reply))
+            turn_preview(chat.display_transcript().entries(), row, document_range(chat))
         })
         .ok()
         .flatten();

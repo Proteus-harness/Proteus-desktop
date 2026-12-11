@@ -164,7 +164,7 @@ pub struct Workspace {
     pub(super) compact_split: Option<(PaneId, PaneId)>,
     pub(super) focus_handle: FocusHandle,
     _startup: Option<Task<()>>,
-    _subscriptions: Vec<Subscription>,
+    _quit_subscription: Subscription,
 }
 
 impl Workspace {
@@ -310,16 +310,15 @@ impl Workspace {
         cx.on_release(move |_, cx| released.release(id, cx))
             .detach();
         let shutdown = windows.clone();
-        let mut subscriptions = vec![cx.on_app_quit(move |_, _| {
+        let quit_subscription = cx.on_app_quit(move |_, _| {
             let backend = shutdown.take_backend();
             async move {
                 if let Some(backend) = backend {
                     backend.shutdown();
                 }
             }
-        })];
-        let (session_list, list_events) = SessionList::new(window, cx);
-        subscriptions.push(list_events);
+        });
+        let session_list = SessionList::new(window, cx);
         Self {
             workspace_path,
             status: Status::Starting,
@@ -376,7 +375,7 @@ impl Workspace {
             compact_split: None,
             focus_handle: cx.focus_handle(),
             _startup: None,
-            _subscriptions: subscriptions,
+            _quit_subscription: quit_subscription,
         }
     }
 

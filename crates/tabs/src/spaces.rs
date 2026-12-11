@@ -159,12 +159,7 @@ impl ChatSpaces {
     /// A failed resume invalidates the chat tab, not its area's documents or
     /// ownership. This also works when the affected area is not selected.
     pub fn extract_chat(&mut self, id: &str) {
-        if !is_chat(id) {
-            return;
-        }
-        for layout in self.layouts_mut() {
-            extract_chat(layout, id);
-        }
+        self.extract_from_areas(id, None);
     }
 
     /// Drop unsent chat identities from the saved layout, keeping other tabs
@@ -200,12 +195,22 @@ impl ChatSpaces {
     /// Move a migrated chat into its explicit area without leaving its old
     /// tab in another root. The destination's pane state is left untouched.
     pub fn extract_chat_except(&mut self, id: &str, root: &str) {
+        self.extract_from_areas(id, Some(root));
+    }
+
+    fn extract_from_areas(&mut self, id: &str, except: Option<&str>) {
         if !is_chat(id) {
             return;
         }
-        extract_chat(&mut self.loose, id);
+        let has_chat = |layout: &TabLayout| {
+            layout.contains(id) || layout.closed_ids().any(|closed| closed == id)
+        };
+        if has_chat(&self.loose) {
+            extract_chat(&mut self.loose, id);
+        }
         for (owner, layout) in &mut self.roots {
-            if owner != root {
+            if Some(owner.as_str()) != except && has_chat(layout) {
+                // Unrelated saved areas stay shared with other snapshots.
                 extract_chat(Arc::make_mut(layout), id);
             }
         }

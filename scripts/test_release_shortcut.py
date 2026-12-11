@@ -17,6 +17,11 @@ def offline_shell_env(root):
         if executable is None:
             raise FileNotFoundError(f"Missing shell fixture tool: {name}")
         (tools / name).symlink_to(Path(executable).resolve())
+    for name in ("mktemp", "chmod", "mv"):
+        executable = shutil.which(name)
+        if executable is None:
+            raise FileNotFoundError(f"Missing shell fixture tool: {name}")
+        (tools / name).symlink_to(Path(executable).resolve())
     return {"HOME": str(root), "PATH": str(tools), "LC_ALL": "C"}
 
 
@@ -26,6 +31,10 @@ class ShortcutTests(unittest.TestCase):
 
     def test_percent_in_portable_path_is_not_an_exec_field_code(self):
         self.check_install("portable %f 100%20", '/usr/bin/env "{base}/portable %%f 100%%20/proteus-native"')
+
+    def test_quoted_word_and_literal_backslash_in_portable_path(self):
+        self.check_install('portable "A"', r'"{base}/portable \\"A\\"/proteus-native"')
+        self.check_install(r'portable\name', r'"{base}/portable\\\\name/proteus-native"')
 
     def check_install(self, folder, expected_exec):
         source = Path(__file__).parent / "portable" / "install-shortcut"
@@ -46,7 +55,8 @@ class ShortcutTests(unittest.TestCase):
             self.assertIn(f"Icon={entry.stem}\n", text)
             self.assertEqual(installed_icon.read_bytes(), icon.read_bytes())
             self.assertIn(f"Exec={expected_exec.format(base=base)}\n", text)
-            self.assertIn(f"TryExec={portable}/proteus-native\n", text)
+            try_exec = str(portable / "proteus-native").replace("\\", "\\\\")
+            self.assertIn(f"TryExec={try_exec}\n", text)
             self.assertNotIn("--choose-workspace", text)
             subprocess.run(["sh", str(installer), "--remove"], check=True, env=env, capture_output=True)
             self.assertFalse(entry.exists())
@@ -139,6 +149,70 @@ class ShortcutTests(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), [str(config)])
             self.assertIn("Expected ']'", result.stderr)
             self.assertEqual(default.read_text(), '[broken\n')
+
+
+    def test_shortcut_write_failure_preserves_both_installed_files(self):
+        import resource
+        import signal
+
+        def limit_output(maximum):
+            def apply():
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
+            return apply
+
+        source = Path(__file__).with_name("portable") / "install-shortcut"
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            env = offline_shell_env(base)
+            data = base / ".local/share"
+            entry = data / "applications/dev.proteus.native.desktop"
+            icon = data / "icons/hicolor/scalable/apps/dev.proteus.native.svg"
+            entry.parent.mkdir(parents=True)
+            icon.parent.mkdir(parents=True)
+            entry.write_bytes(b"prior menu entry")
+            icon.write_bytes(b"prior icon")
+            bundled = base / "bundle/share/icons/proteus-native.svg"
+            bundled.parent.mkdir(parents=True)
+            installer = base / "bundle/install-shortcut"
+            shutil.copy2(source, installer)
+            for payload in (b"x" * 2000, b"small icon"):
+                bundled.write_bytes(payload)
+                result = subprocess.run(["sh", str(installer)], env=env, capture_output=True,
+                                        preexec_fn=limit_output(100))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(entry.read_bytes(), b"prior menu entry")
+                self.assertEqual(icon.read_bytes(), b"prior icon")
+                self.assertFalse(list(data.rglob(".proteus-shortcut.*")))
+
+    def test_reinstall_preserves_link_targets_modes_and_entry_text(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            bundle = base / "portable folder"
+            source = Path(__file__).with_name("portable") / "install-shortcut"
+            installer = bundle / source.name
+            bundled = bundle / "share/icons/proteus-native.svg"
+            bundled.parent.mkdir(parents=True)
+            bundled.write_bytes(b"<svg/>")
+            shutil.copy2(source, installer)
+            env = offline_shell_env(base)
+            command = ["sh", str(installer)]
+            subprocess.run(command, check=True, env=env, capture_output=True)
+            entry = base / ".local/share/applications/dev.proteus.native.desktop"
+            icon = base / ".local/share/icons/hicolor/scalable/apps/dev.proteus.native.svg"
+            initial_entry = entry.read_bytes()
+            for dest, mode in ((entry, 0o640), (icon, 0o600)):
+                target = base / (dest.name + ".custom")
+                dest.rename(target)
+                target.chmod(mode)
+                dest.symlink_to(target)
+            bundled.write_bytes(b"<svg>v2</svg>")
+            subprocess.run(command, check=True, env=env, capture_output=True)
+            for dest, mode, expected in ((entry, 0o640, initial_entry), (icon, 0o600, bundled.read_bytes())):
+                self.assertTrue(dest.is_symlink())
+                self.assertEqual(dest.readlink(), base / (dest.name + ".custom"))
+                self.assertEqual(dest.stat().st_mode & 0o777, mode)
+                self.assertEqual(dest.read_bytes(), expected)
 
 
 if __name__ == "__main__":

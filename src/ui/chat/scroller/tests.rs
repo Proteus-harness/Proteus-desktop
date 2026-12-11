@@ -1180,6 +1180,7 @@ fn thinking_footer_drives_jump_status_without_execution_or_assistant_deltas() {
 fn finishing_while_jump_is_hidden_does_not_revive_old_activity_on_remount() {
     let running = JumpStatus::new(true, false, true);
     let finished_hidden = JumpStatus::new(false, false, false);
+    assert_eq!(JumpStatus::new(true, false, false), finished_hidden);
     let finished_visible = JumpStatus::new(false, false, true);
     assert_ne!(running, finished_hidden);
     assert_ne!(finished_hidden, finished_visible);

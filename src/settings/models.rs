@@ -52,15 +52,16 @@ impl ModelTarget {
 
     /// Replace only the selected agent's settings. A shared stored definition
     /// is copied before editing so explicit choices remain independent.
+    /// Returns whether the stored choice or its preset actually changed.
     pub fn set_model(
         &self,
         draft: &mut Draft,
         baseline: &Draft,
         snapshot: &ConfigBuilderSnapshot,
         model: Option<ConfigBuilderModelPreset>,
-    ) {
+    ) -> bool {
         if !snapshot.models_writable || !self.choice_writable(snapshot) {
-            return;
+            return false;
         }
         let previous = self.alias(draft);
         let unchanged = match &model {
@@ -69,7 +70,7 @@ impl ModelTarget {
             None => previous.is_none(),
         };
         if unchanged {
-            return;
+            return false;
         }
         let previous = previous.map(str::to_owned);
         let prefix = self.generated_alias_prefix();
@@ -104,6 +105,7 @@ impl ModelTarget {
         {
             draft.models.remove(&previous);
         }
+        true
     }
 }
 

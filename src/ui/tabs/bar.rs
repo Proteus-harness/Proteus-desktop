@@ -13,8 +13,8 @@ use super::menu::TabMenu;
 use super::tab::{BAR_HEIGHT, DraggedTab, MAX_WIDTH, TabState, min_width};
 use crate::tabs::{Pane, TabLayout};
 use crate::ui::motion::{BASE, Collapse, glide};
-use crate::ui::prefs;
 use crate::ui::workspace::Workspace;
+use crate::ui::{drag, prefs};
 
 impl Workspace {
     pub(super) fn render_tab_bar(
@@ -30,9 +30,15 @@ impl Workspace {
             .get(&id)
             .map(|(strip, _)| strip.clone())
             .unwrap_or_default();
-        let frame = arrange::frame(&self.tab_arrangement, pane, layout, cx);
+        let dragging = dragged_origin(layout, cx);
+        let frame = arrange::frame(
+            &self.tab_arrangement,
+            pane,
+            dragging.as_ref().map(|origin| origin.id.as_str()),
+            cx,
+        );
         let can_split = pane.tabs.len() > 1 && !layout.is_locked(pane.id);
-        let tabs = match &frame.dragging {
+        let tabs = match &dragging {
             Some(dragging) => {
                 self.render_dragged_strip(pane, layout, &frame, dragging, can_split, cx)
             }
@@ -54,8 +60,7 @@ impl Workspace {
                     .children(tabs)
                     // The free end of the strip takes drops too.
                     .child(div().flex_1().min_w(prefs::scaled(24.)).h_full())
-                    .when_some(frame.dragging, |strip, dragging| {
-                        let pinned = dragged_state(&dragging, layout).is_some_and(|s| s.pinned);
+                    .when_some(dragging, |strip, origin| {
                         let hovered = Rc::new(pane.clone());
                         let dropped = hovered.clone();
                         let arrangement = self.tab_arrangement.clone();
@@ -64,8 +69,8 @@ impl Workspace {
                                 arrange::hover(
                                     &arrangement,
                                     &hovered,
-                                    &dragging,
-                                    pinned,
+                                    &origin.id,
+                                    origin.state.pinned,
                                     event.bounds,
                                     event.event.position,
                                     window,
@@ -132,18 +137,16 @@ impl Workspace {
         pane: &Pane,
         layout: &TabLayout,
         frame: &Frame,
-        dragging: &str,
+        origin: &DraggedOrigin,
         can_split: bool,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut dragged = frame
-            .open_gap
-            .and(dragged_state(dragging, layout))
-            .map(|state| {
-                let menu = TabMenu::new(pane.id, dragging, state.pinned, layout);
-                self.render_tab(pane.id, dragging, state, menu, cx)
-                    .into_any_element()
-            });
+        let dragging = origin.id.as_str();
+        let mut dragged = frame.open_gap.map(|_| {
+            let menu = TabMenu::new(pane.id, dragging, origin.state.pinned, layout);
+            self.render_tab(pane.id, dragging, origin.state, menu, cx)
+                .into_any_element()
+        });
         let mut gap = |index: usize| {
             let open = frame.open_gap == Some(index);
             TabGap {
@@ -208,11 +211,20 @@ fn tab_state(pane: &Pane, ix: usize, layout: &TabLayout) -> TabState {
     }
 }
 
-/// How the dragged tab looks: as it is in its own pane.
-fn dragged_state(dragging: &str, layout: &TabLayout) -> Option<TabState> {
-    let home = layout.pane(layout.pane_of(dragging)?)?;
-    let ix = home.tabs.iter().position(|tab| tab == dragging)?;
-    Some(tab_state(home, ix, layout))
+/// Resolve the drag against this layout once for both its visual and drop target.
+struct DraggedOrigin {
+    id: String,
+    state: TabState,
+}
+
+fn dragged_origin(layout: &TabLayout, cx: &App) -> Option<DraggedOrigin> {
+    let id = drag::current(cx)?.strip_prefix("tab:")?;
+    let home = layout.pane(layout.pane_of(id)?)?;
+    let ix = home.tabs.iter().position(|tab| tab == id)?;
+    Some(DraggedOrigin {
+        id: id.to_owned(),
+        state: tab_state(home, ix, layout),
+    })
 }
 
 /// A tab clipped to `shown` of its width and as transparent; the same id

@@ -6,7 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use proteus_contracts::contracts::{UserInputQuestion, UserInputRequest};
+use proteus_contracts::contracts::UserInputRequest;
 
 use super::Chat;
 use super::activity_dock::ActivityId;
@@ -15,6 +15,15 @@ use super::user_input::UserInputDrafts;
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::kit::Pressable as _;
+
+enum OptionTarget<'a> {
+    Digit(usize),
+    Row {
+        request: &'a str,
+        question: &'a str,
+        label: &'a str,
+    },
+}
 
 impl UserInputDrafts {
     /// A `request_user_input` call, one question at a time: options with
@@ -99,7 +108,7 @@ impl UserInputDrafts {
             .options
             .iter()
             .enumerate()
-            .map(|(ix, option)| self.render_option(&rid, question, ix, option, cx))
+            .map(|(ix, option)| self.render_option(&rid, &question.id, ix, option, cx))
             .collect::<Vec<_>>();
 
         let (skip, go) = (rid.clone(), rid.clone());
@@ -148,15 +157,14 @@ impl UserInputDrafts {
     fn render_option(
         &self,
         rid: &str,
-        question: &UserInputQuestion,
+        question_id: &str,
         ix: usize,
         option: &proteus_contracts::contracts::UserInputQuestionOption,
         cx: &mut Context<Chat>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let selected = self.is_selected(rid, &question.id, &option.label);
-        let (request, qid, label) = (rid.to_owned(), question.id.clone(), option.label.clone());
-        let multi = question.multi_select;
+        let selected = self.is_selected(rid, question_id, &option.label);
+        let (request, qid, label) = (rid.to_owned(), question_id.to_owned(), option.label.clone());
         let badge = div()
             .flex_none()
             .size_5()
@@ -170,8 +178,7 @@ impl UserInputDrafts {
             .child((ix + 1).to_string());
         h_flex()
             .id(SharedString::from(format!(
-                "answer-{rid}-{}-{ix}",
-                question.id
+                "answer-{rid}-{question_id}-{ix}"
             )))
             .gap_3()
             .px_2()
@@ -202,8 +209,14 @@ impl UserInputDrafts {
                     })),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.user_input.toggle(&request, &qid, &label, multi);
-                cx.notify();
+                this.toggle_shown_option(
+                    OptionTarget::Row {
+                        request: &request,
+                        question: &qid,
+                        label: &label,
+                    },
+                    cx,
+                );
             }))
             .into_any_element()
     }
@@ -242,6 +255,10 @@ impl Chat {
         if composer.text().len() != 0 || !composer.focus_handle(cx).is_focused(window) {
             return false;
         }
+        self.toggle_shown_option(OptionTarget::Digit(digit), cx)
+    }
+
+    fn toggle_shown_option(&mut self, target: OptionTarget<'_>, cx: &mut Context<Self>) -> bool {
         let Some(pending) = self.session.pending.as_ref() else {
             return false;
         };
@@ -258,7 +275,22 @@ impl Chat {
         let Some(question) = request.questions.get(self.user_input.page(request)) else {
             return false;
         };
-        let Some(option) = digit.checked_sub(1).and_then(|ix| question.options.get(ix)) else {
+        // A retained mouse row names the choice the user saw; only the
+        // current question declares whether it is still selectable and how.
+        let option = match target {
+            OptionTarget::Digit(digit) => {
+                digit.checked_sub(1).and_then(|ix| question.options.get(ix))
+            }
+            OptionTarget::Row {
+                request,
+                question: qid,
+                label,
+            } if request == rid && qid == question.id => {
+                question.options.iter().find(|option| option.label == label)
+            }
+            OptionTarget::Row { .. } => None,
+        };
+        let Some(option) = option else {
             return false;
         };
         self.user_input.toggle(

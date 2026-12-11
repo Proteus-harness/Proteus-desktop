@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
 import tomllib
 
@@ -122,6 +123,20 @@ def checked_archive_total(total, name, size):
     return total
 
 
+def settings_tree(root, *, excluded=frozenset()):
+    # A successful backup must not omit part of an included directory. Keep
+    # inaccessible excluded subtrees optional and never follow directory links.
+    def failed(error):
+        if excluded and error.filename and excluded.intersection(Path(error.filename).relative_to(root).parts):
+            return
+        raise error
+
+    for directory, folders, files in os.walk(root, onerror=failed):
+        parent = Path(directory)
+        for name in (*folders, *files):
+            yield parent / name
+
+
 def export_archive(args):
     import hashlib
     import io
@@ -134,11 +149,13 @@ def export_archive(args):
     for kind, items in SECTIONS.items():
         for item in items:
             source = locations[kind] / item
-            if source.is_symlink():
+            try:
+                mode = source.lstat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # This optional settings section does not exist.
+            if stat.S_ISLNK(mode):
                 raise ValueError(f'Symlink is not supported: {source}')
-            if not source.exists():
-                continue
-            candidates = sorted(source.rglob('*')) if source.is_dir() else [source]
+            candidates = sorted(settings_tree(source, excluded=EXCLUDED)) if stat.S_ISDIR(mode) else [source]
             preferences_source = source if kind == 'desktop' and item == 'preferences.json' else None
             for path in candidates:
                 if path.is_symlink():
@@ -146,7 +163,7 @@ def export_archive(args):
                 relative = path.relative_to(locations[kind])
                 if path.is_dir() or EXCLUDED.intersection(relative.parts):
                     continue
-                name = f'files/{kind}/{path.relative_to(locations[kind]).as_posix()}'
+                name = f'files/{kind}/{relative.as_posix()}'
                 data = _export_data(path, preferences_source)
                 total = checked_archive_total(total, name, len(data))
                 files[name] = data
@@ -268,35 +285,48 @@ def relocate(data, suffix, mappings, *, preferences_at=None):
     return text.encode()
 
 
-def is_named_profile(path, agent):
-    return (
-        path.parent in (agent / 'configs', agent / 'opencode-go/configs')
-        and (path.name == 'config.toml' or path.name.endswith('.config.toml'))
-    )
+def profile_directories(agent):
+    return agent / 'configs', agent / 'opencode-go/configs'
 
 
-def profile_storage(path, data_by_path, home, parents=frozenset(), *, doc=None):
-    if path in parents:
-        raise ValueError(f'Circular config include: {path}')
-    if doc is None:
-        data = data_by_path[path] if path in data_by_path else read_settings(path)
-        doc = structured(data, path.suffix)
-    selected = 'session_storage' in doc.get('modules', {})
-    components = doc.get('components', {})
-    declared = 'session-storage' in components or any(
-        'session_storage' in component.get('exports', {}) for component in components.values()
-    )
-    if selected:
-        return selected, declared
-    includes = doc.get('include', [])
-    for entry in [includes] if isinstance(includes, str) else includes:
-        include = home / entry[2:] if entry.startswith('~/') else path.parent / entry
-        child_selected, child_declared = profile_storage(
-            include.resolve(), data_by_path, home, parents | {path}
+def is_profile_filename(name):
+    return name == 'config.toml' or name.endswith('.config.toml')
+
+
+def profile_storage(path, data_by_path, home, *, doc=None):
+    # A single ordered path → remaining includes stack is also the cycle guard.
+    # Do not memoize completed files: another branch reads the current input.
+    pending = {}
+    selected = declared = False
+    while True:
+        if path in pending:
+            raise ValueError(f'Circular config include: {path}')
+        if doc is None:
+            data = data_by_path[path] if path in data_by_path else read_settings(path)
+            doc = structured(data, path.suffix)
+        local_selection = 'session_storage' in doc.get('modules', {})
+        components = doc.get('components', {})
+        declared |= 'session-storage' in components or any(
+            'session_storage' in component.get('exports', {}) for component in components.values()
         )
-        selected |= child_selected
-        declared |= child_declared
-    return selected, declared
+        if local_selection:
+            selected = True  # Skip this file's includes, not its siblings.
+        else:
+            includes = doc.get('include', [])
+            pending[path] = iter((includes,) if isinstance(includes, str) else includes)
+
+        while pending:
+            parent = next(reversed(pending))
+            try:
+                entry = next(pending[parent])
+            except StopIteration:
+                pending.popitem()
+                continue
+            include = home / entry[2:] if entry.startswith('~/') else parent.parent / entry
+            path, doc = include.resolve(), None
+            break
+        else:
+            return selected, declared
 
 
 def with_session_storage(path, data_by_path, home):
@@ -350,8 +380,9 @@ def restore_archive(args):
         )
         # Drop the validated source payload without changing member order.
         files[name] = None
+    profile_dirs = profile_directories(locations['agent'])
     for path in data_by_path:
-        if is_named_profile(path, locations['agent']):
+        if path.parent in profile_dirs and is_profile_filename(path.name):
             data_by_path[path] = with_session_storage(path, data_by_path, home)
     apply_settings(settings_state_dir(args, home), data_by_path, args.dry_run)
 
@@ -480,10 +511,22 @@ STOCK_TOOL_POLICY_LINE = re.compile(
 )
 
 
+def bundled_policy_templates(bundled):
+    # A successful scan authorizes a permanent marker. rglob can silently
+    # skip unreadable subdirectories and permanently strand their profiles.
+    def failed(error):
+        raise error
+
+    for directory, folders, files in os.walk(bundled, onerror=failed):
+        for name in (*folders, *files):
+            if os.path.normcase(name).endswith('.toml'):
+                yield Path(directory) / name
+
+
 def stock_tool_policy_updates(installed, bundled, *, recover_partial=False):
     """Refresh only unedited copies of profiles from before tool discovery policies."""
     updates = {}
-    for source in bundled.rglob('*.toml'):
+    for source in bundled_policy_templates(bundled):
         template = source.read_bytes()
         old = STOCK_TOOL_POLICY_LINE.sub(b'', template)
         if old == template:
@@ -535,27 +578,27 @@ def upgrade_storage(args):
     if args.archive:
         profiles = [args.archive.expanduser().absolute()]
         if profiles[0].suffix != '.toml':
-            raise ValueError('upgrade-storage expects a TOML profile')
+            raise ValueError(f'{args.operation} expects a TOML profile')
     else:
         profiles = sorted(
-            path for directory in (agent / 'configs', agent / 'opencode-go/configs')
-            for path in directory.glob('*.toml') if is_named_profile(path, agent)
+            path for directory in profile_directories(agent)
+            for path in directory.glob('*.toml') if is_profile_filename(path.name)
         )
     if not profiles:
         raise ValueError('No Proteus TOML profiles found')
     original = {path: read_settings(path.resolve(strict=True)) for path in profiles}
+    # Profile includes must see the complete original batch, never earlier rewrites.
     updated = {path: with_session_storage(path, original, home) for path in profiles}
+    del original
     if args.operation == 'upgrade-startup':
         stock = Path(__file__).parent / 'configs/config.toml'
         # Keep a fresh read at each use, but don't reparse unchanged stock text.
         load_stock = lru_cache(maxsize=1)(tomllib.loads)
-        updated = {
-            path: with_stock_hook_events(
+        for path, data in updated.items():
+            updated[path] = with_stock_hook_events(
                 with_idle_workers(with_native_go(data), stock, load_stock=load_stock),
                 stock, load_stock=load_stock,
             )
-            for path, data in updated.items()
-        }
     apply_settings(settings_state_dir(args, home), updated, args.dry_run, action='update')
 
 
@@ -656,28 +699,34 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
 
 
 def main(argv=None):
+    operations = {
+        'export': export_archive,
+        'restore': restore_archive,
+        'upgrade-storage': upgrade_storage,
+        'upgrade-startup': upgrade_storage,
+        'upgrade-stock-tool-policies': upgrade_stock_tool_policies,
+    }
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('export', 'restore', 'upgrade-storage', 'upgrade-startup', 'upgrade-stock-tool-policies'))
+    parser.add_argument('operation', choices=operations)
     parser.add_argument('archive', type=Path, nargs='?', metavar='ARCHIVE_OR_PROFILE')
     parser.add_argument('--home', type=Path, help='home for a staged or alternate user')
     parser.add_argument('--agent-config', type=Path)
     parser.add_argument('--desktop-config', type=Path)
     parser.add_argument('--dry-run', action='store_true', help='show changes without writing')
     args = parser.parse_args(argv)
-    if args.operation in ('export', 'restore') and args.archive is None:
+    uses_archive = args.operation in ('export', 'restore')
+    if uses_archive and args.archive is None:
         parser.error('export and restore require an archive path')
     if args.operation == 'upgrade-stock-tool-policies' and args.archive is not None:
         parser.error('upgrade-stock-tool-policies updates the config root and does not accept a profile; use --agent-config DIR')
     if args.dry_run and args.operation == 'export':
-        parser.error('--dry-run applies to restore and upgrade-storage')
+        parser.error('--dry-run does not apply to export')
     errors = (OSError, ValueError, KeyError)
-    if args.operation in ('export', 'restore'):
+    if uses_archive:
         from tarfile import TarError
 
         errors += (TarError,)
     try:
-        operations = {'export': export_archive, 'restore': restore_archive, 'upgrade-storage': upgrade_storage, 'upgrade-startup': upgrade_storage,
-                      'upgrade-stock-tool-policies': upgrade_stock_tool_policies}
         operations[args.operation](args)
     except errors as error:
         parser.exit(1, f'{error}\n')

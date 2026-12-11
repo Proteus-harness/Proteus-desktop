@@ -187,6 +187,15 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         self.build(fresh=False, revision=self.git("rev-parse", "--short=12", "HEAD"))
         self.build(fresh=True)
 
+    def test_unborn_checkout_notices_its_first_commit(self):
+        self.git("init", "--template=", "--initial-branch", "main")
+        self.build(fresh=False, revision="unknown")
+        self.build(fresh=True, revision="unknown")
+        self.git("add", ".")
+        self.write_commit("-m", "first revision")
+        self.build(fresh=False)
+        self.build(fresh=True)
+
     def test_source_without_git_keeps_unknown_revision(self):
         self.build(fresh=False, revision="unknown")
         self.build(fresh=True, revision="unknown")

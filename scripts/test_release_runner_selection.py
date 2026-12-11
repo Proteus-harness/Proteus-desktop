@@ -46,6 +46,8 @@ def load_runner():
     spec = importlib.util.spec_from_file_location("candidate_runner", RUNNER_PATH)
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, stubs):
+        # Bind the real dev-package handshake to this runner's fake process boundary.
+        sys.modules.pop("extension_packages", None)
         exec(fixture_code(RUNNER_PATH), vars(module))
     return module
 
@@ -83,6 +85,17 @@ class SelectionTests(unittest.TestCase):
         ):
             with self.subTest(extra=extra):
                 self.assertTrue(self.runner.headless_only(["-p", "proteus-diff", *extra]))
+
+    def test_jobs_do_not_select_desktop_for_a_headless_package(self):
+        package = ["-p", "proteus-diff"]
+        for flags in (["--jobs=-1"], ["--jobs", "-2"], ["-j-1"], ["-j=+1"], ["-jdefault"]):
+            with self.subTest(flags=flags):
+                self.assertTrue(self.runner.headless_only([*package, *flags]))
+                self.assertIsNotNone(self.runner.conformance_args(flags))
+        for flags in (["--jobs", "--workspace"], ["--jobs=0"], ["-j-0"], ["-jbad"]):
+            with self.subTest(flags=flags):
+                self.assertFalse(self.runner.headless_only([*package, *flags]))
+                self.assertIsNone(self.runner.conformance_args(flags))
 
     def test_one_literal_integration_target_is_headless_only_for_known_packages(self):
         positive = ["-p", "proteus-codex-client"]
@@ -366,7 +379,7 @@ class RunnerTests(unittest.TestCase):
     def test_extension_conformance_preflights_the_desktop_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            contract = root / "src/declarative/protocol.rs"
+            contract = root / "src/declarative/protocol/advertised.rs"
             contract.parent.mkdir(parents=True)
             contract.write_text(
                 'pub const PROTOCOL: u32 = 4;\n'

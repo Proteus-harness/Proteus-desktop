@@ -74,6 +74,10 @@ impl Readiness {
     }
 
     fn effective_ready(&self) -> bool {
+        // Ancestors can hide pending content, never make ready content pending.
+        if self.ready.get() {
+            return true;
+        }
         let (mut ancestor, mut retired) = self.owner();
         while let Some(current) = ancestor {
             if !current.descendants_active.get() {
@@ -81,7 +85,7 @@ impl Readiness {
             }
             (ancestor, retired) = current.owner();
         }
-        retired || self.ready.get()
+        retired
     }
 }
 

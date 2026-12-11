@@ -74,7 +74,6 @@ pub(super) fn row_context(
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RowLayout {
-    pub primary: Change,
     pub fresh_key: Option<u64>,
     pub chain: Option<Range<usize>>,
 }
@@ -107,11 +106,7 @@ pub(super) fn row_layout(entries: &[Entry], change: Change) -> Option<RowLayout>
             None
         }
     });
-    Some(RowLayout {
-        primary: change,
-        fresh_key,
-        chain,
-    })
+    Some(RowLayout { fresh_key, chain })
 }
 
 /// Adjacent retained candidates may gain or lose members on a splice, even

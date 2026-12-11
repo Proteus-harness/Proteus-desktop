@@ -96,23 +96,24 @@ impl Render for DeclarativeBadge {
             self.close_popup(window, cx);
         }
         let view = self.view.read(cx);
-        let mut details = Details::new(manifest.title.clone());
-        if !manifest.description.is_empty() {
-            details = details.line(manifest.description.clone());
-        }
         let presentation = view.presentation.as_ref();
         let place = super::super::badge_place(extension, cx);
         let composer_selector = presentation.is_some_and(|presentation| {
             is_composer_selector(manifest.surfaces.popup.is_some(), place, &presentation.face)
         });
-        if let Some(presentation) = presentation {
-            details = Details::new(presentation.title.clone());
-            for line in &presentation.lines {
-                details = details.line(line.clone());
-            }
-        }
+        let mut details = if let Some(presentation) = presentation {
+            Details::new(
+                presentation.title.clone(),
+                presentation.lines.iter().cloned(),
+            )
+        } else {
+            Details::new(
+                manifest.title.clone(),
+                (!manifest.description.is_empty()).then(|| manifest.description.clone()),
+            )
+        };
         if let Some(error) = error {
-            details = details.line(format!("Ошибка: {error}"));
+            details.lines.push(format!("Ошибка: {error}").into());
         }
         let rail = place.is_rail();
         let open = self.popup.is_open();

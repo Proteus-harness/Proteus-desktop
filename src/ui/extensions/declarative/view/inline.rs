@@ -38,7 +38,7 @@ impl DeclarativeView {
         )?;
         let scale = geometry.raster_scale;
         if self.preparation.for_frame(self.root_revision, scale).images {
-            self.images.rasterize(&root, scale, cx);
+            self.images.sync_raster_owners(&root, scale);
         }
         let image = self.images.get(source, *width, *height)?;
         let element = gpui_kit::base::text::InlineElement::new(

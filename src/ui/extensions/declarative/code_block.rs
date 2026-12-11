@@ -36,6 +36,7 @@ pub(super) fn line_numbers(language: &str, wrap: bool) -> bool {
 
 /// A final LF terminates the preceding source row; it does not add a blank
 /// editor cursor row to a readonly preview. Further blank rows stay visible.
+#[cfg(test)]
 pub(super) fn preview_rows(source: &str) -> usize {
     source.split_terminator('\n').count().max(1)
 }

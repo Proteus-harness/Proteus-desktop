@@ -417,9 +417,8 @@ impl Chat {
             }
             self.sent_images.retain(entries);
         }
-        let layout = row_layout(entries, change);
-        if let Some(layout) = layout {
-            if let Change::Updated(row) = layout.primary
+        if let Some(layout) = row_layout(entries, change) {
+            if let Change::Updated(row) = change
                 && let Some(entry) = entries.get(row)
             {
                 self.replies.sync_entry(entry, cx);
@@ -429,7 +428,7 @@ impl Chat {
                 self.fresh_rows.mark(key);
             }
             self.scroller
-                .update(cx, |scroller, cx| match layout.primary {
+                .update(cx, |scroller, cx| match change {
                     Change::Pushed => {
                         scroller.append(1, cx);
                         if let Some(rows) = layout.chain {
@@ -444,7 +443,7 @@ impl Chat {
                             RowUpdate::General => scroller.remeasure_items(rows, cx),
                         }
                     }
-                    _ => unreachable!("row layout contains a push or update"),
+                    _ => unreachable!("row layout is only produced for pushes and updates"),
                 });
         } else if let Change::Spliced {
             start,

@@ -2,6 +2,7 @@
 //! A branch that opens or closes draws its children as one block that grows
 //! or shrinks, like every other disclosure.
 
+use super::rows::RowTarget;
 use super::tree_row::ROW_HEIGHT;
 use super::widget_action::WidgetAction;
 use crate::declarative::tree::Row;
@@ -93,26 +94,23 @@ impl Tree {
     }
 
     pub fn set_rows(&mut self, rows: Arc<Vec<Row>>, layout: Layout, cx: &mut Context<Self>) {
-        // Equal payloads keep the current snapshot, including menu value representation.
-        if self.rows.as_slice() == rows.as_slice() && self.layout == layout {
+        // Presentation changes must not reinstall the rows and reset a locally moved cursor.
+        if Arc::ptr_eq(&self.rows, &rows) || self.rows.as_slice() == rows.as_slice() {
+            if self.layout != layout {
+                self.layout = layout;
+                cx.notify();
+            }
             return;
         }
         self.layout = layout;
-        let previous = self.rows.get(self.cursor).map(|row| row.id.as_str());
-        let selected = rows.iter().position(|row| row.selected);
-        let moved = selected.map(|index| rows[index].id.as_str())
-            != self
-                .rows
-                .iter()
-                .find(|row| row.selected)
-                .map(|row| row.id.as_str());
-        self.cursor = selected
-            .or_else(|| {
-                rows.iter()
-                    .position(|row| Some(row.id.as_str()) == previous)
-            })
-            .unwrap_or(self.cursor)
-            .min(rows.len().saturating_sub(1));
+        let (cursor, moved) = super::rows::refreshed_cursor(
+            &self.rows,
+            &rows,
+            self.cursor,
+            |row| row.id.as_str(),
+            |row| row.selected,
+        );
+        self.cursor = cursor;
         // Rows keep their measured heights where the ids stay in place.
         let (old, new) = (self.rows.len(), rows.len());
         let same = |a: &Row, b: &Row| a.id == b.id;
@@ -254,6 +252,10 @@ impl Tree {
             .into_any_element()
     }
 
+    pub(super) fn resolve_target(&self, target: &RowTarget) -> Option<usize> {
+        target.resolve(&self.rows, |row| row.id.as_str())
+    }
+
     pub(super) fn row_data(&self, index: usize) -> &Row {
         &self.rows[index]
     }
@@ -304,7 +306,10 @@ impl Tree {
 
     /// Rows under the open branch nearest to the cursor and that branch's
     /// depth: its guide is drawn brighter.
-    pub(super) fn active_guide(&self) -> Option<(Range<usize>, usize)> {
+    fn active_guide(&self) -> Option<(Range<usize>, usize)> {
+        if !self.layout.guides {
+            return None;
+        }
         let row = self.rows.get(self.cursor)?;
         let opened = row.expanded == Some(true)
             && self
@@ -318,12 +323,7 @@ impl Tree {
                 .iter()
                 .rposition(|parent| parent.depth < row.depth)?
         };
-        let depth = self.rows[anchor].depth;
-        let end = self.rows[anchor + 1..]
-            .iter()
-            .position(|row| row.depth <= depth)
-            .map_or(self.rows.len(), |offset| anchor + 1 + offset);
-        Some((anchor + 1..end, depth))
+        Some((children(&self.rows, anchor), self.rows[anchor].depth))
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -556,6 +556,27 @@ mod navigation_tests {
                 tree.set_rows(rows(true, 100), tree.layout, cx);
                 assert!(tree.spans(cx).is_empty());
                 assert_eq!(tree.rows[tree.cursor].id, "sibling");
+
+                // A cosmetic refresh must not move the keyboard back to the extension's selection.
+                let mut selected = rows(false, 0);
+                Arc::make_mut(&mut selected)[1].selected = true;
+                tree.set_rows(Arc::clone(&selected), tree.layout, cx);
+                tree.key(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("home").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    cx,
+                );
+                let layout = Layout {
+                    guides: !tree.layout.guides,
+                    ..tree.layout
+                };
+                let equal_rows = Arc::new((*selected).clone());
+                tree.set_rows(equal_rows, layout, cx);
+                assert_eq!(tree.rows[tree.cursor].id, "folder");
+                assert_eq!(tree.layout.guides, layout.guides);
             });
         });
     }

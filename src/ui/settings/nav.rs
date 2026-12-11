@@ -29,31 +29,33 @@ use crate::ui::workspace::SidebarDrag;
 use crate::ui::{divider, drag};
 
 pub(super) fn page_icon(page: &PageId) -> Icon {
+    Icon::new(page_icon_name(page))
+}
+
+fn page_icon_name(page: &PageId) -> Lucide {
     match page {
-        PageId::Providers => Icon::new(Lucide::Server),
-        PageId::Models => Icon::new(Lucide::Brain),
-        PageId::Modes => Icon::new(Lucide::Shield),
+        PageId::Providers => Lucide::Server,
+        PageId::Models => Lucide::Brain,
+        PageId::Modes => Lucide::Shield,
         PageId::Slot(slot) => match slot.as_str() {
-            "workflow" => Icon::new(Lucide::Workflow),
-            "context" => Icon::new(Lucide::Database),
-            SESSION_STORAGE_SLOT => Icon::new(Lucide::Archive),
-            _ => Icon::new(Lucide::Puzzle),
+            "workflow" => Lucide::Workflow,
+            "context" => Lucide::Database,
+            SESSION_STORAGE_SLOT => Lucide::Archive,
+            _ => Lucide::Puzzle,
         },
-        PageId::Tools => Icon::new(Lucide::Wrench),
-        PageId::Hooks => Icon::new(Lucide::Webhook),
-        PageId::Modules => Icon::new(Lucide::Boxes),
-        PageId::Catalog => Icon::new(Lucide::Library),
-        PageId::Mcp => Icon::new(Lucide::Server),
-        PageId::Skills => Icon::new(Lucide::Sparkles),
-        PageId::Packages => Icon::new(Lucide::Package),
-        PageId::Configurations => Icon::new(Lucide::Files),
-        PageId::Appearance => Icon::new(IconName::Palette),
-        PageId::Chat => Icon::new(Lucide::MessageSquare),
-        PageId::Shortcuts => Icon::new(Lucide::Keyboard),
-        PageId::Extensions => Icon::new(Lucide::Blocks),
-        PageId::Extension(id) => Icon::new(
-            extensions::find(id).map_or(Lucide::Puzzle, |entry| crate::ui::extensions::icon(entry)),
-        ),
+        PageId::Tools => Lucide::Wrench,
+        PageId::Hooks => Lucide::Webhook,
+        PageId::Modules => Lucide::Boxes,
+        PageId::Catalog => Lucide::Library,
+        PageId::Mcp => Lucide::Server,
+        PageId::Skills => Lucide::Sparkles,
+        PageId::Packages => Lucide::Package,
+        PageId::Configurations => Lucide::Files,
+        PageId::Appearance => IconName::Palette.into(),
+        PageId::Chat => Lucide::MessageSquare,
+        PageId::Shortcuts => Lucide::Keyboard,
+        PageId::Extensions => Lucide::Blocks,
+        PageId::Extension(id) => extensions::find(id).map_or(Lucide::Puzzle, extensions::icon),
     }
 }
 
@@ -66,6 +68,31 @@ pub(super) fn nav_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId)
             |entry| entry.manifest.title.as_str().to_string(),
         ),
         page => page_title(snapshot, page),
+    }
+}
+
+// A manifest-backed row uses the same catalog entry for its label, hint and glyph.
+enum NavSource {
+    Builtin(PageId),
+    Extension(&'static Installed),
+}
+
+impl NavSource {
+    fn parts(self, snapshot: Option<&ConfigBuilderSnapshot>) -> (PageId, String, String, Lucide) {
+        match self {
+            Self::Builtin(page) => {
+                let title = nav_title(snapshot, &page);
+                let description = page_description(snapshot, &page);
+                let icon = page_icon_name(&page);
+                (page, title, description, icon)
+            }
+            Self::Extension(entry) => (
+                PageId::Extension(entry.id().to_owned()),
+                entry.manifest.title.clone(),
+                entry.manifest.description.clone(),
+                extensions::icon(entry),
+            ),
+        }
     }
 }
 
@@ -141,17 +168,10 @@ impl SettingsView {
             }));
         let theme = cx.theme();
         let snapshot = self.snapshot();
-        let item = |page: PageId, changed: &HashSet<PageId>| {
+        let item = |source: NavSource, changed: &HashSet<PageId>| {
+            let (page, title, description, icon) = source.parts(snapshot);
             let selected = self.page == page;
-            let title = nav_title(snapshot, &page);
-            let description = match &page {
-                PageId::Extension(id) => extensions::find(id)
-                    .map_or("", |entry| entry.manifest.description.as_str())
-                    .to_string(),
-                page => page_description(snapshot, page),
-            };
             let dot = changed.contains(&page);
-            let target = page.clone();
             kit::button(ElementId::Name(format!("settings-nav-{page:?}").into()))
                 .faded_label(title)
                 .quiet(cx)
@@ -179,7 +199,7 @@ impl SettingsView {
                         .items_center()
                         .text_color(cx.theme().sidebar_foreground)
                         .child(
-                            page_icon(&page)
+                            Icon::new(icon)
                                 .small()
                                 .flex_none()
                                 .text_color(cx.theme().muted_foreground),
@@ -196,7 +216,7 @@ impl SettingsView {
                 })
                 .hint(&description, cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_page(target.clone(), window, cx)
+                    this.select_page(page.clone(), window, cx)
                 }))
         };
         let heading = |text: &'static str| {
@@ -246,7 +266,7 @@ impl SettingsView {
             )
             .child(if self.query.is_empty() {
                 let slots = slot_pages(snapshot);
-                let installed = self.extension_page_list(cx);
+                let mut installed = self.extension_page_entries(cx).peekable();
                 let changed: HashSet<PageId> = self
                     .draft
                     .areas(&self.baseline)
@@ -254,7 +274,7 @@ impl SettingsView {
                     .map(area_page)
                     .chain(self.editors.invalid_parameter_slots().map(slot_page))
                     .collect();
-                let item = |page| item(page, &changed);
+                let builtin = |page| item(NavSource::Builtin(page), &changed);
                 self.nav_keys(v_flex().id("settings-pages"))
                     .flex_1()
                     .min_h_0()
@@ -262,16 +282,17 @@ impl SettingsView {
                     .pb_3()
                     .gap(kit::compact_row_gap())
                     .child(heading("Proteus"))
-                    .children(slots.into_iter().map(&item))
+                    .children(slots.into_iter().map(&builtin))
                     .child(heading("Подключения"))
-                    .children(CONNECTION_PAGES.iter().cloned().map(&item))
+                    .children(CONNECTION_PAGES.iter().cloned().map(&builtin))
                     .child(heading("Профиль"))
-                    .children(PROFILE_PAGES.iter().cloned().map(&item))
+                    .children(PROFILE_PAGES.iter().cloned().map(&builtin))
                     .child(heading("Клиент"))
-                    .children(CLIENT_PAGES.iter().cloned().map(&item))
-                    .when(!installed.is_empty(), |list| {
-                        list.child(heading("Extensions"))
-                            .children(installed.into_iter().map(&item))
+                    .children(CLIENT_PAGES.iter().cloned().map(&builtin))
+                    .when(installed.peek().is_some(), |list| {
+                        list.child(heading("Extensions")).children(
+                            installed.map(|entry| item(NavSource::Extension(entry), &changed)),
+                        )
                     })
                     .overflow_y_scrollbar()
                     .vertical_gutter(rems(0.5), rems(1.))

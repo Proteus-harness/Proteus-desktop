@@ -113,7 +113,8 @@ pub struct SettingsView {
     catalog_conflict: Option<SharedString>,
     page: PageId,
     /// Scroll positions of the visited pages.
-    scrolls: HashMap<String, ScrollHandle>,
+    scrolls: HashMap<PageId, ScrollHandle>,
+    focus_reveal: std::rc::Rc<reveal::Owner>,
     /// Settings search and the row its last hit points at.
     search: Entity<InputState>,
     query: String,
@@ -155,9 +156,8 @@ impl SettingsView {
         let tool_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Поиск по имени или описанию"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск настроек"));
-        let (sizes, mut subscriptions) = sizes::SizeSliders::new(window, cx);
-        let (fonts, font_changes) = fonts::Fonts::new(window, cx);
-        subscriptions.extend(font_changes);
+        let sizes = sizes::SizeSliders::new(window, cx);
+        let (fonts, mut subscriptions) = fonts::Fonts::new(window, cx);
         let (catalogs, catalog_changes) = catalog::State::new(window, cx);
         subscriptions.push(catalog_changes);
         subscriptions.push(
@@ -222,6 +222,7 @@ impl SettingsView {
             catalog_conflict: None,
             page,
             scrolls: HashMap::new(),
+            focus_reveal: Default::default(),
             search,
             query: String::new(),
             spot: None,
@@ -559,7 +560,10 @@ impl Render for SettingsView {
             self.extension_preview = None;
         }
         self.prepare_editors(window, cx);
-        self.scrolls.entry(spot::page_key(&self.page)).or_default();
+        if !self.scrolls.contains_key(&self.page) {
+            self.scrolls
+                .insert(self.page.clone(), ScrollHandle::default());
+        }
         crate::ui::motion::drive(window, cx);
         let (radius, chrome, panel, background) = (
             cx.theme().radius_lg,

@@ -1,37 +1,11 @@
 """Resolve one binary from Cargo's emitted artifacts, never a guessed target path."""
 
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 
-
-def _output_lines(output):
-    """Yield LF-framed Cargo records without buffering a second line list."""
-    start = 0
-    while (end := output.find("\n", start)) != -1:
-        line_end = end - 1 if end > start and output[end - 1] == "\r" else end
-        yield output[start:line_end]
-        start = end + 1
-    if start < len(output):
-        yield output[start:]
-
-
-def existing_binary(cwd, profile, binary):
-    """Explicit reuse mode: existing conventional output, without invoking Cargo.
-
-    This mode does not establish freshness. Normal builds must use build_binary
-    to honor arbitrary Cargo configuration and select the actual build output.
-    """
-    cwd = Path(cwd).resolve()
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
-    if not target.is_absolute():
-        target = cwd / target
-    output = target / profile / binary
-    if not output.is_file():
-        raise SystemExit(f"No existing binary to reuse: {output}; run a normal build first")
-    return output
+from json_lines import output_lines
 
 
 def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
@@ -56,10 +30,10 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
         command, cwd=cwd, stdout=subprocess.PIPE, encoding="utf-8", check=False,
         **environment,
     )
-    outputs = []
+    selected_executable = None
     finished = 0
     invalid = False
-    for line in _output_lines(result.stdout):
+    for line in output_lines(result.stdout):
         try:
             message = json.loads(line)
         except json.JSONDecodeError:
@@ -94,36 +68,26 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
         if not isinstance(target, dict) or not isinstance(profile, dict):
             invalid = True
             continue
+        # Only normal binaries with this name can belong to the requested
+        # artifact. Its manifest still distinguishes same-name packages.
+        if target.get("name") != binary or target.get("kind") != ["bin"] or profile.get("test", False):
+            continue
         artifact_manifest = message.get("manifest_path")
-        if not isinstance(artifact_manifest, str):
-            continue
-        target_name = target.get("name")
-        if isinstance(target_name, str) and target_name and target_name != binary:
-            continue
-        artifact_manifest = Path(artifact_manifest)
-        if not artifact_manifest.is_absolute():
-            artifact_manifest = cwd / artifact_manifest
-        if (
-            artifact_manifest.resolve() != manifest
-            or target_name != binary
-            or target.get("kind") != ["bin"]
-            or profile.get("test", False)
-        ):
+        if not isinstance(artifact_manifest, str) or (cwd / artifact_manifest).resolve() != manifest:
             continue
         executable = message.get("executable")
-        if not isinstance(executable, str) or not executable:
+        if not isinstance(executable, str) or not executable or selected_executable is not None:
             invalid = True
             continue
-        output = Path(executable)
-        outputs.append(output if output.is_absolute() else cwd / output)
+        selected_executable = executable
     if result.returncode:
         raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout)
-    if invalid or finished != 1 or len(outputs) != 1:
+    if invalid or finished != 1 or selected_executable is None:
         raise SystemExit(
             f"Cargo did not emit exactly one valid executable and successful completion "
             f"for {package}/{binary}"
         )
-    output = outputs[0]
+    output = cwd / selected_executable
     if not output.is_file():
         raise SystemExit(f"Cargo executable does not exist: {output}")
     return output

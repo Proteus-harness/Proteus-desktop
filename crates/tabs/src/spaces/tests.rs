@@ -383,3 +383,34 @@ fn cloned_workspace_remains_a_frozen_value_across_shared_window_edits() {
     assert_eq!(original.validate(), Ok(()));
     assert_eq!(spaces.validate(), Ok(()));
 }
+
+#[test]
+fn extracting_a_chat_detaches_only_areas_with_an_open_or_closed_occurrence() {
+    for except in [None, Some(FIRST)] {
+        let mut spaces = populated();
+        spaces.select(SECOND);
+        let mut layout = spaces.active_layout().clone();
+        layout.open(CHILD, |_| false);
+        layout.close(CHILD);
+        spaces.save_active(layout);
+        let unrelated = "chat:/third";
+        spaces.select(unrelated);
+        let frozen = spaces.clone();
+        match except {
+            Some(root) => spaces.extract_chat_except(CHILD, root),
+            None => spaces.extract_chat(CHILD),
+        }
+        assert!(Arc::ptr_eq(
+            &spaces.roots[unrelated],
+            &frozen.roots[unrelated]
+        ));
+        assert_eq!(spaces.roots[FIRST].contains(CHILD), except.is_some());
+        assert_eq!(
+            Arc::ptr_eq(&spaces.roots[FIRST], &frozen.roots[FIRST]),
+            except.is_some()
+        );
+        assert!(!spaces.roots[SECOND].closed_ids().any(|tab| tab == CHILD));
+        assert!(frozen.roots[SECOND].closed_ids().any(|tab| tab == CHILD));
+        assert_eq!(spaces.validate(), Ok(()));
+    }
+}

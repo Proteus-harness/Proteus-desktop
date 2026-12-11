@@ -90,7 +90,6 @@ pub(super) fn fill(
         if item.header {
             return menu.item(PopupMenuItem::label(item.label.clone()));
         }
-        let (view, entry) = (view.clone(), item.clone());
         let danger = item.danger && !item.disabled;
         let row = if item.selected {
             crate::ui::selection::menu_option_with_color(item.label.clone(), true, move |theme| {
@@ -121,11 +120,16 @@ pub(super) fn fill(
             .when_some(item.checked, |row, checked| row.checked(checked))
             .when_some(item.icon.as_deref(), |row, icon| {
                 row.icon(super::icon(Some(icon)))
-            })
-            .on_click(move |_, window, cx| {
-                let ask = Ask::of(entry.confirm.as_ref(), entry.prompt.as_ref());
-                send(&view, &entry.action, entry.value.clone(), ask, window, cx)
             });
-        menu.item(row)
+        if item.disabled {
+            return menu.item(row);
+        }
+        let view = view.clone();
+        let (action, value) = (item.action.clone(), item.value.clone());
+        let (confirm, prompt) = (item.confirm.clone(), item.prompt.clone());
+        menu.item(row.on_click(move |_, window, cx| {
+            let ask = Ask::of(confirm.as_ref(), prompt.as_ref());
+            send(&view, &action, value.clone(), ask, window, cx)
+        }))
     })
 }

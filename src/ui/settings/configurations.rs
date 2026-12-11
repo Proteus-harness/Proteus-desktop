@@ -202,8 +202,13 @@ fn remembered_choice(
 ) -> AnyElement {
     let label = file_name(saved.map(PathBuf::as_path), empty);
     let tooltip = saved.map_or_else(|| empty.into(), |path| path.display().to_string());
-    let saved = saved.cloned();
-    let current = current.cloned();
+    let clear_selected = saved.is_none();
+    let current_selected = current == saved;
+    // Compare complete paths, but keep only labels when the menu outlives this render.
+    let current_name = current.map(|path| file_name(Some(path), ""));
+    let other_saved_name = saved
+        .filter(|_| !current_selected)
+        .map(|path| SharedString::from(file_name(Some(path), "")));
     crate::ui::context::menu_button(
         id,
         kit::button(ElementId::Name(format!("{id}-value").into()))
@@ -216,29 +221,21 @@ fn remembered_choice(
         true,
         move |menu: PopupMenu, _, _| {
             let menu = menu.item(
-                crate::ui::selection::menu_option(empty, saved.is_none())
+                crate::ui::selection::menu_option(empty, clear_selected)
                     .on_click(move |_, window, cx| visual::run(clear, window, cx)),
             );
-            let menu = menu.when_some(current.as_ref(), |menu, path| {
+            let menu = menu.when_some(current_name.as_ref(), |menu, name| {
                 menu.item(
                     crate::ui::selection::menu_option(
-                        format!("Текущее · {}", file_name(Some(path), "")),
-                        saved.as_ref() == Some(path),
+                        format!("Текущее · {name}"),
+                        current_selected,
                     )
                     .on_click(move |_, window, cx| visual::run(remember, window, cx)),
                 )
             });
-            menu.when_some(
-                saved
-                    .as_ref()
-                    .filter(|path| Some(*path) != current.as_ref()),
-                |menu, path| {
-                    menu.item(crate::ui::selection::menu_option(
-                        file_name(Some(path), ""),
-                        true,
-                    ))
-                },
-            )
+            menu.when_some(other_saved_name.clone(), |menu, name| {
+                menu.item(crate::ui::selection::menu_option(name, true))
+            })
         },
     )
     .settings_selector()

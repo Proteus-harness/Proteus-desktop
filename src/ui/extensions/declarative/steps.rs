@@ -14,7 +14,7 @@ use crate::ui::{motion, prefs};
 
 pub(super) struct Stepper {
     options: Vec<String>,
-    options_revision: u64,
+    input_revision: u64,
     selected: Option<usize>,
     empty_label: Option<String>,
     disabled: bool,
@@ -51,7 +51,7 @@ impl Stepper {
     ) -> Self {
         Self {
             options,
-            options_revision: 0,
+            input_revision: 0,
             selected,
             empty_label,
             disabled,
@@ -70,30 +70,32 @@ impl Stepper {
         disabled: bool,
         action: &str,
     ) -> bool {
-        // A drag belongs to the action that was active when it began.
-        let canceled_drag = self.action.rebind(action) && self.scrub.take().is_some();
+        let action_changed = self.action.rebind(action);
+        let options_changed = self.options != options;
+        // A listener belongs to the interactive declaration painted in its frame.
+        let input_changed = options_changed || action_changed || self.disabled != disabled;
+        if input_changed {
+            self.input_revision = self.input_revision.wrapping_add(1);
+            self.scrub = None;
+        }
+        if options_changed {
+            self.thumb.set(None);
+            self.options = options.to_vec();
+        }
         let label_changed = self.empty_label.as_deref() != empty_label;
         if label_changed {
             self.empty_label = empty_label.map(str::to_owned);
         }
-        if self.options != options {
-            self.options_revision = self.options_revision.wrapping_add(1);
-            self.scrub = None;
-            self.thumb.set(None);
-            self.options = options.to_vec();
-        } else if self.disabled != disabled {
-            self.scrub = None;
-        } else if self.selected == selected {
-            return label_changed || canceled_drag;
+        if !input_changed && self.selected == selected {
+            return label_changed;
         }
         self.selected = selected;
         self.disabled = disabled;
         true
     }
-    // A listener from the previous frame must not pick a position in a
-    // replacement list, even when its length is unchanged.
+    // Ignore press/move callbacks captured before rebinding this control.
     fn scrub_at(&mut self, revision: u64, x: Pixels, cx: &mut Context<Self>) {
-        if self.options_revision == revision {
+        if self.input_revision == revision {
             let step = nearest(self.track.get(), self.options.len(), x);
             self.scrub_to(step, cx);
         }
@@ -165,7 +167,7 @@ impl Stepper {
         let this = cx.entity().downgrade();
         let press = this.clone();
         let release = this.clone();
-        let revision = self.options_revision;
+        let revision = self.input_revision;
         let paint = canvas(
             move |bounds, _, _| track.set(bounds),
             move |bounds, _, window, cx| {
@@ -193,7 +195,7 @@ impl Stepper {
         .size_full();
         let finish = move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
             let _ = release.update(cx, |this, cx| {
-                if this.options_revision == revision {
+                if this.input_revision == revision {
                     this.finish_scrub(cx);
                 }
             });
@@ -470,8 +472,11 @@ mod tests {
                 )
             });
             control.update(cx, |control, cx| {
+                let old_frame = control.input_revision;
                 control.scrub_to(1, cx);
                 assert!(control.sync_options(&options, Some(0), None, false, "current"));
+                // Input from the old paint can arrive before the new one.
+                control.scrub_at(old_frame, px(5.), cx);
                 control.finish_scrub(cx);
                 assert!(sent.borrow().is_empty());
                 control.step(1, cx);

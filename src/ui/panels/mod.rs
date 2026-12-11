@@ -22,20 +22,29 @@ use super::workspace::Workspace;
 use crate::declarative::manifest::Installed;
 use crate::preferences::SESSIONS_PANEL;
 
-/// What the rail shows for a panel.
+/// Identity and caption shared by panel navigation and the sidebar header.
 pub(super) struct PanelInfo {
     pub name: &'static str,
     pub title: &'static str,
-    pub icon: Icon,
 }
 
 /// The shortcut target and rail buttons use the same catalog snapshot.
 pub(super) fn rail_panels(
     cx: &App,
-) -> (Option<&'static str>, impl Iterator<Item = PanelInfo> + '_) {
+) -> (
+    Option<&'static str>,
+    impl Iterator<Item = (PanelInfo, Lucide)> + '_,
+) {
     let mut extensions = extensions::visible_panels(cx).peekable();
     let first = extensions.peek().copied().map(|entry| entry.id());
-    let panels = std::iter::once(sessions_info()).chain(extensions.filter_map(extension_info));
+    let sessions = || (sessions_info(), Lucide::MessagesSquare);
+    let panels = std::iter::once(sessions()).chain(extensions.filter_map(move |entry| {
+        if entry.id() == SESSIONS_PANEL {
+            Some(sessions())
+        } else {
+            extension_info(entry).map(|panel| (panel, extensions::icon(entry)))
+        }
+    }));
     (first, panels)
 }
 
@@ -51,19 +60,13 @@ fn sessions_info() -> PanelInfo {
     PanelInfo {
         name: SESSIONS_PANEL,
         title: "Сессии",
-        icon: Icon::new(Lucide::MessagesSquare),
     }
 }
 
 fn extension_info(entry: &'static Installed) -> Option<PanelInfo> {
-    let name = entry.id();
-    if name == SESSIONS_PANEL {
-        return Some(sessions_info());
-    }
     Some(PanelInfo {
-        name,
+        name: entry.id(),
         title: &entry.manifest.surfaces.panel.as_ref()?.title,
-        icon: Icon::new(extensions::icon(entry)),
     })
 }
 

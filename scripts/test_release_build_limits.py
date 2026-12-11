@@ -22,6 +22,14 @@ class BuildLimitsTests(unittest.TestCase):
             limits.limit()
             return os.environ.get("CARGO_BUILD_JOBS"), execute.call_args
 
+    def test_inactive_limiter_does_not_consume_local_share(self):
+        for marker in ("CI", limits.MARK):
+            with self.subTest(marker=marker):
+                jobs, command = self.capture({0}, 1, **{
+                    marker: "1", "PROTEUS_BUILD_SHARE": "unused", "CARGO_BUILD_JOBS": "3",
+                })
+                self.assertEqual((jobs, command), ("3", None))
+
     def test_sparse_affinity_limits_jobs_and_scope_but_preserves_explicit_jobs(self):
         for environment, expected in (({}, "1"), ({"CARGO_BUILD_JOBS": "7"}, "7")):
             jobs, call = self.capture({2, 7}, 16, **environment)

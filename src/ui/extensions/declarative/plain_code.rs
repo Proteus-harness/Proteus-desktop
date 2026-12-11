@@ -55,11 +55,13 @@ impl Plain {
         cx: &Context<DeclarativeView>,
     ) -> AnyElement {
         let (prefix, long) = bounded_prefix(&self.source, PEEK_LINES, PEEK_BYTES);
-        let prefix = prefix.trim_end();
-        let preview = if prefix.len() == self.source.len() {
-            self.source.clone()
-        } else {
-            SharedString::from(prefix)
+        let preview_text = || {
+            let prefix = prefix.trim_end();
+            if prefix.len() == self.source.len() {
+                self.source.clone()
+            } else {
+                SharedString::from(prefix)
+            }
         };
         let key: SharedString = format!("plain-code-{}-{id}", cx.entity_id()).into();
         // At rest a collapsed fence does not build, shape, or copy its tail.
@@ -68,7 +70,7 @@ impl Plain {
         let shown: SharedString = if expanded {
             self.full_preview().into()
         } else {
-            preview.clone()
+            preview_text()
         };
         let body = |text: SharedString| {
             // Reuse the tool body's typography without a second frame,
@@ -117,26 +119,28 @@ impl Plain {
                 .into_any_element()
         });
         let content = if long {
-            let preview = div()
-                .relative()
-                .w_full()
-                .min_w_0()
-                .overflow_hidden()
-                .child(body(preview))
-                .child(
-                    fade::bottom(cx.theme().muted, crate::ui::prefs::scaled(56.))
-                        .max_h(relative(1.)),
-                );
+            let preview = |text| {
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(body(text))
+                    .child(
+                        fade::bottom(cx.theme().muted, crate::ui::prefs::scaled(56.))
+                            .max_h(relative(1.)),
+                    )
+            };
             if expanded {
                 motion::preview_reveal(
                     key.clone(),
                     self.open,
                     cx,
-                    || preview,
+                    || preview(preview_text()),
                     || body(shown.clone()),
                 )
             } else {
-                preview.into_any_element()
+                preview(shown.clone()).into_any_element()
             }
         } else {
             body(shown.clone()).into_any_element()

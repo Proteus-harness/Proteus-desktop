@@ -1,4 +1,4 @@
-use super::{Remote, Target, cells};
+use super::{OutputPhase, Remote, Target, cells};
 use crate::ui::{kit, kit::ButtonLabel as _, workspace::Workspace};
 use crate::{
     api::Api,
@@ -47,8 +47,7 @@ impl Remote {
             pending: None,
             reading: false,
             scheduled: false,
-            finished: false,
-            process_finished: false,
+            output: OutputPhase::Running,
             input_blocked: false,
             resume_input: false,
             exit_code: None,
@@ -70,7 +69,7 @@ impl Remote {
     }
     pub(super) fn writable(&self) -> bool {
         self.tty
-            && !self.process_finished
+            && self.output == OutputPhase::Running
             && !self.input_blocked
             && !self.stopping
             && self.error.is_none()
@@ -103,22 +102,17 @@ impl Remote {
         })
     }
     fn status_caption(&self) -> Cow<'static, str> {
-        if self.finished {
-            return self
+        match self.output {
+            OutputPhase::Drained => self
                 .exit_code
                 .map_or(Cow::Borrowed("Процесс завершён"), |code| {
                     Cow::Owned(format!("Процесс завершён · код {code}"))
-                });
+                }),
+            OutputPhase::Draining => Cow::Borrowed("Процесс завершён · чтение вывода…"),
+            OutputPhase::Running if self.stopping => Cow::Borrowed("Остановка…"),
+            OutputPhase::Running if self.tty => Cow::Borrowed("Терминал команды агента"),
+            OutputPhase::Running => Cow::Borrowed("Только просмотр"),
         }
-        Cow::Borrowed(if self.process_finished {
-            "Процесс завершён · чтение вывода…"
-        } else if self.stopping {
-            "Остановка…"
-        } else if self.tty {
-            "Терминал команды агента"
-        } else {
-            "Только просмотр"
-        })
     }
 
     fn fit(&mut self, cell: Size<Pixels>, cx: &mut Context<Self>) {
@@ -181,7 +175,7 @@ impl Render for Remote {
             .text_xs()
             .text_color(muted)
             .child(div().flex_1().min_w_0().child(state))
-            .when(!self.process_finished, |header| {
+            .when(self.output == OutputPhase::Running, |header| {
                 header.child(
                     kit::button("agent-terminal-stop")
                         .quiet(cx)
@@ -220,7 +214,7 @@ impl Render for Remote {
             }))
             .child(probe)
             .children(screen.as_ref().map(|screen| {
-                let cursor = if self.process_finished {
+                let cursor = if self.output != OutputPhase::Running {
                     None
                 } else {
                     screen.cursor

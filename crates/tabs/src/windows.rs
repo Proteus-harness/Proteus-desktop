@@ -19,13 +19,12 @@ impl TabLayout {
             }
         });
         for pane in other.panes() {
-            for id in &pane.tabs {
+            for (index, id) in pane.tabs.iter().enumerate() {
                 if self.contains(id) {
                     continue;
                 }
-                self.open(id, |_| false);
+                self.open_new(id, index < pane.pinned, |_| false);
                 self.keep(id);
-                self.set_pinned(id, other.is_pinned(id));
             }
         }
         for (id, active, history) in panes {

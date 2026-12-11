@@ -48,7 +48,7 @@ jobs:
       - name: Install Linux build and sandbox dependencies
         env:
           VERIFY_SECTION: ${{ matrix.section }}
-        run: |
+        run: &install_linux_dependencies |
           sudo apt-get update
           packages=(build-essential binutils pkg-config clang lld libssl-dev bubblewrap ripgrep)
           if [[ "$VERIFY_SECTION" == desktop ]]; then
@@ -65,10 +65,20 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-all --die-with-parent --ro-bind / / --proc /proc --dev /dev -- /usr/bin/true
-      - name: Install pinned Rust toolchain
+      - &install_pinned_rust
+        name: Install pinned Rust toolchain
+        id: rust
+        shell: python
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
-          rustup default 1.100.1
+          import os, re, subprocess, tomllib
+          with open("rust-toolchain.toml", "rb") as spec:
+              channel = tomllib.load(spec)["toolchain"]["channel"]
+          if not isinstance(channel, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", channel):
+              raise SystemExit("Release requires an exact Rust version in rust-toolchain.toml")
+          subprocess.run(["rustup", "toolchain", "install", channel, "--profile", "minimal", "--component", "rustfmt"], check=True)
+          subprocess.run(["rustup", "default", channel], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("series=" + channel.rsplit(".", 1)[0], file=output)
       - name: Fetch exact delivery pins, ignoring sibling checkouts
         run: python3 scripts/release.py prepare
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -76,10 +86,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
+          key: deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.rust.outputs.series }}-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
           restore-keys: |
-            deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
-            deps-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
+            deps-v2-verify-${{ matrix.section }}-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.rust.outputs.series }}-node22-
+            deps-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.rust.outputs.series }}-node22-
       - name: Workspace and package gates (including source checks)
         env:
           VERIFY_SECTION: ${{ matrix.section }}
@@ -106,9 +116,9 @@ jobs:
           node-version: '22.23.4'
           package-manager-cache: false
       - name: Install Linux build and sandbox dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential binutils pkg-config clang lld libssl-dev bubblewrap ripgrep libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libvulkan-dev libegl1-mesa-dev
+        env:
+          VERIFY_SECTION: desktop
+        run: *install_linux_dependencies
       - name: Require working bubblewrap namespaces
         run: |
           # This is an ephemeral hosted runner. Ubuntu AppArmor otherwise blocks
@@ -117,10 +127,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-all --die-with-parent --ro-bind / / --proc /proc --dev /dev -- /usr/bin/true
-      - name: Install pinned Rust toolchain
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
-          rustup default 1.100.1
+      - *install_pinned_rust
       - name: Fetch exact delivery pins, ignoring sibling checkouts
         run: python3 scripts/release.py prepare
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -128,10 +135,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
+          key: deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.rust.outputs.series }}-node22-${{ hashFiles('**/Cargo.lock', 'repositories.json') }}
           restore-keys: |
-            deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
-            deps-${{ runner.os }}-${{ runner.arch }}-rust1.100-node22-
+            deps-v2-release-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.rust.outputs.series }}-node22-
+            deps-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.rust.outputs.series }}-node22-
       - name: Validate clean source pins and release version
         run: python3 scripts/release.py check --tag "$PROTEUS_RELEASE_TAG"
       - name: Build portable and versioned archive
@@ -162,9 +169,6 @@ jobs:
         with:
           name: linux-x86_64-release
           path: release
-      - name: Verify transferred assets
-        working-directory: release
-        run: sha256sum --check SHA256SUMS
       - name: Publish prerelease after all checks and uploads
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,17 +176,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Match the producer's sorted, flat SHA256SUMS exactly. Upload only
+          # this verified inventory, not a second directory glob.
+          export LC_ALL=C
+          shopt -s dotglob nullglob
+          sums=release/SHA256SUMS
+          [[ -f $sums && ! -L $sums ]]
+          assets=()
+          for file in release/*; do
+            [[ $file == "$sums" ]] && continue
+            [[ -f $file && ! -L $file && ${file##*/} =~ ^[[:alnum:]][[:alnum:].+_-]*$ ]] || {
+              echo "Unexpected release entry: $file" >&2; exit 1;
+            }
+            assets+=("$file")
+          done
+          (( ${#assets[@]} > 0 ))
+          (cd release && sha256sum -- "${assets[@]#release/}") | diff -u "$sums" -
           cat > release-notes.md <<'NOTES'
           Experimental alpha-поставка Proteus для Linux x86_64.
           Распакуйте архив и запустите `Proteus/proteus-native`.
 
           Включены Desktop, Core, reference-модуль, профили и расширения клиента.
-          Rust SDK и самостоятельный tool starter находятся в Proteus-core:
-          https://github.com/Proteus-harness/Proteus-core/blob/main/docs/guides/rust-module-sdk.md
+          NOTES
+          # Describe the packaged versions, not today's main branch or a second runtime pin.
+          jq -ers '
+            def minimum: strings | select(test("^>=[0-9]+(?:\\.[0-9]+)*\\z"));
+            select(length == 1) | .[0]
+            | (.sources["Proteus-core"].commit | strings | select(test("^[0-9a-f]{40}\\z"))) as $core
+            | (.runtime_requirements.node | minimum) as $node
+            | (.runtime_requirements.python | minimum) as $python
+            | "[Rust SDK и tool starter этой сборки](https://github.com/Proteus-harness/Proteus-core/blob/\($core)/docs/guides/rust-module-sdk.md)\n\nУстановите Node.js `\($node)` и Python `\($python)`."
+          ' release/release-sources.json >> release-notes.md
+          cat >> release-notes.md <<'NOTES'
 
-          Нужны графическая Linux-сессия, glibc 2.39+, библиотеки GPUI,
-          Node.js 22.18+, Python 3, git и ripgrep. Для restricted-профилей также
-          нужны bubblewrap и рабочие user namespaces. Node.js и Python устанавливаются отдельно.
+          Нужны графическая Linux-сессия, glibc 2.39+, библиотеки GPUI, git и ripgrep.
+          Для restricted-профилей также нужны bubblewrap и рабочие user namespaces.
 
           Манифест содержит точные commits четырёх репозиториев и платформу сборки.
           SHA256SUMS покрывает архивы, provenance и результаты синтетических проверок.
@@ -190,10 +218,10 @@ jobs:
           SDK, config, API, wire и история остаются experimental.
           Headless-проверки не подтверждают работу нативного окна или качество живой модели.
           NOTES
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft >/dev/null 2>&1; then
-            test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft 2>/dev/null); then
+            jq -se 'length == 1 and .[0].isDraft == true' <<< "$release" >/dev/null
           else
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag               --target "$GITHUB_SHA" --draft --prerelease --title "Proteus $RELEASE_TAG"               --notes-file release-notes.md
           fi
-          gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$RELEASE_TAG" "${assets[@]}" "$sums" --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease             --notes-file release-notes.md

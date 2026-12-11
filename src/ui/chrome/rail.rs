@@ -44,7 +44,7 @@ impl Workspace {
             .then(|| prefs::visual(cx).sidebar.panel.as_deref())
             .flatten();
         let (files, panels) = panels::rail_panels(cx);
-        let buttons = panels.map(|panel| {
+        let buttons = panels.map(|(panel, icon)| {
             let name = panel.name;
             let command = if name == SESSIONS_PANEL {
                 Some(Command::ToggleSessions)
@@ -56,7 +56,7 @@ impl Workspace {
             let keys = command.and_then(|command| kit::command_keys(command, cx));
             rail_button(
                 ElementId::Name(format!("rail-panel-{name}").into()),
-                panel.icon,
+                icon,
                 shown == Some(name),
                 panel.title,
                 keys.as_deref(),
@@ -71,7 +71,7 @@ impl Workspace {
         let keys = kit::command_keys(Command::ToggleSettings, cx);
         rail_button(
             "rail-settings",
-            Icon::new(Lucide::Settings),
+            Lucide::Settings,
             self.settings.is_some(),
             "Настройки",
             keys.as_deref(),
@@ -84,7 +84,7 @@ impl Workspace {
 /// A button of the rail, marked while what it opens is shown.
 fn rail_button(
     id: impl Into<ElementId>,
-    icon: Icon,
+    icon: Lucide,
     active: bool,
     title: &str,
     keys: Option<&str>,
@@ -111,7 +111,8 @@ fn rail_button(
             cx,
         ))
         .child(
-            icon.with_size(gpui_kit::component::Size::Medium)
+            Icon::new(icon)
+                .with_size(gpui_kit::component::Size::Medium)
                 .tone(if active {
                     IconTone::Custom(if theme.mode.is_dark() {
                         white()

@@ -44,30 +44,21 @@ impl DeclarativeView {
             .iter()
             .position(|child| matches!(child, Node::Spacer {}))
             .unwrap_or(children.len());
-        let part = |range: std::ops::Range<usize>, fit: Fit, cx: &mut Context<Self>| {
-            range
-                .map(|index| {
-                    let child = &children[index];
-                    let path = format!("{path}.{index}");
-                    let fit = match child {
-                        Node::Button { label, .. } if label.is_empty() => Fit::Compact,
-                        Node::Menu { label, .. } if label.is_empty() => Fit::Compact,
-                        _ => fit,
-                    };
-                    match child {
-                        Node::Button { .. } => super::button::button(child, &path, fit, cx),
-                        Node::Menu { .. } => super::button::menu(child, &path, fit, cx),
-                        _ => self.node(child, &path, cx),
-                    }
-                })
-                .collect::<Vec<_>>()
+        let mut render = |index: usize, fit: Fit| {
+            let child = &children[index];
+            let path = format!("{path}.{index}");
+            let fit = match child {
+                Node::Button { label, .. } | Node::Menu { label, .. } if label.is_empty() => {
+                    Fit::Compact
+                }
+                _ => fit,
+            };
+            match child {
+                Node::Button { .. } => super::button::button(child, &path, fit, cx),
+                Node::Menu { .. } => super::button::menu(child, &path, fit, cx),
+                _ => self.node(child, &path, cx),
+            }
         };
-        let start = part(0..split, Fit::Shrink, cx);
-        let end = part(
-            (split + 1).min(children.len())..children.len(),
-            Fit::Compact,
-            cx,
-        );
         h_flex()
             .w_full()
             .flex_none()
@@ -94,9 +85,14 @@ impl DeclarativeView {
                         Edge::Open => part.gap_px(),
                         _ => part.gap_0p5(),
                     })
-                    .children(start),
+                    .children((0..split).map(|index| render(index, Fit::Shrink))),
             )
-            .child(h_flex().flex_none().gap_0p5().children(end))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .children((split + 1..children.len()).map(|index| render(index, Fit::Compact))),
+            )
     }
 
     pub(super) fn panel_editor(

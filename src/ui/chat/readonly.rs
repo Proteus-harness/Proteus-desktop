@@ -59,7 +59,8 @@ pub(super) struct Binding {
     loaded: bool,
     dirty: bool,
     source: Option<String>,
-    child_thread_id: Option<String>,
+    // Only a learned identity different from the immutable document target.
+    child_override: Option<String>,
     error: Option<SharedString>,
     /// Physical HTTP read, independent of the history revision fence. Returning
     /// to the tail can invalidate a page before that network read has ended.
@@ -85,7 +86,6 @@ impl Chat {
             window,
             cx,
         );
-        let child_thread_id = target.child_thread_id.clone();
         chat.readonly = Some(Binding {
             document: target.id().into(),
             target,
@@ -93,7 +93,7 @@ impl Chat {
             loaded: false,
             dirty: true,
             source,
-            child_thread_id,
+            child_override: None,
             error: None,
             inflight: None,
             refresh_pending: false,
@@ -136,14 +136,19 @@ impl Chat {
     }
 
     pub(in crate::ui) fn readonly_child_thread_id(&self) -> Option<&str> {
-        self.readonly.as_ref()?.child_thread_id.as_deref()
+        let binding = self.readonly.as_ref()?;
+        binding
+            .child_override
+            .as_deref()
+            .or(binding.target.child_thread_id.as_deref())
     }
 
     pub(in crate::ui) fn readonly_thread_bound(&mut self, child: Option<String>) {
         if let Some(child) = child
             && let Some(binding) = &mut self.readonly
         {
-            binding.child_thread_id = Some(child);
+            binding.child_override =
+                (binding.target.child_thread_id.as_ref() != Some(&child)).then_some(child);
         }
     }
 
@@ -577,6 +582,13 @@ mod tests {
                     chat._pump.is_none(),
                     "saved document must not create child SSE"
                 );
+                let original = chat.readonly_target().unwrap().id();
+                chat.readonly_thread_bound(Some("learned".into()));
+                chat.readonly_thread_bound(None);
+                assert_eq!(chat.readonly_child_thread_id(), Some("learned"));
+                chat.readonly_thread_bound(Some("logical-task".into()));
+                assert_eq!(chat.readonly_child_thread_id(), Some("logical-task"));
+                assert_eq!(chat.readonly_target().unwrap().id(), original);
                 assert!(!chat.supports_core());
                 assert!(!chat.session.connected);
                 assert!(

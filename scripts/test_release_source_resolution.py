@@ -11,6 +11,24 @@ import sources
 
 
 class SourceResolutionTests(unittest.TestCase):
+    def test_related_selections_use_one_manifest_but_the_next_build_sees_edits(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sources, "ROOT", Path(tmp)), patch.dict(os.environ, clear=True):
+            root = Path(tmp)
+            manifest = root / "repositories.json"
+            for name in ("left", "right"):
+                (root / name).mkdir()
+                (root / name / "marker").touch()
+            def select(directory):
+                spec = {"env": "PROTEUS_TEST_INPUT", "local": directory, "marker": "marker"}
+                manifest.write_text(json.dumps(dict.fromkeys(("modules", "extensions"), spec)))
+
+            select("left")
+            lookup = sources.source_resolver()
+            self.assertEqual(lookup("modules"), root / "left")
+            select("right")
+            self.assertEqual(lookup("extensions"), root / "left")
+            self.assertEqual(sources.resolve("extensions"), root / "right")
+
     def test_malformed_delivery_pin_does_not_touch_git_or_create_checkout(self):
         for entry in ({"rev": "main"}, {"rev": "1234abcd"}, {"rev": "A" * 40},
                       {"rev": "a" * 39 + "z"}, {"rev": 42}, {"rev": None}, {}):

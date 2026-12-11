@@ -47,16 +47,14 @@ pub(super) struct Details {
 }
 
 impl Details {
-    pub(super) fn new(title: impl Into<SharedString>) -> Self {
+    pub(super) fn new(
+        title: impl Into<SharedString>,
+        lines: impl IntoIterator<Item = String>,
+    ) -> Self {
         Self {
             title: title.into(),
-            lines: Vec::new(),
+            lines: lines.into_iter().map(Into::into).collect(),
         }
-    }
-
-    pub(super) fn line(mut self, line: impl Into<SharedString>) -> Self {
-        self.lines.push(line.into());
-        self
     }
 }
 
@@ -116,7 +114,6 @@ pub(super) fn pressable_badge(
     let pinned = prefs::visual(cx).extensions.is_pinned(id);
     let lifted = drag::is_source(&drag_key(id), cx);
     let (click_host, menu_host) = (host.clone(), host.clone());
-    let details = Rc::new(details);
     let dragged = DraggedBadge {
         id,
         face: face.clone(),

@@ -1,25 +1,45 @@
 #!/usr/bin/env python3
 """Relocate the actual release archive and exercise only synthetic local sessions."""
 import argparse
+from configparser import ConfigParser
 from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
+from json_lines import output_lines
+from extension_packages import source_packages
+import package_record
 from component_names import SOURCE_NAMES, primary_license_files
-from release_symbols import binary_paths, build_id, is_elf
+from release_metadata import EXTRA_NOTICES
+from runtime_paths import binary_paths
+from release_symbols import build_id, is_elf
+from sources import ROOT, checkout_path, release_source_path
 
-ROOT = Path(__file__).resolve().parent.parent
+
+DIAGNOSTIC_CHARS = 3000
+
+
+def log_tail(path):
+    # Count decoded characters, not bytes: preserve replacement and newline handling.
+    with path.open(errors="replace") as stream:
+        tail = ""
+        while chunk := stream.read(DIAGNOSTIC_CHARS):
+            tail = (tail + chunk)[-DIAGNOSTIC_CHARS:]
+        return tail
 
 
 def requests_to(origin, token):
@@ -39,6 +59,29 @@ def requests_to(origin, token):
     return request
 
 
+def _read_ready_line(pipe, log_path, *, timeout=30):
+    """Wait for the entire stdout record under one deadline, not just its first byte."""
+    deadline = time.monotonic() + timeout
+    line = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(pipe, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise RuntimeError(f"Portable HTTP readiness timeout: {log_path}")
+            chunk = os.read(pipe.fileno(), 8192)
+            # JSON records cannot contain unescaped CR or LF. A closed pipe may
+            # also terminate a final record without a newline, as readline did.
+            end = re.search(rb"[\r\n]", chunk)
+            if end:
+                line.extend(chunk[:end.end()])
+                break
+            if not chunk:
+                break
+            line.extend(chunk)
+    return line.decode(pipe.encoding, errors=pipe.errors)
+
+
 @contextmanager
 def relocated_http(cli, workspace, env, log_path):
     token = uuid.uuid4().hex
@@ -47,15 +90,11 @@ def relocated_http(cli, workspace, env, log_path):
         cwd=workspace, env=env, stdout=subprocess.PIPE, stderr=log, text=True,
     ) as process:
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                if not selector.select(30):
-                    raise RuntimeError(f"Portable HTTP readiness timeout: {log_path}")
-                line = process.stdout.readline()
-                if not line:
-                    tail = log_path.read_text(errors="replace")[-3000:]
-                    raise RuntimeError(f"Portable HTTP exited before readiness: {tail}")
-                ready = json.loads(line)
+            line = _read_ready_line(process.stdout, log_path)
+            if not line:
+                tail = log_tail(log_path)
+                raise RuntimeError(f"Portable HTTP exited before readiness: {tail}")
+            ready = json.loads(line)
             assert ready["type"] == "http_ready"
             request = requests_to(ready["origin"], token)
             yield request
@@ -118,12 +157,12 @@ def check_journal_evidence(journal):
     instructions = script_result = False
     hooks = ("codex_compact", "release_script")
     invoked = set()
-    lines = iter(journal.splitlines())
-    for line in lines:
+    for line in journal.splitlines():
         row = json.loads(line)
-        record = json.dumps(row)
-        instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
-        script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
+        if not (instructions and script_result):
+            record = json.dumps(row)
+            instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
+            script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
         if len(invoked) < len(hooks) and isinstance(row, dict) and row.get("kind") == "hook_invoked":
             payload = row["payload"]
             if payload["storage"] == "inline":
@@ -133,15 +172,20 @@ def check_journal_evidence(journal):
                     trace = trace["trace"]
                 invoked.update(step["module_id"] for step in trace["steps"]
                                if step["module_id"] in hooks and step["outcome"]["status"] == "accepted")
-        if instructions and script_result and len(invoked) == len(hooks):
-            break
-    # The tail still has to parse, but there are no remaining markers to find.
-    for line in lines:
-        json.loads(line)
     assert instructions
     assert script_result
     for hook in hooks:
         assert hook in invoked, f"Missing accepted hook step in the relocated journal: {hook}"
+
+
+def check_wire_output(output):
+    """Require at least one report and parse every nonblank line, including the tail."""
+    seen = False
+    for line in output_lines(output):
+        if line.strip(" \t\r"):
+            json.loads(line)
+            seen = True
+    assert seen, "Wire probe returned no JSON reports"
 
 
 def verify_extension_inventory(extensions, installed):
@@ -150,13 +194,23 @@ def verify_extension_inventory(extensions, installed):
     def names(root):
         return {path.parent.name for path in root.glob("*/extension.json")}
 
-    expected = names(extensions / "packages")
+    packaged = source_packages(extensions)
+    expected = names(packaged)
     if not expected:
-        raise SystemExit(f"No release extension manifests under {extensions / 'packages'}")
+        raise SystemExit(f"No release extension manifests under {packaged}")
     delivered = names(installed)
     if delivered != expected:
         raise SystemExit(f"Release extension inventory differs: "
                          f"missing={sorted(expected - delivered)}, extra={sorted(delivered - expected)}")
+
+
+def verify_release_notices(licenses):
+    for name in SOURCE_NAMES.values():
+        assert any(primary_license_files(licenses / name)), name
+    for name, notices in EXTRA_NOTICES.items():
+        for relative in notices:
+            path = licenses / name / relative
+            assert path.is_file(), f"Missing packaged notice: {path}"
 
 
 def relocated_settings(portable, work, command):
@@ -176,6 +230,20 @@ def relocated_settings(portable, work, command):
     }, "relocated settings transfer did not restore preferences and keep destination tabs"
 
 
+def verify_menu_entry(entry, launcher, app_id):
+    # Desktop keys are case-sensitive and cannot inherit from another group.
+    config = ConfigParser(interpolation=None, default_section=None, delimiters=("=",))
+    config.optionxform = str
+    with entry.open(encoding="utf-8") as source:
+        config.read_file(source)
+    # TryExec is a string, not an Exec command: percent signs stay literal,
+    # and each literal backslash in the installed path is written twice.
+    expected = str(launcher).replace("\\", "\\\\")
+    assert (config.get("Desktop Entry", "TryExec", fallback=None) == expected
+            and config.get("Desktop Entry", "Icon", fallback=None) == app_id), (
+                f"Wrong TryExec or Icon in relocated menu entry: {entry}")
+
+
 def probe(archive, extensions):
     if not __debug__:
         raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
@@ -189,7 +257,7 @@ def probe(archive, extensions):
             bundle.extractall(relocated, filter="data")
         portable = relocated / "Proteus"
         verify_extension_inventory(extensions, portable / "share/extensions")
-        source_manifest = json.loads((portable / "share/release-sources.json").read_text())
+        source_manifest = package_record.read(portable)
         portable_root = portable.resolve()
         # The separately downloadable LICENSES.txt must match this archive, not a later build.
         license_summary_digest = hashlib.sha256((portable / "share/licenses/README.txt").read_bytes()).hexdigest()
@@ -222,7 +290,7 @@ def probe(archive, extensions):
                                     capture_output=True, text=True, timeout=timeout)
             if result.returncode:
                 raise RuntimeError(f"Smoke command failed: {args[0]} ({result.returncode})\n"
-                                   f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}")
+                                   f"{result.stdout[-DIAGNOSTIC_CHARS:]}\n{result.stderr[-DIAGNOSTIC_CHARS:]}")
             return result.stdout
 
         checks = []
@@ -234,9 +302,7 @@ def probe(archive, extensions):
         entry = data / "applications" / f"{app_id}.desktop"
         icon = data / "icons/hicolor/scalable/apps" / f"{app_id}.svg"
         command([installer])
-        fields = entry.read_text().splitlines()
-        assert f"TryExec={portable / 'proteus-native'}" in fields and f"Icon={app_id}" in fields, (
-            f"Wrong TryExec or Icon in relocated menu entry: {entry}")
+        verify_menu_entry(entry, portable / "proteus-native", app_id)
         shipped_icon = (portable / "share/icons/proteus-native.svg").read_bytes()
         assert shipped_icon and icon.read_bytes() == shipped_icon, f"Installed menu icon differs: {icon}"
         command([installer, "--remove"])
@@ -249,24 +315,18 @@ def probe(archive, extensions):
         # --version exits before opening a window or starting a server.
         check_release_version(command([portable / "proteus-native", "--version"]), source_manifest["version"])
         checks.append("relocated_cli_desktop_launcher_versions")
-        for component in ("core", "modules", "desktop", "extensions"):
-            name = SOURCE_NAMES[component]
-            assert any(primary_license_files(portable / "share/licenses" / name)), name
-        for relative in ("tool/codex-patch", "hook/codex-context-preparation/src/upstream"):
-            for notice in ("LICENSE", "NOTICE"):
-                assert (portable / "share/licenses/Proteus-modules" / relative / notice).is_file()
+        verify_release_notices(portable / "share/licenses")
         checks.append("root_and_vendored_notices")
         relocated_settings(portable, work, command)
         checks.append("relocated_settings_transfer")
         assert not (portable / "bin/proteus-dcp").exists()
         assert not (portable / "share/modules/dcp").exists()
         checks.append("experimental_dcp_excluded")
-        subprocess.run(["python3", str(ROOT / "scripts/test_portable_hooks.py"), str(portable)],
+        subprocess.run([sys.executable, str(ROOT / "scripts/test_portable_hooks.py"), str(portable)],
                        cwd=workspace, env=env, check=True, timeout=120)
         checks.append("relocated_hook_launchers_inspection_and_adapter_node_gate")
-        wire = command(["python3", extensions / "tests/wire.py", "--wire", "--packages",
-                        portable / "share/extensions"])
-        assert [json.loads(line) for line in wire.splitlines() if line.strip()]
+        check_wire_output(command([sys.executable, extensions / "tests/wire.py", "--wire", "--packages",
+                                   portable / "share/extensions"]))
         checks.append("packaged_extensions_wire")
         # The fixture stays out of the launcher's profile list. Keep this
         # overlay at the same depth so its inherited prompt paths resolve.
@@ -388,8 +448,10 @@ def publish_report(path, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--extensions-source", type=Path,
-                        default=os.environ.get("PROTEUS_EXTENSIONS_SOURCE", ROOT / "build/sources/extensions"))
+    parser.add_argument("--extensions-source",
+                        type=lambda value: release_source_path(value, "--extensions-source / PROTEUS_EXTENSIONS_SOURCE"),
+                        default=os.environ.get("PROTEUS_EXTENSIONS_SOURCE",
+                                               checkout_path(ROOT / "build", "extensions")))
     parser.add_argument("--report", type=Path, default=ROOT / "build/verification/release-smoke.json")
     args = parser.parse_args()
     report = probe(args.archive.resolve(), args.extensions_source.resolve())

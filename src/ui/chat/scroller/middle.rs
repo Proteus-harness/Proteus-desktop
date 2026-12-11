@@ -21,7 +21,7 @@ pub(super) struct MiddleScroll {
 
 struct Gesture {
     origin: Point<Pixels>,
-    pointer: Point<Pixels>,
+    pointer_y: Pixels,
     deadzone: Pixels,
     last_frame: Instant,
 }
@@ -30,7 +30,7 @@ impl MiddleScroll {
     fn begin(&mut self, origin: Point<Pixels>, deadzone: Pixels, now: Instant) {
         self.gesture = Some(Gesture {
             origin,
-            pointer: origin,
+            pointer_y: origin.y,
             deadzone,
             last_frame: now,
         });
@@ -40,12 +40,14 @@ impl MiddleScroll {
         self.gesture.as_ref().map(|gesture| gesture.origin)
     }
 
-    fn moved(&mut self, pointer: Point<Pixels>, button: Option<MouseButton>) {
+    fn moved(&mut self, pointer_y: Pixels, button: Option<MouseButton>) -> bool {
         if button != Some(MouseButton::Middle) {
-            self.stop();
-        } else if let Some(gesture) = &mut self.gesture {
-            gesture.pointer = pointer;
+            return self.stop();
         }
+        let Some(gesture) = &mut self.gesture else {
+            return false;
+        };
+        std::mem::replace(&mut gesture.pointer_y, pointer_y) != pointer_y
     }
 
     fn stop(&mut self) -> bool {
@@ -65,7 +67,7 @@ impl MiddleScroll {
             .as_secs_f32()
             .min(MAX_FRAME_SECONDS);
         gesture.last_frame = now;
-        let offset = gesture.pointer.y - gesture.origin.y;
+        let offset = gesture.pointer_y - gesture.origin.y;
         let distance = f32::from((offset.abs() - gesture.deadzone).max(px(0.)));
         let speed = (distance * 14. + distance * distance * 0.18).min(MAX_SPEED);
         Some(px(f32::from(offset).signum() * speed * dt))
@@ -119,11 +121,12 @@ impl ChatScroller {
         if self.middle.origin().is_none() {
             return false;
         }
-        self.middle.moved(event.position, event.pressed_button);
-        if self.middle.origin().is_none() {
-            self.wheel.clear();
+        if self.middle.moved(event.position.y, event.pressed_button) {
+            if self.middle.origin().is_none() {
+                self.wheel.clear();
+            }
+            cx.notify();
         }
-        cx.notify();
         true
     }
 
@@ -236,7 +239,8 @@ mod tests {
         let now = Instant::now();
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(100.), px(100.)), px(12.), now);
-        middle.moved(point(px(130.), px(110.)), Some(MouseButton::Middle));
+        assert!(!middle.moved(px(100.), Some(MouseButton::Middle)));
+        assert!(middle.moved(px(110.), Some(MouseButton::Middle)));
         assert_eq!(
             middle.step(now + Duration::from_millis(16), true),
             Some(px(0.))
@@ -250,13 +254,13 @@ mod tests {
         let now = Instant::now();
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(0.), px(0.)), px(12.), now);
-        middle.moved(point(px(0.), px(50.)), Some(MouseButton::Middle));
+        middle.moved(px(50.), Some(MouseButton::Middle));
         let near = middle.step(now + Duration::from_millis(16), true).unwrap();
-        middle.moved(point(px(0.), px(100.)), Some(MouseButton::Middle));
+        middle.moved(px(100.), Some(MouseButton::Middle));
         let far = middle.step(now + Duration::from_millis(32), true).unwrap();
         assert!((near - px(12.67)).abs() < px(0.01));
         assert!((far - px(42.01)).abs() < px(0.01));
-        middle.moved(point(px(0.), px(-10000.)), Some(MouseButton::Middle));
+        middle.moved(px(-10000.), Some(MouseButton::Middle));
         let delayed = middle.step(now + Duration::from_secs(60), true).unwrap();
         assert!((delayed + px(300.)).abs() < px(0.01));
     }
@@ -266,7 +270,7 @@ mod tests {
         let now = Instant::now();
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(0.), px(0.)), px(12.), now);
-        middle.moved(point(px(0.), px(100.)), None);
+        middle.moved(px(100.), None);
         assert!(middle.origin().is_none());
         middle.begin(point(px(0.), px(0.)), px(12.), now);
         assert_eq!(middle.step(now + Duration::from_millis(16), false), None);

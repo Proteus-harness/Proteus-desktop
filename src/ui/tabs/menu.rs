@@ -72,14 +72,16 @@ impl TabMenu {
                         .ok();
                 })
         };
-        let pin = if self.pinned {
-            "Открепить"
+        // A retained menu applies what it offered, even if the pin changed meanwhile.
+        menu.item(if self.pinned {
+            item("Открепить", true, |this, id, _, _, cx| {
+                this.update_tabs(cx, |tabs| tabs.set_pinned(id, false));
+            })
         } else {
-            "Закрепить"
-        };
-        menu.item(item(pin, true, |this, id, _, _, cx| {
-            this.toggle_pin(id, cx)
-        }))
+            item("Закрепить", true, |this, id, _, _, cx| {
+                this.update_tabs(cx, |tabs| tabs.set_pinned(id, true));
+            })
+        })
         .separator()
         .item(item("Закрыть", true, |this, id, _, window, cx| {
             this.close_tab(id, window, cx)
@@ -164,11 +166,6 @@ pub(in crate::ui) fn new_chat_menu(
 }
 
 impl Workspace {
-    fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
-        let pinned = self.tab_layout(cx).is_pinned(id);
-        self.update_tabs(cx, |tabs| tabs.set_pinned(id, !pinned));
-    }
-
     fn close_other_tabs(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.update_tabs(cx, |tabs| tabs.close_others(id));
         self.focus_active(window, cx);

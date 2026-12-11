@@ -17,24 +17,28 @@ import subprocess
 import sys
 import tempfile
 
-from sources import copy_tracked, resolve
+import package_record
+from sources import copy_tracked, source_resolver
 from limits import limit
 from cargo_binary import build_binary
+from component_names import PINNED_COMPONENTS, SOURCE_NAMES
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules, require_node
-from portable_state import (COMPONENTS, SOURCE_NAMES, OPENCODE_LAUNCHER, OPENCODE_WORKER,
+from package_publication import publish, update_lock
+from portable_state import (COMPONENTS, OPENCODE_LAUNCHER, OPENCODE_WORKER,
                             binary_hashes, clear_modules,
-                            publish, read_bundled_module, read_record, update_lock,
-                            verify_extension_source)
+                            read_bundled_module, read_record,
+                            verify_extension_source, COMPONENT_BINARIES)
 from runtime_paths import desktop_compatibility, portable_destination
-from release_archive import normalize_member, open_archive
+from release_archive import linux_archive_stem, normalize_member, open_archive
 from release_metadata import (forge_build_environment, install_component_notices,
                               source_record, version, write_manifest)
-from release_symbols import binary_paths, split_symbols
+from runtime_paths import binary_paths
+from release_symbols import split_symbols
 
 NATIVE = Path(__file__).resolve().parent.parent
 BUILD = NATIVE / "build"
-PORTABLE = BUILD / "Proteus"
+PORTABLE = NATIVE / portable_destination(forge=False)
 ASSETS = Path(__file__).resolve().parent / "portable"
 
 
@@ -57,13 +61,12 @@ def remove_packaged_tree(path):
         shutil.rmtree(path)
 
 
-def install_desktop(stage, flags):
-    environment = prepare_desktop(NATIVE, flags)
-    if "--release" in flags:
-        environment["CARGO_PROFILE_RELEASE_STRIP"] = "none"
-    client = build_binary(NATIVE, "proteus-native", "proteus-native", flags,
+def install_desktop(stage, flags, build_env):
+    environment = prepare_desktop(NATIVE, flags, build_env)
+    binary = COMPONENT_BINARIES["desktop"]
+    client = build_binary(NATIVE, "proteus-native", binary, flags,
                           NATIVE / "Cargo.toml", environ=environment)
-    install_file(client, stage / "bin/proteus-native", True)
+    install_file(client, stage / "bin" / binary, True)
     remove_packaged_tree(stage / "share/icons")
     install_file(NATIVE / "assets/icon.png", stage / "share/icons/proteus-native.png")
     install_file(NATIVE / "assets/proteus-logo.svg", stage / "share/icons/proteus-native.svg")
@@ -74,16 +77,15 @@ def install_desktop(stage, flags):
     install_file(NATIVE / "scripts/settings-migration.py", stage / "share/settings-migration.py")
 
 
-def install_core(stage, core, flags):
-    environment = os.environ.copy()
+def install_core(stage, core, flags, build_env):
+    environment = dict(os.environ if build_env is None else build_env)
     if environment.get("PROTEUS_FORGE_BINARY") and (target := environment.get("CARGO_TARGET_DIR")):
         # Keep Core's Cargo artifacts separate from the existing Desktop target.
         environment["CARGO_TARGET_DIR"] = str(Path(target) / "core")
-    if "--release" in flags:
-        environment["CARGO_PROFILE_RELEASE_STRIP"] = "none"
-    agent = build_binary(core, "proteus-core", "proteus", flags,
+    binary = COMPONENT_BINARIES["core"]
+    agent = build_binary(core, "proteus-core", binary, flags,
                          core / "crates/proteus-core/Cargo.toml", environ=environment)
-    install_file(agent, stage / "bin/proteus", True)
+    install_file(agent, stage / "bin" / binary, True)
     remove_packaged_tree(stage / "share/configs")
     copy_tracked(core, "configs", stage / "share/configs", required=False)
 
@@ -92,7 +94,7 @@ def split_packaged_symbols(stage, selected, debug_root):
     """Update only rebuilt programs and record their final shipped digests."""
     root = stage.resolve()
     programs = set()
-    for component, binary in (("desktop", "proteus-native"), ("core", "proteus")):
+    for component, binary in COMPONENT_BINARIES.items():
         if component in selected:
             programs.add(stage / "bin" / binary)
     module_programs = {}
@@ -125,18 +127,19 @@ def split_packaged_symbols(stage, selected, debug_root):
 
 def assemble(stage, selected, roots, profile, base_record=None):
     flags = [] if profile == "debug" else ["--release"]
-    release_env = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "none"}
+    # All four builds must keep symbols for the split below; debug inherits the caller.
+    build_env = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "none"} if flags else None
     for component in selected:
         if component == "desktop":
-            install_desktop(stage, flags)
+            install_desktop(stage, flags, build_env)
         elif component == "core":
-            install_core(stage, roots["core"], flags)
+            install_core(stage, roots["core"], flags, build_env)
         elif component == "modules":
             clear_modules(stage)
             modules = roots["modules"]
             run([sys.executable, str(modules / "package.py"), "--profile",
                  "dev" if profile == "debug" else "release", "--bundle", str(stage)], modules,
-                env=release_env if flags else None)
+                env=build_env)
             # Hook SDK is copied as source; selecting modules never compiles Core.
             print("Modules: staging hook SDK", flush=True)
             assemble_modules(roots["core"], modules, stage)
@@ -144,17 +147,18 @@ def assemble(stage, selected, roots, profile, base_record=None):
             remove_packaged_tree(stage / "share/extensions")
             extensions = roots["extensions"]
             run([sys.executable, str(extensions / "package.py"), "--bundle",
-                 str(stage / "share/extensions")], extensions, env=release_env if flags else None)
+                 str(stage / "share/extensions")], extensions, env=build_env)
         install_component_notices(stage, SOURCE_NAMES[component], roots[component])
     module_digests = (split_packaged_symbols(stage, selected, BUILD / "debug")
                       if profile == "release" else {})
     if base_record is None:
         # Official full release metadata keeps exactly the release.py manifest schema.
-        write_manifest(stage, NATIVE, roots["core"], roots["modules"], roots["extensions"])
+        write_manifest(stage, roots)
         from release_metadata import NOTICE_README
         (stage / "share/licenses/README.txt").write_text(NOTICE_README)
     else:
-        record = copy.deepcopy(base_record)
+        # Reused metadata is read-only. Copy only mappings whose entries we update.
+        record = dict(base_record, sources=base_record["sources"].copy())
         record["build_mode"] = "partial"
         record["build_components"] = list(selected)
         # No staged binary changes between symbol splitting and this inventory.
@@ -163,12 +167,13 @@ def assemble(stage, selected, roots, profile, base_record=None):
         # Reused groups keep their exact shipped source and hash provenance.
         for key in ("package_source_overrides", "build_package_updates"):
             if key in record:
+                record[key] = copy.copy(record[key])
                 for component in ("modules", "extensions"):
                     if component in selected:
                         record[key].pop(component, None)
                 if not record[key]:
                     del record[key]
-        environment_overrides = record.get("component_build_environment", {})
+        environment_overrides = copy.copy(record.get("component_build_environment", {}))
         forge = forge_build_environment(NATIVE)
         for component in selected:
             if forge:
@@ -194,14 +199,14 @@ def assemble(stage, selected, roots, profile, base_record=None):
         if "desktop" in selected:
             record["version"] = version(NATIVE)
             record.update(desktop_compatibility(NATIVE))
-        (stage / "share/release-sources.json").write_text(json.dumps(record, indent=2) + "\n")
+        package_record.write(stage, record)
 
 
 def archive(portable=None, *, packaged_version=None):
     portable = portable or PORTABLE
     if packaged_version is None:
-        packaged_version = json.loads((portable / "share/release-sources.json").read_text())["version"]
-    path = BUILD / f"{portable.name}-{packaged_version}-linux-{os.uname().machine}.tar.gz"
+        packaged_version = package_record.read(portable)["version"]
+    path = BUILD / f"{linux_archive_stem(portable.name, packaged_version)}.tar.gz"
     # Build on the same filesystem, then replace only after gzip close succeeds.
     # Ordinary file creation retains the process umask, unlike mkstemp's 0600.
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
@@ -216,6 +221,8 @@ def archive(portable=None, *, packaged_version=None):
 
 
 def parser():
+    default_base = portable_destination(forge=False)
+    forge_base = portable_destination(forge=True)
     result = argparse.ArgumentParser(description=__doc__)
     scope = result.add_mutually_exclusive_group()
     scope.add_argument("--components", nargs="+", choices=COMPONENTS,
@@ -224,11 +231,11 @@ def parser():
     scope.add_argument("--reuse-binaries", action="store_true",
                        help="copy a complete ready --base intact; no builds or source resolution")
     result.add_argument("--base", type=Path, default=None,
-                        help="ready portable (default: build/Proteus-Forge under Forge, otherwise build/Proteus)")
+                        help=f"ready portable (default: {forge_base} under Forge, otherwise {default_base})")
     result.add_argument("--pinned", action="store_true",
                         help="use the recorded Core, Modules and Extensions revisions; Desktop uses this checkout")
     result.add_argument("--forge", action="store_true",
-                        help="use build/Proteus-Forge (run through Core's scripts/with-forge)")
+                        help=f"use {forge_base} (run through Core's scripts/with-forge)")
     result.add_argument("--debug", action="store_true", help="use debug instead of ordinary release builds")
     result.add_argument("--no-archive", action="store_true", help="skip tar.gz")
     result.add_argument("--plan", action="store_true", help="print selected build/reuse scope only")
@@ -333,8 +340,13 @@ def _ignore_replaced_module_workers(base):
 
 def _update(args, selected, portable):
     base_input = args.base or portable
-    base = base_input.resolve()
-    print(f"Base: {base}")
+    if set(selected) == set(COMPONENTS):
+        base = None
+        print("Base: not used (building all components)")
+    else:
+        # A plan describes the input; only a real reuse should open its target.
+        base = base_input.absolute() if args.plan else base_input.resolve()
+        print(f"Base: {base}")
     pinned = getattr(args, "pinned", False)
     if pinned:
         print("Sources: pinned Core, Modules and Extensions; Desktop uses this checkout")
@@ -344,9 +356,8 @@ def _update(args, selected, portable):
         print(f"{component}: {'build' if component in selected else 'reuse ready base'}")
     if args.plan:
         return
-    complete = set(selected) == set(COMPONENTS)
     desktop_update = NATIVE if "desktop" in selected and "extensions" not in selected else None
-    record = None if complete else read_record(
+    record = None if base is None else read_record(
         base, desktop_update=desktop_update, retain_desktop="desktop" not in selected,
     )
     # Keep base diagnostics before the limiter, but resolve sources only
@@ -358,30 +369,27 @@ def _update(args, selected, portable):
     if "modules" in selected:
         require_node()
     roots = {"desktop": NATIVE}
-    resolve_source = lambda source: resolve(source, pinned=True) if pinned else resolve(source)
-    # Resolve only chosen sources; modules also need read-only hook SDK sources.
-    if "core" in selected or "modules" in selected:
-        roots["core"] = resolve_source("harness")
-    if "modules" in selected:
-        roots["modules"] = resolve_source("modules")
-    if "extensions" in selected:
-        roots["extensions"] = resolve_source("extensions")
+    if any(component != "desktop" for component in selected):
+        resolve_source = source_resolver(pinned=pinned)
+        # Modules also need the read-only Core sources for their hook SDK.
+        for key, component in PINNED_COMPONENTS.items():
+            if component in selected or (component == "core" and "modules" in selected):
+                roots[component] = resolve_source(key)
     if "extensions" in selected and "desktop" not in selected:
         verify_extension_source(roots["extensions"], record)
     BUILD.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f"{portable.name}.next-", dir=BUILD))
     try:
-        if not complete:
+        if base is not None:
             ignore = None
             if base_input.absolute() == base:
-                binaries = {"desktop": "proteus-native", "core": "proteus"}
-                if base == portable and selected and selected[0] in binaries:
-                    first = _ignore_replaced_binary(base, binaries[selected[0]])
+                if base == portable and selected and selected[0] in COMPONENT_BINARIES:
+                    first = _ignore_replaced_binary(base, COMPONENT_BINARIES[selected[0]])
                     ignore = first
                     # These installers replace their own staged binary from
                     # source before a later package can read the stage.
-                    if first is not None and len(selected) > 1 and selected[1] in binaries:
-                        second = _ignore_replaced_binary(base, binaries[selected[1]])
+                    if first is not None and len(selected) > 1 and selected[1] in COMPONENT_BINARIES:
+                        second = _ignore_replaced_binary(base, COMPONENT_BINARIES[selected[1]])
                         if second is not None:
                             def ignore(directory, entries):
                                 return (*first(directory, entries), *second(directory, entries))
@@ -400,7 +408,7 @@ def _update(args, selected, portable):
         packaged = read_record(stage, verify_compatibility=True)
         if pinned:
             pins = json.loads((NATIVE / "repositories.json").read_text())
-            for component, key in (("core", "harness"), ("modules", "modules"), ("extensions", "extensions")):
+            for key, component in PINNED_COMPONENTS.items():
                 recorded = packaged["sources"][SOURCE_NAMES[component]]
                 if recorded["commit"] != pins[key]["rev"] or recorded["dirty"]:
                     raise SystemExit(f"Staged {component} does not match pinned revision {pins[key]['rev']}")

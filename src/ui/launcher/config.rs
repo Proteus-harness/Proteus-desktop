@@ -88,7 +88,7 @@ impl Launcher {
 
     fn open_config_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = match &self.stage {
-            Stage::Ready(view) => Some(view.read(cx).active_project_path().to_path_buf()),
+            Stage::Ready { view, .. } => Some(view.read(cx).active_project_path().to_path_buf()),
             Stage::Picking { .. } => None,
         };
         let selected = cx
@@ -128,7 +128,7 @@ impl Launcher {
     fn config_error(&mut self, message: String, cx: &mut Context<Self>) {
         match &mut self.stage {
             Stage::Picking { error } => *error = Some(message.into()),
-            Stage::Ready(view) => view.update(cx, |view, cx| view.report(message, cx)),
+            Stage::Ready { view, .. } => view.update(cx, |view, cx| view.report(message, cx)),
         }
         cx.notify();
     }

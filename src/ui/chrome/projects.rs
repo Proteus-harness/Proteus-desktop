@@ -24,32 +24,27 @@ pub(in crate::ui) enum WorkspaceRequest {
 type OpenFolder = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 type ChooseFolder = Rc<dyn Fn(&mut Window, &mut App)>;
 
-#[derive(Clone)]
 pub(in crate::ui) struct Projects {
-    current: Option<PathBuf>,
     open: OpenFolder,
     choose: ChooseFolder,
 }
 
 impl Projects {
     pub(in crate::ui) fn new(
-        current: Option<PathBuf>,
         open: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
         choose: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
-            current,
             open: Rc::new(open),
             choose: Rc::new(choose),
         }
     }
 
-    /// Recent folders other than the open one, then the folder dialog.
+    /// The folder picker has no open workspace: show recents, then the folder dialog.
     pub(in crate::ui) fn items(&self, mut menu: PopupMenu, cx: &App) -> PopupMenu {
         let recent: Vec<&Path> = prefs::current(cx)
             .recent
             .iter()
-            .filter(|path| Some(*path) != self.current.as_deref())
             .take(RECENT_SHOWN)
             .collect();
         if !recent.is_empty() {

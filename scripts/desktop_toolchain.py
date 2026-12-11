@@ -40,14 +40,13 @@ def needs_ghostty(root, flags=()):
     seen = set()
     while selected:
         feature = selected.pop()
-        if feature in seen:
-            continue
-        seen.add(feature)
         if feature in ("ghostty-vt", "proteus-terminal/ghostty-vt"):
             return True
-        if feature.startswith(package + "/"):
-            feature = feature[len(package) + 1:]
-        selected.extend(features.get(feature, ()))
+        # Cargo accepts both foo and this-package/foo for the same local feature.
+        feature = feature.removeprefix(package + "/")
+        if feature not in seen:
+            seen.add(feature)
+            selected.extend(features.get(feature, ()))
     return False
 
 

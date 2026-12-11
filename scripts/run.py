@@ -1,30 +1,31 @@
 #!/usr/bin/env python3
 """Build/run Desktop, using ready runtime components from an existing portable."""
 import argparse
+from itertools import takewhile
 import os
 from pathlib import Path
 import subprocess
 import sys
 
 from sources import ROOT, resolve
-from runtime_paths import executable, require_extensions, require_modules
+from runtime_paths import executable, portable_destination, require_extensions, require_modules
 from desktop_toolchain import prepare_desktop
+from extension_packages import build_dev_packages
 
 
 def options(args):
     # Only runner flags before `--` are consumed. All application arguments stay
     # in their original order, including flags unknown to this wrapper.
-    before, separator, after = list(args), False, []
-    if "--" in before:
-        index = before.index("--")
-        before, after, separator = before[:index], before[index + 1:], True
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--base", type=Path, default=ROOT / "build/Proteus-Forge",
-                        help="existing portable runtime (default: build/Proteus-Forge)")
+    default_base = portable_destination(forge=True)
+    parser.add_argument("--base", type=Path, default=ROOT / default_base,
+                        help=f"existing portable runtime (default: {default_base})")
     parser.add_argument("--build-extensions", action="store_true",
                         help="explicitly rebuild source extension packages")
-    config, application = parser.parse_known_args(before)
-    return config, application + after if separator else application
+    arguments = iter(args)
+    config, application = parser.parse_known_args(takewhile(lambda arg: arg != "--", arguments))
+    application.extend(arguments)
+    return config, application
 
 
 def check_backend_modules(backend, base, explicit, *, path):
@@ -86,8 +87,7 @@ def configure_runtime(config, application, env):
         check_backend_modules(backend, base, explicit=override is not None, path=env["PATH"])
     if config.build_extensions:
         extensions = resolve("extensions")
-        subprocess.run([sys.executable, str(extensions / "package.py"), "--dev"], check=True, env=env)
-        directory = extensions / "packages"
+        directory = build_dev_packages(extensions, env)
     else:
         extension_path = env.get("PROTEUS_EXTENSIONS_DIR", str(base / "share/extensions"))
         if extension_path == "":

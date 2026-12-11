@@ -179,7 +179,7 @@ mod tests {
         let mut images = super::super::Images::default();
         images.prepare_with(&node, &renderer);
         for dpi in [1., 2.] {
-            images.rasterize_with(&node, dpi);
+            images.sync_raster_owners(&node, dpi);
             for width in [640., 320.] {
                 let canvas_bounds = Rc::new(Cell::new(None));
                 let flow_bounds = Rc::new(Cell::new(None));
@@ -308,7 +308,7 @@ mod tests {
             measured.get().expect("SVG child laid out")
         };
         for dpi in [1., 2.] {
-            images.rasterize_with(&node, dpi);
+            images.sync_raster_owners(&node, dpi);
             let old = renderer
                 .render_parsed(
                     &images.parsed.get(source).unwrap().svg,

@@ -201,8 +201,8 @@ fn set_bookmarked(
         return;
     }
     let bookmark = add.then(|| {
-        let entry = loaded_user_row(chat, row, document_range(chat))
-            .and_then(|local| chat.display_transcript().entries().get(local));
+        let entry = loaded_user_row(chat.display_transcript().entries(), row, document_range(chat))
+            .map(|(_, entry)| entry);
         TurnBookmark {
             message_id: entry.and_then(|entry| entry.message_id),
             revision: chat

@@ -10,6 +10,37 @@ use gpui_kit::*;
 use std::ops::Range;
 use std::rc::Rc;
 
+/// A painted index is a fast hint; identity survives a row refresh.
+#[derive(Clone)]
+pub(super) struct RowTarget {
+    pub(super) index: usize,
+    id: Rc<str>,
+}
+
+impl RowTarget {
+    pub(super) fn new(index: usize, id: &str) -> Self {
+        Self {
+            index,
+            id: id.into(),
+        }
+    }
+
+    pub(super) fn resolve<T>(&self, rows: &[T], id: impl Fn(&T) -> &str) -> Option<usize> {
+        if rows
+            .get(self.index)
+            .is_some_and(|row| id(row) == self.id.as_ref())
+        {
+            return Some(self.index);
+        }
+        let mut found = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| id(row) == self.id.as_ref());
+        let (index, _) = found.next()?;
+        found.next().is_none().then_some(index)
+    }
+}
+
 /// What one kind of rows looks like and sends.
 pub(super) trait Kind: Default + 'static {
     type Row: Clone + PartialEq + 'static;
@@ -85,21 +116,8 @@ impl<K: Kind> Rows<K> {
         if prefix == self.rows.len() && prefix == rows.len() {
             return;
         }
-        let selected = rows.iter().position(K::selected);
-        let moved = selected.map(|index| K::id(&rows[index]))
-            != self
-                .rows
-                .iter()
-                .find(|row| K::selected(row))
-                .map(|row| K::id(row));
-        let previous = self.rows.get(self.cursor).map(|row| K::id(row).to_owned());
-        self.cursor = selected
-            .or_else(|| {
-                rows.iter()
-                    .position(|row| Some(K::id(row)) == previous.as_deref())
-            })
-            .unwrap_or(self.cursor)
-            .min(rows.len().saturating_sub(1));
+        let (cursor, moved) = refreshed_cursor(&self.rows, rows, self.cursor, K::id, K::selected);
+        self.cursor = cursor;
         // Keep immutable snapshots for unchanged rows and any active paint/menu callback.
         self.rows.truncate(rows.len());
         if rows.len() <= self.rows.capacity() / 4 {
@@ -157,6 +175,8 @@ impl<K: Kind> Rows<K> {
 
     fn row(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let row = self.rows[index].clone();
+        let target = RowTarget::new(index, K::id(&row));
+        let pressed = target.clone();
         let ring = index == self.cursor && focused && crate::ui::kit::keyboard();
         let element = self
             .kind
@@ -164,11 +184,16 @@ impl<K: Kind> Rows<K> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    this.cursor = index;
-                    cx.notify();
+                    if let Some(index) = pressed.resolve(&this.rows, |row| K::id(row)) {
+                        this.cursor = index;
+                        cx.notify();
+                    }
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let Some(index) = target.resolve(&this.rows, |row| K::id(row)) else {
+                    return;
+                };
                 this.cursor = index;
                 this.act_at(index, K::clicked(event.click_count()), cx);
                 cx.notify();
@@ -213,4 +238,27 @@ impl<K: Kind> Render for Rows<K> {
             .child(list);
         self.kind.frame(frame, cx)
     }
+}
+
+/// The extension's selected row wins. Without one, retain the local cursor
+/// by identity before falling back to its clamped index. Only a change of
+/// the extension's selected ID asks the list to scroll.
+pub(super) fn refreshed_cursor<R>(
+    old: &[impl std::borrow::Borrow<R>],
+    new: &[R],
+    cursor: usize,
+    id: impl Fn(&R) -> &str,
+    selected: impl Fn(&R) -> bool,
+) -> (usize, bool) {
+    let selected_index = new.iter().position(&selected);
+    let old_selected = old.iter().map(|row| row.borrow()).find(|row| selected(row));
+    let moved = selected_index.map(|i| id(&new[i])) != old_selected.map(&id);
+    let index = selected_index
+        .or_else(|| {
+            let previous = id(old.get(cursor)?.borrow());
+            new.iter().position(|row| id(row) == previous)
+        })
+        .unwrap_or(cursor)
+        .min(new.len().saturating_sub(1));
+    (index, moved)
 }

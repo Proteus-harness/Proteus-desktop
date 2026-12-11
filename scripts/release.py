@@ -10,25 +10,25 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from pathlib import Path
 
+import package_record
 from cargo_binary import build_binary
-from component_names import SOURCE_NAMES
-from portable_state import publish, update_lock
-from release_archive import normalize_member, open_archive
-from release_metadata import VERSION_PATTERN, manifest, version, worktree_status
-from release_symbols import build_id, debug_file, is_elf
-from sources import require_fetched_commit, require_source_pin, staged_checkout
+from component_names import PINNED_COMPONENTS, SOURCE_NAMES
+from package_publication import publish, update_lock
+from release_archive import linux_archive_stem, normalize_member, open_archive
+from release_metadata import manifest, package_version, version, worktree_status
+from release_symbols import release_symbol_files
+from sources import ROOT, checkout_path, fetch_revision, release_source_path, require_source_pin, staged_checkout
 
-ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 SPECS = json.loads((ROOT / "repositories.json").read_text())
 
 
 def run(args, cwd=ROOT, **kwargs):
-    print("+", " ".join(map(str, args)), flush=True)
-    subprocess.run(list(map(str, args)), cwd=cwd, check=True, **kwargs)
+    command = list(map(str, args))
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, cwd=cwd, check=True, **kwargs)
 
 
 def git(root, *args):
@@ -39,34 +39,31 @@ def paths():
     roots = {}
     for name, spec in SPECS.items():
         key = spec["env"]
-        value = os.environ.get(key, BUILD / "sources" / name)
-        if value == "":
-            raise SystemExit(f"{key} is empty; unset it to use the default pinned checkout or specify a directory.")
-        roots[name] = Path(value).expanduser().resolve()
+        value = os.environ.get(key, checkout_path(BUILD, name))
+        roots[name] = release_source_path(value, key).expanduser().resolve()
     return roots
 
 
 def checkout_pin(name, spec, destination):
     if git(destination, "remote", "get-url", "origin") != spec["url"]:
         raise SystemExit(f"Unexpected source origin: {name}")
-    run(["git", "fetch", "--depth=1", "origin", spec["rev"]], destination)
-    require_fetched_commit(destination, spec["rev"])
+    fetch_revision(destination, spec["rev"], shallow=True, pinned=True, run=run)
     run(["git", "checkout", "--detach", spec["rev"]], destination)
 
 
 def prepare():
     """Ignore siblings and ambient source overrides; CI always builds committed pins."""
+    plan = []
     for name, spec in SPECS.items():
         require_source_pin(name, spec)
+        plan.append((name, spec, checkout_path(BUILD, name)))
     # A cached checkout with local edits cannot pass check_sources. Stop
     # before fetching or moving any component (including earlier clean ones).
-    for name in SPECS:
-        destination = BUILD / "sources" / name
+    for name, _, destination in plan:
         if destination.exists() and worktree_status(destination)[1]:
             raise SystemExit(f"Release source checkout is dirty: {name}")
     lines = []
-    for name, spec in SPECS.items():
-        destination = BUILD / "sources" / name
+    for name, spec, destination in plan:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             checkout_pin(name, spec, destination)
@@ -84,10 +81,6 @@ def prepare():
         print("\n".join(lines))
 
 
-def package_version(path):
-    return tomllib.loads(path.read_text())["package"]["version"]
-
-
 def check_sources(tag=None, *, checked_heads=None):
     source = paths()
     for name, path in {"desktop": ROOT, **source}.items():
@@ -96,7 +89,7 @@ def check_sources(tag=None, *, checked_heads=None):
             raise SystemExit(f"Release source checkout is dirty: {name}")
         if name != "desktop":
             spec = SPECS[name]
-            expected = spec["rev"]
+            expected = require_source_pin(name, spec)
             checked_out = revision or git(path, "rev-parse", "HEAD")
             if checked_out != expected:
                 raise SystemExit(
@@ -119,11 +112,11 @@ def check_sources(tag=None, *, checked_heads=None):
     for name, path in expected.items():
         if package_version(path) != release_version:
             raise SystemExit(f"{name} package version must equal Desktop {release_version}")
-    if tag and (not re.fullmatch("v" + VERSION_PATTERN, tag) or tag != "v" + release_version):
+    if tag and tag != "v" + release_version:
         raise SystemExit(f"Release tag must be v{release_version}; received {tag!r}")
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and not tag:
         raise SystemExit("A tag build must explicitly validate its release tag")
-    return source
+    return source, release_version
 
 
 def sdk_gate(core):
@@ -152,7 +145,7 @@ def sdk_gate(core):
 def gates(section="all"):
     # The clean checkout after tests must be the same revision tested at entry.
     checked_heads = {}
-    source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"), checked_heads=checked_heads)
+    source, _ = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"), checked_heads=checked_heads)
     if section in ("all", "desktop"):
         # Exercise all packaging, migration and license script fixtures before
         # compiling the selected workspaces. Relocated smoke remains separate.
@@ -204,10 +197,13 @@ def _export_source(path, name, revision, exported):
             raise read_error
 
 
-def source_archive(source, destination, records):
+def component_roots(source):
+    """Translate release pin keys once at the boundary to the packager."""
+    return {"desktop": ROOT, **{PINNED_COMPONENTS[key]: path for key, path in source.items()}}
+
+
+def source_archive(roots, destination, records):
     """Package one validated Git export at a time, without staging all four trees."""
-    pinned_components = {"harness": "core", "modules": "modules", "extensions": "extensions"}
-    roots = {"desktop": ROOT, **{pinned_components[key]: path for key, path in source.items()}}
     with (tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary,
           tempfile.TemporaryDirectory(dir=destination.parent, prefix=".source-archive.") as output):
         exported = Path(temporary) / "sources"
@@ -225,21 +221,6 @@ def source_archive(source, destination, records):
         os.replace(staged, destination)
 
 
-def release_symbol_files(inventory, debug_root):
-    if not isinstance(inventory, dict) or not inventory or any(
-        not isinstance(identifier, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){2,}", identifier)
-        for identifier in inventory.values()
-    ):
-        raise SystemExit("Portable smoke evidence has no valid ELF build IDs; rerun release smoke")
-    files = []
-    for identifier in sorted(set(inventory.values())):
-        path = debug_file(debug_root, identifier)
-        if path.resolve() != path or not is_elf(path) or build_id(path, require_symbols=True) != identifier:
-            raise SystemExit(f"Missing or mismatched symbols for ELF build ID {identifier}: {path}")
-        files.append(path)
-    return files
-
-
 def symbol_archive(debug_root, destination, symbols):
     with open_archive(destination) as archive:
         for path in symbols:
@@ -247,16 +228,25 @@ def symbol_archive(debug_root, destination, symbols):
 
 
 def assets():
-    source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
+    tag = os.environ.get("PROTEUS_RELEASE_TAG")
+    checked_heads = {}
+    source, _ = check_sources(tag, checked_heads=checked_heads)
+    roots = component_roots(source)
     portable = BUILD / "Proteus"
-    expected = manifest(ROOT, source["harness"], source["modules"], source["extensions"])
-    provenance_bytes = (portable / "share/release-sources.json").read_bytes()
+    expected = manifest(roots)
+    provenance_bytes = package_record.path(portable).read_bytes()
     embedded = json.loads(provenance_bytes.decode("utf-8"))
     if embedded != expected or any(record["dirty"] for record in embedded["sources"].values()):
         raise SystemExit("Portable provenance does not match the clean pinned release sources")
-    machine = os.uname().machine
-    stem = f"Proteus-{embedded['version']}"
-    binary_archive = BUILD / f"{stem}-linux-{machine}.tar.gz"
+    # The manifest performs its own status reads. Match them to the heads
+    # that passed the entry checks, not merely to the staged JSON bytes.
+    for key, head in checked_heads.items():
+        name = SOURCE_NAMES[PINNED_COMPONENTS.get(key, key)]
+        if embedded["sources"][name]["commit"] != head:
+            raise SystemExit(f"Portable provenance changed since release validation: {name}")
+    release_version = embedded["version"]
+    bundle = linux_archive_stem(portable.name, release_version)
+    binary_archive = BUILD / f"{bundle}.tar.gz"
     if not binary_archive.is_file():
         raise SystemExit("Build the release portable with scripts/portable.py --full first")
     smoke = BUILD / "verification/release-smoke.json"
@@ -288,8 +278,8 @@ def assets():
         if expected_digest != archive_digest:
             raise SystemExit("Release archive differs from the successfully relocated archive")
         # Export the committed sources only for a portable that passed smoke.
-        source_archive(source, stage / f"{stem}-sources.tar.gz", embedded["sources"])
-        symbol_archive(debug_root, stage / f"{stem}-linux-{machine}-debug.tar.gz", symbols)
+        source_archive(roots, stage / f"{portable.name}-{release_version}-sources.tar.gz", embedded["sources"])
+        symbol_archive(debug_root, stage / f"{bundle}-debug.tar.gz", symbols)
         (stage / "release-sources.json").write_bytes(provenance_bytes)
         (stage / "LICENSES.txt").write_bytes(summary_bytes)
         (stage / "release-smoke.json").write_bytes(smoke_bytes)
@@ -302,6 +292,9 @@ def assets():
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
             checksums.append(f"{digest}  {path.name}")
         (stage / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
+        # Exports and hashing can take time. Do not replace a known good release
+        # after a source changed since the verified snapshot.
+        check_sources(tag, checked_heads=checked_heads)
         publish(stage, distribution)
     print(f"Release assets: {distribution}")
 
@@ -324,8 +317,8 @@ def main():
     elif args.command == "gates":
         gates(args.section or "all")
     elif args.command == "smoke":
-        source = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
-        archive = BUILD / f"Proteus-{version(ROOT)}-linux-{os.uname().machine}.tar.gz"
+        source, release_version = check_sources(os.environ.get("PROTEUS_RELEASE_TAG"))
+        archive = BUILD / f"{linux_archive_stem('Proteus', release_version)}.tar.gz"
         run([sys.executable, ROOT / "scripts/smoke_portable.py", archive,
              "--extensions-source", source["extensions"]])
     elif args.command == "assets":

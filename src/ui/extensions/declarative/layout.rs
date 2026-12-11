@@ -74,6 +74,14 @@ impl DeclarativeView {
         }))
     }
 
+    pub(super) fn selected_tab(&self, path: &str, count: usize) -> usize {
+        self.tabs
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+            .min(count.saturating_sub(1))
+    }
+
     /// Equal tabs over the body of the selected one; inside a `fill` the
     /// body is laid out as a fill too.
     pub(super) fn tabs(
@@ -84,12 +92,8 @@ impl DeclarativeView {
         filling: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected = self
-            .tabs
-            .get(path)
-            .copied()
-            .unwrap_or(0)
-            .min(tabs.len().saturating_sub(1));
+        let tab_count = tabs.len();
+        let selected = self.selected_tab(path, tab_count);
         let bar = h_flex()
             .flex_none()
             .w_full()
@@ -112,18 +116,19 @@ impl DeclarativeView {
                     .min_w_0()
                     .children(count)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !active {
-                            cx.emit(super::view::WillResize);
-                        }
+                        // Several clicks can reach buttons from the same paint. Only
+                        // the current selection tells us whether this is a switch.
+                        let changed = this.selected_tab(&key, tab_count) != index;
                         this.tabs.insert(key.clone(), index);
-                        if !active {
+                        if changed {
+                            cx.emit(super::view::WillResize);
                             // A control in the tab being hidden must not keep
                             // keyboard focus. The next render forwards this
                             // container focus to the new visible control.
                             this.focus.focus(window, cx);
-                        }
-                        if !active && let Some(action) = &action {
-                            this.act(action.clone(), Some(index.into()), cx);
+                            if let Some(action) = &action {
+                                this.act(action.clone(), Some(index.into()), cx);
+                            }
                         }
                         cx.notify();
                     }))

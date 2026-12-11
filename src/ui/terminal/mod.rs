@@ -46,6 +46,14 @@ impl Target {
     }
 }
 
+/// The process may exit before its final output reaches the display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputPhase {
+    Running,
+    Draining,
+    Drained,
+}
+
 pub(super) struct Remote {
     target: Target,
     target_id: OnceCell<String>,
@@ -62,8 +70,7 @@ pub(super) struct Remote {
     pending: Option<pending::Pending>,
     reading: bool,
     scheduled: bool,
-    finished: bool,
-    process_finished: bool,
+    output: OutputPhase,
     input_blocked: bool,
     resume_input: bool,
     exit_code: Option<i32>,

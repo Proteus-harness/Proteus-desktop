@@ -13,61 +13,8 @@ use serde_json::Value;
 use super::presentation::Face;
 use super::widget::Node;
 
-pub const PROTOCOL: u32 = 4;
-pub const CONTENT_RENDER_ACK: &str = "surfaces.content.render_ack.v1";
-pub const PANEL_VISIBILITY: &str = "surfaces.panel.visibility.v1";
-pub const SESSION_ENTRY_TOOLS: &str = "session.entries.tools.v1";
-
-pub const FEATURES: &[&str] = &[
-    "session.state_only.v1",
-    SESSION_ENTRY_TOOLS,
-    "session.settings.v1",
-    "session.tool_state.v1",
-    "widgets.controls.v1",
-    "widgets.table.filterable.v1",
-    "widgets.badge_preview.v1",
-    "widgets.search.v1",
-    "widgets.selection.v1",
-    "widgets.picker.v1",
-    "widgets.picker.v2",
-    "widgets.picker.v3",
-    "widgets.picker.v4",
-    "widgets.steps.state.v1",
-    "widgets.steps.empty_label.v1",
-    "widgets.transitions.v1",
-    "widgets.popup_layout.v1",
-    "widgets.sortable.v1",
-    "widgets.status.v1",
-    "widgets.diff.v1",
-    "widgets.lanes.v2",
-    "widgets.disclosure.v1",
-    "widgets.cells.legend.v1",
-    "widgets.setting_row.v1",
-    "widgets.setting_row.reset.v1",
-    "surfaces.badge.visibility.v1",
-    PANEL_VISIBILITY,
-    "surfaces.badge.ring_display.v1",
-    "surfaces.activity.v1",
-    "surfaces.preview.v1",
-    "surfaces.invalidate.v1",
-    "surfaces.page.embedded.v1",
-    "manifest.dependencies.tools.v1",
-    "manifest.dependencies.core.v1",
-    "manifest.agent_instructions.v1",
-    "widgets.person.v1",
-    "documents.title.v1",
-    "documents.retarget.v1",
-    "surfaces.content.v1",
-    "surfaces.content.invalidate.v1",
-    "surfaces.content.render_ack.v1",
-    "widgets.svg.v1",
-    "widgets.svg.typography.v1",
-    "widgets.rich_text.v1",
-    "widgets.rich_text.inlines.v1",
-    "widgets.content.v1",
-    "widgets.code_embedded.v1",
-    "preferences.visual.v1",
-];
+mod advertised;
+pub use advertised::*;
 
 /// Visual values of this package in the addressed native window. They never
 /// contain model, tool or other agent configuration.

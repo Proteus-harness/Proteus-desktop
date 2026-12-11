@@ -41,12 +41,18 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
     })
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum CopyPhase {
+    #[default]
+    Idle,
+    Pending(u64),
+    Copied(u64),
+}
+
 #[derive(Default)]
 pub(super) struct CopyState {
     generation: u64,
-    key: Option<u64>,
-    pending: bool,
-    copied: bool,
+    phase: CopyPhase,
     task: Option<Task<()>>,
 }
 
@@ -59,9 +65,7 @@ impl Chat {
         copyable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.turn_copy.key == Some(key);
-        let pending = selected && self.turn_copy.pending;
-        let copied = selected && self.turn_copy.copied;
+        let copied = self.turn_copy.phase == CopyPhase::Copied(key);
         footer_row(cx)
             .self_start()
             .when(copyable, |row| {
@@ -74,7 +78,7 @@ impl Chat {
                         } else {
                             IconName::Copy
                         })
-                        .disabled(pending)
+                        .disabled(self.turn_copy.phase == CopyPhase::Pending(key))
                         .hint(
                             if copied {
                                 "Скопировано"
@@ -102,9 +106,7 @@ impl Chat {
         };
         self.turn_copy.generation = self.turn_copy.generation.wrapping_add(1);
         let generation = self.turn_copy.generation;
-        self.turn_copy.key = Some(key);
-        self.turn_copy.pending = true;
-        self.turn_copy.copied = false;
+        self.turn_copy.phase = CopyPhase::Pending(key);
         let session = self.session.key.clone();
         let connection = self.api.as_ref().map(|api| api.connection_id());
         let navigation = self
@@ -121,7 +123,7 @@ impl Chat {
                     if chat.turn_copy.generation != generation {
                         return false;
                     }
-                    chat.turn_copy.pending = false;
+                    chat.turn_copy.phase = CopyPhase::Idle;
                     if chat.session.key != session
                         || chat.api.as_ref().map(|api| api.connection_id()) != connection
                         || chat
@@ -136,7 +138,7 @@ impl Chat {
                     match result {
                         Ok(text) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            chat.turn_copy.copied = true;
+                            chat.turn_copy.phase = CopyPhase::Copied(key);
                             cx.notify();
                             true
                         }
@@ -151,7 +153,7 @@ impl Chat {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 this.update(cx, |chat, cx| {
                     if chat.turn_copy.generation == generation {
-                        chat.turn_copy.copied = false;
+                        chat.turn_copy.phase = CopyPhase::Idle;
                         cx.notify();
                     }
                 })

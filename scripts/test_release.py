@@ -1,5 +1,5 @@
 """Synthetic repositories prove release guards and exact-source export behavior."""
-from contextlib import chdir, redirect_stderr
+from contextlib import chdir, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -16,9 +16,25 @@ from unittest.mock import DEFAULT, patch
 
 import portable
 import release
+from release_symbols import build_id, debug_file
 import smoke_portable
 import sources
 from release_metadata import NOTICE_README, VERSION_PATTERN
+
+
+class ReleaseCommandTests(unittest.TestCase):
+    def test_single_pass_arguments_reach_the_subprocess_as_logged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "probe tool.py"
+            script.write_text("import json, sys; print(json.dumps(sys.argv[1:]))")
+            args = [sys.executable, script, "", "two words", "тест"]
+            log = io.StringIO()
+            with (redirect_stdout(log),
+                  (root / "result.json").open("w") as output):
+                release.run(iter(args), root, stdout=output)
+            self.assertEqual(log.getvalue(), "+ " + " ".join(map(str, args)) + "\n")
+            self.assertEqual(json.loads((root / "result.json").read_text()), args[2:])
 
 
 class ReleaseSourcesTests(unittest.TestCase):
@@ -61,7 +77,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             symbols = elf.with_suffix(".debug")
             subprocess.run(["cc", "-g", "-Wl,--build-id=sha1", "-x", "c", "-o", elf, "-"],
                            input="int main(void) { return 0; }\n", text=True, check=True)
-            symbol_id = release.build_id(elf)
+            symbol_id = build_id(elf)
             subprocess.run(["objcopy", "--only-keep-debug", elf, symbols], check=True)
             cls._debug_fixture = symbols, symbol_id
         return cls._debug_fixture
@@ -166,7 +182,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertEqual(release.git(checkout, "rev-parse", "--is-shallow-repository"), "true")
             self.assertFalse((checkout / "not-in-pin.txt").exists())
         with patch.dict(os.environ, published | {"GITHUB_ENV": str(env_file)}):
-            self.assertEqual(set(release.check_sources()), set(self.specs))
+            self.assertEqual(set(release.check_sources()[0]), set(self.specs))
             release.prepare()
         self.assertEqual({path.name for path in (build / "sources").iterdir()}, set(self.specs))
 
@@ -308,7 +324,18 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), pin)
 
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
-        self.assertEqual(release.check_sources("v0.1.0-alpha.2"), self.source)
+        self.assertEqual(release.check_sources("v0.1.0-alpha.2"), (self.source, "0.1.0-alpha.2"))
+
+    def test_smoke_dispatches_the_version_checked_with_its_sources(self):
+        with patch.object(sys, "argv", ["release.py", "smoke"]), \
+             patch.object(release, "version", side_effect=["0.1.0-alpha.2", "different"]) as read_version, \
+             patch.object(release, "run") as run:
+            release.main()
+        read_version.assert_called_once_with(self.desktop)
+        self.assertEqual(run.call_args.args[0][-3:], [
+            release.BUILD / f"Proteus-0.1.0-alpha.2-linux-{os.uname().machine}.tar.gz",
+            "--extensions-source", self.source["extensions"],
+        ])
 
     def test_refreshing_missing_release_pin_preserves_the_cached_checkout_depth(self):
         name = "harness"
@@ -354,7 +381,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": str(checkout.parent)}):
             for override in (str(checkout), f"~/{checkout.name}"):
                 with self.subTest(override=override), patch.dict(os.environ, {key: override}):
-                    self.assertEqual(release.check_sources("v0.1.0-alpha.2"), expected)
+                    self.assertEqual(release.check_sources("v0.1.0-alpha.2"), (expected, "0.1.0-alpha.2"))
 
     def test_empty_source_override_rejects_even_with_a_valid_cwd_and_default(self):
         checkout = self.source["harness"]
@@ -363,7 +390,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         key = self.specs["harness"]["env"]
         with chdir(checkout), patch.dict(os.environ):
             del os.environ[key]
-            self.assertEqual(release.check_sources(), {**self.source, "harness": default})
+            self.assertEqual(release.check_sources(), ({**self.source, "harness": default}, "0.1.0-alpha.2"))
             os.environ[key] = ""
             with self.assertRaisesRegex(SystemExit, f"{key} is empty"):
                 release.check_sources()
@@ -428,7 +455,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             "Proteus-modules": self.source["modules"],
             "Proteus-desktop-extensions": self.source["extensions"],
         }
-        protocol = self.desktop / "src/declarative/protocol.rs"
+        protocol = self.desktop / "src/declarative/protocol/advertised.rs"
         protocol.parent.mkdir(parents=True)
         protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["fixture"];\n')
         for name, root in expected_roots.items():
@@ -443,7 +470,8 @@ class ReleaseSourcesTests(unittest.TestCase):
         command = release_metadata.command
         with patch.object(release_metadata, "command",
                           side_effect=lambda args, cwd: command(args, cwd) if args[0] == "git" else "fixture"):
-            record = release_metadata.manifest(self.desktop, *self.source.values())
+            roots = release.component_roots(self.source)
+            record = release_metadata.manifest(roots)
         self.assertEqual(list(record["sources"]), list(expected_roots))
 
         for name, root in expected_roots.items():
@@ -461,7 +489,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             previous = os.umask(umask)
             try:
                 with patch("time.time", return_value=stamp):
-                    release.source_archive(self.source, path, record["sources"])
+                    release.source_archive(roots, path, record["sources"])
             finally:
                 os.umask(previous)
 
@@ -506,7 +534,8 @@ class ReleaseSourcesTests(unittest.TestCase):
         target.parent.mkdir()
         target.write_bytes(b"existing archive")
         with self.assertRaises(subprocess.CalledProcessError):
-            release.source_archive({**self.source, "extensions": missing_head}, target, self.initial_source_records())
+            roots = release.component_roots({**self.source, "extensions": missing_head})
+            release.source_archive(roots, target, self.initial_source_records())
         self.assertEqual(target.read_bytes(), b"existing archive")
         self.assertEqual(list(target.parent.glob(".source-archive.*")), [])
 
@@ -519,7 +548,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         (build / "Proteus/share/licenses/README.txt").write_text("licenses")
         archive = build / f"Proteus-0.1.0-alpha.2-linux-{os.uname().machine}.tar.gz"
         archive.write_bytes(b"smoked archive")
-        symbols = release.debug_file(build / "debug", self.symbol_id)
+        symbols = debug_file(build / "debug", self.symbol_id)
         symbols.parent.mkdir(parents=True)
         shutil.copy2(self.symbols, symbols)
         (build / "verification").mkdir()
@@ -531,21 +560,40 @@ class ReleaseSourcesTests(unittest.TestCase):
         }))
         return archive, record
 
+    def test_source_edit_while_packaging_preserves_the_previous_release(self):
+        archive, record = self.release_assets_fixture()
+        previous = archive.parent / "release/SHA256SUMS"
+        previous.parent.mkdir()
+        previous.write_text("previous release")
+        original = release.source_archive
+
+        def export_then_edit(*args):
+            original(*args)
+            (self.source["modules"] / "LICENSE").write_text("concurrent edit")
+
+        with patch.object(release, "manifest", return_value=record), \
+             patch.object(release, "source_archive", side_effect=export_then_edit), \
+             self.assertRaisesRegex(SystemExit, "dirty: modules"):
+            release.assets()
+        self.assertEqual(previous.read_text(), "previous release")
+        self.assertEqual([p for p in archive.parent.glob(".release.*") if p.is_dir()], [])
+
     def test_release_assets_use_the_validated_version_and_smoke_bytes(self):
         archive, record = self.release_assets_fixture()
-        stale = release.debug_file(archive.parent / "debug", "0" * 40)
+        stale = debug_file(archive.parent / "debug", "0" * 40)
         stale.parent.mkdir(exist_ok=True)
         stale.write_bytes(b"another build")
         with patch.object(release, "manifest", return_value=record), \
              patch.object(release, "version", wraps=release.version) as read_version:
             release.assets()
-        read_version.assert_called_once_with(self.desktop)
+        self.assertEqual(read_version.call_count, 2)  # entry and immediately before publish
+        self.assertTrue(all(args == (self.desktop,) for args, _ in read_version.call_args_list))
         distribution = archive.parent / "release"
         source_archive = distribution / f"Proteus-{record['version']}-sources.tar.gz"
         with tarfile.open(source_archive) as sources:
             self.assertIn("sources/Proteus-core/LICENSE", sources.getnames())
         debug_archive = distribution / f"Proteus-{record['version']}-linux-{os.uname().machine}-debug.tar.gz"
-        symbol = release.debug_file(Path("."), self.symbol_id).as_posix()
+        symbol = debug_file(Path("."), self.symbol_id).as_posix()
         with tarfile.open(debug_archive) as symbols:
             self.assertEqual(symbols.getnames(), [symbol])
             self.assertEqual(symbols.extractfile(symbol).read(), self.symbols.read_bytes())
@@ -560,7 +608,7 @@ class ReleaseSourcesTests(unittest.TestCase):
     def test_symbol_archive_bytes_ignore_clock_and_symbol_mtime(self):
         reference, identifier = self.debug_fixture()
         debug_root = self.desktop / "debug"
-        symbol = release.debug_file(debug_root, identifier)
+        symbol = debug_file(debug_root, identifier)
         symbol.parent.mkdir(parents=True)
         shutil.copyfile(reference, symbol)
         symbol.chmod(0o640)
@@ -588,7 +636,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         previous = build / "release/SHA256SUMS"
         previous.parent.mkdir()
         previous.write_bytes(b"previous release checksums")
-        symbol = release.debug_file(build / "debug", self.symbol_id)
+        symbol = debug_file(build / "debug", self.symbol_id)
         symbol.unlink()
         smoke = build / "verification/release-smoke.json"
         proof = json.loads(smoke.read_bytes())
@@ -598,11 +646,11 @@ class ReleaseSourcesTests(unittest.TestCase):
                 release.assets()
             shutil.copy2(self.symbols, symbol)
             subprocess.run(["objcopy", "--strip-all", symbol], check=True, capture_output=True)
-            self.assertEqual(release.build_id(symbol), self.symbol_id)
+            self.assertEqual(build_id(symbol), self.symbol_id)
             with self.assertRaisesRegex(SystemExit, "Separate debug file has no symbols"):
                 release.assets()
             other_id = "0" * 40
-            mismatched_symbol = release.debug_file(build / "debug", other_id)
+            mismatched_symbol = debug_file(build / "debug", other_id)
             mismatched_symbol.parent.mkdir(exist_ok=True)
             shutil.copy2(self.symbols, mismatched_symbol)
             proof["elf_build_ids"] = {"bin/proteus": other_id}
@@ -821,6 +869,10 @@ class MetadataTests(unittest.TestCase):
                       for path in licenses.rglob("*") if path.is_file()}
             self.assertEqual(set(actual), set(expected))
             self.assertEqual(actual, expected)
+            smoke_portable.verify_release_notices(licenses)
+            (licenses / "Proteus-desktop/assets/fonts/noto-color-emoji/OFL.txt").unlink()
+            with self.assertRaisesRegex(AssertionError, r"Missing packaged notice: .*OFL\.txt"):
+                smoke_portable.verify_release_notices(licenses)
 
 
 class SmokeJournalTests(unittest.TestCase):
@@ -842,6 +894,12 @@ class SmokeJournalTests(unittest.TestCase):
             with self.subTest(encoding=encoding):
                 smoke_portable.check_journal_evidence(self.markers +
                     self.hook_row("codex_compact", encoding=encoding) + self.hook_row("release_script"))
+
+    def test_completed_text_evidence_does_not_reserialize_pending_hook_rows(self):
+        journal = self.markers + b'{"ordinary":"row"}\n' * 32 + self.hook_row("release_script") + self.hook_row("codex_compact")
+        with patch.object(json, "dumps", wraps=json.dumps) as rendered:
+            smoke_portable.check_journal_evidence(journal)
+        self.assertEqual(rendered.call_count, 2)
 
     def test_hook_names_must_be_in_invocation_records(self):
         prefix = self.markers + self.hook_row("codex_compact")
@@ -894,7 +952,7 @@ class ReleaseOptionTests(unittest.TestCase):
 class GateScopeTests(unittest.TestCase):
     def test_release_desktop_gate_explicitly_prepares_extensions(self):
         sources = {name: Path('/synthetic') / name for name in ('harness', 'modules', 'extensions')}
-        with patch.object(release, 'check_sources', return_value=sources), patch.object(release, 'run') as run:
+        with patch.object(release, 'check_sources', return_value=(sources, '0.1.0')), patch.object(release, 'run') as run:
             release.gates('desktop')
         calls = [list(call.args[0]) for call in run.call_args_list]
         self.assertIn([sys.executable, 'scripts/test.py', '--build-extensions'], calls)
@@ -905,7 +963,7 @@ class GateScopeTests(unittest.TestCase):
         suite = [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']
         for section in ('desktop', 'all', 'core', 'modules', 'extensions'):
             with self.subTest(section=section):
-                with patch.object(release, 'check_sources', return_value=sources) as check, \
+                with patch.object(release, 'check_sources', return_value=(sources, '0.1.0')) as check, \
                      patch.object(release, 'run') as run, patch.object(release, 'sdk_gate'):
                     def record(command, *_args, **_settings):
                         if command == suite:
@@ -930,7 +988,7 @@ class GateScopeTests(unittest.TestCase):
 
         for section in ('desktop', 'all'):
             with self.subTest(section=section):
-                with patch.object(release, 'check_sources', return_value=sources) as check, \
+                with patch.object(release, 'check_sources', return_value=(sources, '0.1.0')) as check, \
                      patch.object(release, 'run', side_effect=fail_suite) as run, \
                      patch.object(release, 'sdk_gate') as sdk, self.assertRaises(subprocess.CalledProcessError) as error:
                     release.gates(section)
@@ -947,7 +1005,7 @@ class GateScopeTests(unittest.TestCase):
             expected = {'sources': {'Desktop': {'dirty': False}}}
             (portable / 'release-sources.json').write_text(json.dumps({**expected, 'build_mode': 'partial'}))
             sources = {name: Path('/synthetic') / name for name in ('harness', 'modules', 'extensions')}
-            with patch.object(release, 'BUILD', build), patch.object(release, 'check_sources', return_value=sources), \
+            with patch.object(release, 'BUILD', build), patch.object(release, 'check_sources', return_value=(sources, '0.1.0')), \
                  patch.object(release, 'manifest', return_value=expected):
                 with self.assertRaisesRegex(SystemExit, 'provenance'):
                     release.assets()
@@ -995,7 +1053,7 @@ class DesktopGateSourceTests(unittest.TestCase):
                 patch.object(release, "ROOT", root),
                 patch.object(sources, "ROOT", root),
                 patch.object(release, "SPECS", {"extensions": spec}),
-                patch.object(release, "check_sources", return_value=pins) as check,
+                patch.object(release, "check_sources", return_value=(pins, "0.1.0-test")) as check,
                 patch.object(release, "sdk_gate"),
                 patch.object(release, "run", side_effect=observe),
                 patch.dict(os.environ, {"PROTEUS_RELEASE_TAG": "v0.1.0-test"}, clear=True),

@@ -69,12 +69,16 @@ fn key(conversation: &ChatKey) -> String {
 }
 
 impl SessionMarks {
+    pub fn get_ref(&self, dir: &ChatKey) -> Option<&SessionMark> {
+        self.0.get(&key(dir))
+    }
+
     pub fn get(&self, dir: &ChatKey) -> SessionMark {
-        self.0.get(&key(dir)).cloned().unwrap_or_default()
+        self.get_ref(dir).cloned().unwrap_or_default()
     }
 
     pub fn bookmarks(&self, dir: &ChatKey) -> Option<&BTreeMap<usize, TurnBookmark>> {
-        self.0.get(&key(dir))?.bookmarks.as_deref()
+        self.get_ref(dir)?.bookmarks.as_deref()
     }
 
     pub fn set_bookmark(&mut self, dir: &ChatKey, row: usize, bookmark: Option<TurnBookmark>) {
@@ -147,7 +151,7 @@ impl SessionMarks {
 
     /// Title the user gave a session, if any.
     pub fn title(&self, dir: &ChatKey) -> Option<&str> {
-        self.0.get(&key(dir))?.title.as_deref()
+        self.get_ref(dir)?.title.as_deref()
     }
 
     /// Move a chat next to a sibling in the current, unfiltered tree.

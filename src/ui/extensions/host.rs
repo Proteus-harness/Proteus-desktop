@@ -426,8 +426,8 @@ impl Host {
         if !self.displays_space(workspace) {
             return None;
         }
-        let layout = workspace.tab_layout(cx);
-        let (owner, argument) = crate::tabs::split_document(layout.active(layout.focused)?)?;
+        let id = workspace.focused_tab(cx)?;
+        let (owner, argument) = crate::tabs::split_document(&id)?;
         (owner == self.extension).then(|| argument.to_string())
     }
 

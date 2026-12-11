@@ -187,6 +187,43 @@ class SettingsMigrationTests(unittest.TestCase):
         upgrade()
         self.assertTrue(marker.is_file())
 
+    def test_incomplete_stock_scan_keeps_all_profiles_pending_until_retry(self):
+        share = self.root / 'portable/share'
+        bundled = share / 'configs'
+        blocked = bundled / 'fragments'
+        blocked.mkdir(parents=True)
+        script = share / SCRIPT.name
+        script.write_bytes(SCRIPT.read_bytes())
+        installed = self.agent / 'configs'
+        (installed / 'fragments').mkdir()
+        old = b'[modules]\nhooks = ["codex_compact"]\n[components.files]\ncommand = "files"\n'
+        new = old.replace(b'[modules]\n', b'[modules]\nhook_events.codex_compact = ["event"]\n')
+        new = new.replace(b'command =', b'release_after_discovery = true\ncommand =')
+        names = ('config.toml', 'fragments/work.toml')
+        for name in names:
+            (installed / name).write_bytes(old)
+            (bundled / name).write_bytes(new)
+        marker = installed / '.stock-tool-policies-v2'
+        backup_dir = self.source / '.local/state/Proteus-settings-backups'
+        blocked.chmod(0)
+        try:
+            if os.access(blocked, os.R_OK):
+                self.skipTest('cannot make a directory unreadable for this user')
+            for args in (['--dry-run'], []):
+                result = subprocess.run([sys.executable, str(script), 'upgrade-stock-tool-policies',
+                                         '--home', str(self.source), *args], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('fragments', result.stderr)
+                self.assertFalse(marker.exists())
+                self.assertFalse(backup_dir.exists())
+                self.assertEqual([(installed / name).read_bytes() for name in names], [old, old])
+        finally:
+            blocked.chmod(0o700)
+        subprocess.run([sys.executable, str(script), 'upgrade-stock-tool-policies',
+                        '--home', str(self.source)], check=True, capture_output=True)
+        self.assertTrue(marker.is_file())
+        self.assertEqual([(installed / name).read_bytes() for name in names], [new, new])
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='proteus settings ')
         self.addCleanup(self.temporary.cleanup)
@@ -463,6 +500,19 @@ class SettingsMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Circular config include'):
             upgrade(self.profile, source, self.source)
 
+    def test_deep_storage_includes_distinguish_a_leaf_from_a_back_edge(self):
+        upgrade = migration_helpers()['with_session_storage']
+        # Sibling files form a long chain, not a deeply nested directory.
+        fragments = [self.profile.with_name(f'part{i}.toml') for i in range(1100)]
+        files = {path: f'include = "{child.name}"\n'.encode()
+                 for path, child in zip([self.profile, *fragments], fragments)}
+        files[fragments[-1]] = b'[modules]\nsession_storage = "sqlite"\n'
+        self.assertEqual(upgrade(self.profile, files, self.source), files[self.profile])
+        files[fragments[-1]] = f'include = "{fragments[3].name}"\n'.encode()
+        with self.assertRaises(ValueError) as exc:
+            upgrade(self.profile, files, self.source)
+        self.assertEqual(str(exc.exception), f'Circular config include: {fragments[3]}')
+
     def test_upgrade_storage_preserves_an_existing_included_storage_selection(self):
         shared = self.agent / 'configs/fragments/storage.toml'
         shared.parent.mkdir()
@@ -530,6 +580,24 @@ class SettingsMigrationTests(unittest.TestCase):
                         archive.addfile(entry, io.BytesIO(b'x'))
                 self.assertNotEqual(self.run_script('restore', archive_path, self.target).returncode, 0)
                 self.assertFalse(self.target.exists())
+
+    def test_export_refuses_incomplete_directory_scan_and_retries_cleanly(self):
+        folder = self.agent / 'configs/prompts'
+        (folder / 'required.md').write_text('required')
+        folder.chmod(0)
+        try:
+            if os.access(folder, os.R_OK):
+                self.skipTest('cannot make a directory unreadable for this user')
+            result = self.run_script('export')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('prompts', result.stderr)
+            self.assertFalse(self.archive.exists())
+        finally:
+            folder.chmod(0o700)
+        result = self.run_script('export')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(self.archive) as archive:
+            self.assertEqual(archive.extractfile('files/agent/configs/prompts/required.md').read(), b'required')
 
     def test_export_refuses_linked_files_and_inline_credentials(self):
         link = self.agent / 'configs/linked'

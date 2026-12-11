@@ -2,9 +2,12 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
+import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -12,7 +15,30 @@ from urllib.error import HTTPError
 import smoke_portable
 
 
+class SmokeReadinessDeadlineTests(unittest.TestCase):
+    def test_partial_record_never_outlives_its_deadline(self):
+        reader, writer = os.pipe()
+        with os.fdopen(reader, encoding="utf-8") as stream, os.fdopen(writer, "wb", buffering=0) as source:
+            source.write(b'{"type":')
+            # A regression to blocking readline must fail this test, not hang it.
+            stop = threading.Timer(0.5, source.close)
+            stop.start()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "readiness timeout: staged.log"):
+                    smoke_portable._read_ready_line(stream, Path("staged.log"), timeout=0.05)
+            finally:
+                stop.cancel()
+                stop.join()
+
+
 class ReleaseSmokeReportTests(unittest.TestCase):
+    def test_wire_probe_accepts_falsey_json_but_not_empty_or_truncated_output(self):
+        smoke_portable.check_wire_output('  \r\nnull\nfalse\n0\n{}\n')
+        with self.assertRaisesRegex(AssertionError, "no JSON reports"):
+            smoke_portable.check_wire_output('  \r\n\t')
+        with self.assertRaises(json.JSONDecodeError):
+            smoke_portable.check_wire_output('{}\n[')
+
     def test_relocated_extension_inventory_must_match_the_full_source_selection(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -32,6 +58,16 @@ class ReleaseSmokeReportTests(unittest.TestCase):
                 smoke_portable.verify_extension_inventory(root, installed)
             with self.assertRaises(SystemExit):
                 smoke_portable.verify_extension_inventory(root / "absent", root / "empty")
+
+    def test_empty_extension_source_never_selects_the_current_directory(self):
+        for override, option in (("", []), ("/valid", ["--extensions-source", ""])):
+            with self.subTest(option=option), \
+                 patch.dict(os.environ, {"PROTEUS_EXTENSIONS_SOURCE": override}), \
+                 patch.object(sys, "argv", ["smoke_portable.py", "archive", *option]), \
+                 patch.object(smoke_portable, "probe") as probe:
+                with self.assertRaisesRegex(SystemExit, "is empty"):
+                    smoke_portable.main()
+                probe.assert_not_called()
 
     def test_pass_summary_exposes_the_scope_written_to_json(self):
         report = {"status": "passed", "checks": ["one", "two"],
@@ -53,6 +89,20 @@ class ReleaseSmokeReportTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text()), report)
             self.assertIn("PASS: 2 relocated portable checks", stdout.getvalue())
             self.assertIn(report["scope"], stdout.getvalue())
+
+    def test_menu_fields_belong_to_the_main_group_at_the_relocated_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entry = root / "fixture.desktop"
+            launcher = root / "50%\\tool\u2028folder" / "proteus-native"
+            target = str(launcher).replace("\\", "\\\\")
+            valid = f"TryExec={target}\nIcon=fixture\n"
+            entry.write_text("[Desktop Entry]\n" + valid)
+            smoke_portable.verify_menu_entry(entry, launcher, "fixture")
+            for group in ("Desktop Action Other", "DEFAULT"):
+                entry.write_text(f"[Desktop Entry]\nName=fixture\n[{group}]\n" + valid)
+                with self.subTest(group=group), self.assertRaisesRegex(AssertionError, "Wrong TryExec or Icon"):
+                    smoke_portable.verify_menu_entry(entry, launcher, "fixture")
 
     def test_write_failure_keeps_previous_report_visible_and_cleans_staging(self):
         report = {"status": "passed", "checks": ["new"], "scope": "fixture"}

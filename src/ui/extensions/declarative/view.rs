@@ -203,7 +203,6 @@ pub(super) struct DeclarativeView {
     pub(super) presentation: Option<Presentation>,
     /// Selected tab of every `tabs` node, by tree path.
     pub(super) tabs: HashMap<String, usize>,
-    pub(super) steps: HashMap<String, Entity<super::steps::Stepper>>,
     pub(super) focus: FocusHandle,
     pub(super) fields: super::fields::Fields,
     _runtime: Subscription,
@@ -321,7 +320,6 @@ impl DeclarativeView {
             keep_root_focus: false,
             presentation: None,
             tabs: HashMap::new(),
-            steps: HashMap::new(),
             focus: cx.focus_handle(),
             fields: super::fields::Fields::default(),
         }
@@ -574,7 +572,7 @@ impl DeclarativeView {
         };
         let scale = window.scale_factor() * crate::ui::prefs::scale(cx);
         let changed = self.preparation.for_frame(self.root_revision, scale);
-        if changed.images && self.images.rasterize(&root, scale, cx) {
+        if changed.images && self.images.sync_raster_owners(&root, scale) {
             cx.notify();
         }
         if changed.fields {
@@ -678,7 +676,6 @@ impl DeclarativeView {
         };
         self.fields = super::fields::Fields::default();
         self.fields.terminals = terminals;
-        self.steps.clear();
         self.tabs.clear();
         cx.notify();
     }
@@ -828,11 +825,10 @@ impl Render for DeclarativeView {
                     return;
                 }
                 match event.keystroke.key.as_str() {
-                    "left" | "right" if this.steps.len() == 1 => {
-                        let stepper = this.steps.values().next().unwrap().clone();
-                        if stepper.read(cx).disabled() {
+                    "left" | "right" => {
+                        let Some(stepper) = this.fields.popup_stepper(cx) else {
                             return;
-                        }
+                        };
                         let offset = if event.keystroke.key == "left" { -1 } else { 1 };
                         cx.defer(move |cx| {
                             stepper.update(cx, |stepper, cx| stepper.step(offset, cx))
@@ -981,12 +977,7 @@ impl DeclarativeView {
             | Node::PanelEditor { children }
             | Node::Split { children, .. } => children.as_slice(),
             Node::Tabs { tabs, .. } => {
-                let selected = self
-                    .tabs
-                    .get(path)
-                    .copied()
-                    .unwrap_or(0)
-                    .min(tabs.len().saturating_sub(1));
+                let selected = self.selected_tab(path, tabs.len());
                 return tabs.get(selected).and_then(|tab| {
                     tab.children.iter().enumerate().find_map(|(i, child)| {
                         self.first_control(child, &format!("{path}.{selected}.{i}"), priority, cx)

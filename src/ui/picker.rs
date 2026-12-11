@@ -179,7 +179,12 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
     }
 
     fn replace_options(&mut self, options: Vec<Choice<T>>, cx: &mut Context<Self>) {
-        let cursor = self.current().map(|choice| choice.value.clone());
+        // The old list is discarded below; move out its selected value instead
+        // of duplicating an arbitrary extension payload to restore the cursor.
+        let cursor = self
+            .matches
+            .get(self.cursor)
+            .map(|item| self.options.swap_remove(item.option).value);
         self.options = options;
         self.filter(cursor, cx);
     }

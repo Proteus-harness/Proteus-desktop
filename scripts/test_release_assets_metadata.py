@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import release
+import release_symbols
 
 
 class ReleaseAssetMetadataTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
             binary.write_bytes(b"fixture portable")
             digest = hashlib.sha256(binary.read_bytes()).hexdigest()
             identifier = "a1b2"
-            debug = release.debug_file(build / "debug", identifier)
+            debug = release_symbols.debug_file(build / "debug", identifier)
             debug.parent.mkdir(parents=True)
             debug.write_bytes(b"\x7fELF fixture")
             smoke = build / "verification/release-smoke.json"
@@ -46,10 +47,10 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
 
             with (
                 patch.object(release, "BUILD", build),
-                patch.object(release, "check_sources", return_value=dict.fromkeys(("harness", "modules", "extensions"))),
+                patch.object(release, "check_sources", return_value=(dict.fromkeys(("harness", "modules", "extensions")), "0.1.0")),
                 patch.object(release, "manifest", return_value=record),
                 patch.object(release, "source_archive", side_effect=export) as export_sources,
-                patch.object(release, "build_id", return_value=identifier),
+                patch.object(release_symbols, "build_id", return_value=identifier),
                 patch("subprocess.Popen", side_effect=AssertionError("unexpected subprocess")),
             ):
                 smoke.write_text(json.dumps({**smoke_record, "status": "failed"}))
@@ -95,7 +96,7 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
 
             with (
                 patch.object(release, "BUILD", build),
-                patch.object(release, "check_sources", return_value=dict.fromkeys(("harness", "modules", "extensions"))),
+                patch.object(release, "check_sources", return_value=(dict.fromkeys(("harness", "modules", "extensions")), "0.1.0")),
                 patch.object(release, "manifest", return_value=record),
                 patch.object(release, "release_symbol_files", side_effect=AssertionError("unexpected symbol lookup")) as symbols,
                 patch.object(release.shutil, "copy2", side_effect=AssertionError("unexpected archive copy")) as copy,

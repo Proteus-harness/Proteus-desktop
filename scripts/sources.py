@@ -12,6 +12,18 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def checkout_path(build, name):
+    """Return the checkout shared by dev fallback, pinned CI and release smoke."""
+    return build / "sources" / name
+
+
+def release_source_path(value, name):
+    """An absent release override has a default; an empty override must never select cwd."""
+    if value == "":
+        raise SystemExit(f"{name} is empty; unset it to use the default pinned checkout or specify a directory.")
+    return Path(value)
+
+
 def _run_git(args, cwd):
     subprocess.run(args, cwd=cwd, check=True)
 
@@ -53,13 +65,25 @@ def _commit_available(path, revision, *, pinned):
     return True
 
 
-def require_fetched_commit(path, revision):
-    if not _commit_available(path, revision, pinned=True):
+def fetch_revision(path, revision, *, shallow, pinned, run=_run_git):
+    """Fetch from the configured origin; a pin must name a commit, not a tag object."""
+    depth = ["--depth=1"] if shallow else []
+    run(["git", "fetch", *depth, "origin", revision], path)
+    if pinned and not _commit_available(path, revision, pinned=True):
         raise SystemExit(f"Missing pinned commit {revision}: {path}")
 
 
+def source_resolver(*, pinned=False):
+    """Bind a group of component lookups to one repositories.json revision."""
+    specs = json.loads((ROOT / "repositories.json").read_text())
+    return lambda name: _resolve(name, specs[name], pinned=pinned)
+
+
 def resolve(name, *, pinned=False):
-    spec = json.loads((ROOT / "repositories.json").read_text())[name]
+    return source_resolver(pinned=pinned)(name)
+
+
+def _resolve(name, spec, *, pinned):
     override = os.environ.get(spec["env"])
     if override and not pinned:
         path = Path(override).expanduser().resolve()
@@ -72,13 +96,11 @@ def resolve(name, *, pinned=False):
         if (local / spec["marker"]).is_file():
             return local
     revision = require_source_pin(name, spec) if pinned else spec["rev"]
-    path = ROOT / "build/sources" / name
+    path = checkout_path(ROOT / "build", name)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         with staged_checkout(path, spec["url"]) as staged:
-            _run_git(["git", "fetch", "--depth=1", "origin", revision], staged)
-            if pinned:
-                require_fetched_commit(staged, revision)
+            fetch_revision(staged, revision, shallow=True, pinned=pinned)
             _detach(staged, revision)
         return path
     if not _commit_available(path, revision, pinned=pinned):
@@ -86,10 +108,7 @@ def resolve(name, *, pinned=False):
         shallow = pinned and subprocess.check_output(
             ["git", "rev-parse", "--is-shallow-repository"], cwd=path,
         ).strip() == b"true"
-        depth = ["--depth=1"] if shallow else []
-        _run_git(["git", "fetch", *depth, "origin", revision], path)
-        if pinned:
-            require_fetched_commit(path, revision)
+        fetch_revision(path, revision, shallow=shallow, pinned=pinned)
     if pinned and subprocess.check_output(
         ["git", "status", "--porcelain", "--untracked-files=no"], cwd=path, text=True,
     ).strip():

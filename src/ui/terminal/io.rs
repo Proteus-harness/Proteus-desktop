@@ -1,5 +1,5 @@
 //! One read and one ordered input write in flight, scoped to the exact view.
-use super::{Remote, pending::Pending};
+use super::{OutputPhase, Remote, pending::Pending};
 use crate::terminal::Signal;
 use gpui_kit::*;
 use std::time::Duration;
@@ -108,7 +108,7 @@ impl Remote {
             self.schedule(cx);
             return;
         }
-        if self.finished {
+        if self.output == OutputPhase::Drained {
             return;
         }
         self.reading = true;
@@ -191,21 +191,24 @@ impl Remote {
         }
         self.cursor = Some(pending.snapshot.next_cursor);
         let tty = self.target.terminal.tty && pending.snapshot.tty;
-        let finished = pending.snapshot.finished
-            && pending.snapshot.next_cursor == pending.snapshot.end_cursor;
+        let output = if !pending.snapshot.finished {
+            OutputPhase::Running
+        } else if pending.snapshot.next_cursor == pending.snapshot.end_cursor {
+            OutputPhase::Drained
+        } else {
+            OutputPhase::Draining
+        };
         // Output redraws arrive from the display worker. A read with no
         // output only needs a UI update when the controls or status change.
         if self.tty != tty
-            || self.finished != finished
-            || self.process_finished != pending.snapshot.finished
+            || self.output != output
             || self.exit_code != pending.snapshot.exit_code
             || self.resume_input
         {
             cx.notify();
         }
         self.tty = tty;
-        self.finished = finished;
-        self.process_finished = pending.snapshot.finished;
+        self.output = output;
         if self.resume_input {
             self.input_blocked = false;
             self.resume_input = false;
@@ -222,7 +225,7 @@ impl Remote {
     fn schedule_after(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if self.scheduled
             || self.error.is_some()
-            || self.finished
+            || self.output == OutputPhase::Drained
             || !self.visible(cx.entity_id(), cx)
         {
             return;
@@ -280,14 +283,15 @@ impl Remote {
 
     pub(super) fn resize_finished(&mut self, grid: crate::terminal::Grid, failed: bool) {
         self.remote_grid = Some(grid);
-        if failed && !self.process_finished {
+        if failed && self.output == OutputPhase::Running {
             self.input_blocked = true;
             self.notice = Some("Изменение размера терминала не подтверждено".into());
         }
     }
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.process_finished || self.stopping || !self.current(cx.entity_id(), cx) {
+        if self.output != OutputPhase::Running || self.stopping || !self.current(cx.entity_id(), cx)
+        {
             return;
         }
         self.stopping = true;
