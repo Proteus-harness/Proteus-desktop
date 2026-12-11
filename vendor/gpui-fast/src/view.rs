@@ -244,6 +244,20 @@ impl<T: Render> View for Entity<T> {
 }
 
 impl<T: Render> Entity<T> {
+    /// Render a virtualized part of this view on demand. As in [`Render::render`],
+    /// accessing the view records a dependency without marking it as modified.
+    /// Use only for rendering. Changes to the underlying model still go through
+    /// [`Entity::update`] and must notify readers.
+    #[inline]
+    pub fn render_part(
+        &self,
+        cx: &mut App,
+        render: impl FnOnce(&mut T, &mut Context<T>) -> AnyElement,
+    ) -> AnyElement {
+        crate::fast::dependencies::render_next(&mut cx.entities, self.entity_id());
+        self.update(cx, render)
+    }
+
     /// Embed this entity as a cached [`ViewElement`] laid out at `style`.
     ///
     /// The rendered subtree is reused until the entity is notified (or the

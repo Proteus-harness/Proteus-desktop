@@ -109,7 +109,9 @@ pub(super) fn thread_renderer(
         if pass.chain.as_ref().is_some_and(|chain| chain.hides(index)) {
             return Empty.into_any_element();
         }
-        chat.update(cx, |chat, cx| {
+        // Row rendering may fill per-row presentation caches. Treat it like
+        // Chat::render so rendering one row does not invalidate its siblings.
+        chat.render_part(cx, |chat, cx| {
             chat.render_row(index, &mut pass, frame_at, activity_head, window, cx)
         })
     }

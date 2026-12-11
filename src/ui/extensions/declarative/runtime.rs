@@ -46,6 +46,7 @@ pub(super) struct Runtime {
     content_ack: ContentAck,
     views: HashMap<String, Attached>,
     /// Why the process is not running, or its last protocol mistake.
+    /// Changes and clears must notify the runtime. Content views rely on their observer.
     pub(super) error: Option<String>,
     pub(super) popup_closed: u64,
     transport: Option<Task<()>>,

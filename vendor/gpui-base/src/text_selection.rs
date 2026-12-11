@@ -1489,8 +1489,8 @@ impl TouchSelection {
     }
 }
 
-/// Automatic order is committed only after all live TextViews have painted.
-/// A partial frame is a subsequence of that order, not a new document.
+/// Automatic order normally requires a complete frame. A virtual list can
+/// also prove the order of its complete and retained rows by document index.
 #[derive(Default)]
 struct ParticipantPaintOrder {
     next: u64,
@@ -1498,6 +1498,50 @@ struct ParticipantPaintOrder {
     last: Option<u64>,
     dirty: bool,
     refresh_requested: bool,
+}
+
+/// A list layer can paint new rows above and below the viewport after its
+/// visible rows, while replaying other rows without registering them again.
+/// Merge by document row, preserving paint order *within* each row. A partly
+/// repainted row, another owner or a participant outside the list still needs
+/// the existing full-frame recovery. Never derive order from screen geometry.
+fn virtual_paint_order(
+    participants: &HashMap<EntityId, ParticipantRegistration>,
+    painted: &[EntityId],
+    generation: u64,
+) -> Option<Vec<EntityId>> {
+    // A participant painted twice takes its last position, just as in a
+    // complete frame. Retained rows keep their last committed relative order.
+    let mut ranks = HashMap::with_capacity(painted.len());
+    for (rank, &id) in painted.iter().enumerate() {
+        ranks.insert(id, rank as u64);
+    }
+    let mut owner = None;
+    let mut entries = Vec::with_capacity(participants.len());
+    for (&id, participant) in participants {
+        if !participant.registration.paint_order {
+            continue;
+        }
+        let row = participant.registration.list_row?;
+        if *owner.get_or_insert(row.owner) != row.owner {
+            return None;
+        }
+        let current = participant.generation == generation;
+        let rank = if current {
+            *ranks.get(&id)?
+        } else {
+            participant.document_order
+        };
+        entries.push((row.index, current, rank, id));
+    }
+    entries.sort_unstable_by_key(|&(index, current, rank, _)| (index, current, rank));
+    if entries
+        .windows(2)
+        .any(|pair| pair[0].0 == pair[1].0 && pair[0].1 != pair[1].1)
+    {
+        return None;
+    }
+    Some(entries.into_iter().map(|(_, _, _, id)| id).collect())
 }
 
 /// A finished selection can outlive the viewport that painted its ends.
@@ -1893,7 +1937,22 @@ impl WindowSelectionState {
         let complete = participants.values().all(|participant| {
             !participant.registration.paint_order || participant.generation == generation
         });
-        let refresh = if complete {
+        // Even a complete frame can paint its offscreen rows last. A
+        // requested recovery must finish before reusing any retained ranks.
+        let recovered = if (complete || (order.dirty && !order.refresh_requested))
+            && order.painted.first().is_some_and(|id| {
+                participants.get(id).is_some_and(|p| p.registration.list_row.is_some())
+            })
+        {
+            virtual_paint_order(&participants, &order.painted, generation)
+        } else {
+            None
+        };
+        let can_commit = complete || recovered.is_some();
+        if let Some(ordered) = recovered {
+            order.painted = ordered;
+        }
+        let refresh = if can_commit {
             let mut next = 0;
             for id in order.painted.drain(..) {
                 if let Some(participant) = participants.get_mut(&id)
@@ -1981,6 +2040,12 @@ impl WindowSelectionState {
             // among retained siblings. Geometry alone is not a topology change:
             // scrolling an ancestor moves its text without changing its order.
             if previous.is_some_and(|previous| {
+                // A splice can move the same handle to a new logical row.
+                if previous.registration.list_row.map(|r| (r.owner, r.index))
+                    != registration.list_row.map(|r| (r.owner, r.index))
+                {
+                    return true;
+                }
                 previous
                     .registration
                     .rendered
@@ -5092,8 +5157,10 @@ mod tests {
 
             participant.selection.0.update(cx, |state, cx| {
                 state.set_snapshot(Some(changed_snapshot), cx);
+                assert!(state.projected_copy_text.borrow().is_none());
             });
-            assert_eq!(selection_state.selected_text(cx), "");
+            // Copy reprojects retained plain runs before the next paint.
+            assert_eq!(selection_state.selected_text(cx), "st");
 
             participant.selection.update_runs(&[run], cx);
             assert_eq!(selection_state.selected_text(cx), "st");
@@ -5232,6 +5299,74 @@ mod tests {
                 assert!(!TextSelection::has_selection(window, cx));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn partial_virtual_list_recovers_order_only_for_unambiguous_rows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let state = WindowSelectionState::default();
+            let texts = ["A", "B", "C", "D", "E", "F"]
+                .map(|text| TextSelectionHandle::new(text, cx));
+            let owner = texts[0].entity_id();
+            let register = |slot: usize, row: Option<(EntityId, usize)>| {
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(20.)));
+                let mut registration = TextSelectionRegistration::new(
+                    Hitbox {
+                        id: HitboxId::placeholder(),
+                        bounds,
+                        content_mask: ContentMask { bounds },
+                        behavior: HitboxBehavior::Normal,
+                    },
+                    bounds,
+                )
+                .in_paint_order();
+                registration.list_row = row.map(|(owner, index)| SelectionListRow {
+                    owner,
+                    index,
+                    origin: bounds.origin,
+                });
+                state.register_quietly(&texts[slot], registration);
+            };
+            let order = |slot: usize| {
+                state.participants.borrow()[&texts[slot].entity_id()].document_order
+            };
+            // A complete frame keeps paint order, including two fragments
+            // in one row. A partial frame then paints overscan out of order.
+            register(1, Some((owner, 7)));
+            register(2, Some((owner, 7)));
+            assert!(!state.finish_registrations());
+            register(3, Some((owner, 8)));
+            register(0, Some((owner, 6)));
+            assert!(!state.finish_registrations());
+            assert_eq!([order(0), order(1), order(2), order(3)], [1, 2, 3, 4]);
+            // An overscan row can also be the last paint of a complete frame.
+            register(1, Some((owner, 7)));
+            register(2, Some((owner, 7)));
+            register(3, Some((owner, 8)));
+            register(0, Some((owner, 6)));
+            assert!(!state.finish_registrations());
+            assert_eq!([order(0), order(1), order(2), order(3)], [1, 2, 3, 4]);
+            // A splice changes logical order even if the handle is stable.
+            register(0, Some((owner, 9)));
+            assert!(!state.finish_registrations());
+            assert_eq!([order(1), order(2), order(3), order(0)], [1, 2, 3, 4]);
+            register(0, Some((owner, 6)));
+            assert!(!state.finish_registrations());
+            assert_eq!(order(0), 1);
+            // One new sibling of a retained participant must request a full frame.
+            register(4, Some((owner, 7)));
+            assert!(state.finish_registrations());
+            for (slot, index) in [(0, 6), (1, 7), (4, 7), (2, 7), (3, 8)] {
+                register(slot, Some((owner, index)));
+            }
+            assert!(!state.finish_registrations());
+            assert_eq!([order(1), order(4), order(2)], [2, 3, 4]);
+            register(5, Some((texts[1].entity_id(), 9)));
+            assert!(state.finish_registrations());
+            assert!(virtual_paint_order(&state.participants.borrow(), &[], 0).is_none());
+            register(5, None);
+            assert!(virtual_paint_order(&state.participants.borrow(), &[], 0).is_none());
+        });
     }
 
     #[gpui::test]

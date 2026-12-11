@@ -6,6 +6,42 @@ use crate::fast::dependencies::merge_sorted;
 use std::rc::Rc;
 
 #[test]
+fn observed_reads_follow_notifications_without_tracking_unrelated_updates() {
+    use crate::{AppContext as _, Context, TestAppContext};
+
+    let app = TestAppContext::single();
+    let (model, observer) = app.update(|cx| {
+        let model = cx.new(|_| (0_u32, 0_u32));
+        let observer = cx.new(|cx: &mut Context<()>| {
+            cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        });
+        (model, observer)
+    });
+    let reads = app.update(|cx| {
+        let recording = cx.begin_recording_dependencies();
+        observer.read(cx);
+        assert_eq!(model.read_observed(cx).0, 0);
+        let reads = cx.finish_recording_dependencies(recording).all;
+        assert!(reads.entities.contains(&observer.entity_id()));
+        assert!(!reads.entities.contains(&model.entity_id()));
+        reads
+    });
+
+    app.update(|cx| model.update(cx, |state, _| state.1 += 1));
+    app.update(|cx| {
+        assert!(!cx.dependencies_changed(&reads, true));
+        model.update(cx, |state, cx| {
+            state.0 += 1;
+            cx.notify();
+        });
+    });
+    app.update(|cx| {
+        assert!(cx.dependencies_changed(&reads, false));
+        assert_eq!(model.read_observed(cx).0, 1);
+    });
+}
+
+#[test]
 fn merging_sorted_lists_shares_one_that_holds_the_other() {
     let all: Rc<[u32]> = Rc::from([1, 3, 5, 7]);
     let some: Rc<[u32]> = Rc::from([3, 7]);
@@ -75,4 +111,43 @@ fn a_subtree_built_again_reading_the_same_takes_the_list_it_had() {
             "a subtree built again reading the same should take the list it had"
         );
     }
+}
+
+#[test]
+fn rendering_sibling_parts_keeps_reads_and_only_real_updates_invalidate_them() {
+    use crate::{AppContext as _, Context, Empty, IntoElement, Render, TestAppContext, Window};
+
+    struct Owner(u32);
+    impl Render for Owner {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    TestAppContext::single().update(|cx| {
+        let owner = cx.new(|_| Owner(0));
+        let first = cx.begin_recording_dependencies();
+        drop(owner.render_part(cx, |_, _| Empty.into_any_element()));
+        let reads = cx.finish_recording_dependencies(first).all;
+        assert!(reads.entities.contains(&owner.entity_id()));
+
+        let second = cx.begin_recording_dependencies();
+        drop(owner.render_part(cx, |_, _| Empty.into_any_element()));
+        let _ = cx.finish_recording_dependencies(second);
+        assert!(!cx.dependencies_changed(&reads, true));
+
+        let change = cx.begin_recording_dependencies();
+        owner.update(cx, |owner, _| owner.0 += 1);
+        let _ = cx.finish_recording_dependencies(change);
+        assert!(cx.dependencies_changed(&reads, false));
+
+        let third = cx.begin_recording_dependencies();
+        drop(owner.render_part(cx, |_, _| Empty.into_any_element()));
+        let fresh = cx.finish_recording_dependencies(third).all;
+        owner.update(cx, |owner, cx| {
+            owner.0 += 1;
+            cx.notify();
+        });
+        assert!(cx.dependencies_changed(&fresh, false));
+    });
 }

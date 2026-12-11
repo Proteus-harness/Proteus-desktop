@@ -643,7 +643,16 @@ impl DeclarativeView {
         self.failure
             .clone()
             .or_else(|| self.images.error())
-            .or_else(|| self.runtime.read(cx).error.clone())
+            // _runtime already propagates shared errors. Attaching another
+            // row to the same runtime need not invalidate this one.
+            .or_else(|| {
+                let runtime = if self.is_embedded_content() {
+                    self.runtime.read_observed(cx)
+                } else {
+                    self.runtime.read(cx)
+                };
+                runtime.error.clone()
+            })
     }
 
     pub(super) fn popup_closed(&self, cx: &App) -> u64 {

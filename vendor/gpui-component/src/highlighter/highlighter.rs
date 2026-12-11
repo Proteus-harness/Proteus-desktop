@@ -26,12 +26,125 @@ const MAX_INJECTION_LANGUAGE_BYTES: usize = 64;
 const MAX_NON_COMBINED_INJECTION_PARSES: usize = 512;
 const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
 
+/// Only immutable queries are shared. Each editor still creates its own
+/// parser, tree, captures, injection layers, text and incremental edit state.
+#[derive(Clone)]
+struct PreparedQueries {
+    query: Arc<Query>,
+    injections_query: Option<Arc<Query>>,
+    locals_pattern_index: usize,
+    highlights_pattern_index: usize,
+}
+
+impl PreparedQueries {
+    fn for_config(
+        config: &super::GrammarConfig,
+        grammar: &tree_sitter::Language,
+    ) -> Result<Self> {
+        // A parser factory can supply a different grammar on every call.
+        // Compare the full config (including query sources) and actual grammar.
+        if config.language.as_ref() != Some(grammar) {
+            return Self::compile(config, grammar);
+        }
+        thread_local! {
+            static RECENT: std::cell::RefCell<Vec<(super::GrammarConfig, PreparedQueries)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        if let Some(hit) = RECENT.with(|cache| {
+            let mut entries = cache.borrow_mut();
+            let index = entries.iter().position(|(key, _)| key == config)?;
+            entries[index..].rotate_left(1);
+            entries.last().map(|(_, value)| value.clone())
+        }) {
+            return Ok(hit);
+        }
+        let prepared = Self::compile(config, grammar)?;
+        RECENT.with(|cache| {
+            let mut entries = cache.borrow_mut();
+            if entries.len() == 4 {
+                entries.remove(0);
+            }
+            entries.push((config.clone(), prepared.clone()));
+        });
+        Ok(prepared)
+    }
+
+    fn compile(config: &super::GrammarConfig, grammar: &tree_sitter::Language) -> Result<Self> {
+        // Concatenate the query strings, keeping track of the start offset of each section.
+        let mut query_source = String::new();
+        query_source.push_str(&config.injections);
+        let locals_query_offset = query_source.len();
+        query_source.push_str(&config.locals);
+        let highlights_query_offset = query_source.len();
+        query_source.push_str(&config.highlights);
+
+        // Construct a single query by concatenating the three query strings, but record the
+        // range of pattern indices that belong to each individual string.
+        let mut query = Query::new(grammar, &query_source).context("new query")?;
+
+        let mut locals_pattern_index = 0;
+        let mut highlights_pattern_index = 0;
+        for i in 0..(query.pattern_count()) {
+            let pattern_offset = query.start_byte_for_pattern(i);
+            if pattern_offset < highlights_query_offset {
+                highlights_pattern_index += 1;
+            }
+            if pattern_offset < locals_query_offset {
+                locals_pattern_index += 1;
+            }
+        }
+
+        let injections_query = if !config.injections.is_empty() {
+            Query::new(grammar, &config.injections).ok().map(Arc::new)
+        } else {
+            None
+        };
+
+        // Injection layers are computed separately during parsing, so do not
+        // emit injection captures from the main highlight query.
+        for pattern_index in 0..locals_pattern_index {
+            query.disable_pattern(pattern_index);
+        }
+
+        Ok(Self {
+            query: Arc::new(query),
+            injections_query,
+            locals_pattern_index,
+            highlights_pattern_index,
+        })
+    }
+}
+
+#[cfg(all(test, feature = "tree-sitter-rust"))]
+#[test]
+fn shared_rust_queries_keep_independent_buffers_and_respect_configuration() {
+    let mut first = SyntaxHighlighter::new("rust");
+    let mut second = SyntaxHighlighter::new("rust");
+    assert!(Arc::ptr_eq(first.query.as_ref().unwrap(), second.query.as_ref().unwrap()));
+    let a = Rope::from_str("fn a() {}");
+    let b = Rope::from_str("fn other() { let x = 1; }");
+    assert!(first.update(None, &a, None));
+    assert!(second.update(None, &b, None));
+    assert_eq!(first.text, a);
+    assert_eq!(second.text, b);
+    assert_ne!(first.tree().unwrap().root_node().end_byte(), second.tree().unwrap().root_node().end_byte());
+    let mut config = LanguageRegistry::singleton().language("rust").unwrap();
+    let grammar = config.language.clone().unwrap();
+    config.highlights = "(identifier) @variable".into();
+    let changed = PreparedQueries::for_config(&config, &grammar).unwrap();
+    assert!(!Arc::ptr_eq(first.query.as_ref().unwrap(), &changed.query));
+    config.language = None;
+    let dynamic = PreparedQueries::for_config(&config, &grammar).unwrap();
+    let another = PreparedQueries::for_config(&config, &grammar).unwrap();
+    assert!(!Arc::ptr_eq(&dynamic.query, &another.query));
+}
+
 /// A syntax highlighter that supports incremental parsing, multiline text,
 /// and caching of highlight results.
 #[allow(unused)]
 pub struct SyntaxHighlighter {
     language: SharedString,
-    query: Option<Query>,
+    query: Option<Arc<Query>>,
     /// The full injections query. This is used to build injection layers during parsing.
     injections_query: Option<Arc<Query>>,
 
@@ -439,43 +552,12 @@ impl SyntaxHighlighter {
             .set_language(&grammar)
             .context("parse set_language")?;
 
-        // Concatenate the query strings, keeping track of the start offset of each section.
-        let mut query_source = String::new();
-        query_source.push_str(&config.injections);
-        let locals_query_offset = query_source.len();
-        query_source.push_str(&config.locals);
-        let highlights_query_offset = query_source.len();
-        query_source.push_str(&config.highlights);
-
-        // Construct a single query by concatenating the three query strings, but record the
-        // range of pattern indices that belong to each individual string.
-        let mut query = Query::new(&grammar, &query_source).context("new query")?;
-
-        let mut locals_pattern_index = 0;
-        let mut highlights_pattern_index = 0;
-        for i in 0..(query.pattern_count()) {
-            let pattern_offset = query.start_byte_for_pattern(i);
-            if pattern_offset < highlights_query_offset {
-                if pattern_offset < highlights_query_offset {
-                    highlights_pattern_index += 1;
-                }
-                if pattern_offset < locals_query_offset {
-                    locals_pattern_index += 1;
-                }
-            }
-        }
-
-        let injections_query = if !config.injections.is_empty() {
-            Query::new(&grammar, &config.injections).ok().map(Arc::new)
-        } else {
-            None
-        };
-
-        // Injection layers are computed separately during parsing, so do not
-        // emit injection captures from the main highlight query.
-        for pattern_index in 0..locals_pattern_index {
-            query.disable_pattern(pattern_index);
-        }
+        let PreparedQueries {
+            query,
+            injections_query,
+            locals_pattern_index,
+            highlights_pattern_index,
+        } = PreparedQueries::for_config(&config, &grammar)?;
 
         // Find all of the highlighting patterns that are disabled for nodes that
         // have been identified as local variables.

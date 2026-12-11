@@ -1019,3 +1019,35 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
     );
     visual.update(|_, cx| assert!(child.read(cx).rendered.read(cx).layout_pending(cx)));
 }
+
+#[test]
+fn shared_error_and_recovery_reach_an_already_mounted_content_view() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let (slot, runtime) = window.update(|window, cx| unstarted_content(current(Some(1)), window, cx));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.observe(&slot, move |slot, cx| {
+            let error = slot.read(cx).rendered.read(cx).content_status(true, cx).2;
+            events.borrow_mut().push(error);
+        })
+    });
+    runtime.update(window, |runtime, cx| {
+        runtime.error = Some("worker stopped".into());
+        cx.notify();
+    });
+    assert_eq!(seen.borrow().last(), Some(&Some("worker stopped".into())));
+    seen.borrow_mut().clear();
+    runtime.update(window, |runtime, cx| {
+        runtime.error = None;
+        cx.notify();
+    });
+    assert_eq!(seen.borrow().last(), Some(&None));
+}

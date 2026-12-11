@@ -182,8 +182,13 @@ impl EntityMap {
 
     #[inline(always)]
     pub fn read<T: 'static>(&self, entity: &Entity<T>) -> &T {
+        self.read_with_tracking::<T, true>(entity)
+    }
+
+    #[inline(always)]
+    fn read_with_tracking<T: 'static, const TRACK: bool>(&self, entity: &Entity<T>) -> &T {
         self.assert_valid_context(entity);
-        self.read_inner(entity.entity_id)
+        self.read_inner::<TRACK>(entity.entity_id)
             .and_then(|entity| entity.downcast_ref())
             .unwrap_or_else(|| double_lease_panic("read", type_name::<T>()))
     }
@@ -290,12 +295,14 @@ impl EntityMap {
     }
 
     #[inline(never)]
-    fn read_inner(&self, entity_id: EntityId) -> Option<&dyn Any> {
+    fn read_inner<const TRACK: bool>(&self, entity_id: EntityId) -> Option<&dyn Any> {
         self.accessed_entities
             .borrow_mut()
             .innermost()
             .insert(entity_id);
-        crate::fast::dependencies::note_access(self, entity_id);
+        if TRACK {
+            crate::fast::dependencies::note_access(self, entity_id);
+        }
         self.entities.get(entity_id).map(Box::as_ref)
     }
 
@@ -571,6 +578,15 @@ impl<T: 'static> Entity<T> {
     #[inline]
     pub fn read<'a>(&self, cx: &'a App) -> &'a T {
         cx.entities.read(self)
+    }
+
+    /// Read through an existing observer that notifies the rendering view.
+    /// The window still records the access, but unrelated updates to this
+    /// entity will not invalidate the retained subtree. Use only when all
+    /// changes relevant to this read notify that observer.
+    #[inline]
+    pub fn read_observed<'a>(&self, cx: &'a App) -> &'a T {
+        cx.entities.read_with_tracking::<T, false>(self)
     }
 
     /// Read the entity referenced by this handle with the given function.

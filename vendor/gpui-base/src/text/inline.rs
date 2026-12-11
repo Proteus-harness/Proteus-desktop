@@ -2015,6 +2015,7 @@ mod fade_highlights_tests {
 
 #[cfg(test)]
 mod line_bounds_tests {
+    use gpui::IntoElement as _;
     use super::*;
     use super::{
         test_draw::in_prepaint,
@@ -2279,6 +2280,7 @@ mod line_bounds_tests {
 
 #[cfg(test)]
 mod range_highlight_tests {
+    use gpui::IntoElement as _;
     use super::*;
     use super::{
         test_draw::in_prepaint,
@@ -3543,6 +3545,7 @@ mod retained_layout_tests {
 
 #[cfg(test)]
 mod selection_geometry_regressions {
+    use gpui::IntoElement as _;
     use super::*;
     use super::{
         test_draw::in_prepaint,
