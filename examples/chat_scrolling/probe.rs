@@ -42,6 +42,22 @@ fn press(position: Point<Pixels>) -> MouseDownEvent {
     }
 }
 
+const BURST_EVENTS: usize = 18;
+
+fn pointer_wheel(window: &mut Window, cx: &mut App, origin: Point<Pixels>, delta: f32) {
+    window.dispatch_event(
+        ScrollEvent {
+            position: origin,
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            source: ScrollSource::Pointer,
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+}
+
 async fn verify_burst(
     this: &WeakEntity<Fixture>,
     window: AnyWindowHandle,
@@ -50,22 +66,14 @@ async fn verify_burst(
     delta: f32,
     samples: &mut Vec<serde_json::Value>,
 ) -> anyhow::Result<()> {
-    let requested = -f64::from(delta) * 18.;
+    let requested = -f64::from(delta) * BURST_EVENTS as f64;
     // Unknown rows are deliberately taller than the measured overdraw. All
     // events arrive before another real layout; no direct list calls occur.
     let before = sample(this, cx)?;
     let first_frame = this.read_with(cx, |this, _| this.geometry.frames.borrow().len())?;
     window.update(cx, |_, window, cx| {
-        for _ in 0..18 {
-            window.dispatch_event(
-                ScrollEvent {
-                    position: origin,
-                    delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
+        for _ in 0..BURST_EVENTS {
+            pointer_wheel(window, cx, origin, delta);
         }
     })?;
     let mut after = sample(this, cx)?;
@@ -90,14 +98,22 @@ async fn verify_burst(
     })?;
     let mut previous = offset(&before);
     let mut largest_step: f64 = 0.;
+    let mut largest_backstep: f64 = 0.;
     for frame in &frames {
-        largest_step = largest_step.max((offset(frame) - previous).abs());
+        let step = offset(frame) - previous;
+        largest_step = largest_step.max(step.abs());
+        largest_backstep = largest_backstep.max(-step * requested.signum());
         previous = offset(frame);
     }
     let max_step = if delta < 0. { 400. } else { 200. };
     let min_frames = (requested.abs() / max_step).ceil() as usize;
     samples.push(serde_json::json!({"stage":"burst-wheel-real-layouts",
-        "requested_pixels":requested, "largest_physical_step":largest_step, "frames":frames}));
+        "requested_pixels":requested, "largest_physical_step":largest_step,
+        "largest_backstep":largest_backstep, "frames":frames}));
+    anyhow::ensure!(
+        largest_backstep <= 0.5,
+        "one-way burst moved backwards by {largest_backstep} physical pixels"
+    );
     anyhow::ensure!(
         frames.len() >= min_frames && (previous - offset(&after)).abs() < 2.,
         "physical frame trace missed wheel layouts"
@@ -107,6 +123,94 @@ async fn verify_burst(
         "wheel crossed unmeasured rows in one layout: {largest_step} physical pixels"
     );
 
+    Ok(())
+}
+
+// Register before dispatch so this observer precedes the next step that
+// ChatList schedules during layout. A redraw without movement is not a turn.
+fn reverse_after_motion(
+    window: &Window,
+    geometry: Rc<Geometry>,
+    start: f64,
+    origin: Point<Pixels>,
+    delta: f32,
+    turn: Rc<Cell<Option<usize>>>,
+) {
+    window.on_next_frame(move |window, cx| {
+        let moved = geometry
+            .frames
+            .borrow()
+            .last()
+            .is_some_and(|frame| (offset(frame) - start).abs() > 0.5);
+        if moved {
+            turn.set(Some(geometry.frames.borrow().len()));
+            pointer_wheel(window, cx, origin, -delta);
+        } else {
+            reverse_after_motion(window, geometry, start, origin, delta, turn);
+        }
+    });
+}
+
+async fn verify_reversal(
+    this: &WeakEntity<Fixture>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    origin: Point<Pixels>,
+    delta: f32,
+    samples: &mut Vec<serde_json::Value>,
+) -> anyhow::Result<()> {
+    let start = offset(&sample(this, cx)?);
+    let geometry = this.read_with(cx, |this, _| this.geometry.clone())?;
+    let first = geometry.frames.borrow().len();
+    let turn = Rc::new(Cell::new(None));
+    window.update(cx, |_, window, cx| {
+        reverse_after_motion(window, geometry.clone(), start, origin, delta, turn.clone());
+        for _ in 0..BURST_EVENTS {
+            pointer_wheel(window, cx, origin, delta);
+        }
+    })?;
+
+    // Poll only for completion. The turn itself runs on the native frame clock.
+    let reverse = f64::from(delta);
+    for _ in 0..100 {
+        pause(cx, 50).await;
+        if let Some(index) = turn.get() {
+            let frames = geometry.frames.borrow();
+            let at_turn = offset(&frames[index - 1]);
+            let distance = offset(frames.last().unwrap()) - at_turn;
+            if distance * reverse.signum() < -0.5 || (distance - reverse).abs() < 2. {
+                break;
+            }
+        }
+    }
+    let index = turn
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("burst never started moving"))?;
+    let frames = geometry.frames.borrow();
+    let at_turn = offset(&frames[index - 1]);
+    let forward = (start - at_turn) * reverse.signum();
+    let remaining = reverse.abs() * BURST_EVENTS as f64 - forward;
+    samples.push(serde_json::json!({"stage":"wheel-reversal", "start":start,
+        "requested_reverse_pixels":reverse, "remaining_at_turn":remaining,
+        "frames_before_turn":index - first, "frames":&frames[first..]}));
+    anyhow::ensure!(
+        index > first && forward > 0.5 && remaining > 2. * reverse.abs(),
+        "reversal must interrupt a moving burst with substantial distance left"
+    );
+    let mut previous = at_turn;
+    for frame in &frames[index..] {
+        let step = offset(frame) - previous;
+        anyhow::ensure!(
+            step * reverse.signum() >= -0.5,
+            "wheel continued the old burst after reversal: {step}px, expected {reverse}px"
+        );
+        previous = offset(frame);
+    }
+    anyhow::ensure!(
+        (previous - at_turn - reverse).abs() < 2.,
+        "reverse wheel did not travel {reverse}px from the turn: {}px",
+        previous - at_turn
+    );
     Ok(())
 }
 
@@ -171,10 +275,9 @@ async fn root_input_cases(
                 ..Default::default()
             },
         )?;
-        let mut after = sample(this, cx)?;
         for _ in 0..100 {
             pause(cx, 20).await;
-            after = sample(this, cx)?;
+            let after = sample(this, cx)?;
             if (offset(&after) - offset(&before) - requested).abs() < 1. {
                 break;
             }
@@ -182,7 +285,7 @@ async fn root_input_cases(
         // Wait for the root's remaining distance and the list's own frame
         // queue to finish before starting the next input source.
         pause(cx, 300).await;
-        after = sample(this, cx)?;
+        let after = sample(this, cx)?;
         let frames = this.read_with(cx, |this, _| {
             this.geometry.frames.borrow()[first_frame..].to_vec()
         })?;
@@ -451,6 +554,9 @@ async fn verify(
     verify_burst(this, window, cx, origin, -180., samples).await?;
     verify_burst(this, window, cx, origin, 180., samples).await?;
 
+    verify_reversal(this, window, cx, origin, -180., samples).await?;
+    verify_reversal(this, window, cx, origin, 180., samples).await?;
+
     // A click/hold and ten-pixel wobble remain within the deadzone.
     send(window, cx, press(origin))?;
     pause(cx, 80).await;
@@ -557,6 +663,7 @@ pub(super) fn start(report: PathBuf, window: AnyWindowHandle, cx: &mut Context<F
         let output = serde_json::json!({
             "status":if result.is_ok() { "passed" } else { "failed" },
             "scope":"production root wheel/fling and ChatScroller/ChatList platform input; observed CPU prepaint geometry, not display presentation",
+            "scroll_layers":false,
             "fixture_rows":ROWS, "samples":samples,
             "error":result.as_ref().err().map(|error| format!("{error:#}")),
         });

@@ -1,6 +1,9 @@
 //! Frame-settled native regression checks for the handle used by the chat.
 use super::*;
 
+#[path = "paging.rs"]
+mod paging;
+
 /// Timers only poll progress. A sample requires four real render/layout frames
 /// and unchanged geometry in two consecutive frames, including fractional seek
 /// settlement. This also works when a compositor renders slower than 30 ms.
@@ -66,9 +69,17 @@ fn uniform(steps: &[f64]) -> bool {
     min > 0. && max <= min * 1.25 + 0.25
 }
 
-pub(super) fn start(report: PathBuf, cx: &mut Context<Fixture>) {
+pub(super) fn start(report: PathBuf, paging_only: bool, cx: &mut Context<Fixture>) {
     cx.spawn(async move |this, cx| {
         settled(&this, cx).await;
+        let mut failures = Vec::new();
+        if paging_only {
+            let pages = paging::run(&this, cx, &mut failures).await;
+            finish(&this, cx, report, failures, serde_json::json!({
+                "scope":"native delayed page drag", "paging":pages,
+            }));
+            return;
+        }
         this.update(cx, |this, cx| {
             this.list.scroll_to(ListOffset {
                 item_ix: 0,
@@ -171,7 +182,6 @@ pub(super) fn start(report: PathBuf, cx: &mut Context<Fixture>) {
         let drag_virtual = steps(&drag, "offset");
         let drag_physical = steps(&drag, "physical_offset");
         let height = drag[0]["content_height"].as_f64().unwrap();
-        let mut failures = Vec::new();
         if before_remeasure["global_anchor"].as_u64().unwrap() != target_row as u64
             || after_remeasure["global_anchor"].as_u64().unwrap() != target_row as u64
             || (after_remeasure["row_offset"].as_f64().unwrap() - f64::from(expected_row_offset))
@@ -214,15 +224,10 @@ pub(super) fn start(report: PathBuf, cx: &mut Context<Fixture>) {
         if (bottom["offset"].as_f64().unwrap() - max).abs() > 0.5 {
             failures.push("bottom of full history is unreachable");
         }
-        if let Some(parent) = report.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(
-            &report,
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "status": if failures.is_empty() { "passed" } else { "failed" },
+        let pages = paging::run(&this, cx, &mut failures).await;
+        finish(&this, cx, report, failures, serde_json::json!({
+                "paging":pages,
                 "scope": "frame-settled native pixel steps and scrollbar drag",
-                "failures": failures,
                 "metrics": {
                     "wheel_virtual": summary(&wheel_virtual),
                     "steady_wheel_virtual": summary(&steady_wheel_virtual),
@@ -239,16 +244,33 @@ pub(super) fn start(report: PathBuf, cx: &mut Context<Fixture>) {
                     "before": before_remeasure,
                     "after": after_remeasure,
                 },
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        eprintln!("Native scrollbar probe: {}", report.display());
-        if !failures.is_empty() {
-            eprintln!("FAIL: {}", failures.join("; "));
-            std::process::exit(1);
-        }
-        this.update(cx, |_, cx| cx.quit()).ok();
+        }));
     })
     .detach();
+}
+
+fn finish(
+    this: &WeakEntity<Fixture>,
+    cx: &mut AsyncApp,
+    report: PathBuf,
+    failures: Vec<&str>,
+    mut output: serde_json::Value,
+) {
+    output["status"] = if failures.is_empty() {
+        "passed"
+    } else {
+        "failed"
+    }
+    .into();
+    output["failures"] = serde_json::json!(failures);
+    if let Some(parent) = report.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&report, serde_json::to_vec_pretty(&output).unwrap()).unwrap();
+    eprintln!("Native scrollbar probe: {}", report.display());
+    if !failures.is_empty() {
+        eprintln!("FAIL: {}", failures.join("; "));
+        std::process::exit(1);
+    }
+    this.update(cx, |_, cx| cx.quit()).ok();
 }

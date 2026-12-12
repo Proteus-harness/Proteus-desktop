@@ -177,6 +177,28 @@ fn arriving_page_preserves_requested_track_position_until_fraction_is_measured()
 }
 
 #[test]
+fn ending_an_older_seek_before_render_keeps_the_released_pointer_target() {
+    let bar = fixture();
+    bar.start_drag();
+    bar.set_offset(point(px(0.), px(-50025.)));
+    assert!(!bar.scroll_to(bar.take_target().unwrap()));
+    bar.set_offset(point(px(0.), px(-10075.)));
+    bar.end_drag();
+
+    // The previous read finishes after mouse-up but before this render
+    // consumes the final movement. Its cancellation must not free the track.
+    bar.set_range(bar.state.get().range, false);
+    assert!(bar.pending_target().is_some());
+    assert_eq!(bar.offset().y, px(-10075.));
+    assert_eq!(bar.state.get().seek_height, Some(px(100000.)));
+    let target = bar.take_target().unwrap();
+    assert_eq!(target.row, 100);
+    assert_eq!(target.fraction, 0.75);
+    assert!(!bar.scroll_to(target));
+    assert_eq!(bar.offset().y, px(-10075.));
+}
+
+#[test]
 fn failed_remote_seek_releases_the_requested_position() {
     let bar = fixture();
     bar.set_offset(point(px(0.), px(-50025.)));

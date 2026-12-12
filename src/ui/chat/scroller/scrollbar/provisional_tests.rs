@@ -108,11 +108,11 @@ fn temporary_page_head_keeps_pixel_motion_and_cannot_become_a_global_height_fact
     }
 }
 
-struct PendingSurface(crate::ui::layout_readiness::Token);
+struct PendingSurface(crate::ui::layout_readiness::Token, Pixels);
 impl Render for PendingSurface {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         crate::ui::layout_readiness::track(&self.0);
-        div().w_full().h(px(20.))
+        div().w_full().h(self.1)
     }
 }
 
@@ -135,6 +135,52 @@ impl Render for PendingRows {
 }
 
 #[::core::prelude::v1::test]
+fn first_ready_frame_reapplies_the_seek_fraction_after_a_temporary_measurement() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let bar = HistoryScrollbar::new(ListState::new(51, ListAlignment::Top, px(400.)), px(0.));
+    bar.set_range(
+        Some(HistoryRange {
+            start: 50,
+            rows: 50,
+            total: 150,
+        }),
+        false,
+    );
+    bar.set_viewport_width(px(320.));
+    let surface = cx.update(|_, cx| cx.new(|_| PendingSurface(Default::default(), px(100.))));
+    let view = cx.update(|_, cx| cx.new(|_| PendingRows(bar.clone(), surface.clone())));
+    let paint = |cx: &mut VisualTestContext| {
+        bar.prepare_fraction();
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(300.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        bar.did_layout();
+    };
+    assert!(bar.scroll_to(ScrollTarget {
+        row: 60,
+        fraction: 0.7
+    }));
+    paint(cx);
+    assert_eq!(bar.native_height(60), None);
+    assert_eq!(bar.geometry.borrow().estimated_height(60), None);
+    assert!(!bar.settle());
+    cx.update(|_, cx| {
+        surface.update(cx, |surface, cx| {
+            surface.0.set_ready(true);
+            surface.1 = px(1000.);
+            cx.notify();
+        });
+    });
+    bar.invalidate(10..11);
+    bar.list.remeasure_items(10..11);
+    paint(cx);
+    assert_eq!(bar.list.logical_scroll_top().offset_in_item, px(700.));
+    assert!(bar.settle());
+    assert_eq!(bar.list.logical_scroll_top().offset_in_item, px(700.));
+}
+
+#[::core::prelude::v1::test]
 fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_it() {
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();
@@ -148,7 +194,7 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
         false,
     );
     bar.set_viewport_width(px(320.));
-    let surface = cx.update(|_, cx| cx.new(|_| PendingSurface(Default::default())));
+    let surface = cx.update(|_, cx| cx.new(|_| PendingSurface(Default::default(), px(20.))));
     let view = cx.update(|_, cx| cx.new(|_| PendingRows(bar.clone(), surface)));
     let paint = |cx: &mut VisualTestContext| {
         cx.draw(point(px(0.), px(0.)), size(px(320.), px(300.)), |_, _| {
@@ -176,14 +222,14 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
     );
     wheel.invalidate();
     assert!(
-        wheel.step(&bar.list, px(400.), px(0.)),
+        wheel.step(&bar.list, px(400.), px(0.), None),
         "no layout means no replay yet"
     );
     assert_eq!(bar.list.logical_scroll_top().item_ix, 50);
     for _ in 0..8 {
         paint(cx);
         wheel.layout_ready.set(true);
-        if !wheel.step(&bar.list, px(400.), px(0.)) {
+        if !wheel.step(&bar.list, px(400.), px(0.), None) {
             break;
         }
     }

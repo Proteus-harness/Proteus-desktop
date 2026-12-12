@@ -721,6 +721,33 @@ impl ListState {
         state.set_scroll_anchor(Some(scroll_top));
     }
 
+    /// Anchor a fraction of an item's height at the top of the viewport.
+    /// Resolve the fraction during layout, even if the row has no size yet.
+    pub fn scroll_to_fraction(&self, item_ix: usize, fraction: f32) {
+        let mut state = self.0.borrow_mut();
+        let count = state.items.summary().count;
+        if item_ix >= count || !fraction.is_finite() || fraction <= 0. {
+            drop(state);
+            self.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+            return;
+        }
+        crate::fast::dependencies::StateVersion::bump(&state.version);
+        crate::fast::list_measure::forget_reveal(&mut state);
+        state.follow_state.stop_following();
+        state.scroll_anchor = Some(ScrollAnchor {
+            position: ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            },
+            pending: Some(PendingScroll::Proportional(fraction.min(1.))),
+            provisional: false,
+            pending_end: false,
+        });
+    }
+
     /// Scroll the list to the given item, such that the item is fully visible.
     pub fn scroll_to_reveal_item(&self, ix: usize) {
         let state = &mut *self.0.borrow_mut();
@@ -1214,18 +1241,6 @@ impl StateInner {
                     cx,
                 );
                 let ready = self.is_item_ready(item_index, cx);
-                if ix == 0
-                    && ready
-                    && let Some(anchor) = self.scroll_anchor.as_mut()
-                    && let Some(pending) = anchor.pending.take()
-                {
-                    scroll_top.offset_in_item = match pending {
-                        PendingScroll::Absolute(offset) => offset.min(element_size.height),
-                        PendingScroll::Proportional(fraction) => element_size.height * fraction,
-                    };
-                    anchor.position = scroll_top;
-                }
-
                 if visible_height < available_height {
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
@@ -1238,6 +1253,20 @@ impl StateInner {
                 }
                 (element_size, ready)
             };
+
+            // Retained and freshly laid out rows must resolve the same
+            // pending position before deciding which other rows are visible.
+            if ix == 0
+                && ready
+                && let Some(anchor) = self.scroll_anchor.as_mut()
+                && let Some(pending) = anchor.pending.take()
+            {
+                scroll_top.offset_in_item = match pending {
+                    PendingScroll::Absolute(offset) => offset.min(size.height),
+                    PendingScroll::Proportional(fraction) => size.height * fraction,
+                };
+                anchor.position = scroll_top;
+            }
 
             rendered_height += size.height;
             max_item_width = max_item_width.max(size.width);

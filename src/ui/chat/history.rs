@@ -201,6 +201,12 @@ impl History {
         self.cursor.as_ref().map_or(0, |cursor| cursor.before)
     }
 
+    pub(super) fn window_start(&self) -> usize {
+        self.archive
+            .as_ref()
+            .map_or_else(|| self.live_start(), |window| window.start)
+    }
+
     pub(super) fn mutable_tail(&self) -> Range<usize> {
         self.live_start().saturating_sub(1)..usize::MAX
     }
@@ -275,7 +281,7 @@ impl History {
             return None;
         }
         Some(HistoryRange {
-            start: self.archive.as_ref().map_or(before, |window| window.start),
+            start: self.window_start(),
             rows,
             total: before + live.entries().len(),
         })
@@ -703,17 +709,8 @@ impl Chat {
         });
         self.sync_history_range(cx);
         let rows = self.display_transcript().entries();
-        let start = self.history.archive.as_ref().map_or_else(
-            || {
-                self.history
-                    .cursor
-                    .as_ref()
-                    .map_or(0, |cursor| cursor.before)
-            },
-            |window| window.start,
-        );
         crate::startup_trace::history_window(
-            start,
+            self.history.window_start(),
             rows.len(),
             || rows.iter().map(|row| row.retained_bytes()).sum(),
             self.session.transcript.entries().len(),
@@ -840,6 +837,42 @@ impl Chat {
         }
     }
 
+    /// A pointer move can arrive between a request and the render which
+    /// consumes it. Never splice a superseded page for that single frame.
+    fn finish_history_page(
+        &mut self,
+        request: u64,
+        page: Option<&AppTranscriptPage>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.finish_history_request(request, cx) {
+            return false;
+        }
+        let scrollbar = self.scroller.read(cx).scrollbar_handle();
+        let Some(latest) = scrollbar.pending_target() else {
+            return true;
+        };
+        // A seek response can already contain the new position. Let the
+        // usual revision and endpoint checks validate it before display.
+        if self.history.seek.is_some()
+            && page.is_some_and(|page| {
+                (page.start..page.start.saturating_add(page.messages.len())).contains(&latest.row)
+            })
+            && self
+                .history
+                .range(&self.session.transcript)
+                .is_some_and(|range| !(range.start..range.start + range.rows).contains(&latest.row))
+        {
+            self.history.seek = scrollbar.take_target();
+            return true;
+        }
+        // Keep the pending pointer event and its visual position intact.
+        // Render will resolve it against the still resident window.
+        self.cancel_history_seek(cx);
+        cx.notify();
+        false
+    }
+
     pub(super) fn load_history_seek(&mut self, cx: &mut Context<Self>) {
         if self.history.loading {
             return;
@@ -861,7 +894,7 @@ impl Chat {
             let (cursor, page) =
                 read_history_page(cx.background_executor(), api, dir, cursor).await;
             this.update(cx, |this, cx| {
-                if !this.finish_history_request(request, cx) {
+                if !this.finish_history_page(request, page.as_ref().ok(), cx) {
                     return;
                 }
                 match page {
@@ -875,6 +908,9 @@ impl Chat {
                             this.sync_history_range(cx);
                             this.history_changed(cx);
                         }
+                    }
+                    Err(_) if !this.history.requests_seek_endpoint(&cursor) => {
+                        this.continue_history_seek(cx);
                     }
                     Err(error) => {
                         this.history.seek = None;
@@ -969,7 +1005,7 @@ impl Chat {
             let (cursor, page) =
                 read_history_page(cx.background_executor(), api, dir, cursor).await;
             this.update(cx, |this, cx| {
-                if !this.finish_history_request(request, cx) {
+                if !this.finish_history_page(request, page.as_ref().ok(), cx) {
                     return;
                 }
                 if startup {

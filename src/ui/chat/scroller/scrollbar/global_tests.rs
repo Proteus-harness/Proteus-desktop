@@ -74,11 +74,103 @@ fn visited_long_and_zero_rows_survive_eviction_but_fractional_seek_waits_for_lay
     );
     assert!(bar.state.get().local.is_some());
     paint_short_prefix(cx, &bar, VISITED, px(700.));
+    assert_eq!(
+        bar.list.logical_scroll_top().offset_in_item,
+        px(2500.),
+        "the first measured frame must already show the requested half of the row"
+    );
     bar.settle();
     paint_short_prefix(cx, &bar, VISITED, px(700.));
     assert_eq!(bar.list.logical_scroll_top().item_ix, 2);
     assert_eq!(bar.list.logical_scroll_top().offset_in_item, px(2500.));
     assert_eq!(-bar.offset().y, px(2570.));
+}
+
+#[::core::prelude::v1::test]
+fn dragging_between_measurement_and_settle_uses_the_painted_anchor() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let bar = HistoryScrollbar::new(ListState::new(8, ListAlignment::Top, px(400.)), px(0.));
+    let page = |start| {
+        Some(HistoryRange {
+            start,
+            rows: 7,
+            total: 107,
+        })
+    };
+    bar.set_range(page(0), false);
+    paint_short_prefix(cx, &bar, [100.; 7], px(300.));
+    bar.start_drag();
+    bar.set_offset(point(px(0.), px(-5025.)));
+    let target = bar.take_target().unwrap();
+    assert!(!bar.scroll_to(target));
+    bar.list.splice(0..7, 7);
+    bar.set_range(page(48), false);
+    assert!(bar.scroll_to(target));
+    paint_short_prefix(cx, &bar, [60., 30., 1000., 20., 90., 0., 10.], px(300.));
+    let top = bar.list.logical_scroll_top();
+    assert_eq!(top.item_ix, 2);
+    assert_eq!(top.offset_in_item, px(250.));
+    // A second movement arrives before deferred settle sees the first.
+    bar.set_offset(point(px(0.), px(-5026.)));
+    assert!(bar.scroll_to(bar.take_target().unwrap()));
+    let moved = bar.list.logical_scroll_top();
+    assert_eq!(moved.item_ix, top.item_ix);
+    assert!(moved.offset_in_item > top.offset_in_item);
+    assert!(moved.offset_in_item - top.offset_in_item < px(2.));
+    bar.set_offset(point(px(0.), px(-5026.)));
+    bar.end_drag();
+    assert!(bar.take_target().is_none());
+    assert_eq!(bar.list.logical_scroll_top(), moved);
+}
+
+#[::core::prelude::v1::test]
+fn downward_drag_keeps_pixel_progress_across_a_remote_page_and_near_the_bottom() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let bar = HistoryScrollbar::new(ListState::new(8, ListAlignment::Top, px(400.)), px(0.));
+    let page = |start| {
+        Some(HistoryRange {
+            start,
+            rows: 7,
+            total: 107,
+        })
+    };
+    bar.set_range(page(0), false);
+    paint_short_prefix(cx, &bar, [100.; 7], px(300.));
+    assert_eq!(bar.max_offset(), px(10400.));
+    bar.start_drag();
+    for (position, start) in [(5025., 48), (10350., 100)] {
+        bar.set_offset(point(px(0.), px(-position)));
+        let target = bar.take_target().unwrap();
+        assert!(!bar.scroll_to(target));
+        assert_eq!(target.row, position as usize / 100);
+        assert!((target.fraction - position % 100. / 100.).abs() < 0.0001);
+        bar.list.splice(0..7, 7);
+        bar.set_range(page(start), false);
+        assert!(bar.scroll_to(target));
+        paint_short_prefix(cx, &bar, [100.; 7], px(300.));
+        bar.settle();
+
+        bar.set_offset(point(px(0.), px(-position)));
+        assert!(bar.take_target().is_none());
+        for step in [1., 2.] {
+            bar.set_offset(point(px(0.), px(-position - step)));
+            assert!(bar.scroll_to(bar.take_target().unwrap()));
+            paint_short_prefix(cx, &bar, [100.; 7], px(300.));
+            let top = bar.list.logical_scroll_top();
+            let actual = (start + top.item_ix) as f32 * 100. + f32::from(top.offset_in_item);
+            assert!(
+                (actual - position - step).abs() < 0.01,
+                "{actual} at {position} + {step}"
+            );
+        }
+    }
+    let top = bar.list.logical_scroll_top();
+    bar.end_drag();
+    paint_short_prefix(cx, &bar, [100.; 7], px(300.));
+    assert_eq!(bar.list.logical_scroll_top(), top);
+    assert_eq!(-bar.offset().y, px(10352.));
 }
 
 #[::core::prelude::v1::test]

@@ -1,7 +1,8 @@
 //! Native regression fixture for a bounded window over 5,000 history rows.
 //! cargo run --release --example history_scrollbar -- --verify REPORT.json
 //! Add --mixed-heights --probe REPORT.json to verify pixel motion across tall/short rows.
-use std::{path::PathBuf, time::Duration};
+//! Use --mixed-heights --probe-paging REPORT.json for the delayed drag check alone.
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollableMask, ScrollbarHandle};
 use gpui_kit::{component::*, *};
@@ -53,6 +54,7 @@ struct Fixture {
     height_scale: f32,
     render_generation: u64,
     probe_frames: bool,
+    first_layout: Option<Rc<Cell<Option<ListOffset>>>>,
 }
 
 impl Fixture {
@@ -77,6 +79,7 @@ impl Fixture {
             height_scale: 1.,
             render_generation: 0,
             probe_frames: false,
+            first_layout: None,
         };
         this.sync();
         this.list.scroll_to(ListOffset {
@@ -184,6 +187,10 @@ impl Render for Fixture {
         })
         .size_full();
         let laid_out_scrollbar = self.scrollbar.clone();
+        let first_layout = self
+            .first_layout
+            .take()
+            .map(|sample| (sample, self.list.clone()));
         let viewport_scrollbar = self.scrollbar.clone();
         let input_scrollbar = self.scrollbar.clone();
         div()
@@ -216,7 +223,12 @@ impl Render for Fixture {
                     .child(rows)
                     .child(
                         canvas(
-                            move |_, _, _| fixture_scroll::did_layout(&laid_out_scrollbar),
+                            move |_, _, _| {
+                                fixture_scroll::did_layout(&laid_out_scrollbar);
+                                if let Some((sample, list)) = first_layout {
+                                    sample.set(Some(list.logical_scroll_top()));
+                                }
+                            },
                             |_, _, _, _| {},
                         )
                         .absolute()
@@ -244,8 +256,9 @@ fn row_height(row: usize, mixed: bool) -> f32 {
 }
 
 fn main() {
+    let paging_only = std::env::args().any(|arg| arg == "--probe-paging");
     let probe = std::env::args()
-        .position(|arg| arg == "--probe")
+        .position(|arg| arg == "--probe" || arg == "--probe-paging")
         .and_then(|index| std::env::args().nth(index + 1))
         .map(PathBuf::from);
     let report = std::env::args()
@@ -263,7 +276,7 @@ fn main() {
             ..Default::default()
         }, cx, move |_, cx| cx.new(|cx: &mut Context<Fixture>| {
             if let Some(path) = probe {
-                probe::start(path, cx);
+                probe::start(path, paging_only, cx);
             }
             if let Some(report) = report {
                 cx.spawn(async move |this, cx| {

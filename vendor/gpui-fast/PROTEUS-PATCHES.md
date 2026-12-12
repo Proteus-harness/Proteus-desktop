@@ -1,3 +1,12 @@
+# Fractional list positioning
+
+`ListState::scroll_to_fraction` resolves a pending proportional anchor on the
+first ready layout of the target row, including retained rows. Desktop uses
+this for scrollbar seeks into unmeasured messages. Its history scrollbar
+still waits for complete measurements before recording a global height.
+Desktop's scrollbar tests check the first frame of a long message after
+eviction and the final settled position.
+
 # Local layout API
 
 `GridTemplate::fractional(count, factor)` represents fractional flexible tracks

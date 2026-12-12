@@ -427,7 +427,11 @@ impl Chat {
             .px_6()
             .pt(prefs::scaled(spacing.top * 4.))
             .pb(prefs::scaled(spacing.bottom * 4.))
-            .when(ix == 0, |row| row.pt_6())
+            // Only the document has a top margin. A page boundary can
+            // move while this same message is still on screen.
+            .when(ix == 0 && self.history.window_start() == 0, |row| {
+                row.pt_6()
+            })
             .child(fade_in_if(
                 v_flex()
                     .w_full()

@@ -341,7 +341,6 @@ impl Geometry {
                     self.prefix.push(height);
                 }
                 self.before = map.prefix(range.start);
-                self.after = map.total_height() - map.prefix(range.start + range.rows);
                 self.document_pixels = map.total_height() + self.resident_delta;
                 self.cache_revision = map.revision();
             });
@@ -368,6 +367,10 @@ impl Geometry {
                 + f64::from(f32::from(self.tail + self.padding - self.viewport)))
             .max(0.);
         }
+        // The track ends at the last possible viewport top. Counting the
+        // whole suffix here overshoots remote targets by up to one viewport
+        // and changes the drag slope whenever a new page becomes resident.
+        self.after = (model_max - self.before - right.pixel).max(0.);
         right.track = ((self.before + right.pixel) * scale).clamp(left.track, max);
         let pivot = self.anchor.and_then(|anchor| {
             self.pixel(anchor.row, anchor.offset).map(|pixel| Knot {

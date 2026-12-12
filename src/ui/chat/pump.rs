@@ -497,8 +497,8 @@ impl Chat {
                 } else {
                     [None, None]
                 };
-                // Prepending or trimming the front changes which retained
-                // row has the first-row padding, even outside a tool run.
+                // Prepending or trimming changes whether the retained edge
+                // row has complete context, even outside a tool run.
                 if start == 0 && (removed == 0) != (inserted == 0) && right.is_none() {
                     right = Some(inserted..inserted + 1);
                 }

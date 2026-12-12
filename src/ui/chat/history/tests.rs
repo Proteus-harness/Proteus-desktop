@@ -44,6 +44,65 @@ fn fixture() -> (History, Transcript) {
 }
 
 #[test]
+fn page_arriving_before_render_uses_the_last_drag_position_or_keeps_the_current_window() {
+    use crate::ui::chat::{Chat, Session};
+    use gpui_kit::{AppContext as _, WeakEntity, component::scroll::ScrollbarHandle, point, px};
+    use std::rc::Rc;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    window.update(|window, cx| {
+        let (history, live) = fixture();
+        let chat = cx.new(|cx| {
+            let mut session = Session::new("/synthetic/pointer-race".into());
+            session.transcript = live;
+            let mut chat = Chat::base(
+                None,
+                WeakEntity::new_invalid(),
+                session,
+                Rc::new(|_, _, _| None),
+                window,
+                cx,
+            );
+            chat.history = history;
+            chat.scroller
+                .update(cx, |state, cx| state.splice(0..0, 50, cx));
+            chat.sync_history_range(cx);
+            chat
+        });
+        chat.update(cx, |chat, cx| {
+            let bar = chat.scroller.read(cx).scrollbar_handle();
+            let response = page(475, 525);
+            for (offset, matches_page) in [(10075., false), (51540., true)] {
+                bar.start_drag();
+                bar.set_offset(point(px(0.), px(-50025.)));
+                let original = bar.take_target().unwrap();
+                assert!(!bar.scroll_to(original));
+                chat.history.seek = Some(original);
+                let request = chat.begin_history_request(false).unwrap();
+                bar.set_offset(point(px(0.), px(-offset)));
+                bar.end_drag();
+                let latest = bar.pending_target().unwrap();
+                assert_ne!(latest, original);
+                assert_eq!(
+                    chat.finish_history_page(request, Some(&response), cx),
+                    matches_page
+                );
+                assert!(!chat.history.loading);
+                assert_eq!(chat.history.seek, matches_page.then_some(latest));
+                assert_eq!(bar.pending_target(), (!matches_page).then_some(latest));
+                assert_eq!(bar.offset().y, px(-offset));
+                assert!(chat.history.archive.is_none());
+            }
+        });
+    });
+}
+
+#[test]
 fn active_terminal_disclosure_keeps_earlier_reasoning_out_of_disk_heights() {
     let mut messages = rows(0, 9);
     for message in &mut messages[1..7] {

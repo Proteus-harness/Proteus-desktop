@@ -179,11 +179,15 @@ impl HistoryScrollbar {
             // An accepted page still needs layout and fractional positioning.
             // Keep the requested track anchor until settle pins its real pixels.
             // A cancelled/failed seek has no matching resident target.
-            if !state.displayed.is_some_and(|(target, _)| {
-                range.is_some_and(|range| {
-                    (range.start..range.start + range.rows).contains(&target.row)
+            // The next pointer event may already be queued for render. A
+            // previous request ending cannot release that newer position.
+            if state.pending.is_none()
+                && !state.displayed.is_some_and(|(target, _)| {
+                    range.is_some_and(|range| {
+                        (range.start..range.start + range.rows).contains(&target.row)
+                    })
                 })
-            }) {
+            {
                 state.displayed = None;
                 state.seek_height = None;
                 self.geometry.borrow_mut().release_pin();
@@ -191,6 +195,10 @@ impl HistoryScrollbar {
         }
         self.state.set(state);
         changed
+    }
+
+    pub fn pending_target(&self) -> Option<ScrollTarget> {
+        self.state.get().pending
     }
 
     pub fn take_target(&self) -> Option<ScrollTarget> {
@@ -267,7 +275,7 @@ impl HistoryScrollbar {
     }
 
     /// The chat owns semantic group/footer context; raw edges also lack the
-    /// adjacent row needed for first-row spacing and turn boundaries.
+    /// adjacent row needed for folded groups and turn boundaries.
     pub(super) fn measure_chat_row(
         &self,
         index: usize,
@@ -344,11 +352,21 @@ impl HistoryScrollbar {
             self.settle();
             return true;
         }
-        self.list.scroll_to(ListOffset {
-            item_ix: target.row - range.start,
-            offset_in_item: px(0.),
-        });
+        self.prepare_fraction();
         true
+    }
+
+    /// The first measurement may be a placeholder. A renderer reply,
+    /// resize or prepend can invalidate the list's pending position before
+    /// it paints the complete row. Reapply just the unresolved fraction.
+    pub(super) fn prepare_fraction(&self) {
+        let state = self.state.get();
+        if let (Some(target), Some(range)) = (state.local, state.range)
+            && (range.start..range.start + range.rows).contains(&target.row)
+        {
+            self.list
+                .scroll_to_fraction(target.row - range.start, target.fraction);
+        }
     }
 
     /// Apply the fractional position when the list knows the row's height.
@@ -504,9 +522,25 @@ impl HistoryScrollbar {
                     )
                 }),
         );
-        // Remote/fractional seeks pin their requested position in settle.
+        // A new pointer event can arrive between this first painted
+        // fraction and deferred settle. Its inverse lookup must start
+        // from the position the reader can already see.
         if let Some(target) = state.local {
-            return self.native_height(target.row).is_some();
+            let Some(height) = self.native_height(target.row) else {
+                return false;
+            };
+            if state.drag_height.is_some()
+                && let Some((requested, position)) = state.displayed
+                && requested == target
+            {
+                let top = self.list.logical_scroll_top();
+                if range.start + top.item_ix == target.row
+                    && (top.offset_in_item - height * target.fraction).abs() < px(0.5)
+                {
+                    self.geometry.borrow_mut().pin(top, position);
+                }
+            }
+            return true;
         }
         if state.displayed.is_some() || state.waiting {
             return false;
@@ -572,6 +606,14 @@ impl ScrollbarHandle for HistoryScrollbar {
         let held_height = self.height();
         let max = (held_height - self.list.viewport_bounds().size.height).max(px(0.));
         let offset = (-offset.y).clamp(px(0.), max);
+        // The native scrollbar replays the pointer coordinate on grab
+        // and release. A trip through thumb geometry can round by one
+        // float step. Don't re-project it through newly measured rows.
+        if self.state.get().drag_height.is_some()
+            && (offset + self.offset().y).abs() <= max * f32::EPSILON
+        {
+            return;
+        }
         // Clamp and map the target using one snapshot of the extent.
         self.refresh_geometry(range, max);
         let ordinal = f32::from(offset / self.unit());
@@ -595,6 +637,9 @@ impl ScrollbarHandle for HistoryScrollbar {
         };
         let mut state = self.state.get();
         state.seek_height = Some(held_height);
+        // Supersede the previous fraction before its deferred settle can
+        // reposition the list between the pointer event and the next render.
+        state.local = None;
         state.pending = Some(target);
         state.displayed = Some((target, offset));
         self.state.set(state);

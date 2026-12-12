@@ -462,8 +462,8 @@ fn observing_thumb_during_queued_wheel_input_keeps_it_stable_across_pages() {
         // list anchor and its thumb projection unchanged.
         let _ = observed.offset();
         for frame in 0..9 {
-            control_wheel.step(&control.list, px(400.), px(0.));
-            observed_wheel.step(&observed.list, px(400.), px(0.));
+            control_wheel.step(&control.list, px(400.), px(0.), None);
+            observed_wheel.step(&observed.list, px(400.), px(0.), None);
             draw(cx, &control, range);
             draw(cx, &observed, range);
             control_wheel.layout_ready.set(true);

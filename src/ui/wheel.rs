@@ -30,6 +30,38 @@ struct Glide {
     modifiers: Modifiers,
     last_frame: Option<Instant>,
     running: bool,
+    moved: bool,
+}
+
+impl Glide {
+    fn push(&mut self, delta: Point<Pixels>) {
+        // Before the first frame opposite notches cancel. Once the user
+        // sees motion, reversing an axis should brake it immediately.
+        if self.moved {
+            for (left, input) in [
+                (&mut self.remaining.x, delta.x),
+                (&mut self.remaining.y, delta.y),
+            ] {
+                if (*left > px(0.) && input < px(0.)) || (*left < px(0.) && input > px(0.)) {
+                    *left = px(0.);
+                }
+            }
+        }
+        self.remaining += delta;
+    }
+}
+
+fn stop_glide(window: &Window) {
+    GLIDE.with_borrow_mut(|glide| {
+        if glide.running && glide.window == Some(window.window_handle().window_id()) {
+            // A callback already scheduled for the old gesture must not
+            // dispatch another notch over the newly grabbed scrollbar.
+            *glide = Glide {
+                generation: glide.generation.wrapping_add(1),
+                ..Default::default()
+            };
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,6 +100,7 @@ pub(super) fn layer() -> impl IntoElement {
             window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     fling::stop();
+                    stop_glide(window);
                     if super::kit::keyboard_input(false) {
                         cx.refresh_windows();
                     }
@@ -86,6 +119,9 @@ pub(super) fn layer() -> impl IntoElement {
                 super::tip::dismiss(window, cx);
                 if REPLAYING.get() != Replay::None {
                     return;
+                }
+                if matches!(event.delta, ScrollDelta::Pixels(_)) {
+                    stop_glide(window);
                 }
                 // GPUI owns touch pans and their momentum; this layer only
                 // smooths wheel notches and pointer/trackpad gestures.
@@ -147,7 +183,7 @@ pub(super) fn layer() -> impl IntoElement {
                             ..Default::default()
                         };
                     }
-                    glide.remaining += delta;
+                    glide.push(delta);
                     glide.modifiers = modifiers;
                     !std::mem::replace(&mut glide.running, true)
                 });
@@ -199,8 +235,10 @@ fn step(window: &mut Window, cx: &mut App, generation: u64) {
             delta = glide.remaining;
             glide.remaining = Point::default();
             glide.running = false;
+            glide.moved = false;
         } else {
             glide.remaining = left;
+            glide.moved = true;
         }
         (delta, glide.modifiers, glide.running)
     });
@@ -225,6 +263,18 @@ fn step(window: &mut Window, cx: &mut App, generation: u64) {
 mod window_tests {
     use super::*;
     #[::core::prelude::v1::test]
+    fn notch_reversal_brakes_only_the_moving_axis() {
+        let mut glide = Glide::default();
+        glide.push(point(px(30.), px(200.)));
+        glide.push(point(px(0.), px(-200.)));
+        assert_eq!(glide.remaining, point(px(30.), px(0.)));
+        glide.push(point(px(0.), px(160.)));
+        glide.moved = true;
+        glide.push(point(px(20.), px(-40.)));
+        assert_eq!(glide.remaining, point(px(50.), px(-40.)));
+    }
+
+    #[::core::prelude::v1::test]
     fn stale_window_and_generation_callbacks_cannot_move_the_new_glide() {
         let mut cx = ::gpui::TestAppContext::single();
         let a = cx
@@ -247,6 +297,14 @@ mod window_tests {
         cx.update_window(b, |_, window, cx| step(window, cx, 1))
             .unwrap();
         assert_eq!(GLIDE.with_borrow(|glide| glide.remaining.y), px(200.));
+        cx.update_window(a, |_, window, _| stop_glide(window))
+            .unwrap();
+        assert_eq!(GLIDE.with_borrow(|glide| glide.remaining.y), px(200.));
+        cx.update_window(b, |_, window, _| stop_glide(window))
+            .unwrap();
+        assert!(!GLIDE.with_borrow(|glide| glide.running));
+        assert_ne!(GLIDE.with_borrow(|glide| glide.generation), 2);
+        assert_eq!(GLIDE.with_borrow(|glide| glide.remaining.y), px(0.));
         GLIDE.with_borrow_mut(|glide| *glide = Glide::default());
     }
 }

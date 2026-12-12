@@ -269,6 +269,155 @@ fn repeated_known_row_remeasurement_does_not_starve_queued_wheel() {
     });
 }
 
+#[test]
+fn wheel_up_into_a_just_resized_row_uses_its_current_height() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    let scroller = cx.update(|_, cx| {
+        cx.new(|_| {
+            let mut state = ChatScroller::new(false);
+            state.list.splice(0..0, 20);
+            state.following = false;
+            state.list.scroll_to(ListOffset {
+                item_ix: 4,
+                offset_in_item: px(40.),
+            });
+            state
+        })
+    });
+    let height = std::rc::Rc::new(std::cell::Cell::new(px(800.)));
+    let view = cx.update(|_, cx| {
+        cx.new(|_| DisclosureRows {
+            scroller: scroller.clone(),
+            height: height.clone(),
+        })
+    });
+    let draw = |cx: &mut ::gpui::VisualTestContext| {
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(400.)), |_, _| {
+            view.clone().into_any_element()
+        });
+    };
+    draw(cx);
+    height.set(px(100.));
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, cx| {
+            state.remeasure_items(3..4, cx);
+            state.user_scroll(point(px(0.), px(140.)));
+        });
+    });
+    for _ in 0..2 {
+        draw(cx);
+        cx.update(|_, cx| {
+            let top = scroller.read(cx).list.logical_scroll_top();
+            assert!(top.offset_in_item < px(100.), "stale anchor {top:?}");
+        });
+    }
+    cx.update(|_, cx| {
+        let top = scroller.read(cx).list.logical_scroll_top();
+        assert_eq!(top.item_ix, 3);
+        assert_eq!(top.offset_in_item, px(0.));
+    });
+}
+
+#[test]
+fn wheel_waits_at_a_delayed_page_then_travels_the_full_distance_in_both_directions() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    for older in [true, false] {
+        let scroller = cx.update(|_, cx| {
+            cx.new(|_| {
+                let mut state = ChatScroller::new(false);
+                state.list.splice(0..0, 50);
+                state.archived = true;
+                state.following = false;
+                state.scrollbar.set_range(
+                    Some(HistoryRange {
+                        start: 100,
+                        rows: 50,
+                        total: 300,
+                    }),
+                    false,
+                );
+                if older {
+                    state.list.scroll_to(ListOffset {
+                        item_ix: 1,
+                        offset_in_item: px(45.),
+                    });
+                } else {
+                    state.list.scroll_to_end();
+                }
+                state
+            })
+        });
+        let view = cx.update(|_, cx| {
+            cx.new(|_| DisclosureRows {
+                scroller: scroller.clone(),
+                height: std::rc::Rc::new(std::cell::Cell::new(px(100.))),
+            })
+        });
+        let draw = |cx: &mut ::gpui::VisualTestContext| {
+            cx.draw(point(px(0.), px(0.)), size(px(300.), px(400.)), |_, _| {
+                view.clone().into_any_element()
+            });
+        };
+        draw(cx);
+        draw(cx);
+        let position = |state: &ChatScroller| {
+            let top = state.list.logical_scroll_top();
+            px((state.scrollbar.document_start() + top.item_ix) as f32 * 100.) + top.offset_in_item
+        };
+        let distance = if older { px(-605.) } else { px(605.) };
+        let start = cx.update(|_, cx| {
+            scroller.update(cx, |state, _| {
+                // A smaller counter-event in the same frame still leaves
+                // a net gesture toward the unloaded page.
+                state.user_scroll(point(px(0.), -distance * 2.));
+                state.user_scroll(point(px(0.), distance));
+                position(state)
+            })
+        });
+        for _ in 0..4 {
+            draw(cx);
+        }
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, cx| {
+                assert_eq!(state.page_edges(), (older, !older));
+                assert_eq!(state.wheel.pending(), start + distance - position(state));
+                assert!(state.wheel.pending().abs() >= px(460.));
+                assert_eq!(state.step(Instant::now(), false), super::FrameStep::Idle);
+                let at = if older { 0 } else { 50 };
+                state.splice(at..at, 50, cx);
+                state.set_history_range(
+                    Some(HistoryRange {
+                        start: if older { 50 } else { 100 },
+                        rows: 100,
+                        total: 300,
+                    }),
+                    false,
+                    false,
+                    cx,
+                );
+            });
+        });
+        for _ in 0..6 {
+            draw(cx);
+        }
+        cx.update(|_, cx| {
+            let state = scroller.read(cx);
+            assert_eq!(position(state) - start, distance);
+            assert_eq!(state.wheel.pending(), px(0.));
+        });
+    }
+}
+
 impl Render for DisclosureRows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let height = self.height.get();

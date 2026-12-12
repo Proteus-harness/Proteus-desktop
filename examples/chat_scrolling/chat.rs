@@ -329,6 +329,9 @@ pub(crate) fn run() {
                 move |window, cx| {
                     cx.new(|cx| {
                         if let Some(report) = report {
+                            // A retained row can move without another on_prepaint.
+                            // Measure fresh geometry for every verified layout.
+                            window.set_scroll_layers(false);
                             probe::start(report, window.window_handle(), cx);
                         }
                         Fixture::new(cx)
