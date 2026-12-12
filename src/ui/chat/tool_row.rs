@@ -262,79 +262,84 @@ impl Fold<'_> {
         } else {
             "Показать больше".to_owned()
         };
-        v_flex()
+        let controls = h_flex()
             .gap_1()
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        v_flex().flex_1().min_w_0().child(
-                            h_flex()
-                                .id(part.id("more", key))
-                                .min_w_0()
-                                .gap_1()
-                                .text_xs()
-                                .chat_disclosure(cx)
-                                .child(chevron(
-                                    part.id("more-chevron", key),
-                                    full,
-                                    theme.chat_secondary_foreground,
-                                    cx,
-                                ))
-                                .child(faded(label))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    chat.update(cx, |chat, cx| {
-                                        chat.toggle_full(key, toggle_part.clone(), cx)
-                                    })
-                                    .ok();
-                                }),
-                        ),
-                    )
-                    .child(kit::copy_button(
-                        part.id("copy", key),
-                        "Копировать весь текст",
-                        move |cx| {
-                            copy_chat
-                                .read_with(cx, |chat, _| {
-                                    chat.tool_block_source(key, &copy_part).map(str::to_owned)
-                                })
-                                .ok()
-                                .flatten()
-                        },
-                    )),
+                v_flex().flex_1().min_w_0().child(
+                    h_flex()
+                        .id(part.id("more", key))
+                        .min_w_0()
+                        .gap_1()
+                        .text_xs()
+                        .chat_disclosure(cx)
+                        .child(chevron(
+                            part.id("more-chevron", key),
+                            full,
+                            theme.chat_secondary_foreground,
+                            cx,
+                        ))
+                        .child(faded(label))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            chat.update(cx, |chat, cx| {
+                                chat.toggle_full(key, toggle_part.clone(), cx)
+                            })
+                            .ok();
+                        }),
+                ),
             )
-            // Keep the trigger above the changing height. A bottom control
-            // disappears above the viewport when a long output collapses,
-            // even though the scroller correctly retains the freed room.
+            .child(kit::copy_button(
+                part.id("copy", key),
+                "Копировать весь текст",
+                move |cx| {
+                    copy_chat
+                        .read_with(cx, |chat, _| {
+                            chat.tool_block_source(key, &copy_part).map(str::to_owned)
+                        })
+                        .ok()
+                        .flatten()
+                },
+            ));
+        let body = div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(preview_reveal(
+                full_reveal_key(self.chat.entity_id(), key, &part),
+                full,
+                cx,
+                || {
+                    let preview = preview.unwrap_or_else(peek);
+                    div()
+                        .relative()
+                        .overflow_hidden()
+                        .child(build(preview))
+                        .child(bottom_fade(theme.muted))
+                },
+                || build(format::clip_block(text, FULL_LINES, FULL_CHARS)),
+            ))
+            // Reveal clips the full-size child to a rectangular
+            // mask. Cover the CURRENT viewport's corners, rather
+            // than the full child's corners, on every moving frame.
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_w_0()
-                    .child(preview_reveal(
-                        full_reveal_key(self.chat.entity_id(), key, &part),
-                        full,
-                        cx,
-                        || {
-                            let preview = preview.unwrap_or_else(peek);
-                            div()
-                                .relative()
-                                .overflow_hidden()
-                                .child(build(preview))
-                                .child(bottom_fade(theme.muted))
-                        },
-                        || build(format::clip_block(text, FULL_LINES, FULL_CHARS)),
-                    ))
-                    // Reveal clips the full-size child to a rectangular
-                    // mask. Cover the CURRENT viewport's corners, rather
-                    // than the full child's corners, on every moving frame.
-                    .child(
-                        RoundedFrameCover::uniform(theme.radius_lg)
-                            .backdrop(theme.background)
-                            .clip_bottom_to_content_mask(self.clip),
-                    ),
-            )
+                RoundedFrameCover::uniform(theme.radius_lg)
+                    .backdrop(theme.background)
+                    .clip_bottom_to_content_mask(self.clip),
+            );
+        // The preview ends at the action, not halfway through its label.
+        // When expanded, keep collapse near the start of potentially huge
+        // output, so the shortened block stays in reach when it closes.
+        if full {
+            v_flex().gap_1().child(controls).child(body)
+        } else {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .bg(theme.muted)
+                .rounded(theme.radius_lg)
+                .child(body)
+                .child(controls.px_2().pt_1().pb_1())
+        }
     }
 }
 

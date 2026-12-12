@@ -68,6 +68,7 @@ impl ReplyRoutes {
 }
 
 struct Reply {
+    role: Role,
     text: Arc<str>,
     languages: Rc<[content::LanguageBinding]>,
     renderer: &'static str,
@@ -85,8 +86,8 @@ pub(super) fn blank_user_text(text: &str) -> bool {
 fn media_type(role: Role) -> Option<&'static str> {
     match role {
         Role::User => Some(PLAIN),
-        Role::Assistant => Some(MARKDOWN),
-        Role::Reasoning | Role::System => None,
+        Role::Assistant | Role::Reasoning => Some(MARKDOWN),
+        Role::System => None,
     }
 }
 
@@ -94,7 +95,7 @@ impl Reply {
     /// A corrected item may retain its row key but need a different renderer.
     /// Never send the new source to the view for the previous format.
     fn sync(&mut self, entry: &Entry, cx: &mut Context<Chat>) -> bool {
-        if media_type(entry.role) != Some(self.media_type) {
+        if self.role != entry.role || media_type(entry.role) != Some(self.media_type) {
             return false;
         }
         if entry.role == Role::User
@@ -119,6 +120,12 @@ impl Reply {
 }
 
 impl Replies {
+    pub(super) fn rendered(&self, key: u64) -> Option<Part> {
+        self.mounted
+            .get(&key)
+            .map(|reply| Part::Content(reply.view.clone()))
+    }
+
     pub(super) fn discard(&mut self, key: u64) {
         self.mounted.remove(&key);
     }
@@ -146,6 +153,7 @@ impl Replies {
         };
         let languages = &routes.languages;
         if let Some(reply) = self.mounted.get_mut(&key)
+            && reply.role == entry.role
             && reply.renderer == renderer
             && reply.media_type == media_type
         {
@@ -189,6 +197,7 @@ impl Replies {
         self.mounted.insert(
             key,
             Reply {
+                role: entry.role,
                 text: text.clone(),
                 languages: languages.clone(),
                 renderer,
@@ -264,6 +273,14 @@ mod tests {
             let updated = ReplyRoutes::for_layout(&mut routes, cx);
             assert!(!Rc::ptr_eq(&first, &updated.languages));
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn visible_summary_uses_the_same_markdown_route_as_the_answer() {
+        use crate::transcript::Role;
+        assert_eq!(super::media_type(Role::Reasoning), Some("text/markdown"));
+        assert_eq!(super::media_type(Role::System), None);
+        assert_eq!(super::media_type(Role::User), Some("text/plain"));
     }
 
     #[::core::prelude::v1::test]
@@ -399,6 +416,7 @@ mod tests {
                     chat.replies.mounted.insert(
                         key,
                         Reply {
+                            role: Role::Assistant,
                             text,
                             languages: Rc::from([]),
                             renderer: "readiness-fixture",

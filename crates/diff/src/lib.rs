@@ -39,13 +39,6 @@ pub struct Line {
     pub no_newline: bool,
 }
 
-/// Two source-line indices, or a full-width hunk/notice.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pair {
-    Lines(Option<usize>, Option<usize>),
-    Full(usize),
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct File {
     pub path: String,
@@ -54,7 +47,6 @@ pub struct File {
     pub lines: Vec<Line>,
     /// Visible unified rows. Hunk markers remain parser metadata only.
     pub unified: Vec<usize>,
-    pub pairs: Vec<Pair>,
     pub added: usize,
     pub removed: usize,
     /// Exactly the input block, including Git metadata and newline markers.
@@ -97,46 +89,19 @@ impl File {
         self.project_rows();
     }
 
-    /// Build both row layouts and the header counts from the same source order.
+    /// Preserve patch order, skipping structural markers in the viewport.
     fn project_rows(&mut self) {
         self.added = 0;
         self.removed = 0;
         self.unified.clear();
-        self.pairs.clear();
-        // In one change run the nth removal pairs with the nth addition, even
-        // when the two kinds are interleaved. Fill either side in output order.
-        let (mut old, mut new) = (0, 0);
-        for (at, line) in self.lines.iter().enumerate() {
-            if line.kind != Kind::Hunk {
-                self.unified.push(at);
-            }
+        for (index, line) in self.lines.iter().enumerate() {
             match line.kind {
-                Kind::Removed => {
-                    self.removed += 1;
-                    if let Some(Pair::Lines(left, _)) = self.pairs.get_mut(old) {
-                        *left = Some(at);
-                    } else {
-                        self.pairs.push(Pair::Lines(Some(at), None));
-                    }
-                    old += 1;
-                    continue;
-                }
-                Kind::Added => {
-                    self.added += 1;
-                    if let Some(Pair::Lines(_, right)) = self.pairs.get_mut(new) {
-                        *right = Some(at);
-                    } else {
-                        self.pairs.push(Pair::Lines(None, Some(at)));
-                    }
-                    new += 1;
-                    continue;
-                }
-                Kind::Context => self.pairs.push(Pair::Lines(Some(at), Some(at))),
-                Kind::Note => self.pairs.push(Pair::Full(at)),
-                Kind::Hunk => {}
+                Kind::Hunk => continue,
+                Kind::Removed => self.removed += 1,
+                Kind::Added => self.added += 1,
+                Kind::Context | Kind::Note => {}
             }
-            old = self.pairs.len();
-            new = old;
+            self.unified.push(index);
         }
     }
 

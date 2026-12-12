@@ -316,6 +316,35 @@ impl Chat {
         if ix > 0 && entries[ix - 1].role == Role::User && entry.role != Role::User {
             spacing.top = 4.;
         }
+        // A moving chain draws several members in one layout, then returns
+        // them to individual rows. Mount only summaries the reader opened.
+        let reasoning_rows = match head_chain {
+            Some(chain) if chain.moving.is_some() => reveal_rows(
+                chain.rows.clone(),
+                prefs::unscaled(window.viewport_size().height, window),
+            ),
+            Some(chain) if !chain.open => ix..ix,
+            _ => ix..ix + 1,
+        };
+        for summary in entries[reasoning_rows]
+            .iter()
+            .filter(|e| e.role == Role::Reasoning)
+        {
+            if self.expanded.contains(&summary.key) {
+                let routes = ReplyRoutes::for_layout(reply_routes, cx);
+                self.replies.part(
+                    summary,
+                    routes,
+                    &self.workspace,
+                    &self.session.key,
+                    self.readonly.is_some(),
+                    window,
+                    cx,
+                );
+            } else if !motion::moving(&reveal_key(cx.entity_id(), summary.key), false, cx) {
+                self.replies.discard(summary.key);
+            }
+        }
         let body = match (head_chain, &entry.role, &entry.tool, &entry.subagent) {
             (Some(chain), _, _, _) => {
                 let header = render_chain_header(
@@ -366,6 +395,7 @@ impl Chat {
             }
             (_, Role::Reasoning, _, _) => super::reasoning::render(
                 entry,
+                self.replies.rendered(entry.key),
                 expanded,
                 self.session.connected && self.session.running(),
                 cx,
@@ -475,6 +505,7 @@ impl Chat {
             } else {
                 super::reasoning::render(
                     entry,
+                    self.replies.rendered(entry.key),
                     expanded,
                     self.session.connected && self.session.running(),
                     cx,
@@ -707,7 +738,7 @@ fn render_assistant(entry: &Entry, reply: super::replies::Part, cx: &App) -> Any
         .into_any_element()
 }
 
-fn reply_element(key: u64, reply: super::replies::Part) -> AnyElement {
+pub(super) fn reply_element(key: u64, reply: super::replies::Part) -> AnyElement {
     match reply {
         super::replies::Part::Content(view) => view.into_any_element(),
         super::replies::Part::Plain(text) => {

@@ -1,38 +1,30 @@
 // Адаптировано из Zed: crates/editor/src/element.rs (diff gutters and spacer blocks)
-use crate::diff::{File, Kind, Line, Pair};
+use crate::diff::{File, Kind, Line};
 use crate::ui::fade::faded;
 use crate::ui::prefs;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub(super) fn row(
-    file: &File,
-    syntax: &super::syntax::Syntax,
-    index: usize,
-    side: Option<bool>,
-    cx: &App,
-) -> Div {
+pub(super) fn row(file: &File, syntax: &super::syntax::Syntax, index: usize, cx: &App) -> Div {
     let row = h_flex().w_full().h(prefs::scaled(super::LINE)).flex_none();
-    if let Some(old) = side {
-        match file.pairs[index] {
-            Pair::Full(line) => row.child(full(&file.lines[line], cx)),
-            Pair::Lines(before, after) => row.child(cell(
-                file,
-                if old { before } else { after },
-                old,
-                true,
-                syntax,
-                cx,
-            )),
-        }
-    } else {
-        let index = file.unified[index];
-        let line = &file.lines[index];
-        match line.kind {
-            Kind::Hunk | Kind::Note => row.child(full(line, cx)),
-            _ => row.child(cell(file, Some(index), false, false, syntax, cx)),
-        }
+    let at = file.unified[index];
+    let line = &file.lines[at];
+    match line.kind {
+        Kind::Hunk | Kind::Note => row.child(full(line, cx)),
+        _ => row.child(cell(file, at, index + 1, syntax, cx)),
+    }
+}
+
+fn labels(line: &Line, ordinal: usize) -> (String, String) {
+    // A bare apply_patch anchor gives no file coordinates. Distinguish the
+    // visible patch row from a verified line in the original or new file.
+    match (line.old, line.new) {
+        (None, None) => (String::new(), format!("#{ordinal}")),
+        (old, new) => (
+            old.map(|n| n.to_string()).unwrap_or_default(),
+            new.map(|n| n.to_string()).unwrap_or_default(),
+        ),
     }
 }
 
@@ -47,34 +39,26 @@ fn full(line: &Line, cx: &App) -> Div {
         .child(faded(line.text.as_str()))
 }
 
-fn number(value: Option<usize>, cx: &App) -> Div {
+fn number(value: String, cx: &App) -> Div {
     div()
         .flex_none()
         .w(prefs::scaled(44.))
         .pr_2()
         .text_right()
         .text_color(cx.theme().muted_foreground)
-        .child(value.map(|n| n.to_string()).unwrap_or_default())
+        .child(value)
 }
 
 fn cell(
     file: &File,
-    index: Option<usize>,
-    old: bool,
-    split: bool,
+    index: usize,
+    ordinal: usize,
     syntax: &super::syntax::Syntax,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let Some(index) = index else {
-        // Transparent stripes adapt to the actual theme behind them.
-        return div().flex_1().flex_basis(px(0.)).h_full().bg(pattern_slash(
-            theme.border.opacity(0.35),
-            1.,
-            7.,
-        ));
-    };
     let line = &file.lines[index];
+    let (before, after) = labels(line, ordinal);
     let tint = match line.kind {
         Kind::Added => Some(theme.success),
         Kind::Removed => Some(theme.danger),
@@ -89,17 +73,8 @@ fn cell(
         .border_l_2()
         .border_color(tint.unwrap_or(theme.border.opacity(0.)))
         .when_some(tint, |cell, color| cell.bg(color.opacity(0.09)))
-        .child(number(
-            if old {
-                line.old
-            } else if split {
-                line.new
-            } else {
-                line.old
-            },
-            cx,
-        ))
-        .when(!split, |cell| cell.child(number(line.new, cx)))
+        .child(number(before, cx))
+        .child(number(after, cx))
         .child(
             h_flex()
                 .flex_1()
@@ -108,9 +83,9 @@ fn cell(
                 .gap_2()
                 .whitespace_nowrap()
                 .child(super::syntax::code(
-                    ElementId::Name(format!("{}-{index}-{old}", file.path).into()),
+                    ElementId::Name(format!("{}-{index}", file.path).into()),
                     super::syntax::expand_tabs(&line.text).into(),
-                    syntax.line(index, old || line.kind == Kind::Removed),
+                    syntax.line(index, line.kind == Kind::Removed),
                 ))
                 .when(line.no_newline, |cell| {
                     cell.child(
@@ -121,4 +96,49 @@ fn cell(
                     )
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::labels;
+    use crate::diff::parse;
+
+    #[test]
+    fn unified_gutter_preserves_real_coordinates_and_distinguishes_relative_patch_rows() {
+        let cases = [
+            (
+                "--- a/demo
++++ b/demo
+@@ -780,2 +820,2 @@
+ same
+-old
++new
+",
+                [("780", "820"), ("781", ""), ("", "821")],
+            ),
+            (
+                "*** Update File: demo
+@@ fn demo
+ same
+-old
++new
+",
+                [("", "#1"), ("", "#2"), ("", "#3")],
+            ),
+        ];
+        for (patch, expected) in cases {
+            let file = &parse(patch, &[])[0];
+            let columns = file
+                .unified
+                .iter()
+                .enumerate()
+                .map(|(n, &i)| labels(&file.lines[i], n + 1))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                columns,
+                expected.map(|(old, new)| (old.to_owned(), new.to_owned()))
+            );
+            assert_eq!(file.patch.as_str(), patch);
+        }
+    }
 }

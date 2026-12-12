@@ -1,7 +1,6 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (thinking block disclosure, with the shared Proteus row motion).
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::SelectableText;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -13,6 +12,7 @@ use crate::ui::prefs;
 
 pub(super) fn render(
     entry: &Entry,
+    body: Option<super::replies::Part>,
     expanded: bool,
     connected: bool,
     cx: &mut Context<Chat>,
@@ -56,9 +56,9 @@ pub(super) fn render(
                 .font_family(prefs::chat_font(cx))
                 .text_size(prefs::chat_text(cx))
                 .text_color(muted)
-                .child(SelectableText::new(
-                    ElementId::NamedInteger("reasoning-text".into(), key),
-                    SharedString::from(&entry.text),
+                .child(super::thread::reply_element(
+                    key,
+                    body.unwrap_or_else(|| super::replies::Part::Plain(entry.text.clone())),
                 ))
                 .into_any_element()
         },

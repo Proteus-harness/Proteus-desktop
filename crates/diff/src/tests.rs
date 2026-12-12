@@ -12,15 +12,6 @@ fn aligns_replacements_without_losing_unified_order() {
     assert_eq!(file.patch.as_str(), input);
     assert_eq!((file.lines[2].old, file.lines[2].new), (Some(9), None));
     assert_eq!((file.lines[5].old, file.lines[5].new), (Some(10), Some(11)));
-    assert_eq!(
-        file.pairs,
-        [
-            Pair::Lines(Some(1), Some(1)),
-            Pair::Lines(Some(2), Some(3)),
-            Pair::Lines(None, Some(4)),
-            Pair::Lines(Some(5), Some(5))
-        ]
-    );
     assert_eq!(file.unified, [1, 2, 3, 4, 5]);
 }
 
@@ -154,7 +145,6 @@ fn missing_newline_metadata_does_not_split_a_replacement() {
     let file = &files[0];
     assert_eq!(file.patch.as_str(), input);
     assert_eq!(file.unified, [1, 2]);
-    assert_eq!(file.pairs, [Pair::Lines(Some(1), Some(2))]);
     assert!(file.lines[1].no_newline);
     assert!(file.lines[2].no_newline);
     assert_eq!((file.lines[1].old, file.lines[2].new), (Some(1), Some(1)));
@@ -204,7 +194,7 @@ fn metadata_without_a_patch_does_not_claim_to_know_the_contents() {
         );
         assert_eq!(card.status, status);
         assert_eq!(card.unified, [0]);
-        assert_eq!(card.pairs, [Pair::Full(0)]);
+        assert_eq!(card.unified, [0]);
         assert!(card.patch.is_empty());
     }
 }
@@ -260,7 +250,7 @@ HcmV?d00001
     assert_eq!(file.patch.as_str(), image);
     assert_eq!((file.added, file.removed), (0, 0));
     assert_eq!(file.unified, [0]);
-    assert_eq!(file.pairs, [Pair::Full(0)]);
+    assert_eq!(file.unified, [0]);
     assert_eq!(file.lines[0].kind, Kind::Note);
     assert_eq!(file.lines[0].text, "Двоичный файл");
     assert_eq!(files[1].patch.as_str(), text);
@@ -281,21 +271,11 @@ HcmV?d00001
 }
 
 #[test]
-fn interleaved_edits_pair_in_order_without_crossing_run_boundaries() {
+fn interleaved_edits_preserve_source_order_across_anchors() {
     let patch =
         "*** Update File: a\n+a\n+b\n-x\n+c\n-y\n context\n-old\n@@ next\n+new\nnotice\n-other\n";
     let file = &parse(patch, &[])[0];
-    assert_eq!(
-        file.pairs,
-        [
-            Pair::Lines(Some(2), Some(0)),
-            Pair::Lines(Some(4), Some(1)),
-            Pair::Lines(None, Some(3)),
-            Pair::Lines(Some(5), Some(5)),
-            Pair::Lines(Some(6), None),
-            Pair::Lines(None, Some(8)),
-            Pair::Full(9),
-            Pair::Lines(Some(10), None),
-        ]
-    );
+    assert_eq!(file.unified, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]);
+    assert_eq!((file.added, file.removed), (4, 4));
+    assert_eq!(file.lines[9].kind, Kind::Note);
 }

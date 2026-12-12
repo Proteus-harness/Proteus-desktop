@@ -1,8 +1,7 @@
 // Адаптировано из Zed: crates/git_ui/src/commit_view.rs, crates/editor/src/split_editor_view.rs
-//! File headers and independent horizontal viewports. A long line on one
-//! side must never push the other side outside its half of the diff.
+//! File headers and a horizontal viewport for each unified change.
 
-use super::{DiffView, HEADER, LINE, lines, stat};
+use super::{DiffView, HEADER, lines, stat};
 use crate::diff::File;
 use crate::ui::fade::caption;
 use crate::ui::kit::{self, Pressable as _};
@@ -103,51 +102,10 @@ impl DiffView {
             header.tip_text(format!("{old} → {}", file.path))
         });
         let width = self.measured.get(index);
-        let split = self.split()
-            && file.lines.iter().any(|line| {
-                matches!(
-                    line.kind,
-                    crate::diff::Kind::Context
-                        | crate::diff::Kind::Added
-                        | crate::diff::Kind::Removed
-                )
-            });
         let syntax = self.syntax[index].clone();
         let horizontal = embedded.then_some(&self.horizontal[index]);
         let body = motion::reveal(self.key(index, cx), open, cx, || {
-            if !split {
-                return code(file, syntax, None, width, horizontal.map(|h| &h[0]), cx);
-            }
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .children([true, false].into_iter().map(|old| {
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .when(old, |column| {
-                            column.border_r_1().border_color(border.opacity(0.6))
-                        })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .h(prefs::scaled(LINE))
-                                .px_3()
-                                .text_xs()
-                                .text_color(muted)
-                                .bg(cx.theme().muted.opacity(0.35))
-                                .child(if old { "Было" } else { "Стало" }),
-                        )
-                        .child(code(
-                            file.clone(),
-                            syntax.clone(),
-                            Some(old),
-                            width,
-                            horizontal.map(|h| &h[if old { 1 } else { 2 }]),
-                            cx,
-                        ))
-                }))
-                .into_any_element()
+            code(file, syntax, width, horizontal, cx)
         });
         v_flex()
             .w_full()
@@ -161,18 +119,17 @@ impl DiffView {
 fn code(
     file: Rc<File>,
     syntax: Rc<super::syntax::Syntax>,
-    side: Option<bool>,
     width: Pixels,
     horizontal: Option<&ScrollHandle>,
     cx: &App,
 ) -> AnyElement {
-    let id = SharedString::from(format!("diff-code-{}-{side:?}", file.path));
+    let id = SharedString::from(format!("diff-code-{}", file.path));
     let code = div()
         .w_full()
         .min_w_0()
         .font_family(cx.theme().mono_font_family.clone())
         .text_xs()
-        .child(lines::Lines::new(file, syntax, side, width, cx));
+        .child(lines::Lines::new(file, syntax, width, cx));
     if let Some(horizontal) = horizontal {
         // Unlike overflow_x_scrollbar, this does not remap vertical wheel
         // input onto X: an embedded diff lets it reach the outer chat.

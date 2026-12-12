@@ -5,7 +5,6 @@
 //! owns a vertical document viewport; `embedded` grows in the outer chat and
 //! emits `DiffHeightChanged` so its virtual row can follow disclosures.
 
-use crate::ui::kit::ButtonLabel as _;
 mod file;
 mod lines;
 mod row;
@@ -32,16 +31,13 @@ use gpui_kit::*;
 
 use crate::diff::{self, File, FileInfo};
 use crate::ui::fade::faded;
-use crate::ui::kit::SelectionCopyMenu as _;
 use crate::ui::kit::{self, Hint as _};
+use crate::ui::kit::{ButtonLabel as _, SelectionCopyMenu as _};
 use crate::ui::{motion, prefs};
 use gpui_kit::component::scroll::ScrollableElement as _;
 
 const LINE: f32 = 20.;
 const HEADER: f32 = 32.;
-/// Zed's minimum_split_diff_width, measured in monospace advances.
-const SPLIT_EMS: f32 = 100.;
-
 /// The complete original input for Copy All, separate from the parsed file patches.
 enum PatchSource {
     Document(Arc<String>),
@@ -68,11 +64,7 @@ pub(in crate::ui) struct DiffView {
     /// Documents own a vertical viewport; chat diffs participate in the
     /// surrounding message's natural height instead.
     list: Option<ListState>,
-    horizontal: Vec<[ScrollHandle; 3]>,
-    /// The user's choice survives an automatic narrow-width fallback.
-    split: bool,
-    narrow: bool,
-    compact: bool,
+    horizontal: Vec<ScrollHandle>,
     focus: FocusHandle,
     file_focus: Vec<FocusHandle>,
     /// Keep widths of unchanged files across patches and ordinary frames.
@@ -129,9 +121,6 @@ impl DiffView {
             folded: HashSet::new(),
             list,
             horizontal,
-            split: true,
-            narrow: true,
-            compact: false,
             focus: cx.focus_handle(),
             file_focus,
             measured: widths::Measurements::default(),
@@ -255,23 +244,6 @@ impl DiffView {
         }
     }
 
-    fn split(&self) -> bool {
-        self.split && !self.narrow
-    }
-
-    fn select_mode(&mut self, split: bool, cx: &mut Context<Self>) {
-        if self.split == split {
-            return;
-        }
-        self.split = split;
-        if self.list.is_some() {
-            self.resized(cx);
-        } else {
-            cx.emit(DiffHeightChanged::UserChange { animated: false });
-        }
-        cx.notify();
-    }
-
     pub fn focus(&self) -> FocusHandle {
         self.focus.clone()
     }
@@ -351,41 +323,6 @@ impl DiffView {
             )
             .child(stat(added, removed, cx))
             .child(div().flex_1())
-            .children(
-                [
-                    (false, Lucide::Rows2, "Unified", "Изменения в одной колонке"),
-                    (
-                        true,
-                        Lucide::Columns2,
-                        "Split",
-                        "Было и стало рядом; на узкой ширине — одна колонка",
-                    ),
-                ]
-                .into_iter()
-                .map(|(split, icon, label, hint)| {
-                    kit::button(if split { "split-diff" } else { "unified-diff" })
-                        .quiet(cx)
-                        .xsmall()
-                        .icon(icon)
-                        .when(!self.compact, |button| button.faded_label(label))
-                        // Highlight what is actually on screen, rather than
-                        // the saved Split preference during narrow fallback.
-                        .selected(self.split() == split)
-                        .disabled(split && self.narrow)
-                        .hint(
-                            if split && self.narrow {
-                                "Split недоступен: расширьте diff минимум до 100 знакомест"
-                            } else {
-                                hint
-                            },
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_mode(split, cx);
-                        }))
-                }),
-            )
-            .child(div().h(prefs::scaled(16.)).w(px(1.)).bg(cx.theme().border))
             .child(
                 kit::button("fold-diffs")
                     .quiet(cx)
@@ -474,29 +411,13 @@ impl Render for DiffView {
         {
             self.resized(cx);
         }
-        // Like Zed, use actual monospace glyph advances, not a window-size guess.
-        let font_id = window.text_system().resolve_font(&font);
-        let minimum = window
-            .text_system()
-            .em_advance(font_id, font_size)
-            .unwrap_or(font_size)
-            * SPLIT_EMS;
         let view = cx.weak_entity();
-        let compact_width = prefs::scaled(480.).to_pixels(window.rem_size());
         let embedded = self.list.is_none();
         let probe = canvas(
             move |bounds, _, cx| {
-                let narrow = bounds.size.width < minimum;
-                let compact = bounds.size.width < compact_width;
                 let height = bounds.size.height;
                 cx.defer(move |cx| {
                     let _ = view.update(cx, |this, cx| {
-                        if this.narrow != narrow || this.compact != compact {
-                            this.narrow = narrow;
-                            this.compact = compact;
-                            this.resized(cx);
-                            cx.notify();
-                        }
                         if embedded && this.height != Some(height) {
                             this.height = Some(height);
                             cx.emit(DiffHeightChanged::Layout);
