@@ -21,6 +21,9 @@ use crate::{
 pub(super) const MODEL_TEMPLATE_UPGRADE_HOLD: &str =
     "Обновление шаблонов пока недоступно: существующие подключения могут использовать этот пакет.";
 
+#[cfg(all(test, unix))]
+mod live;
+
 impl SettingsView {
     pub(super) fn connect_catalog_component(
         &mut self,
