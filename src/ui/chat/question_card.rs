@@ -36,21 +36,22 @@ impl UserInputDrafts {
         cx: &mut Context<Chat>,
     ) -> AnyElement {
         let muted_foreground = cx.theme().muted_foreground;
-        let rid = request.request_id.clone();
         let count = request.questions.len();
         let page = self.page(request);
         let Some(question) = request.questions.get(page) else {
             return div().into_any_element();
         };
+        let rid = SharedString::from(&request.request_id);
         let last = page + 1 == count;
         let answered = self.is_answered(&rid, &question.id, cx);
         let input = self.text_input(&rid, &question.id, question.is_secret, window, cx);
         let title = request
             .title
-            .clone()
+            .as_ref()
             .filter(|title| !title.trim().is_empty())
-            .or_else(|| (!question.header.trim().is_empty()).then(|| question.header.clone()))
-            .unwrap_or_else(|| "Вопрос".to_owned());
+            .or_else(|| (!question.header.trim().is_empty()).then_some(&question.header))
+            .map(SharedString::from)
+            .unwrap_or_else(|| SharedString::new_static("Вопрос"));
 
         let pager = (count > 1).then(|| {
             let (back, next) = (rid.clone(), rid.clone());
@@ -105,12 +106,14 @@ impl UserInputDrafts {
                     })),
             );
 
-        let options = question
-            .options
-            .iter()
-            .enumerate()
-            .map(|(ix, option)| self.render_option(&rid, &question.id, ix, option, cx))
-            .collect::<Vec<_>>();
+        let options = (!question.options.is_empty()).then(|| {
+            let qid = SharedString::from(&question.id);
+            v_flex().gap_0p5().children(
+                question.options.iter().enumerate().map(|(ix, option)| {
+                    self.render_option(rid.clone(), qid.clone(), ix, option, cx)
+                }),
+            )
+        });
 
         let (skip, go) = (rid.clone(), rid.clone());
         let footer = h_flex()
@@ -145,27 +148,26 @@ impl UserInputDrafts {
                     ),
             );
 
+        let prompt = SharedString::from(&question.question);
         panel_card(cx)
             .child(header)
-            .child(div().text_sm().child(question.question.clone()))
-            .when(!options.is_empty(), |card| {
-                card.child(v_flex().gap_0p5().children(options))
-            })
+            .child(div().text_sm().child(prompt))
+            .children(options)
             .child(footer)
             .into_any_element()
     }
 
     fn render_option(
         &self,
-        rid: &str,
-        question_id: &str,
+        rid: SharedString,
+        question_id: SharedString,
         ix: usize,
         option: &proteus_contracts::contracts::UserInputQuestionOption,
         cx: &mut Context<Chat>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let selected = self.is_selected(rid, question_id, &option.label);
-        let (request, qid, label) = (rid.to_owned(), question_id.to_owned(), option.label.clone());
+        let label = SharedString::from(&option.label);
+        let selected = self.is_selected(&rid, &question_id, &label);
         let badge = div()
             .flex_none()
             .size_5()
@@ -201,19 +203,19 @@ impl UserInputDrafts {
             .child(
                 v_flex()
                     .min_w_0()
-                    .child(div().text_sm().child(option.label.clone()))
+                    .child(div().text_sm().child(label.clone()))
                     .children((!option.description.trim().is_empty()).then(|| {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(option.description.clone())
+                            .child(SharedString::from(&option.description))
                     })),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_shown_option(
                     OptionTarget::Row {
-                        request: &request,
-                        question: &qid,
+                        request: &rid,
+                        question: &question_id,
                         label: &label,
                     },
                     cx,

@@ -417,7 +417,7 @@ impl Workspace {
                     self.report(message, cx);
                 }
                 let layout = self.tab_layout(cx);
-                self.sync_chats(&layout, cx);
+                self.sync_chats(Some(&layout), cx);
                 if let Some(dir) = boot.startup {
                     self.add_chat(dir, None, window, cx);
                 } else {

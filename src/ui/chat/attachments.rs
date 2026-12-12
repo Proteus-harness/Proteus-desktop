@@ -117,6 +117,19 @@ fn image_selection<E>(
     }
 }
 
+/// GPUI pastes nonempty strings, falling back to displayed file paths.
+/// Leave that text to the input without joining it just to route the paste.
+fn has_paste_text(item: &ClipboardItem) -> bool {
+    item.entries().iter().any(|entry| match entry {
+        ClipboardEntry::String(value) => !value.text().is_empty(),
+        ClipboardEntry::ExternalPaths(paths) => paths
+            .paths()
+            .iter()
+            .any(|path| !path.as_os_str().is_empty()),
+        ClipboardEntry::Image(_) => false,
+    })
+}
+
 impl Chat {
     pub(super) fn can_pick_images(&self) -> bool {
         self.supports_core() && self.session.connected && !self.attachments_loading
@@ -151,7 +164,7 @@ impl Chat {
         if !self.supports_core() {
             return false;
         }
-        if item.text().is_some_and(|text| !text.is_empty()) {
+        if has_paste_text(item) {
             return false;
         }
         if self.attachments_loading {
@@ -329,6 +342,30 @@ mod tests {
     use gpui_kit::SharedString;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    #[test]
+    fn paste_routing_matches_gpui_text_including_mixed_entries_and_paths() {
+        use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image};
+
+        let image = ClipboardEntry::Image(Image::empty());
+        let paths = ClipboardEntry::ExternalPaths(ExternalPaths(
+            [std::path::PathBuf::from("photo.png")]
+                .into_iter()
+                .collect(),
+        ));
+        for entries in [
+            vec![image.clone()],
+            vec![String::new().into(), image.clone()],
+            vec![image.clone(), String::from(" ").into()],
+            vec![String::new().into(), paths, image],
+        ] {
+            let item = ClipboardItem { entries };
+            assert_eq!(
+                super::has_paste_text(&item),
+                item.text().is_some_and(|text| !text.is_empty())
+            );
+        }
+    }
 
     #[test]
     fn image_picker_cancellation_is_silent_but_failures_are_reported_without_paths() {

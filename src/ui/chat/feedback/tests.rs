@@ -21,7 +21,7 @@ fn running(id: &str) -> AppExecutionState {
 fn http_acceptance_keeps_receipt_until_the_server_echo() {
     let mut feedback = Feedback::default();
     feedback.begin("one".into(), "hello".into(), &[], &[]);
-    assert!(!feedback.complete("one", true, None));
+    assert_eq!(feedback.complete("one", true, None), None);
     assert_eq!(feedback.visible_sends().count(), 1);
     feedback.submitted("hello", &[]);
     assert_eq!(feedback.visible_sends().count(), 0);
@@ -34,10 +34,13 @@ fn echo_before_http_failure_does_not_restore_a_delivered_draft() {
     feedback.begin("one".into(), "hello".into(), &[], &[]);
     feedback.submitted("hello", &[]);
     assert_eq!(feedback.visible_sends().count(), 0);
-    assert!(!feedback.complete("one", false, None));
+    assert_eq!(feedback.complete("one", false, None), None);
     assert!(feedback.sends.is_empty());
     feedback.begin("two".into(), "next".into(), &[], &[]);
-    assert!(feedback.complete("two", false, None));
+    assert_eq!(
+        feedback.complete("two", false, None).as_deref(),
+        Some("next")
+    );
 }
 
 #[test]
@@ -221,6 +224,16 @@ fn an_image_only_send_requires_the_image_echo_and_preserves_the_receipt() {
         data: "synthetic".into(),
     };
     let mut feedback = Feedback::default();
+    feedback.begin(
+        "failed".into(),
+        String::new(),
+        std::slice::from_ref(&image),
+        &[],
+    );
+    assert_eq!(
+        feedback.complete("failed", false, None).as_deref(),
+        Some("")
+    );
     feedback.begin("one".into(), String::new(), &[image], &[]);
     feedback.complete("one", true, None);
     feedback.submitted("", &[]);
@@ -254,7 +267,10 @@ fn many_pending_sends_have_one_latest_receipt_without_losing_earlier_drafts() {
     assert_eq!(latest.id, "99");
     assert_eq!(previous, 99);
     assert_eq!(feedback.visible_sends().count(), 100);
-    assert!(feedback.complete("99", false, None));
+    assert_eq!(
+        feedback.complete("99", false, None).as_deref(),
+        Some("message 99")
+    );
     assert_eq!(feedback.latest_receipt().unwrap().0.id, "98");
 }
 
@@ -275,7 +291,10 @@ fn delivered_receipt_releases_its_payload_before_the_http_reply() {
     assert_eq!(feedback.sends.len(), 1);
     assert_eq!(feedback.sends[0].id, "waiting");
     for id in ["submitted", "queued", "running"] {
-        assert!(!feedback.complete(id, false, None));
+        assert_eq!(feedback.complete(id, false, None), None);
     }
-    assert!(feedback.complete("waiting", false, None));
+    assert_eq!(
+        feedback.complete("waiting", false, None).as_deref(),
+        Some("d")
+    );
 }

@@ -35,13 +35,13 @@ pub(super) struct Binding {
     pub history_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub send_generation: u64,
     pub sending: Option<Send>,
-    pub plan: Option<Value>,
+    plan: Option<controls::Plan>,
 }
 pub(super) struct Send {
     generation: u64,
     local: String,
     // Keep the exact composer contents only until the canonical echo.
-    draft: Option<String>,
+    draft: Option<SharedString>,
 }
 
 impl Drop for Binding {
@@ -254,19 +254,19 @@ impl Chat {
                 state.output = true;
                 self.session
                     .transcript
-                    .external_delta(turn_id, id, &delta, false, false)
+                    .external_delta(turn_id, id, delta, false, false)
             }
             Event::ReasoningDelta { id, turn_id, delta } => {
                 state.output = false;
                 self.session
                     .transcript
-                    .external_delta(turn_id, id, &delta, true, false)
+                    .external_delta(turn_id, id, delta, true, false)
             }
             Event::ToolOutputDelta { id, turn_id, delta } => {
                 state.output = true;
                 self.session
                     .transcript
-                    .external_delta(turn_id, id, &delta, false, true)
+                    .external_delta(turn_id, id, delta, false, true)
             }
             Event::TurnStarted { id } => {
                 state.started(id);
@@ -321,7 +321,7 @@ impl Chat {
                 Change::None
             }
             Event::Plan(plan) => {
-                binding.plan = Some(plan);
+                binding.plan = controls::Plan::project(plan);
                 Change::None
             }
             Event::Usage(usage) => {
@@ -401,9 +401,12 @@ impl Chat {
     }
 
     pub(super) fn send_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.composer.read(cx).value().to_string();
-        let text = draft.trim().to_owned();
-        if text.is_empty() || !self.session.connected {
+        if !self.session.connected {
+            return;
+        }
+        let draft = self.composer.read(cx).value();
+        let text = draft.trim();
+        if text.is_empty() {
             return;
         }
         if !self.attachments.is_empty() {
@@ -424,6 +427,13 @@ impl Chat {
         binding.send_generation += 1;
         let generation = binding.send_generation;
         let local = format!("local-send:{generation}");
+        // Share the editor snapshot with the RPC when the wire text is identical.
+        // Otherwise keep discarded whitespace out of the background task.
+        let text = if text.len() == draft.len() {
+            draft.clone()
+        } else {
+            SharedString::from(text)
+        };
         binding.sending = Some(Send {
             generation,
             local: local.clone(),
@@ -438,7 +448,9 @@ impl Chat {
         let change = self.session.transcript.external_upsert(Item {
             id: local,
             turn_id: String::new(),
-            kind: ItemKind::User { text: text.clone() },
+            kind: ItemKind::User {
+                text: text.as_str().to_owned(),
+            },
             status: "completed".into(),
             timestamp_ms: Some(chrono::Utc::now().timestamp_millis()),
         });
@@ -461,7 +473,7 @@ impl Chat {
                     Ok(turn) => this.session.external.as_mut().unwrap().acknowledged(turn),
                     Err(error) => {
                         // A late echo can still match after a transport failure.
-                        let recovery = send.draft.as_ref().map(|draft| (send.local.clone(), draft.clone()));
+                        let recovery = send.draft.as_ref().map(|draft| (send.local.clone(), draft.as_str().to_owned()));
                         this.session.external.as_mut().unwrap().failed_send();
                         if let Some((local, draft)) = recovery {
                             let change = this.session.transcript.external_remove("", &local);

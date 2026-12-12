@@ -217,6 +217,10 @@ def source_archive(roots, destination, records):
                 component = exported / name
                 archive.add(component, arcname=f"sources/{name}", filter=source_tar_member)
                 shutil.rmtree(component)
+                # Each Git export is independent. After writing the tree we never
+                # look up old headers or link to inodes in the removed directory.
+                archive.members.clear()
+                archive.inodes.clear()
         # A failing later export or archive close leaves any previous output intact.
         os.replace(staged, destination)
 

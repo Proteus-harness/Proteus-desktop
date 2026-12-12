@@ -22,9 +22,7 @@ impl Workspace {
         if self.spaces.active_root() == Some(root.as_str()) {
             return self.layout.contains(id);
         }
-        self.spaces
-            .root_layouts()
-            .any(|(owner, layout)| owner == root && layout.contains(id))
+        self.spaces.contains_in_root(&root, id)
     }
 
     pub(in crate::ui) fn retarget_document(

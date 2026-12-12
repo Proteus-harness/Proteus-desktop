@@ -9,7 +9,7 @@ use gpui_kit::*;
 use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 use serde_json::Value;
 
-use super::{SettingsView, editors::TextInput, fields::FieldSpec};
+use super::{SettingsView, editors::TextInput};
 use crate::settings::{FieldPath, choice_title};
 
 pub(super) mod editor;
@@ -60,13 +60,21 @@ fn tag_label(field: &ConfigField, value: &Value) -> String {
 /// Occurrence identities keep duplicates independently removable, and retain
 /// focus when a different value moves. Identical occurrences are equivalent.
 fn item_ids(values: &[Value]) -> Vec<SharedString> {
-    let mut occurrences = HashMap::<String, usize>::new();
+    use std::fmt::Write as _;
+
+    // Count strings by borrowed text. Other saved JSON must stay distinct
+    // from strings containing the same spelling (e.g. 7 and "7").
+    let mut strings = HashMap::<&str, usize>::new();
+    let mut others = HashMap::<Box<str>, usize>::new();
     values
         .iter()
         .map(|value| {
-            let encoded = value.to_string();
-            let occurrence = occurrences.entry(encoded.clone()).or_default();
-            let id = format!("{encoded}:{}", *occurrence);
+            let mut id = value.to_string();
+            let occurrence = match value.as_str() {
+                Some(text) => strings.entry(text).or_default(),
+                None => others.entry(id.as_str().into()).or_default(),
+            };
+            write!(&mut id, ":{}", *occurrence).expect("writing to String cannot fail");
             *occurrence += 1;
             id.into()
         })
@@ -200,37 +208,42 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn string_tags(&self, spec: &Rc<FieldSpec>, cx: &Context<Self>) -> AnyElement {
-        let Some(values) = array(spec.effective()) else {
+    pub(super) fn string_tags(
+        &self,
+        path: &FieldPath,
+        field: &ConfigField,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(values) = array(self.draft.value(path).or(field.default.as_ref())) else {
             return div()
                 .text_sm()
                 .text_color(crate::ui::theme::warning_text(cx.theme()))
                 .child("Здесь сохранён не список. Проверьте значение в JSON.")
                 .into_any_element();
         };
-        let path = spec.path.clone();
-        let field = spec.field.clone();
-        let view = spec.view.clone();
+        let Some(TextInput::Line(input)) = self
+            .editors
+            .fields
+            .get(path)
+            .filter(|_| self.snapshot().is_some_and(|snapshot| snapshot.writable))
+            .map(|editor| &editor.input)
+        else {
+            return editor::read_only(field, values, cx);
+        };
+        let path = path.clone();
+        let view = cx.weak_entity();
         let revision = self.tag_revision();
         editor::render(
             Rc::new(editor::TagEditor {
                 key: format!("schema:{path:?}"),
                 values: values.to_vec(),
-                field: spec.field.clone(),
-                input: self
-                    .editors
-                    .fields
-                    .get(&spec.path)
-                    .filter(|_| self.snapshot().is_some_and(|snapshot| snapshot.writable))
-                    .and_then(|field| match &field.input {
-                        TextInput::Line(input) => Some(input.clone()),
-                        _ => None,
-                    }),
+                field: field.clone(),
+                input: Some(input.clone()),
                 revision,
-                apply: Rc::new(move |expected, edit, cx| {
+                apply: Rc::new(move |field, expected, edit, cx| {
                     view.update(cx, |this, cx| {
                         this.tag_revision() == revision
-                            && this.apply_tag_edit(&path, &field, expected, edit, cx)
+                            && this.apply_tag_edit(&path, field, expected, edit, cx)
                     })
                     .unwrap_or(false)
                 }),

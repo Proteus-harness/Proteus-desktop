@@ -1,6 +1,6 @@
 //! Rows for module `config_schema` fields.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{cell::LazyCell, collections::HashSet, rc::Rc};
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -119,11 +119,15 @@ impl SettingsView {
         let theme = cx.theme();
         let kind = field_kind(field);
         let text = self.editors.fields.get(path);
-        let spec = Rc::new(FieldSpec {
-            path: path.clone(),
-            field: field.clone(),
-            value: self.draft.value(path).cloned(),
-            view: cx.weak_entity(),
+        // Groups own their handlers. Do not clone their entire schema and
+        // draft subtree, or a text editor's value, just to draw the row.
+        let spec = LazyCell::new(|| {
+            Rc::new(FieldSpec {
+                path: path.clone(),
+                field: field.clone(),
+                value: self.draft.value(path).cloned(),
+                view: cx.weak_entity(),
+            })
         });
         let short = matches!(
             kind,
@@ -143,7 +147,7 @@ impl SettingsView {
         let vertical = matches!(fit, Fit::Below);
         let stretch = !matches!(fit, Fit::Fixed);
         let control = if tagged {
-            self.string_tags(&spec, cx)
+            self.string_tags(path, field, cx)
         } else {
             match kind {
                 FieldKind::Switch => {
@@ -211,7 +215,8 @@ impl SettingsView {
             )
             .children(error);
 
-        let changed = self.draft.value(path) != self.baseline.value(path);
+        let value = self.draft.value(path);
+        let changed = value != self.baseline.value(path);
         let reset = (changed || text.is_some_and(|editor| editor.error.is_some())).then(|| {
             let handler = spec.clone();
             reset_mark(
@@ -221,13 +226,13 @@ impl SettingsView {
                 cx,
             )
         });
-        let missing = self.required_field_hint(path, field, spec.value.as_ref(), cx);
+        let missing = self.required_field_hint(path, field, value, cx);
         let title = h_flex()
             .min_w_0()
             .gap_1()
             .items_center()
             .child(described(
-                spec.id("title"),
+                hashed_id("title", path),
                 field.title.clone().into(),
                 Some(field.description.clone().into()),
                 Some(path.dotted().into()),
@@ -303,14 +308,21 @@ fn choice_menu(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
             checked: spec.value.is_none(),
         });
     }
-    items.extend(options.iter().map(|choice| MenuOption {
-        label: choice.title.clone().into(),
-        value: Some(choice.value.clone()),
-        checked: spec.effective() == Some(&choice.value),
-    }));
+    for (index, choice) in options.iter().enumerate() {
+        items.push(MenuOption {
+            label: choice.title.clone().into(),
+            value: Some(index),
+            checked: spec.effective() == Some(&choice.value),
+        });
+    }
     let handler = spec.clone();
-    select_menu(spec.id("choice"), label, items, move |value, cx| {
-        handler.select_choice(value, cx)
+    select_menu(spec.id("choice"), label, items, move |index, cx| {
+        // Resolve the index in this menu's snapshot, never the live schema.
+        // select_choice still checks the value against the current options.
+        let FieldKind::Choice(options) = field_kind(&handler.field) else {
+            return;
+        };
+        handler.select_choice(index.map(|ix| options[ix].value.clone()), cx)
     })
 }
 

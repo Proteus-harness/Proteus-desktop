@@ -21,6 +21,7 @@ use std::{
     cell::{Cell, OnceCell},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
 };
 
 const PREFIX: &str = "agent-terminal:";
@@ -55,7 +56,8 @@ enum OutputPhase {
 }
 
 pub(super) struct Remote {
-    target: Target,
+    // Share one immutable address across polling, input, resize and stop.
+    target: Arc<Target>,
     target_id: OnceCell<String>,
     api: Api,
     workspace: WeakEntity<Workspace>,

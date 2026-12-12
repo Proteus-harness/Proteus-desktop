@@ -59,8 +59,8 @@ impl Workspace {
                         .max_w(rems(14.))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(crate::ui::fade::faded(caption.to_owned()))
-                        .tip_text(path.to_owned()),
+                        .child(crate::ui::fade::faded(caption))
+                        .tip_text(path),
                 )
             })
             .when(ready, |left| {

@@ -295,7 +295,7 @@ fn native_codex_reasoning_uses_the_same_display_role() {
         },
     });
     let key = transcript.entries()[0].key;
-    transcript.external_delta("turn", "reasoning-item", " thought", true, false);
+    transcript.external_delta("turn", "reasoning-item", " thought".into(), true, false);
     assert_eq!(transcript.entries()[0].role, Role::Reasoning);
     assert_eq!(transcript.entries()[0].key, key);
     assert_eq!(&*transcript.entries()[0].text, "native thought");

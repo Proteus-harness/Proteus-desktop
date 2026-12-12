@@ -54,13 +54,13 @@ fn apply(
     let change = match event {
         Event::ItemUpsert(item) => transcript.external_upsert(item),
         Event::TextDelta { id, turn_id, delta } => {
-            transcript.external_delta(turn_id, id, &delta, false, false)
+            transcript.external_delta(turn_id, id, delta, false, false)
         }
         Event::ReasoningDelta { id, turn_id, delta } => {
-            transcript.external_delta(turn_id, id, &delta, true, false)
+            transcript.external_delta(turn_id, id, delta, true, false)
         }
         Event::ToolOutputDelta { id, turn_id, delta } => {
-            transcript.external_delta(turn_id, id, &delta, false, true)
+            transcript.external_delta(turn_id, id, delta, false, true)
         }
         _ => Change::None,
     };

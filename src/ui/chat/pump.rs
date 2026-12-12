@@ -286,18 +286,16 @@ impl Chat {
                 change
             }
             AppServerEvent::PendingRequestsUpdated { snapshot } => {
-                if session.pending_cursor.accept_stream(
+                let accepted = session.pending_cursor.accept_stream(
                     &snapshot.session_id.to_string(),
                     &snapshot.stream_id,
                     snapshot.seq,
-                ) {
-                    let shown = session.pending.as_ref();
-                    for key in super::requests::request_keys(&snapshot) {
-                        if !shown.is_some_and(|shown| {
-                            super::requests::request_keys(shown).any(|old| old == key)
-                        }) {
-                            self.fresh_requests.mark(key);
-                        }
+                );
+                if accepted {
+                    for key in
+                        super::requests::new_request_keys(&snapshot, session.pending.as_deref())
+                    {
+                        self.fresh_requests.mark(key);
                     }
                     self.answers_in_flight.retain(|id| {
                         snapshot
@@ -316,6 +314,11 @@ impl Chat {
                 }
                 if let Some(pending) = &session.pending {
                     self.user_input.retain(pending);
+                }
+                // A rejected revision did not change session state. Don't
+                // project it into other windows or ask for another frame.
+                if !accepted {
+                    return false;
                 }
                 Change::None
             }

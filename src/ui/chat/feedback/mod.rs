@@ -86,17 +86,21 @@ impl Feedback {
     /// Successful HTTP acceptance alone does not remove the visible receipt:
     /// SSE can arrive later. A failure after a server echo must not restore an
     /// already delivered draft, even if the HTTP connection failed afterwards.
-    pub fn complete(&mut self, id: &str, success: bool, message_id: Option<MessageId>) -> bool {
-        let Some(index) = self.sends.iter().position(|send| send.id == id) else {
-            return false;
-        };
+    /// Return the receipt text for recovery only on an unconfirmed failure;
+    /// an image-only draft still needs restoring even when its text is empty.
+    pub fn complete(
+        &mut self,
+        id: &str,
+        success: bool,
+        message_id: Option<MessageId>,
+    ) -> Option<String> {
+        let index = self.sends.iter().position(|send| send.id == id)?;
         if success {
             self.sends[index].accepted = true;
             self.sends[index].message_id = message_id;
-            return false;
+            return None;
         }
-        self.sends.remove(index);
-        true
+        Some(self.sends.remove(index).text)
     }
 
     pub fn submitted(&mut self, text: &str, images: &[ImageRef]) {

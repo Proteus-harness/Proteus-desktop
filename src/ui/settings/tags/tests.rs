@@ -327,7 +327,7 @@ impl Render for TagLists {
                     field: field.clone(),
                     input: Some(self.inputs[index].clone()),
                     revision: (0, revision),
-                    apply: Rc::new(move |expected, edit, cx| {
+                    apply: Rc::new(move |_, expected, edit, cx| {
                         view.update(cx, |view, cx| {
                             if view.revision != revision || view.values[index] != expected {
                                 return false;

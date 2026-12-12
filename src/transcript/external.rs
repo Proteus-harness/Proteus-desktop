@@ -95,7 +95,7 @@ impl Transcript {
         &mut self,
         turn: impl Into<String>,
         id: impl Into<String>,
-        delta: &str,
+        delta: String,
         reasoning: bool,
         tool: bool,
     ) -> Change {
@@ -111,12 +111,13 @@ impl Transcript {
                     ItemKind::Tool {
                         name: "Инструмент".into(),
                         input: Value::Null,
-                        output: delta.into(),
+                        // The row budget counts bytes, not spare event capacity.
+                        output: delta.into_boxed_str().into_string(),
                     }
                 } else if reasoning {
-                    ItemKind::Reasoning { text: delta.into() }
+                    ItemKind::Reasoning { text: delta }
                 } else {
-                    ItemKind::Assistant { text: delta.into() }
+                    ItemKind::Assistant { text: delta }
                 },
             });
         };
@@ -143,16 +144,16 @@ impl Transcript {
         }
         if tool {
             if let Some(tool) = &mut entry.tool {
-                Arc::make_mut(tool)
-                    .result
-                    .get_or_insert_default()
-                    .push_str(&delta[..end]);
+                let result = &mut Arc::make_mut(tool).result;
+                // Only a whole, tightly sized first fragment can stay as-is.
+                if result.is_none() && delta.capacity() == end {
+                    *result = Some(delta);
+                } else {
+                    result.get_or_insert_default().push_str(&delta[..end]);
+                }
             }
         } else {
-            let mut text = String::with_capacity(entry.text.len() + end);
-            text.push_str(&entry.text);
-            text.push_str(&delta[..end]);
-            entry.text = text.into();
+            entry.text = super::join_text(&entry.text, &delta[..end]);
         }
         Change::Updated(index)
     }
@@ -353,14 +354,14 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.external_upsert(item("item:opaque", "turn/opaque", "a", false));
         let key = transcript.entries()[0].key;
-        transcript.external_delta("turn/opaque", "item:opaque", "b", false, false);
+        transcript.external_delta("turn/opaque", "item:opaque", "b".into(), false, false);
         transcript.external_upsert(item("item:opaque", "turn/opaque", "ab", true));
         assert_eq!(
             transcript.external_upsert(item("item:opaque", "turn/opaque", "ab", true)),
             Change::None
         );
         assert_eq!(
-            transcript.external_delta("turn/opaque", "item:opaque", "stale", false, false),
+            transcript.external_delta("turn/opaque", "item:opaque", "stale".into(), false, false),
             Change::None
         );
         assert_eq!(
@@ -389,10 +390,10 @@ mod tests {
     fn streaming_retention_is_utf8_bounded_and_unchanged_rows_share_text() {
         let mut transcript = Transcript::default();
         transcript.external_upsert(item("a", "t", "", false));
-        transcript.external_delta("t", "a", &"я".repeat(100_000), false, false);
+        transcript.external_delta("t", "a", "я".repeat(100_000), false, false);
         assert_eq!(transcript.entries()[0].text.len(), 128 * 1024);
         assert_eq!(
-            transcript.external_delta("t", "a", "ещё", false, false),
+            transcript.external_delta("t", "a", "ещё".into(), false, false),
             Change::None
         );
         let allocation = transcript.entries()[0].text.clone();
@@ -403,6 +404,36 @@ mod tests {
             &transcript.entries()[0].text
         ));
     }
+    #[::core::prelude::v1::test]
+    fn first_tool_fragment_reuses_only_the_kept_bytes() {
+        for placeholder in [false, true] {
+            let mut transcript = Transcript::default();
+            if placeholder {
+                transcript.external_delta("t", "tool", String::new(), false, true);
+            }
+            let fragment = "я".repeat(128).into_boxed_str().into_string();
+            let buffer = fragment.as_ptr();
+            transcript.external_delta("t", "tool", fragment, false, true);
+            let output = transcript.entries()[0]
+                .tool
+                .as_ref()
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap();
+            assert_eq!(output.as_ptr(), buffer);
+            assert_eq!(output, &"я".repeat(128));
+        }
+
+        let mut transcript = Transcript::default();
+        transcript.external_delta("t", "tool", String::new(), false, true);
+        let mut oversized = "x".repeat(MAX_DELTA_TEXT - 1);
+        oversized.push('я');
+        transcript.external_delta("t", "tool", oversized, false, true);
+        let tool = transcript.entries()[0].tool.as_ref().unwrap();
+        assert_eq!(tool.result.as_deref().unwrap().len(), MAX_DELTA_TEXT - 1);
+    }
+
     #[::core::prelude::v1::test]
     fn paging_deduplicates_and_reconciles_optimistic_key() {
         let mut transcript = Transcript::default();
@@ -516,7 +547,7 @@ mod tests {
                             _ => "long ".repeat(55),
                         };
                         bound = Some(text.len());
-                        live.external_delta("t", &id, &text, false, false)
+                        live.external_delta("t", &id, text, false, false)
                     }
                     3 => live.external_upsert(Item {
                         id: format!("tool-{id}"),
@@ -532,7 +563,7 @@ mod tests {
                     5 => {
                         let text = "out".repeat(31);
                         bound = Some(text.len());
-                        live.external_delta("t", &format!("tool-{id}"), &text, false, true)
+                        live.external_delta("t", &format!("tool-{id}"), text, false, true)
                     }
                     _ => live.external_upsert(item(&id, "t", &"я".repeat(700), true)),
                 };

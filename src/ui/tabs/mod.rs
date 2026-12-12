@@ -67,7 +67,15 @@ impl Workspace {
     ) -> R {
         let mut layout = self.layout.clone();
         layout.retain(|id| tab_available(id, cx));
-        let old = crate::ui::motion::plays(cx).then(|| layout.clone());
+        // Motion compares pane trees. Only a change during filtering
+        // needs a snapshot, and even that excludes the reopen stack.
+        let old = crate::ui::motion::plays(cx).then(|| {
+            if layout.root == self.layout.root {
+                Cow::Borrowed(&self.layout)
+            } else {
+                Cow::Owned(layout.display_snapshot())
+            }
+        });
         let result = change(&mut layout);
         if let Some(old) = old {
             self.tab_motion.record(&old, &layout);
@@ -82,7 +90,7 @@ impl Workspace {
             keep
         });
         self.document_titles.retain(|id, _| layout.contains(id));
-        self.sync_chats(&layout, cx);
+        self.sync_chats(Some(&layout), cx);
         self.layout = layout;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         cx.emit(HostEvent::NavigationChanged);

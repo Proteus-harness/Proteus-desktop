@@ -20,7 +20,7 @@ use crate::ui::kit::{ButtonLabel as _, Frame as _};
 use crate::ui::settings::widgets::hashed_id;
 use crate::ui::{drag, fade::faded, kit, reorder};
 
-pub(in crate::ui::settings) type Apply = Rc<dyn Fn(&[Value], Edit, &mut App) -> bool>;
+pub(in crate::ui::settings) type Apply = Rc<dyn Fn(&ConfigField, &[Value], Edit, &mut App) -> bool>;
 
 pub(in crate::ui::settings) struct TagEditor {
     pub key: String,
@@ -34,7 +34,7 @@ pub(in crate::ui::settings) struct TagEditor {
 impl TagEditor {
     fn edit(&self, edit: Edit, window: &mut Window, cx: &mut App) {
         let added = matches!(edit, Edit::Add(_) | Edit::AddSuggestion(_));
-        if (self.apply)(&self.values, edit, cx) && added {
+        if (self.apply)(&self.field, &self.values, edit, cx) && added {
             if let Some(input) = &self.input {
                 input.update(cx, |input, cx| input.set_value("", window, cx));
             }
@@ -61,21 +61,25 @@ impl Render for SuggestionPreview {
     }
 }
 
+pub(super) fn read_only(field: &ConfigField, values: &[Value], cx: &App) -> AnyElement {
+    v_flex()
+        .gap_2()
+        .items_start()
+        .children(
+            values
+                .iter()
+                .map(|value| tag_pill(tag_label(field, value), cx)),
+        )
+        .into_any_element()
+}
+
 pub(in crate::ui::settings) fn render(
     spec: Rc<TagEditor>,
     snapshot: Option<&ConfigBuilderSnapshot>,
     cx: &App,
 ) -> AnyElement {
     let Some(input) = &spec.input else {
-        return v_flex()
-            .gap_2()
-            .items_start()
-            .children(
-                spec.values
-                    .iter()
-                    .map(|value| tag_pill(tag_label(&spec.field, value), cx)),
-            )
-            .into_any_element();
+        return read_only(&spec.field, &spec.values, cx);
     };
     let ids = Rc::new(item_ids(&spec.values));
     let rows = spec

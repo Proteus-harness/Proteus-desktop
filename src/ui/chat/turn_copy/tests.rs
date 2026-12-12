@@ -246,7 +246,7 @@ fn copied_text_budget_counts_separators_and_never_truncates() {
 
 #[test]
 fn large_owned_prefix_and_newer_resident_text_have_one_separator_each() {
-    let older = "Я".repeat(MIN_OWNED_PART / 2);
+    let older = "Я".repeat(64 * 1024);
     let mut parts = Parts::default();
     parts.push(" last 🦀 ".into()).unwrap();
     parts.push("".into()).unwrap();
@@ -256,4 +256,15 @@ fn large_owned_prefix_and_newer_resident_text_have_one_separator_each() {
         parts.finish().unwrap(),
         format!("{older}\n\nmiddle\n\n last 🦀 ")
     );
+}
+
+#[test]
+fn copied_parts_preserve_each_wire_fragment_and_skip_blank_gaps() {
+    let mut parts = Parts::default();
+    parts.push("tail".into()).unwrap();
+    parts.push_owned(" last ".into()).unwrap();
+    parts.push_owned("  \n".into()).unwrap();
+    parts.push_owned("🦀".into()).unwrap();
+    parts.push_owned("first".into()).unwrap();
+    assert_eq!(parts.finish().unwrap(), "first\n\n🦀\n\n last \n\ntail");
 }

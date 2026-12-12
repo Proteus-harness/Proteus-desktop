@@ -32,7 +32,7 @@ impl Remote {
         let grid = Grid::new(80, 24);
         let tty = target.terminal.tty;
         let mut view = Self {
-            target,
+            target: target.into(),
             target_id: Default::default(),
             api,
             workspace,

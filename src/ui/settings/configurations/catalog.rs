@@ -86,8 +86,6 @@ pub(super) fn discover(root: Option<PathBuf>, current: Option<PathBuf>) -> Catal
     };
     let current = current.and_then(|path| path.canonicalize().ok());
     let mut catalog = Catalog::default();
-    let mut directories = HashSet::new();
-    let mut files = HashSet::new();
     let mut entries = 0;
     let mut metadata_bytes = 0;
     scan(
@@ -95,19 +93,13 @@ pub(super) fn discover(root: Option<PathBuf>, current: Option<PathBuf>) -> Catal
         &root,
         0,
         &current,
-        &mut directories,
-        &mut files,
+        &mut HashSet::new(),
+        &mut HashSet::new(),
         &mut entries,
         &mut metadata_bytes,
         &mut catalog,
     );
-    let mut names = HashMap::new();
-    for file in &catalog.files {
-        *names.entry(file.display_name().to_owned()).or_insert(0) += 1;
-    }
-    for file in &mut catalog.files {
-        file.duplicate_name = names[file.display_name()] > 1;
-    }
+    mark_duplicate_names(&mut catalog.files);
     catalog.files.sort_by(|a, b| {
         a.display_name()
             .to_lowercase()
@@ -115,6 +107,20 @@ pub(super) fn discover(root: Option<PathBuf>, current: Option<PathBuf>) -> Catal
             .then_with(|| a.relative.cmp(&b.relative))
     });
     catalog
+}
+
+fn mark_duplicate_names(files: &mut [ConfigFile]) {
+    let mut seen = HashMap::new();
+    let mut duplicates = vec![false; files.len()];
+    for (index, file) in files.iter().enumerate() {
+        if let Some(previous) = seen.insert(file.display_name(), index) {
+            duplicates[previous] = true;
+            duplicates[index] = true;
+        }
+    }
+    for (file, duplicate) in files.iter_mut().zip(duplicates) {
+        file.duplicate_name = duplicate;
+    }
 }
 
 fn scan(
@@ -167,7 +173,16 @@ fn scan(
         }
         *visited_entries += 1;
         match entry {
-            Ok(entry) => paths.push(entry.path()),
+            Ok(entry) => {
+                let path = entry.path();
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !ignored(name))
+                {
+                    paths.push(path);
+                }
+            }
             Err(error) => {
                 catalog
                     .problem
@@ -178,12 +193,6 @@ fn scan(
     paths.sort();
     let profiles = depth == 0 || directory.file_name().is_some_and(|name| name == "configs");
     for path in paths {
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if ignored(name) {
-            continue;
-        }
         // Both branches classify the symlink target from the same lookup.
         let Ok(metadata) = path.metadata() else {
             continue;
@@ -212,11 +221,15 @@ fn scan(
                     "Глубина списка ограничена; другой файл можно выбрать вручную".into()
                 });
             }
-        } else if profiles && config_file(&path) && kind.is_file() {
+        } else if profiles
+            && kind.is_file()
+            && let Some(name) = config_file_name(&path)
+        {
             let Ok(physical) = path.canonicalize() else {
                 continue;
             };
-            if !files.insert(physical.clone()) {
+            let is_current = current.as_ref() == Some(&physical);
+            if !files.insert(physical) {
                 continue;
             }
             let metadata = profile_metadata(&path, metadata_bytes, &mut catalog.problem);
@@ -227,7 +240,7 @@ fn scan(
                     .display()
                     .to_string(),
                 name: name.to_owned(),
-                current: current.as_ref() == Some(&physical),
+                current: is_current,
                 title: metadata.title,
                 entrypoint: metadata.entrypoint,
                 duplicate_name: false,
@@ -285,22 +298,28 @@ fn profile_metadata(
     } else {
         toml::from_str::<Metadata>(source).ok()
     };
+    drop(data);
     let mut profile = parsed.unwrap_or_default().profile;
-    profile.title = profile
-        .title
-        .map(|title| title.trim().to_owned())
-        .filter(|title| !title.is_empty());
+    profile.title = profile.title.and_then(|title| {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            None
+        } else if trimmed.len() == title.capacity() {
+            // Reuse the parsed string only if it has no outer whitespace or spare capacity.
+            Some(title)
+        } else {
+            Some(trimmed.to_owned())
+        }
+    });
     profile
 }
 
-fn config_file(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|extension| extension.to_str()),
-        Some("toml" | "json")
-    ) && path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| !name.contains(".example.") && !name.starts_with("example."))
+fn config_file_name(path: &Path) -> Option<&str> {
+    if !matches!(path.extension()?.to_str()?, "toml" | "json") {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    (!name.contains(".example.") && !name.starts_with("example.")).then_some(name)
 }
 
 fn ignored(name: &str) -> bool {

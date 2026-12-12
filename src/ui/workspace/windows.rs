@@ -264,9 +264,7 @@ impl WindowGroup {
                     && if tabs::is_chat(id) {
                         spaces.contains(id)
                     } else if let Some(root) = root {
-                        spaces
-                            .root_layouts()
-                            .any(|(owner, layout)| owner == root && layout.contains(id))
+                        spaces.contains_in_root(root, id)
                     } else {
                         spaces.active_root().is_none() && spaces.active_layout().contains(id)
                     }

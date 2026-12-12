@@ -98,12 +98,19 @@ fn required_chats(saved: &TabLayout) -> Vec<ChatKey> {
 /// The area owner supplies extension context even when its tab is hidden or
 /// detached. Focusing a child chat must not replace that context after restart.
 fn required_chats_with_owner(saved: &TabLayout, owner: Option<&str>) -> Vec<ChatKey> {
-    let active = saved.active_chat(None);
-    let mut required: Vec<_> = saved
-        .chats()
-        .filter(|id| saved.is_visible(id) || active.as_deref() == Some(*id))
-        .filter_map(tabs::chat_key)
-        .collect();
+    let command = saved.active_chat(None);
+    let mut required = Vec::new();
+    // Each tab belongs to one pane. Keep a hidden command chat in reading
+    // order rather than appending it after all visible chats.
+    for pane in saved.panes() {
+        for id in &pane.tabs {
+            if (pane.active.as_ref() == Some(id) || command.as_ref() == Some(id))
+                && let Some(key) = tabs::chat_key(id)
+            {
+                required.push(key);
+            }
+        }
+    }
     if let Some(owner) = owner.and_then(tabs::chat_key)
         && !required.contains(&owner)
     {

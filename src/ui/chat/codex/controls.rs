@@ -16,14 +16,38 @@ fn model_index(models: &[Model], selected: Option<&str>) -> Option<usize> {
     }
 }
 
-fn plan_steps(binding: &Binding) -> Option<&[Value]> {
-    binding
-        .plan
-        .as_ref()
-        .and_then(|plan| plan.get("plan"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .filter(|steps| !steps.is_empty())
+/// The retained dock needs the captions and icons, not the event envelope.
+pub(super) struct Plan(Box<[(String, StepStatus)]>);
+
+impl Plan {
+    pub(super) fn project(mut update: Value) -> Option<Self> {
+        let Value::Array(rows) = update.get_mut("plan")?.take() else {
+            return None;
+        };
+        // Visibility follows the original array, even if all rows are malformed.
+        if rows.is_empty() {
+            return None;
+        }
+        let steps = rows.into_iter().filter_map(|mut row| {
+            let Value::String(step) = row.get_mut("step")?.take() else {
+                return None;
+            };
+            let status = match row.get("status").and_then(Value::as_str) {
+                Some("completed") => StepStatus::Completed,
+                Some("inProgress") => StepStatus::InProgress,
+                _ => StepStatus::Pending,
+            };
+            Some((step, status))
+        });
+        Some(Self(steps.collect()))
+    }
+
+    fn steps(&self) -> impl Iterator<Item = PlanStep<'_>> {
+        self.0.iter().map(|(step, status)| PlanStep {
+            step,
+            status: *status,
+        })
+    }
 }
 
 impl Chat {
@@ -58,7 +82,8 @@ impl Chat {
             move |menu, _, _| {
                 models.iter().fold(menu, |menu, model| {
                     let chat = chat.clone();
-                    let model = model.clone();
+                    // Capture the choice, not the full model and all its effort options.
+                    let choice = crate::conversations::CodexSelection::for_model(model, None);
                     menu.item(
                         crate::ui::selection::menu_option(
                             model.title.clone(),
@@ -70,11 +95,8 @@ impl Chat {
                                     return;
                                 }
                                 let binding = this.codex.as_mut().unwrap();
-                                binding.model = Some(model.model.clone());
-                                binding.effort = model
-                                    .efforts
-                                    .contains(&model.default_effort)
-                                    .then(|| model.default_effort.clone());
+                                binding.model = Some(choice.model.clone());
+                                binding.effort = choice.effort.clone();
                                 this.remember_codex_selection(cx);
                                 cx.notify();
                             })
@@ -136,7 +158,11 @@ impl Chat {
         .floating();
         let pending = self.render_codex_requests(window, cx);
         let error = self.session.link_error.clone();
-        let plan = self.codex.as_ref().and_then(plan_steps).map(|_| {
+        let plan = self
+            .codex
+            .as_ref()
+            .and_then(|binding| binding.plan.as_ref());
+        let plan = plan.map(|_| {
             let chat = cx.weak_entity();
             crate::ui::context::menu_button(
                 "codex-plan-menu",
@@ -156,19 +182,9 @@ impl Chat {
                                 .min((motion::popup_inner_width(window) - px(24.)).max(px(0.)));
                             let steps = chat
                                 .upgrade()
-                                .and_then(|chat| chat.read(cx).codex.as_ref().and_then(plan_steps))
+                                .and_then(|chat| chat.read(cx).codex.as_ref()?.plan.as_ref())
                                 .into_iter()
-                                .flatten()
-                                .filter_map(|step| {
-                                    Some(PlanStep {
-                                        step: step.get("step")?.as_str()?,
-                                        status: match step.get("status").and_then(Value::as_str) {
-                                            Some("completed") => StepStatus::Completed,
-                                            Some("inProgress") => StepStatus::InProgress,
-                                            _ => StepStatus::Pending,
-                                        },
-                                    })
-                                });
+                                .flat_map(Plan::steps);
                             div()
                                 .w(width)
                                 .child(super::super::tool_row::plan_list(steps, cx))
@@ -213,6 +229,38 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::{Model, model_index};
+
+    #[test]
+    fn codex_plan_keeps_menu_visibility_and_protocol_statuses() {
+        use super::{Plan, StepStatus::*};
+        use serde_json::json;
+
+        for update in [
+            json!({"preview":"…","truncated":true}),
+            json!({"plan":[]}),
+            json!({"plan":null}),
+        ] {
+            assert!(Plan::project(update).is_none());
+        }
+        let malformed = Plan::project(json!({"plan":[null, {"step":false}]})).unwrap();
+        assert_eq!(malformed.steps().count(), 0);
+        let plan = Plan::project(json!({"plan":[
+            {"step":"A", "status":"completed"}, null, {"step":"Б", "status":"inProgress"},
+            {"step":"", "status":"in_progress"}, {"step":"A"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            plan.steps()
+                .map(|row| (row.step, row.status))
+                .collect::<Vec<_>>(),
+            [
+                ("A", Completed),
+                ("Б", InProgress),
+                ("", Pending),
+                ("A", Pending)
+            ]
+        );
+    }
 
     #[test]
     fn explicit_model_and_catalog_default_choose_the_first_matching_row() {

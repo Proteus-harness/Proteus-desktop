@@ -404,9 +404,9 @@ fn tooltip_content(
         description.filter(|text| hints.description && !text.is_empty() && Some(*text) != title);
     let shortcut = keys.filter(|text| hints.shortcut && !text.is_empty());
     (title.is_some() || description.is_some() || shortcut.is_some()).then(|| TooltipContent {
-        title: title.map(|text| text.to_owned().into()),
-        description: description.map(|text| text.to_owned().into()),
-        shortcut: shortcut.map(|text| text.to_owned().into()),
+        title: title.map(Into::into),
+        description: description.map(Into::into),
+        shortcut: shortcut.map(Into::into),
         context: None,
     })
 }
@@ -426,7 +426,7 @@ pub(crate) fn caption_hint_content(
         return None;
     }
     Some(TooltipContent {
-        context: context.map(|text| text.to_owned().into()),
+        context: context.map(Into::into),
         ..content.unwrap_or_default()
     })
 }
@@ -456,8 +456,8 @@ pub(super) fn button_hints(
         let description = description.clone();
         let keys = keys.clone();
         button.tip_content_observing_focus(
-            context.on_hover.clone(),
-            Some(context.focus_handle.clone()),
+            context.on_hover,
+            Some(context.focus_handle),
             move |cx| {
                 tooltip_content(
                     prefs::visual(cx).hints,
@@ -492,12 +492,8 @@ pub(crate) trait Hint: Sized {
 
 impl Hint for Button {
     fn hint_keys(self, text: &str, keys: Option<&str>, _: &App) -> Self {
-        let button = self.named_icon(text.to_owned());
-        button_hints(
-            button,
-            Some(text.to_owned().into()),
-            keys.map(|keys| keys.to_owned().into()),
-        )
+        let text = SharedString::from(text);
+        button_hints(self.named_icon(&text), Some(text), keys.map(Into::into))
     }
 }
 

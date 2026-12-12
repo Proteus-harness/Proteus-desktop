@@ -1,6 +1,8 @@
 //! Bounded display projection of the app-server protocol. No transcript cache.
 use super::{Event, Item, ItemKind, Model, Summary};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 
@@ -80,11 +82,27 @@ fn json_text(value: &Value) -> String {
     text
 }
 
+// Move already projected fields without serializing them again. Direct
+// insertion also avoids a temporary sort buffer with the default BTreeMap.
+fn display_object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    let mut object = serde_json::Map::with_capacity(N);
+    for (key, value) in fields {
+        object.insert(key.into(), value);
+    }
+    Value::Object(object)
+}
+
 fn display_json(value: &Value) -> Value {
-    let (preview, truncated) = json_preview(value);
+    let (mut preview, truncated) = json_preview(value);
     if truncated {
-        json!({"preview":preview, "truncated":true})
+        // Move only the visible prefix, not spare formatter capacity.
+        preview.shrink_to_fit();
+        display_object([
+            ("preview", Value::String(preview)),
+            ("truncated", Value::Bool(true)),
+        ])
     } else {
+        drop(preview);
         value.clone()
     }
 }
@@ -203,7 +221,11 @@ fn item_with_primary_text(
         },
         "commandExecution" => ItemKind::Tool {
             name: "shell".into(),
-            input: json!({"command":text(value,"command"),"cwd":text(value,"cwd"),"processId":value.get("processId")}),
+            input: display_object([
+                ("command", Value::String(text(value, "command"))),
+                ("cwd", Value::String(text(value, "cwd"))),
+                ("processId", value["processId"].clone()),
+            ]),
             output: primary_text.unwrap_or_else(|| text(value, "aggregatedOutput")),
         },
         "fileChange" => ItemKind::Tool {
@@ -228,12 +250,18 @@ fn item_with_primary_text(
         },
         "collabAgentToolCall" => ItemKind::Tool {
             name: text(value, "tool"),
-            input: json!({"prompt":text(value,"prompt"),"receiverThreadIds":display_json(&value["receiverThreadIds"])}),
+            input: display_object([
+                ("prompt", Value::String(text(value, "prompt"))),
+                (
+                    "receiverThreadIds",
+                    display_json(&value["receiverThreadIds"]),
+                ),
+            ]),
             output: json_text(&value["agentsStates"]),
         },
         "webSearch" => ItemKind::Tool {
             name: "web_search".into(),
-            input: json!({"query":text(value,"query")}),
+            input: display_object([("query", Value::String(text(value, "query")))]),
             output: String::new(),
         },
         "functionCallOutput" => ItemKind::Tool {

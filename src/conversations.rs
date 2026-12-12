@@ -227,6 +227,22 @@ pub struct CodexSelection {
     pub effort: Option<String>,
 }
 
+impl CodexSelection {
+    /// Use a supported saved effort first, then a supported catalog default.
+    /// An explicit menu pick has no saved preference for this row.
+    pub(crate) fn for_model(model: &crate::agents::codex::Model, preferred: Option<&str>) -> Self {
+        let effort = preferred
+            .into_iter()
+            .chain([model.default_effort.as_str()])
+            .find(|&effort| model.efforts.iter().any(|value| value == effort))
+            .map(str::to_owned);
+        Self {
+            model: model.model.clone(),
+            effort,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CodexSelections {
@@ -258,20 +274,7 @@ impl CodexSelections {
             .get(thread)
             .or_else(|| is_new.then_some(self.last.as_ref()).flatten())?;
         let model = models.iter().find(|model| model.model == saved.model)?;
-        Some(CodexSelection {
-            model: model.model.clone(),
-            effort: saved
-                .effort
-                .as_ref()
-                .filter(|effort| model.efforts.contains(effort))
-                .cloned()
-                .or_else(|| {
-                    model
-                        .efforts
-                        .contains(&model.default_effort)
-                        .then(|| model.default_effort.clone())
-                }),
-        })
+        Some(CodexSelection::for_model(model, saved.effort.as_deref()))
     }
 }
 
@@ -515,6 +518,22 @@ mod tests {
             Some("medium")
         );
     }
+    #[test]
+    fn choosing_a_catalog_row_uses_only_its_supported_default() {
+        let mut row = models().remove(0);
+        let pick = CodexSelection::for_model(&row, None);
+        assert_eq!(pick.model, row.model);
+        assert_eq!(pick.effort.as_deref(), Some("medium"));
+        row.default_effort = "removed".into();
+        assert_eq!(CodexSelection::for_model(&row, None).effort, None);
+        assert_eq!(
+            CodexSelection::for_model(&row, Some("high"))
+                .effort
+                .as_deref(),
+            Some("high")
+        );
+    }
+
     #[test]
     fn explicit_codex_thread_preferences_have_a_bounded_recent_cache() {
         let mut preferences = CodexSelections::default();

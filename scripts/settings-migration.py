@@ -92,10 +92,33 @@ def read_settings(path):
     return path.read_bytes()
 
 
+def _settings_json(value):
+    # Pretty printing can produce many short fragments. Encode directly into
+    # the payload rather than keeping all fragments and a joined Unicode copy.
+    import io
+
+    output = io.BytesIO()
+    encoder = json.JSONEncoder(ensure_ascii=False, indent=2)
+    try:
+        for part in encoder.iterencode(value):
+            if len(part) <= 65536:
+                output.write(part.encode())
+            else:
+                # One large text value can itself be a single fragment.
+                for start in range(0, len(part), 65536):
+                    output.write(part[start:start + 65536].encode())
+    except UnicodeEncodeError:
+        # Preserve the full-document position for an invalid escaped surrogate.
+        output.close()
+        return (encoder.encode(value) + '\n').encode()
+    output.write(b'\n')
+    return output.getvalue()
+
+
 def _portable_preferences(preferences):
     for key in WINDOW_STATE:
         preferences.pop(key, None)
-    return (json.dumps(preferences, ensure_ascii=False, indent=2) + '\n').encode()
+    return _settings_json(preferences)
 
 
 def _export_data(path, preferences_source):
@@ -253,7 +276,11 @@ def relocate(data, suffix, mappings, *, preferences_at=None):
                 moved[target] = visit(child)
             return moved
         if isinstance(value, list):
-            return [visit(child) for child in value]
+            # The decoder owns this list. Replace each row as we go so earlier
+            # source subtrees need not survive the whole relocation.
+            for index, child in enumerate(value):
+                value[index] = visit(child)
+            return value
         return path_value(value) if isinstance(value, str) else value
 
     if suffix not in ('.json', '.toml'):
@@ -264,7 +291,7 @@ def relocate(data, suffix, mappings, *, preferences_at=None):
         value = visit(value)
         if preferences_at is not None:
             preserve_window_state(value, preferences_at)
-        return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode()
+        return _settings_json(value)
 
     def literal(match):
         token = match.group()

@@ -346,13 +346,13 @@ impl Chat {
                         );
                     }
                     let choices = choices(request);
+                    let unsupported = choices.is_empty();
                     let mut actions = h_flex().gap_2().flex_wrap();
-                    for (index, (label, response)) in choices.iter().enumerate() {
+                    for (index, (label, response)) in choices.into_iter().enumerate() {
                         let id = request.id.clone();
-                        let response = response.clone();
                         actions = actions.child(
                             kit::button(SharedString::from(format!("codex-choice-{rid}-{index}")))
-                                .faded_label(label.clone())
+                                .faded_label(label)
                                 .small()
                                 .disabled(responding)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -360,7 +360,7 @@ impl Chat {
                                 })),
                         );
                     }
-                    if choices.is_empty() {
+                    if unsupported {
                         card = card.child(
                             div()
                                 .text_xs()

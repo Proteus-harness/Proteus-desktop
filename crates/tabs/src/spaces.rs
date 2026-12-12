@@ -91,6 +91,13 @@ impl ChatSpaces {
         self.all_layouts().any(|layout| layout.contains(id))
     }
 
+    /// A document id may be open in several independent chat areas.
+    pub fn contains_in_root(&self, root: &str, id: &str) -> bool {
+        self.roots
+            .get(root)
+            .is_some_and(|layout| layout.contains(id))
+    }
+
     /// A document or child tab can still use its area's root chat as context.
     /// Empty areas retain their layout and reopen history without a live chat.
     pub fn needs_chat(&self, id: &str) -> bool {

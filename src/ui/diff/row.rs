@@ -44,7 +44,7 @@ fn full(line: &Line, cx: &App) -> Div {
         .text_xs()
         .bg(cx.theme().muted.opacity(0.5))
         .text_color(cx.theme().muted_foreground)
-        .child(faded(line.text.clone()))
+        .child(faded(line.text.as_str()))
 }
 
 fn number(value: Option<usize>, cx: &App) -> Div {

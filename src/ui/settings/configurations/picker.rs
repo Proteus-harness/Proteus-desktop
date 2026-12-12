@@ -172,39 +172,39 @@ impl Render for ConfigPicker {
     }
 }
 
-fn choices(files: Vec<catalog::ConfigFile>) -> Vec<Choice<ConfigRow>> {
-    let mut entrypoints = Vec::with_capacity(files.len());
-    let mut helpers = Vec::new();
-    for file in files {
-        let rows = if file.entrypoint {
-            &mut entrypoints
-        } else {
-            &mut helpers
-        };
-        let detail = if !file.duplicate_name {
-            None
-        } else if file.title.is_some() {
-            Some(file.relative.as_str())
-        } else {
-            std::path::Path::new(&file.relative)
-                .parent()
-                .and_then(|parent| parent.to_str())
-        };
-        rows.push(Choice {
-            // Search still finds the source filename/path when the row has a
-            // friendly title. No path is painted into its primary caption.
-            label: format!("{} {} {}", file.display_name(), file.name, file.relative).into(),
-            selected: file.current,
-            value: ConfigRow {
-                detail: detail.filter(|s| !s.is_empty()).map(Into::into),
-                title: file.title.unwrap_or(file.name).into(),
-                path: file.path,
-            },
-            group: None,
-        });
+fn choices(mut files: Vec<catalog::ConfigFile>) -> Vec<Choice<ConfigRow>> {
+    // Keep the catalog order within each group; helpers stay in the input buffer.
+    let mut rows = Vec::with_capacity(files.len());
+    let entrypoints = files.extract_if(.., |file| file.entrypoint);
+    rows.extend(entrypoints.map(config_choice));
+    rows.extend(files.into_iter().map(config_choice));
+    rows
+}
+
+fn config_choice(file: catalog::ConfigFile) -> Choice<ConfigRow> {
+    let detail = if !file.duplicate_name {
+        None
+    } else if file.title.is_some() {
+        Some(file.relative.as_str())
+    } else {
+        std::path::Path::new(&file.relative)
+            .parent()
+            .and_then(|parent| parent.to_str())
+    };
+    Choice {
+        // Search still finds the source filename/path when the row has a
+        // friendly title. No path is painted into its primary caption.
+        label: [file.display_name(), &file.name, &file.relative]
+            .join(" ")
+            .into(),
+        selected: file.current,
+        value: ConfigRow {
+            detail: detail.filter(|s| !s.is_empty()).map(Into::into),
+            title: file.title.unwrap_or(file.name).into(),
+            path: file.path,
+        },
+        group: None,
     }
-    entrypoints.extend(helpers);
-    entrypoints
 }
 
 #[cfg(test)]

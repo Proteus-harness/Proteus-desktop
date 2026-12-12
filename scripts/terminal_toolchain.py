@@ -96,7 +96,10 @@ def flatten_archive(source: Path, destination: Path) -> None:
     with (_staged_archive(destination, ".partial") as temporary,
           tarfile.open(source) as archive,
           tarfile.open(temporary, "w:gz", compresslevel=6) as output):
-        for member in archive:
+        while (member := archive.next()) is not None:
+            # Single pass: read regular files by TarInfo and copy links as
+            # headers. Neither side needs an index of previous entries.
+            archive.members.clear()
             if member.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
                 continue
             parts = PurePosixPath(member.name).parts
@@ -111,6 +114,7 @@ def flatten_archive(source: Path, destination: Path) -> None:
             contents = archive.extractfile(member) if member.isfile() else None
             member.name = "/".join(parts[1:])
             output.addfile(member, contents)
+            output.members.clear()
 
 
 def _version(zig: str, environ: dict[str, str]) -> str:

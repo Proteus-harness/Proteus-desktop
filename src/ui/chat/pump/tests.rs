@@ -434,22 +434,23 @@ fn question_submission_keeps_draft_on_error_and_blocks_repeats_until_snapshot() 
     chat.update(cx, |chat, cx| {
         assert!(chat.answers_in_flight.contains("request"));
         chat.submit_user_input("request", AnswerAction::Dismiss, cx);
-        for seq in [1, 2] {
+        for (seq, accepted) in [(1, true), (1, false), (0, false), (2, true)] {
             pending.seq = seq;
-            if seq == 2 {
-                pending.user_inputs.clear();
-            }
-            chat.apply(
+            let shown = chat.apply(
                 PumpItem::Event(Box::new(AppServerEvent::PendingRequestsUpdated {
                     snapshot: Box::new(pending.clone()),
                 })),
                 cx,
             );
-            assert_eq!(chat.answers_in_flight.contains("request"), seq == 1);
+            assert_eq!(shown, accepted);
+            let waiting = seq != 2;
+            assert_eq!(chat.answers_in_flight.contains("request"), waiting);
             assert_eq!(
                 chat.user_input.is_selected("request", "q", "choice"),
-                seq == 1
+                waiting
             );
+            // Only the next accepted revision may remove the question.
+            pending.user_inputs.clear();
         }
     });
 }

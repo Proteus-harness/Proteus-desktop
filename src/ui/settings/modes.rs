@@ -168,21 +168,14 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         if !editable {
             let mut rows = vec![
-                row(
-                    "Имя",
-                    None,
-                    div().text_sm().child(faded(id.to_owned())),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
+                row("Имя", None, div().text_sm().child(faded(id)), false, cx).into_any_element(),
             ];
             if let Some(title) = &mode.title {
                 rows.push(
                     row(
                         "Название",
                         None,
-                        div().text_sm().child(faded(title.clone())),
+                        div().text_sm().child(faded(title)),
                         false,
                         cx,
                     )
@@ -421,7 +414,7 @@ impl SettingsView {
                             field,
                             input,
                             revision,
-                            apply: Rc::new(move |expected, edit, cx| {
+                            apply: Rc::new(move |_, expected, edit, cx| {
                                 view.update(cx, |this, cx| {
                                     this.tag_revision() == revision
                                         && this.apply_behavior_tag_edit(

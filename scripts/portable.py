@@ -397,9 +397,9 @@ def _update(args, selected, portable):
                     # The first installer replaces the complete tree before any
                     # later selected component can consume it.
                     ignore = _ignore_replaced_extensions(base)
-                elif selected == ("modules",) and base == portable:
-                    # Worker names depend on manifests; only plan from the
-                    # installed base covered by this update's lock.
+                elif selected[:1] == ("modules",) and base == portable:
+                    # clear_modules runs before any other installer can use the
+                    # old workers. Only plan from the locked, installed base.
                     ignore = _ignore_replaced_module_workers(base)
             shutil.copytree(base, stage, dirs_exist_ok=True, symlinks=True, ignore=ignore)
         if selected:

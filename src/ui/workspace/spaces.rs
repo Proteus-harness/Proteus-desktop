@@ -142,11 +142,10 @@ impl Workspace {
         let views = self.take_space_views();
         self.parked_spaces.insert(previous, views);
         self.spaces.select(root);
-        let layout = self.spaces.active_layout_snapshot();
-        self.layout = layout.as_ref().clone();
+        self.layout = self.spaces.active_layout().clone();
         self.restore_space_views(Some(root.to_owned()));
         let notice = self.notice.take();
-        let session_opened = self.sync_chats(&layout, cx);
+        let session_opened = self.sync_chats(None, cx);
         self.notice = notice;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         // An area switch still changes extension context when the tab ID stays
@@ -174,8 +173,7 @@ impl Workspace {
         let owner = self.spaces.owner_of_chat(id).map(str::to_owned);
         self.spaces.extract_chat(id);
         self.layout = self.spaces.active_layout().clone();
-        let layout = self.layout.clone();
-        self.sync_chats(&layout, cx);
+        self.sync_chats(None, cx);
         if owner.as_deref() == self.spaces.active_root() {
             self.notice = Some(message.into());
         } else if let Some(parked) = self.parked_spaces.get_mut(&owner) {
@@ -215,8 +213,7 @@ impl Workspace {
         self.parked_spaces
             .retain(|root, _| root.as_ref().is_none_or(|root| !ids.contains(root)));
         self.layout = self.spaces.active_layout().clone();
-        let layout = self.layout.clone();
-        self.sync_chats(&layout, cx);
+        self.sync_chats(None, cx);
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         cx.emit(HostEvent::SessionOpened);
         cx.emit(HostEvent::NavigationChanged);

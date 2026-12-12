@@ -136,14 +136,14 @@ impl SettingsView {
         let Some(next) = tags::edited(expected, edit) else {
             return false;
         };
-        let Some(next) = next
-            .iter()
-            .map(|value| value.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return false;
-        };
-        kind.set(mode, Some(next));
+        let mut values = Vec::with_capacity(next.len());
+        for value in next {
+            let Value::String(text) = value else {
+                return false;
+            };
+            values.push(text);
+        }
+        kind.set(mode, Some(values));
         self.draft_changed(cx);
         true
     }

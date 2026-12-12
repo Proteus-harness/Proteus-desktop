@@ -62,15 +62,16 @@ impl Item<'_> {
         if query.is_empty() {
             return true;
         }
+        // Lowercase each field at most once across words, trying long descriptions last.
         let search_fields = [
             self.entry.id.as_str(),
             &self.entry.title,
-            &self.entry.description,
             self.entry.kind.title(),
             self.category().unwrap_or_default(),
             &self.catalog.title,
+            &self.entry.description,
         ]
-        .map(str::to_lowercase);
+        .map(|field| std::cell::LazyCell::new(move || field.to_lowercase()));
         query
             .split_whitespace()
             .all(|word| search_fields.iter().any(|field| field.contains(word)))

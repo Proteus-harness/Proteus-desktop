@@ -174,7 +174,8 @@ pub fn spawn_pump(api: Api, session_dir: std::path::PathBuf) -> async_channel::R
         .name("proteus-events".into())
         .spawn(move || {
             let mut delay = RECONNECT_DELAY;
-            loop {
+            // Startup may discard the receiver before this thread first runs.
+            while !tx.is_closed() {
                 let error = match api.events(&session_dir) {
                     Ok(mut stream) => {
                         if tx.send_blocking(PumpItem::Connected).is_err() {

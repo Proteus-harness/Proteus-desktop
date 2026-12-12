@@ -327,7 +327,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let layout = self.tab_layout(cx);
-        self.sync_chats(&layout, cx);
+        self.sync_chats(Some(&layout), cx);
         cx.emit(HostEvent::ContextChanged);
         if pending::may_focus(
             &layout,
@@ -680,14 +680,20 @@ impl Workspace {
 
     /// Drops chats whose tabs closed and follows the layout to the active
     /// chat; extensions reread the session when it changes.
-    /// Returns whether this already emitted SessionOpened.
-    pub(super) fn sync_chats(&mut self, layout: &TabLayout, cx: &mut Context<Self>) -> bool {
+    /// Use the installed layout unless the caller has a filtered view or
+    /// a pending edit. Returns whether this already emitted SessionOpened.
+    pub(super) fn sync_chats(
+        &mut self,
+        layout_override: Option<&TabLayout>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.chats.retain(|id, chat| {
             self.spaces.needs_chat(id)
                 || (self.spaces.owner_of_chat(id) == Some(id.as_str())
                     && chat.view.read(cx).has_unfinished_work(cx))
         });
         self.opening_views.retain(|id, _| self.spaces.contains(id));
+        let layout = layout_override.unwrap_or(&self.layout);
         self.release_hidden_chat_activities(layout, cx);
         // A load owns its subscription until its acknowledgement arrives.
         // A quick reopen must reuse it instead of registering the same thread

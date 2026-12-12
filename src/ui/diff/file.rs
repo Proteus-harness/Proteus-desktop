@@ -63,12 +63,12 @@ impl DiffView {
                 div()
                     .min_w_0()
                     .flex_shrink(1.)
-                    .child(caption("diff-filename", name.to_owned()).anchor(anchor.clone())),
+                    .child(caption("diff-filename", name).anchor(anchor.clone())),
             )
             .when(!parent.is_empty(), |header| {
                 header.child(
                     div().min_w_0().flex_1().text_xs().text_color(muted).child(
-                        caption("diff-parent", parent.to_owned())
+                        caption("diff-parent", parent)
                             .fade_start()
                             .anchor(anchor.clone()),
                     ),

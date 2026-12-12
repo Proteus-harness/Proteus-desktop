@@ -265,11 +265,11 @@ impl TabLayout {
         let keep = self.placeholder();
         self.root.normalize(keep);
         self.forget_stale_locks();
-        let now = self.pane_ids();
-        if now.contains(&self.focused) {
+        if self.pane(self.focused).is_some() {
             self.sync_chat_context();
             return;
         }
+        let now = self.pane_ids();
         let ix = before
             .iter()
             .position(|id| *id == self.focused)

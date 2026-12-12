@@ -177,96 +177,94 @@ impl Fields {
 
 impl DeclarativeView {
     pub(super) fn prune_fields(&mut self, root: &Node) {
-        // The accepted root outlives this temporary membership set.
+        // A native field belongs to its widget kind, not just its wire id.
+        // Borrow the tree's String by value equality, without a second length.
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Field<'a> {
+            RichText(&'a String),
+            Content(&'a String),
+            Input(&'a String),
+            Code(&'a String),
+            Terminal(&'a String),
+            Tree(&'a String),
+            Graph(&'a String),
+            Steps(&'a String),
+            Lanes(&'a String),
+            List(&'a String),
+            Diff(&'a String),
+            Picker(&'a String),
+            Disclosure(&'a String),
+        }
+
         let mut ids = HashSet::new();
-        self.fields.shared_rich_text.clear();
-        self.fields.shared_content.clear();
+        let fields = &mut self.fields;
+        fields.shared_rich_text.clear();
+        fields.shared_content.clear();
         let tracks_layout = self.layout_owner.is_some();
-        root.visit(&mut |node| match node {
-            Node::RichText { id, .. } => {
-                if !ids.insert((11, id.as_str())) && tracks_layout {
-                    self.fields.shared_rich_text.insert(id.clone());
+        root.visit(&mut |node| {
+            // Only mounted kinds need pruning. Layout also needs to know about
+            // shared leaves on the first frame, before any field is mounted.
+            let field = match node {
+                Node::RichText { id, .. } if tracks_layout || !fields.rich_text.is_empty() => {
+                    Field::RichText(id)
+                }
+                Node::Content { id, .. } if tracks_layout || !fields.contents.is_empty() => {
+                    Field::Content(id)
+                }
+                Node::Input { id, .. } if !fields.inputs.is_empty() => Field::Input(id),
+                Node::Code { id, .. } if !fields.codes.is_empty() => Field::Code(id),
+                Node::Terminal { id, .. } if !fields.terminals.is_empty() => Field::Terminal(id),
+                Node::Tree { id, .. } if !fields.trees.is_empty() => Field::Tree(id),
+                Node::Graph { id, .. } if !fields.graphs.is_empty() => Field::Graph(id),
+                Node::Steps { id, .. } if !fields.steps.is_empty() => Field::Steps(id),
+                Node::Lanes { id, .. } if !fields.lanes.is_empty() => Field::Lanes(id),
+                Node::List { id, .. } if !fields.lists.is_empty() => Field::List(id),
+                Node::Diff { id, .. } if !fields.diffs.is_empty() => Field::Diff(id),
+                Node::Picker { id, .. } if !fields.pickers.is_empty() => Field::Picker(id),
+                Node::Disclosure { id, .. } if !fields.disclosures.is_empty() => {
+                    Field::Disclosure(id)
+                }
+                _ => return,
+            };
+            if !ids.insert(field) && tracks_layout {
+                match field {
+                    Field::RichText(id) => {
+                        fields.shared_rich_text.insert(id.clone());
+                    }
+                    Field::Content(id) => {
+                        fields.shared_content.insert(id.clone());
+                    }
+                    _ => {}
                 }
             }
-            Node::Content { id, .. } => {
-                if !ids.insert((12, id.as_str())) && tracks_layout {
-                    self.fields.shared_content.insert(id.clone());
-                }
-            }
-            Node::Input { id, .. } => {
-                ids.insert((0, id.as_str()));
-            }
-            Node::Code { id, .. } => {
-                ids.insert((1, id.as_str()));
-            }
-            Node::Terminal { id, .. } => {
-                ids.insert((2, id.as_str()));
-            }
-            Node::Tree { id, .. } => {
-                ids.insert((3, id.as_str()));
-            }
-            Node::Graph { id, .. } => {
-                ids.insert((4, id.as_str()));
-            }
-            Node::Steps { id, .. } => {
-                ids.insert((5, id.as_str()));
-            }
-            Node::Lanes { id, .. } => {
-                ids.insert((6, id.as_str()));
-            }
-            Node::List { id, .. } => {
-                ids.insert((7, id.as_str()));
-            }
-            Node::Diff { id, .. } => {
-                ids.insert((8, id.as_str()));
-            }
-            Node::Picker { id, .. } => {
-                ids.insert((10, id.as_str()));
-            }
-            Node::Disclosure { id, .. } => {
-                ids.insert((9, id.as_str()));
-            }
-            _ => {}
         });
-        self.fields
+        fields
             .rich_text
-            .retain(|id, _| ids.contains(&(11, id.as_str())));
-        self.fields
+            .retain(|id, _| ids.contains(&Field::RichText(id)));
+        fields
             .contents
-            .retain(|id, _| ids.contains(&(12, id.as_str())));
-        self.fields
+            .retain(|id, _| ids.contains(&Field::Content(id)));
+        fields
             .inputs
-            .retain(|id, _| ids.contains(&(0, id.as_str())));
-        self.fields
-            .codes
-            .retain(|id, _| ids.contains(&(1, id.as_str())));
-        self.fields
+            .retain(|id, _| ids.contains(&Field::Input(id)));
+        fields.codes.retain(|id, _| ids.contains(&Field::Code(id)));
+        fields
             .terminals
-            .retain(|id, _| ids.contains(&(2, id.as_str())));
-        self.fields
-            .trees
-            .retain(|id, _| ids.contains(&(3, id.as_str())));
-        self.fields
+            .retain(|id, _| ids.contains(&Field::Terminal(id)));
+        fields.trees.retain(|id, _| ids.contains(&Field::Tree(id)));
+        fields
             .graphs
-            .retain(|id, _| ids.contains(&(4, id.as_str())));
-        self.fields
-            .steps
-            .retain(|id, _| ids.contains(&(5, id.as_str())));
-        self.fields
-            .lanes
-            .retain(|id, _| ids.contains(&(6, id.as_str())));
-        self.fields
-            .lists
-            .retain(|id, _| ids.contains(&(7, id.as_str())));
-        self.fields
-            .diffs
-            .retain(|id, _| ids.contains(&(8, id.as_str())));
-        self.fields
+            .retain(|id, _| ids.contains(&Field::Graph(id)));
+        fields.steps.retain(|id, _| ids.contains(&Field::Steps(id)));
+        fields.lanes.retain(|id, _| ids.contains(&Field::Lanes(id)));
+        fields.lists.retain(|id, _| ids.contains(&Field::List(id)));
+        fields.diffs.retain(|id, _| ids.contains(&Field::Diff(id)));
+        fields
             .pickers
-            .retain(|id, _| ids.contains(&(10, id.as_str())));
-        self.fields
+            .retain(|id, _| ids.contains(&Field::Picker(id)));
+        fields
             .disclosures
-            .retain(|id, _| ids.contains(&(9, id.as_str())));
+            .retain(|id, _| ids.contains(&Field::Disclosure(id)));
     }
 
     pub(super) fn prepare_fields(

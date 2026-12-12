@@ -264,11 +264,11 @@ def terminate(process, tree):
                    and current[pid]['state'] != 'Z' for pid, start in tree.owned.items()), 'surviving descendants'
 
 
-def idle_cpu(samples, clock_ticks):
+def idle_cpu(samples, clock_ticks, *, prior_interval_flags=False):
     """Use the same wholly idle intervals for both CPU summaries."""
     intervals = []
     previous_idle = False
-    legacy = not any('phase_interval_eligible' in row for row in samples)
+    legacy = not prior_interval_flags and not any('phase_interval_eligible' in row for row in samples)
     for row in samples:
         idle = row['phase'] == 'idle'
         # Older Core samplers label only the interval's end sample. Since the
@@ -315,7 +315,10 @@ def run_case(args, case, workspace, config, restart, expected, journal):
     def classify(row):
         return process_group(row, args.extensions, core=args.core, module=args.module, storage=args.storage)
 
-    samples = []
+    measured_peak = dict.fromkeys(('rss_kib', 'pss_kib', 'pss_swap_kib'))
+    idle = []
+    row = None
+    prior_interval_flags = False
     started = time.monotonic()
     ready_at = None
     with log.open('w') as error, log.open('rb') as startup:
@@ -340,18 +343,26 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                     assert process.poll() is None, log.read_text(errors='replace')[-4000:]
                     if ready_at is None and observe_readiness(startup, f'chat.transcript.{args.readiness}'):
                         ready_at = time.monotonic()
+                        startup_peak = measured_peak.copy()
                         recorder.mark('settle', external_readiness_observed_s=ready_at-started)
                     if ready_at is not None and time.monotonic()-ready_at >= args.settle:
                         if recorder.phase != 'idle':
                             recorder.mark('idle')
-                    # Raw samples are flushed; only the last supplies snapshot process details.
-                    if samples:
-                        samples[-1].pop('processes', None)
+                    # Recorder has flushed the full rows. Before idle we only need
+                    # three running maxima and whether the sampler has interval flags.
+                    if row is not None:
+                        row.pop('processes', None)
                     row = recorder.sample()
-                    samples.append(row)
                     assert not row['memory_incomplete_pids'], row['memory_incomplete_pids']
                     if row['pss_swap_kib'] > args.max_pss_mib * 1024:
                         raise MemoryError('PSS+SwapPss safety threshold exceeded')
+                    for key, high in measured_peak.items():
+                        if high is None or row[key] > high:
+                            measured_peak[key] = row[key]
+                    if row['phase'] == 'idle':
+                        idle.append(row)
+                    elif 'phase_interval_eligible' in row:
+                        prior_interval_flags = True
                     elapsed = time.monotonic()-started
                     if ready_at is not None and time.monotonic()-ready_at >= args.settle+args.idle:
                         break
@@ -359,7 +370,7 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                         raise TimeoutError('native history readiness deadline')
                     time.sleep(args.interval)
                 # Window inventory/capture are outside measured idle samples.
-                validation = validate_snapshot(samples[-1], journal.parent, expected)
+                validation = validate_snapshot(row, journal.parent, expected)
                 save(target / 'snapshot-validation.json', validation)
                 if args.bgui_session:
                     helper = [sys.executable, str(args.bgui)]
@@ -377,9 +388,9 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                 terminate(process, tree)
     require_single_journal(case / 'config', journal)
     validate_canonical(journal.parent, canonical)
-    idle = [row for row in samples if row['phase'] == 'idle']
     assert len(idle) >= 2, 'insufficient steady samples'
-    median_cpu, weighted_cpu, cpu_intervals = idle_cpu(samples, tree.clock_ticks)
+    median_cpu, weighted_cpu, cpu_intervals = idle_cpu(
+        idle, tree.clock_ticks, prior_interval_flags=prior_interval_flags)
     median = idle_medians(idle, ('rss_kib', 'pss_kib', 'swap_pss_kib', 'pss_swap_kib', 'private_kib'))
     median['interval_cpu_percent_one_core'] = median_cpu
     stages, history = traces(log)
@@ -390,12 +401,10 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                                               ('rss_kib', 'pss_kib', 'pss_swap_kib', 'process_count'))
                           for group in idle[-1]['groups']},
                   counters=tree.totals(), journal=dict(bytes=journal.stat().st_size, sha256=before, unchanged=True),
-                  measured_peak_kib={key:max(row[key] for row in samples)
-                                     for key in ('rss_kib','pss_kib','pss_swap_kib')},
+                  measured_peak_kib=measured_peak,
                   idle_cpu_percent_one_core=weighted_cpu,
                   idle_cpu_interval_count=cpu_intervals,
-                  startup_peak_kib={key:max((row[key] for row in samples if row['phase'] == 'startup'), default=None)
-                                    for key in ('rss_kib','pss_kib','pss_swap_kib')},
+                  startup_peak_kib=startup_peak,
                   history_windows=history, snapshot_validation=validation, canonical_files=canonical,
                   derived_cache_bytes=sum(p.stat().st_size for p in (case/'config').rglob('*')
                                           if p.is_file() and p.name != 'journal.jsonl'

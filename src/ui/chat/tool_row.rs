@@ -157,7 +157,7 @@ pub(super) fn render_tool(
         div()
             .id(row_id("tool-name", key))
             .min_w_0()
-            .child(faded(tool_display::display_name(&tool.name).to_owned())),
+            .child(faded(tool_display::display_name(&tool.name))),
         cx.entity().downgrade(),
         key,
         tool.call_id.clone(),
@@ -498,7 +498,8 @@ fn argument_details<'a>(
     // Non-text subjects without a dedicated preview still belong in the list.
     let shown_subject = full_subject.as_ref().and(subject_key);
     let rows = tool_display::other_args(args, shown_subject).map(move |(name, value)| {
-        let part = BlockPart::Argument(name.to_owned().into());
+        let name = SharedString::from(name);
+        let part = BlockPart::Argument(name.clone());
         let value_id = part.id("argument", key);
         match value {
             ArgumentValue::Block(text) => {
@@ -508,7 +509,7 @@ fn argument_details<'a>(
                     |text| code_block(value_id.clone(), text, cx),
                     cx,
                 );
-                detail_section(name.to_owned(), block, cx).into_any_element()
+                detail_section(name, block, cx).into_any_element()
             }
             ArgumentValue::Inline(value) => h_flex()
                 .gap_2()

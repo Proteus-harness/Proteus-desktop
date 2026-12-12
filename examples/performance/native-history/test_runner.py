@@ -285,6 +285,12 @@ class IdleCpu(unittest.TestCase):
                     samples[2]['phase_interval_eligible'] = True
                 self.assertEqual(idle_cpu(samples, 100), (0, 0, 1))
 
+    def test_modern_flag_seen_before_idle_prevents_legacy_fallback(self):
+        idle = [dict(phase='idle', interval_seconds=.25, interval_counters={'cpu_ticks': t})
+                for t in (10, 0)]
+        self.assertEqual(idle_cpu(idle, 100), (0, 0, 1))
+        self.assertEqual(idle_cpu(idle, 100, prior_interval_flags=True), (None, None, 0))
+
     def test_both_cpu_summaries_use_the_same_intervals(self):
         samples = [
             dict(phase='idle', interval_seconds=.25, interval_counters={'cpu_ticks': 25},

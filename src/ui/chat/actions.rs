@@ -158,9 +158,16 @@ impl Chat {
         }
         self.attachment_generation = self.attachment_generation.wrapping_add(1);
         let draft = std::mem::take(&mut self.attachments);
+        // A failed send returns its receipt text. Keep a separate original
+        // only when trimming changed what went on the wire.
+        let (text, original) = if text.len() == draft_text.len() {
+            (draft_text, None)
+        } else {
+            (text.to_owned(), Some(draft_text))
+        };
         let request = SendRequest {
             id: Some(format!("run-{}", uuid::Uuid::new_v4().simple())),
-            text: text.to_owned(),
+            text,
             images: Vec::new(),
             options: RunOptions::default(),
             session_dir: self.session.dir.clone(),
@@ -231,12 +238,13 @@ impl Chat {
                             cx.notify();
                             return;
                         };
-                        if !restore {
+                        let Some(sent_text) = restore else {
                             // The server already echoed this message. Restoring it
                             // after a transport error would encourage a duplicate.
                             cx.notify();
                             return;
-                        }
+                        };
+                        let draft_text = original.unwrap_or(sent_text);
                         if !this.has_draft(cx) {
                             this.composer
                                 .update(cx, |state, cx| state.set_value(draft_text, window, cx));

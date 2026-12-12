@@ -79,9 +79,12 @@ fn roots_keep_independent_layouts_focus_and_child_command_context() {
 fn documents_with_the_same_id_can_exist_in_distinct_chat_areas() {
     let mut spaces = populated();
     spaces.select(SECOND);
+    assert!(spaces.contains_in_root(FIRST, "files:first.rs"));
+    assert!(!spaces.contains_in_root(SECOND, "files:first.rs"));
     let mut layout = spaces.active_layout().clone();
     layout.open("files:first.rs", |_| false);
     spaces.save_active(layout);
+    assert!(spaces.contains_in_root(SECOND, "files:first.rs"));
     assert_eq!(
         spaces
             .all_tabs()

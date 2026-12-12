@@ -241,33 +241,31 @@ fn updated_with_context(
     }))
 }
 
-fn source_label(source: &ContentSource) -> SharedString {
+fn source_text(source: &ContentSource) -> &Arc<str> {
     match source {
-        ContentSource::Owned(source) | ContentSource::Shared(source) => {
-            SharedString::from(Arc::clone(source))
-        }
+        ContentSource::Owned(text) | ContentSource::Shared(text) => text,
     }
 }
 
-// The already-presented raw frame and its Copy button should share the same
-// immutable text. A renderer-only frame still defers source formatting.
+// A raw frame already has its displayed text. A rendered one only needs
+// the immutable source, not the language or routing context of this frame.
 enum SourceCopy {
     Presented(SharedString),
-    Deferred(Arc<Content>),
+    Deferred(Arc<str>),
 }
 
 impl SourceCopy {
-    fn new(presented: Option<SharedString>, content: &Arc<Content>) -> Self {
+    fn new(presented: Option<SharedString>, source: &ContentSource) -> Self {
         match presented {
             Some(source) => Self::Presented(source),
-            None => Self::Deferred(Arc::clone(content)),
+            None => Self::Deferred(Arc::clone(source_text(source))),
         }
     }
 
     fn text(&self) -> SharedString {
         match self {
             Self::Presented(source) => source.clone(),
-            Self::Deferred(content) => source_label(&content.source),
+            Self::Deferred(source) => SharedString::from(source),
         }
     }
 }
@@ -542,10 +540,7 @@ impl ContentView {
 
     pub(in crate::ui) fn refresh_source_context(&mut self, cx: &mut Context<Self>) {
         let content = self.content.clone();
-        match &content.source {
-            ContentSource::Owned(source) => self.set_source(&content.language, source, cx),
-            ContentSource::Shared(source) => self.set_source(&content.language, source, cx),
-        }
+        self.set_source(&content.language, source_text(&content.source), cx);
     }
 
     pub(in crate::ui) fn rehost(
@@ -625,7 +620,7 @@ impl Render for ContentView {
                     )
                     .into_any_element()
             } else if raw {
-                let source = source_label(&self.content.source);
+                let source = SharedString::from(source_text(&self.content.source));
                 width = Some(super::code_geometry::Width::Source(source.clone()));
                 if self.body {
                     code_block::body_source(source).into_any_element()
@@ -681,7 +676,7 @@ impl Render for ContentView {
             }));
         // Keep this frame's immutable revision; a later streaming update must
         // not change the source owned by an already rendered copy button.
-        let copy_source = SourceCopy::new(copy_snapshot, &self.content);
+        let copy_source = SourceCopy::new(copy_snapshot, &self.content.source);
         code_block::shell(
             "copy-content-source",
             &self.content.language,
@@ -731,7 +726,7 @@ impl Render for FormattedText {
             self.view = contributor.map(|id| {
                 let content = Content {
                     language: self.format.clone(),
-                    source: self.source.to_string().into(),
+                    source: ContentSource::Owned(self.source.clone().into()),
                     context: populate_context(&serde_json::Value::Null, cx)
                         .into_owned()
                         .into(),

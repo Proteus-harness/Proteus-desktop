@@ -46,13 +46,15 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
                 raise ValueError(f"missing notices for {name}")
         if not isinstance(record["version"], str):
             raise ValueError("missing version")
+        check_extensions = verify_compatibility or desktop_update is not None
         manifests = list(extension_manifests(
-            base / "share/extensions", require_visible=verify_compatibility or desktop_update is not None,
+            base / "share/extensions", require_visible=check_extensions,
         ))
         modules = list((base / "share/modules").glob("*/module.json"))
         if not manifests or not modules or not any(
                 path.is_file() for path in (base / "share/configs").rglob("*")):
             raise ValueError("empty runtime assets")
+        extension_fields = ("protocol", "id", "required_features") if check_extensions else ("protocol",)
         extension_specs = []
         module_exports = []
         for path in manifests + modules:
@@ -67,6 +69,9 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
             if program.is_absolute() or ".." in program.parts or not (root / program).is_file() or not os.access(root / program, os.X_OK):
                 raise ValueError(f"missing executable for {path}")
             if is_extension:
+                # The command is checked. Keep only later gate inputs, preserving
+                # missing fields so all command errors still precede protocol errors.
+                spec = {key: spec[key] for key in extension_fields if key in spec}
                 extension_specs.append((path, spec))
             elif verify_compatibility:
                 exports = spec.get("exports", {})
@@ -104,7 +109,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
             record, extension_specs,
             "Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions",
         )
-    if verify_compatibility or desktop_update is not None:
+    if check_extensions:
         for path, spec in extension_specs:
             verify_installed_extension_id(path, spec.get("id"))
     if verify_compatibility:

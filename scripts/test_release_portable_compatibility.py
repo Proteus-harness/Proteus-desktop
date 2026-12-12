@@ -915,6 +915,14 @@ class PortableCompatibilityTests(unittest.TestCase):
         for name in (node, launcher, descriptor, "bin/unrelated"):
             self.assertEqual(expected[name], before[name])
 
+    def test_mixed_refresh_skips_old_workers_only_when_modules_go_first(self):
+        base = self.portable.PORTABLE
+        for order, copied in ((("modules", "extensions"), False), (("extensions", "modules"), True)):
+            with self.subTest(order=order), self.copied_from(base) as reads:
+                self.run_main(["--components", *order])
+                self.assertEqual("bin/module" in reads, copied)
+                self.assertTrue((base / "bin/module").is_file())
+
     def test_modules_only_keeps_legacy_copy_when_opencode_worker_is_linked(self):
         base = self.portable.PORTABLE
         node = base / "share/opencode-runtime/workflow/opencode-runtime/worker.mjs"

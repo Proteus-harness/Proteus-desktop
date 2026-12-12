@@ -12,7 +12,6 @@ use crate::{
 };
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MIN_OWNED_PART: usize = 128 * 1024;
 const MAX_PAGES: usize = 4096;
 
 pub(super) struct Plan {
@@ -41,89 +40,69 @@ struct Anchor {
     answer: Option<Arc<str>>,
 }
 
+// Visible rows remain shared. Each fetched fragment has a single owner;
+// keep its wire bytes, but not any spare capacity, until assembly.
+enum Part {
+    Visible(Arc<str>),
+    Fetched(Box<str>),
+}
+
 #[derive(Default)]
 struct Parts {
-    // Walk newest to oldest; reverse only once, when producing the clipboard.
-    newest_first: Vec<Arc<str>>,
-    // One tight wire String can pass through without a new Arc buffer.
-    // Positions of all other parts and their compact representation stay intact.
-    owned: Option<(usize, String)>,
+    newest_first: Vec<Part>,
     bytes: usize,
 }
 
 impl Parts {
-    fn length_with(&self, length: usize) -> Result<usize> {
+    fn accept(&mut self, text: &str) -> Result<bool> {
+        if text.trim().is_empty() {
+            return Ok(false);
+        }
         let separators = usize::from(self.bytes != 0) * 2;
-        let bytes = self
+        self.bytes = self
             .bytes
-            .checked_add(length)
-            .and_then(|n| n.checked_add(separators));
-        ensure!(
-            bytes.is_some_and(|n| n <= MAX_BYTES),
-            "Текст хода превышает лимит копирования 16 МиБ"
-        );
-        Ok(bytes.unwrap())
+            .checked_add(text.len())
+            .and_then(|n| n.checked_add(separators))
+            .filter(|n| *n <= MAX_BYTES)
+            .ok_or_else(|| anyhow!("Текст хода превышает лимит копирования 16 МиБ"))?;
+        Ok(true)
     }
 
     fn push(&mut self, text: Arc<str>) -> Result<()> {
-        if text.trim().is_empty() {
-            return Ok(());
+        if self.accept(&text)? {
+            self.newest_first.push(Part::Visible(text));
         }
-        self.bytes = self.length_with(text.len())?;
-        self.newest_first.push(text);
         Ok(())
     }
 
     fn push_owned(&mut self, text: String) -> Result<()> {
-        if text.trim().is_empty() {
-            return Ok(());
-        }
-        // Set the total only after the same byte limit has accepted the part.
-        self.bytes = self.length_with(text.len())?;
-        if self.owned.is_none() && text.len() >= MIN_OWNED_PART && text.capacity() == text.len() {
-            self.owned = Some((self.newest_first.len(), text));
-        } else {
-            self.newest_first.push(text.into());
+        if self.accept(&text)? {
+            self.newest_first.push(Part::Fetched(text.into_boxed_str()));
         }
         Ok(())
     }
 
     fn finish(self) -> Result<String> {
-        ensure!(
-            self.bytes != 0,
-            "В этом ходе нет текста ответа для копирования"
-        );
-        let mut shared = self.newest_first.into_iter().rev();
-        let mut text = match self.owned {
-            // The first chronological bytes are already in the correct output buffer.
-            Some((newer, mut owned)) if newer == shared.len() => {
-                owned.reserve_exact(self.bytes - owned.len());
-                owned
+        let mut parts = self.newest_first.into_iter().rev();
+        let mut text = match parts.next() {
+            Some(Part::Fetched(first)) => first.into_string(),
+            Some(Part::Visible(first)) => {
+                let mut text = String::with_capacity(self.bytes);
+                text.push_str(&first);
+                text
             }
-            other => {
-                let mut output = String::with_capacity(self.bytes);
-                if let Some((newer, owned)) = other {
-                    let older = shared.len() - newer;
-                    for part in shared.by_ref().take(older) {
-                        append_part(&mut output, &part);
-                    }
-                    append_part(&mut output, &owned);
-                }
-                output
-            }
+            None => bail!("В этом ходе нет текста ответа для копирования"),
         };
-        for part in shared {
-            append_part(&mut text, &part);
+        text.reserve_exact(self.bytes - text.len());
+        for part in parts {
+            text.push_str("\n\n");
+            text.push_str(match &part {
+                Part::Visible(s) => s,
+                Part::Fetched(s) => s,
+            });
         }
         Ok(text)
     }
-}
-
-fn append_part(output: &mut String, part: &str) {
-    if !output.is_empty() {
-        output.push_str("\n\n");
-    }
-    output.push_str(part);
 }
 
 impl Chat {

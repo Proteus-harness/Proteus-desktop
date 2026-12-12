@@ -66,12 +66,13 @@ impl Remote {
                     continue;
                 }
                 let api = api.clone();
-                let session = target.session_dir.clone();
-                let id = target.terminal.id;
+                let target = target.clone();
                 // No retry. Bytes live only in this bounded input queue/request.
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.terminal_input(&session, id, &bytes) })
+                    .spawn(async move {
+                        api.terminal_input(&target.session_dir, target.terminal.id, &bytes)
+                    })
                     .await;
                 if result.is_err() {
                     while input.try_recv().is_ok() {}

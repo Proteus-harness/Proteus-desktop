@@ -53,10 +53,14 @@ struct MatchedChoice {
     row: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Row {
-    Heading(SharedString),
-    Choice(usize),
+impl MatchedChoice {
+    fn heading_at<'a, T>(&self, row: usize, option: &'a Choice<T>) -> Option<&'a SharedString> {
+        if row == self.row {
+            None
+        } else {
+            option.group.as_ref()
+        }
+    }
 }
 
 type Pick<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -71,7 +75,8 @@ pub(super) struct Picker<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     options: Vec<Choice<T>>,
     matches: Vec<MatchedChoice>,
-    rows: Vec<Row>,
+    // Row -> match. A heading points to the first choice in its visible group.
+    rows: Vec<usize>,
     cursor: usize,
     empty: SharedString,
     placeholder: SharedString,
@@ -287,6 +292,9 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
 
     fn filter(&mut self, keep: Option<T>, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
+        // Only `keep` survives a rematch. Release old indices before building new ones.
+        self.matches = Vec::new();
+        self.rows = Vec::new();
         (self.matches, self.rows) = matching(&self.options, &query);
         self.cursor = keep
             .as_ref()
@@ -379,7 +387,7 @@ fn clicked_match<T: PartialEq>(
     }
 }
 
-fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<Row>) {
+fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<usize>) {
     let terms: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     let mut rows = Vec::new();
@@ -411,14 +419,12 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<R
                 continue;
             }
         }
-        if group != previous_group
-            && let Some(group) = group
-        {
-            rows.push(Row::Heading(group.clone()));
+        if group.is_some() && group != previous_group {
+            rows.push(matches.len());
         }
         previous_group = group;
         let row = rows.len();
-        rows.push(Row::Choice(matches.len()));
+        rows.push(matches.len());
         matches.push(MatchedChoice { option: index, row });
     }
     (matches, rows)
@@ -435,28 +441,27 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                 range
                     .map(|row| {
-                        let index = match &this.rows[row] {
-                            Row::Heading(title) => {
-                                return h_flex()
-                                    .id(("picker-heading", row))
-                                    .role(Role::Heading)
-                                    .aria_label(title.clone())
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(prefs::scaled(ROW))
-                                    .px_2()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .when(row > 0, |header| {
-                                        header.border_t_1().border_color(cx.theme().border)
-                                    })
-                                    .child(fade::caption("caption", title.clone()))
-                                    .into_any_element();
-                            }
-                            Row::Choice(index) => *index,
-                        };
-                        let option = &this.options[this.matches[index].option];
+                        let index = this.rows[row];
+                        let item = &this.matches[index];
+                        let option = &this.options[item.option];
+                        if let Some(title) = item.heading_at(row, option) {
+                            return h_flex()
+                                .id(("picker-heading", row))
+                                .role(Role::Heading)
+                                .aria_label(title.clone())
+                                .w_full()
+                                .min_w_0()
+                                .h(prefs::scaled(ROW))
+                                .px_2()
+                                .items_center()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .when(row > 0, |header| {
+                                    header.border_t_1().border_color(cx.theme().border)
+                                })
+                                .child(fade::caption("caption", title.clone()))
+                                .into_any_element();
+                        }
                         let cursor = index == this.cursor;
                         let value = option.value.clone();
                         let label = match &this.render_label {
@@ -677,6 +682,21 @@ mod tests {
         });
     }
 
+    fn visible_rows<'a, T>(
+        options: &'a [Choice<T>],
+        matches: &[MatchedChoice],
+        rows: &[usize],
+    ) -> Vec<(usize, Option<&'a str>)> {
+        rows.iter()
+            .enumerate()
+            .map(|(row, &index)| {
+                let item = &matches[index];
+                let heading = item.heading_at(row, &options[item.option]);
+                (index, heading.map(SharedString::as_str))
+            })
+            .collect()
+    }
+
     #[::core::prelude::v1::test]
     fn provider_queries_keep_matching_sections_and_only_options_are_selectable() {
         let options = [
@@ -693,12 +713,12 @@ mod tests {
         });
         let (choices, rows) = matching(&options, "astra");
         assert_eq!(
-            rows,
+            visible_rows(&options, &choices, &rows),
             [
-                Row::Heading("OpenAI".into()),
-                Row::Choice(0),
-                Row::Heading("OpenCode Go".into()),
-                Row::Choice(1),
+                (0, Some("OpenAI")),
+                (0, None),
+                (1, Some("OpenCode Go")),
+                (1, None),
             ],
         );
         assert_eq!(
@@ -710,7 +730,10 @@ mod tests {
         );
         let (choices, rows) = matching(&options, "opencode flash");
         assert_eq!(choices, [MatchedChoice { option: 2, row: 1 }]);
-        assert_eq!(rows, [Row::Heading("OpenCode Go".into()), Row::Choice(0)]);
+        assert_eq!(
+            visible_rows(&options, &choices, &rows),
+            [(0, Some("OpenCode Go")), (0, None)]
+        );
     }
     #[::core::prelude::v1::test]
     fn grouped_queries_reuse_unicode_headings_without_changing_visible_sections() {
@@ -739,14 +762,14 @@ mod tests {
             ],
         );
         assert_eq!(
-            rows,
+            visible_rows(&options, &choices, &rows),
             [
-                Row::Heading("  ΟΣ  ".into()),
-                Row::Choice(0),
-                Row::Choice(1),
-                Row::Choice(2),
-                Row::Heading("  ΟΣ  ".into()),
-                Row::Choice(3),
+                (0, Some("  ΟΣ  ")),
+                (0, None),
+                (1, None),
+                (2, None),
+                (3, Some("  ΟΣ  ")),
+                (3, None),
             ],
         );
     }

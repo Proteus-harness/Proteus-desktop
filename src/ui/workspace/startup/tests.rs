@@ -412,6 +412,25 @@ fn codex_restart_resumes_child_and_owner_but_no_inactive_area() {
 }
 
 #[test]
+fn hidden_command_keeps_its_place_before_a_visible_chat_and_detached_owner() {
+    let mut saved = TabLayout::default();
+    saved.open("chat:/hidden", |_| false);
+    saved.open("chat:/target", |_| false);
+    saved.open("codex:right:thread", |_| false);
+    saved.split("codex:right:thread", PaneId(0), Edge::Right);
+    saved.activate(PaneId(0), "chat:/target");
+    saved.open_in("files:note", PaneId(0), |_| false);
+    assert_eq!(
+        required_chats_with_owner(&saved, Some("chat:/owner")),
+        [
+            ChatKey::Proteus("/target".into()),
+            ChatKey::Codex("right:thread".into()),
+            ChatKey::Proteus("/owner".into()),
+        ]
+    );
+}
+
+#[test]
 fn visible_owner_is_subscribed_once_even_when_it_is_also_command_target() {
     let mut spaces = ChatSpaces::default();
     spaces.select("codex:opaque:root");

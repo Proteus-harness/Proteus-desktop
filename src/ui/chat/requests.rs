@@ -9,7 +9,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::{AppApprovalRequest, AppPendingRequests};
-use proteus_contracts::contracts::{ApprovalCacheScope, UserInputRequest};
+use proteus_contracts::contracts::ApprovalCacheScope;
 use proteus_contracts::domain::ToolSafety;
 use serde_json::Value;
 
@@ -59,16 +59,7 @@ impl Chat {
             };
             return Some((preview, actions));
         }
-        let identical = pending
-            .approvals
-            .iter()
-            .filter(|other| {
-                request.call.name == other.call.name
-                    && request.call.args == other.call.args
-                    && request.preview == other.preview
-            })
-            .map(|other| other.approval_id.clone())
-            .collect();
+        let identical = grouped_approval_ids(request, &pending.approvals);
         let show_shortcut = expanded
             && self.composer_blank
             && self.attachments.is_empty()
@@ -110,34 +101,56 @@ fn sending(text: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Only the hash lives in Recent. Approvals and questions have separate ID spaces.
+#[derive(PartialEq, Eq, Hash)]
+enum RequestCard<'a> {
+    Approval(&'a str),
+    Question(&'a str),
+}
+
+impl RequestCard<'_> {
+    fn key(self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
 pub(super) fn request_fresh(activity: &ActivityId, chat: &Chat) -> bool {
-    let id = match activity {
-        ActivityId::Approval(id) => format!("approval-{id}"),
-        ActivityId::Question(id) => format!("user-input-{id}"),
+    let card = match activity {
+        ActivityId::Approval(id) => RequestCard::Approval(id),
+        ActivityId::Question(id) => RequestCard::Question(id),
         ActivityId::Extension(_) => return false,
     };
-    chat.fresh_requests.is_fresh(request_key(&id))
+    chat.fresh_requests.is_fresh(card.key())
 }
 
-/// Keys of the cards in `pending`, for telling the newly arrived ones.
-pub(super) fn request_keys(pending: &AppPendingRequests) -> impl Iterator<Item = u64> + '_ {
-    let approvals = pending.approvals.iter().map(approval_card);
-    let inputs = pending.user_inputs.iter().map(input_card);
-    approvals.chain(inputs).map(|id| request_key(&id))
+/// Skip unchanged positions without hashing. A moved card may still be
+/// anywhere in the old snapshot, including an already matched position.
+pub(super) fn new_request_keys(
+    pending: &AppPendingRequests,
+    shown: Option<&AppPendingRequests>,
+) -> impl Iterator<Item = u64> {
+    let mut aligned = shown.into_iter().flat_map(request_cards);
+    request_cards(pending).filter_map(move |card| {
+        if aligned.next().is_some_and(|old| old == card) {
+            return None;
+        }
+        let key = card.key();
+        (!shown.is_some_and(|old| request_cards(old).any(|item| item.key() == key))).then_some(key)
+    })
 }
 
-fn approval_card(request: &AppApprovalRequest) -> String {
-    format!("approval-{}", request.approval_id)
-}
-
-fn input_card(request: &UserInputRequest) -> String {
-    format!("user-input-{}", request.request_id)
-}
-
-fn request_key(id: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    id.hash(&mut hasher);
-    hasher.finish()
+fn request_cards(pending: &AppPendingRequests) -> impl Iterator<Item = RequestCard<'_>> {
+    let approvals = pending
+        .approvals
+        .iter()
+        .map(|request| RequestCard::Approval(&request.approval_id));
+    let inputs = pending
+        .user_inputs
+        .iter()
+        .map(|request| RequestCard::Question(&request.request_id));
+    approvals.chain(inputs)
 }
 
 /// Details sit inside the shared composer surface, without nested frames.
@@ -190,10 +203,9 @@ fn approval_body(request: &AppApprovalRequest) -> Option<Cow<'_, str>> {
         return preview.body.as_deref().map(Cow::Borrowed);
     }
     let args = &request.call.args;
-    let subject = tool_display::headline(&request.call.name, args)
-        .subject_key
-        .filter(|key| key.as_str() != JUSTIFICATION)
-        .and_then(|key| args.get(&key).and_then(Value::as_str))
+    let subject = tool_display::subject_key(&request.call.name, args)
+        .filter(|key| *key != JUSTIFICATION)
+        .and_then(|key| args.get(key).and_then(Value::as_str))
         .map(Cow::Borrowed);
     subject.or_else(|| approval_arguments(args).map(Cow::Owned))
 }
@@ -300,6 +312,29 @@ fn key_hint(key: &'static str) -> Div {
     div().ml_1().text_xs().opacity(0.6).child(key)
 }
 
+/// Only the bulk button needs an owned snapshot. Keep queue order, including repeats.
+fn grouped_approval_ids(
+    request: &AppApprovalRequest,
+    approvals: &[AppApprovalRequest],
+) -> Vec<String> {
+    if approvals.len() < 2 {
+        return Vec::new();
+    }
+    let mut matching = approvals.iter().filter(|other| {
+        request.call.name == other.call.name
+            && request.call.args == other.call.args
+            && request.preview == other.preview
+    });
+    let (Some(first), Some(second)) = (matching.next(), matching.next()) else {
+        return Vec::new();
+    };
+    [first, second]
+        .into_iter()
+        .chain(matching)
+        .map(|other| other.approval_id.clone())
+        .collect()
+}
+
 fn render_approval_actions(
     request: &AppApprovalRequest,
     identical: Vec<String>,
@@ -361,7 +396,7 @@ fn render_approval_actions(
                 chat.focus(window, cx);
             }))
     });
-    let card_id = id.clone();
+    let card_key = RequestCard::Approval(&id).key();
     h_flex()
         .id(SharedString::from(format!("approval-actions-{id}")))
         .px_3()
@@ -371,7 +406,7 @@ fn render_approval_actions(
         .gap_2()
         .capture_key_down(cx.listener(move |chat, event: &KeyDownEvent, _, cx| {
             if event.keystroke.key == "enter"
-                && (event.is_held || request_fresh(&ActivityId::Approval(card_id.clone()), chat))
+                && (event.is_held || chat.fresh_requests.is_fresh(card_key))
             {
                 cx.stop_propagation();
             }
@@ -410,9 +445,6 @@ fn render_approval_preview(
         })
         .filter(|summary| !summary.trim().is_empty());
     let full_body = approval_body(request);
-    let body = full_body
-        .as_ref()
-        .map(|body| format::clip_block(body, PREVIEW_LINES, PREVIEW_CHARS));
     let truncated = full_body
         .as_ref()
         .is_some_and(|body| body.len() > PREVIEW_CHARS || body.lines().count() > PREVIEW_LINES);
@@ -434,6 +466,10 @@ fn render_approval_preview(
         );
         diff.read(cx).has_files().then_some(diff)
     });
+    let body = full_body
+        .as_deref()
+        .filter(|_| diff.is_none())
+        .map(|body| format::clip_block(body, PREVIEW_LINES, PREVIEW_CHARS));
     panel_card(cx)
         .gap_2()
         .child(
@@ -459,11 +495,8 @@ fn render_approval_preview(
                 })),
         )
         .children(approval_reason(request).map(|reason| div().text_sm().child(reason)))
-        .children(
-            diff.clone()
-                .map(|diff| div().w_full().h(prefs::scaled(220.)).child(diff)),
-        )
-        .children(body.filter(|_| diff.is_none()).map(|body| {
+        .children(diff.map(|diff| div().w_full().h(prefs::scaled(220.)).child(diff)))
+        .children(body.map(|body| {
             kit::code_surface(cx)
                 .id(SharedString::from(format!("approval-body-{id}")))
                 .max_h(prefs::scaled(280.))

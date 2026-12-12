@@ -272,6 +272,7 @@ class PortableSerializationTests(unittest.TestCase):
             seed(portable.PORTABLE, 'same')
             member = portable.PORTABLE / 'core.txt'
             member.chmod(0o751)
+            (portable.PORTABLE / 'share/core-hardlink').hardlink_to(member)
             alias = portable.PORTABLE / 'alias'
             alias.symlink_to('core.txt')
             for path in [portable.PORTABLE, *portable.PORTABLE.rglob('*')]:
@@ -287,6 +288,9 @@ class PortableSerializationTests(unittest.TestCase):
                                 (0, 0, 0, '', '') for m in archive))
             self.assertEqual(archive.getmember('Proteus/core.txt').mode, 0o751)
             self.assertEqual(archive.extractfile('Proteus/core.txt').read(), b'same')
+            hardlink = archive.getmember('Proteus/share/core-hardlink')
+            self.assertTrue(hardlink.islnk())
+            self.assertEqual(hardlink.linkname, 'Proteus/core.txt')
             link = archive.getmember('Proteus/alias')
             self.assertTrue(link.issym())
             self.assertEqual(link.linkname, 'core.txt')
