@@ -1,4 +1,6 @@
 //! Standalone executions share the window group's Core, without opening a chat.
+mod reports;
+
 use std::rc::Rc;
 
 use anyhow::{Result, bail, ensure};
@@ -23,6 +25,7 @@ pub(super) const TAB: &str = "standalone-operations";
 pub(in crate::ui) struct ExecutionState {
     running: bool,
     last_submission: Option<Attempt>,
+    reports: reports::Reports,
     result: Option<ExecutionResult>,
     error: Option<SharedString>,
 }
@@ -83,8 +86,9 @@ struct Operations {
     state: Entity<ExecutionState>,
     values: Entity<InputState>,
     saved_id: Entity<InputState>,
+    report_id: Entity<InputState>,
     input_error: Option<SharedString>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Workspace {
@@ -120,7 +124,7 @@ impl Workspace {
                 moved
                     .update(cx, |view, cx| {
                         view.workspace = workspace;
-                        for input in [&view.values, &view.saved_id] {
+                        for input in [&view.values, &view.saved_id, &view.report_id] {
                             input.update(cx, |input, cx| input.rehost(window, cx));
                         }
                         cx.notify();
@@ -160,7 +164,14 @@ impl Operations {
                 .default_value(previous)
         });
         let saved_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID выполнения"));
+        let report_id =
+            cx.new(|cx| InputState::new(window, cx).placeholder("ID сохранённого отчёта"));
         let subscriptions = [
+            cx.subscribe(&report_id, |this, _, event, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.read_report(cx);
+                }
+            }),
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe(&values, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit(cx),
@@ -178,6 +189,7 @@ impl Operations {
             state,
             values,
             saved_id,
+            report_id,
             input_error: None,
             _subscriptions: subscriptions,
         }
@@ -346,7 +358,8 @@ impl Render for Operations {
                                     .text_color(super::theme::danger_text(cx.theme()))
                                     .child(error)
                             })),
-                    ),
+                    )
+                    .child(self.report_controls(cx)),
             )
     }
 }
@@ -363,11 +376,15 @@ fn result_text(response: &ExecutionResult) -> String {
         ExecutionResult::Pending { .. } => {
             "Выполнение принято, результат ещё не подтверждён.".into()
         }
-        ExecutionResult::Completed { result, .. } => format!(
-            "Чисел: {} · Сумма: {} · Минимум: {} · Максимум: {}",
-            result.count, result.sum, result.min, result.max
-        ),
+        ExecutionResult::Completed { result, .. } => aggregate_text(result),
     }
+}
+
+fn aggregate_text(result: &proteus_contracts::record_store::AggregateResult) -> String {
+    format!(
+        "Чисел: {} · Сумма: {} · Минимум: {} · Максимум: {}",
+        result.count, result.sum, result.min, result.max
+    )
 }
 
 fn result_row(response: &ExecutionResult, cx: &App) -> Div {

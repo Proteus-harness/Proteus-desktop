@@ -1,3 +1,5 @@
+mod reports;
+
 use anyhow::{Result, bail, ensure};
 use proteus_contracts::{
     app_protocol::execution::{ExecutionResult, SubmitAggregateExecution},
