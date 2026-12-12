@@ -200,16 +200,31 @@ def validate_snapshot(sample, session, expected):
             event = json.loads(line[6:]).get('event', {})
             if event.get('type') != 'session_snapshot':
                 continue
-            snapshot = event['snapshot']
-            assert snapshot['session_id'] == expected['session_id'], 'wrong resumed session'
-            transcript = snapshot['transcript']
-            before = (snapshot.get('history') or {}).get('before', 0)
-            assert before + len(transcript) == expected['rows'], 'wrong actual message count'
-            tail = [dict(message_id=row['message_id'], text=row['text']) for row in transcript[-50:]]
-            assert tail == expected['tail'], 'wrong message IDs/text in resumed tail'
-            return dict(session_id=snapshot['session_id'], messages=before+len(transcript),
-                        visible_messages=len(transcript), history_before=before, tail_matched=True)
+            return check_snapshot(event['snapshot'], expected)
     raise RuntimeError('missing validation snapshot')
+
+
+def check_snapshot(snapshot, expected):
+    if snapshot['session_id'] != expected['session_id']:
+        raise AssertionError('wrong resumed session')
+    transcript = snapshot['transcript']
+    before = (snapshot.get('history') or {}).get('before', 0)
+    compacted = expected.get('seed_compaction') is not None
+    total = before + len(transcript)
+    if total != expected['rows'] + int(compacted):
+        raise AssertionError('wrong actual message count')
+    tail = transcript[-50:]
+    seeded = expected['tail']
+    if compacted:
+        if (not tail or tail[-1].get('role') != 'system' or tail[-1].get('message_id') is not None
+                or tail[-1].get('text') != 'Контекст автоматически сжат'):
+            raise AssertionError('missing or invalid seeded compaction notice')
+        tail, seeded = tail[:-1], seeded[-49:]
+    actual = [dict(message_id=row['message_id'], text=row['text']) for row in tail]
+    if actual != seeded:
+        raise AssertionError('wrong message IDs/text in resumed tail')
+    return dict(session_id=snapshot['session_id'], messages=total,
+                visible_messages=len(transcript), history_before=before, tail_matched=True)
 
 
 def terminate(process, tree):

@@ -61,6 +61,12 @@ python3 /absolute/background-gui/scripts/bgui.py run SESSION --cwd /absolute/Pro
 Для истории, которая росла постепенно, передайте `--messages 50000 --append-chunk-rows 782`.
 Генератор запишет 64 отдельных Append, а стенд сверит их число с журналом.
 
+При `--messages N --model-history-rows M` модель сохраняет последние M сообщений.
+Если журнал подтверждает сжатие (`seed_compaction`), даже при M = N в ленте
+должно быть N + 1 строк. Последняя — системное уведомление «Контекст автоматически
+сжат» без ID. Стенд сверяет ID и текст до 49 сообщений перед ним. В отчёте
+`messages` остаётся равным N, а `snapshot_validation.messages` учитывает уведомление.
+
 Повторите для `before` в новом output. Существующие output/case не
 перезаписываются. По окончании остановите собственный display через
 `bgui.py stop SESSION`. Пользовательские sessions/config не используются.
@@ -68,7 +74,7 @@ python3 /absolute/background-gui/scripts/bgui.py run SESSION --cwd /absolute/Pro
 В output остаются SHA256 executables и исходников стенда, параметры, синтетические journals,
 непрерывные `samples.jsonl`, native startup traces, инвентарь окна, screenshot
 и `report.json`. После измерения каждый запуск проверяет через SSE точный
-session ID, число сообщений по cursor и текст/IDs последних 50 сообщений.
+session ID, число строк по курсору, текст и ID последних 50 строк с учётом уведомления.
 Canonical journal и blobs должны остаться побайтно неизменными.
 Runner включает `PROTEUS_STARTUP_TRACE=1`: для `PROTEUS_HISTORY` клиент
 обходит удерживаемые строки и вложенные tool args/metadata, чтобы посчитать

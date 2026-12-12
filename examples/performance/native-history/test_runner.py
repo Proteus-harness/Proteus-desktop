@@ -7,7 +7,7 @@ import unittest
 import tomllib
 from unittest.mock import patch
 
-from run import (process_group, canonical_files, validate_canonical, profile, storage_binary,
+from run import (check_snapshot, process_group, canonical_files, validate_canonical, profile, storage_binary,
                  idle_cpu, idle_medians, observe_readiness, save_case_report, traces)
 
 
@@ -116,6 +116,63 @@ class ProcessGroups(unittest.TestCase):
             self.assertEqual(group({'exe': unknown, 'argv': [str(core)], 'name': 'proteus'}), 'other')
         self.assertEqual(group({'name': 'node'}), 'extensions')
         self.assertEqual(group({'exe': str(extensions / 'deep/old/proteus')}), 'extensions')
+
+
+class SnapshotValidation(unittest.TestCase):
+    def fixture(self, rows, model_rows=None, window=50):
+        messages = [dict(message_id=str(i), text=f'message {i}') for i in range(rows)]
+        expected = dict(session_id='seed', rows=rows, tail=messages[-50:],
+                        model_history_rows=rows, seed_compaction=None)
+        if model_rows is not None:
+            expected.update(model_history_rows=model_rows,
+                            seed_compaction=dict(changed=True, input_messages=rows, output_messages=model_rows))
+            messages.append(dict(role='system', message_id=None, text='Контекст автоматически сжат'))
+        return dict(session_id='seed', transcript=messages[-window:],
+                    history=dict(before=max(0, len(messages) - window))), expected
+
+    def test_compaction_counts_notice_even_when_model_keeps_every_message(self):
+        for rows, model_rows in ((128, 100), (50, 50), (49, 1), (1, 1)):
+            with self.subTest(rows=rows, model_rows=model_rows):
+                snapshot, expected = self.fixture(rows, model_rows)
+                self.assertEqual(check_snapshot(snapshot, expected), dict(
+                    session_id='seed', messages=rows + 1, visible_messages=min(rows + 1, 50),
+                    history_before=max(0, rows - 49), tail_matched=True))
+
+    def test_full_compacted_snapshot_without_cursor(self):
+        snapshot, expected = self.fixture(128, 100, window=129)
+        del snapshot['history']
+        self.assertEqual(check_snapshot(snapshot, expected), dict(
+            session_id='seed', messages=129, visible_messages=129, history_before=0, tail_matched=True))
+
+    def test_compaction_requires_exact_notice_and_total(self):
+        snapshot, expected = self.fixture(128, 100)
+        tail = snapshot['transcript']
+        for change in (dict(role='assistant'), dict(message_id='128'), dict(text='other')):
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, 'compaction notice'):
+                check_snapshot(dict(snapshot, transcript=tail[:-1] + [dict(tail[-1], **change)]), expected)
+        for before in (78, 80):
+            with self.subTest(before=before), self.assertRaisesRegex(AssertionError, 'message count'):
+                check_snapshot(dict(snapshot, history=dict(before=before)), expected)
+
+    def test_tail_checks_first_and_last_seeded_message_in_each_window(self):
+        for model_rows in (None, 100):
+            snapshot, expected = self.fixture(128, model_rows)
+            for index, field in ((0, 'message_id'), (-1 if model_rows is None else -2, 'text')):
+                with self.subTest(model_rows=model_rows, field=field):
+                    tail = snapshot['transcript'].copy()
+                    tail[index] = dict(tail[index], **{field: 'wrong'})
+                    with self.assertRaisesRegex(AssertionError, 'message IDs/text'):
+                        check_snapshot(dict(snapshot, transcript=tail), expected)
+
+    def test_plain_snapshot_keeps_original_count_and_report(self):
+        snapshot, expected = self.fixture(128)
+        self.assertEqual(check_snapshot(snapshot, expected), dict(
+            session_id='seed', messages=128, visible_messages=50, history_before=78, tail_matched=True))
+        compacted, _ = self.fixture(128, 128)
+        with self.assertRaisesRegex(AssertionError, 'message count'):
+            check_snapshot(compacted, expected)
+        with self.assertRaisesRegex(AssertionError, 'wrong resumed session'):
+            check_snapshot(dict(snapshot, session_id='other'), expected)
 
 
 class CaseReports(unittest.TestCase):
