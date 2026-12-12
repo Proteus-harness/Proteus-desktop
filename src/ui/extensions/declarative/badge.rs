@@ -96,14 +96,11 @@ impl Render for DeclarativeBadge {
             is_composer_selector(manifest.surfaces.popup.is_some(), place, &presentation.face)
         });
         let mut details = if let Some(presentation) = presentation {
-            Details::new(
-                presentation.title.clone(),
-                presentation.lines.iter().cloned(),
-            )
+            Details::new(&presentation.title, &presentation.lines)
         } else {
             Details::new(
-                manifest.title.clone(),
-                (!manifest.description.is_empty()).then(|| manifest.description.clone()),
+                &manifest.title,
+                (!manifest.description.is_empty()).then_some(&manifest.description),
             )
         };
         if let Some(error) = error {
@@ -281,7 +278,7 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             // Muted labels use the tint of their strip. Status tones still
             // come from the extension, including warnings on the composer.
             let color = (!matches!(tone, Tone::Muted)).then(|| super::tone::tone_color(*tone, cx));
-            let text = text.clone();
+            let text = SharedString::from(text.as_str());
             let composer = place.is_composer();
             let chevron_color = cx.theme().muted_foreground;
             let animate_chevron = crate::ui::motion::moves(cx);

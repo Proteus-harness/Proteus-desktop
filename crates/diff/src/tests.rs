@@ -271,6 +271,15 @@ HcmV?d00001
 }
 
 #[test]
+fn clipboard_retains_exact_file_bytes_but_omits_patch_markers() {
+    let input = "\n*** Begin Patch\r\n*** Update File: a\n+α\r\n*** End of File\n+β\n*** Add File: b\n+γ\n*** End Patch";
+    let files = parse(input, &[]);
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].patch.as_str(), "*** Update File: a\n+α\r\n+β\n");
+    assert_eq!(files[1].patch.as_str(), "*** Add File: b\n+γ\n");
+}
+
+#[test]
 fn interleaved_edits_preserve_source_order_across_anchors() {
     let patch =
         "*** Update File: a\n+a\n+b\n-x\n+c\n-y\n context\n-old\n@@ next\n+new\nnotice\n-other\n";

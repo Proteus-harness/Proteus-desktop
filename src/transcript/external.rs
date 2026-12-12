@@ -9,7 +9,21 @@ const MAX_DELTA_TEXT: usize = 128 * 1024;
 
 impl Transcript {
     pub(crate) fn external_upsert(&mut self, item: Item) -> Change {
+        self.upsert_item(item, None)
+    }
+
+    fn upsert_item(&mut self, item: Item, older: Option<(usize, usize)>) -> Change {
         let identity = (item.turn_id, item.id);
+        let existing = self.external_index(&identity);
+        if let Some((start, remaining)) = older {
+            if existing.is_some_and(|index| index < start) {
+                return Change::None;
+            }
+            // Only reserve on the first new row. Full overlap stays a no-op.
+            if self.entries.len() == start {
+                self.entries.reserve_exact(remaining);
+            }
+        }
         let streaming = matches!(item.status.as_str(), "inProgress" | "running");
         let (role, text, tool) = match item.kind {
             ItemKind::User { text } => (Role::User, text, None),
@@ -43,7 +57,7 @@ impl Transcript {
                 }),
             ),
         };
-        if let Some(index) = self.external_index(&identity) {
+        if let Some(index) = existing {
             let row = &mut self.entries[index];
             if !row.streaming && streaming {
                 return Change::None;
@@ -307,28 +321,20 @@ impl Transcript {
 
     pub(crate) fn external_prepend(&mut self, items: Vec<Item>) -> Change {
         let old_count = self.entries.len();
-        let mut prefix = None;
-        for item in items {
-            let identity = (item.turn_id, item.id);
-            if self.external_index(&identity).is_none() {
-                let (turn_id, id) = identity;
-                prefix
-                    .get_or_insert_with(|| self.empty_window())
-                    .external_upsert(Item {
-                        turn_id,
-                        id,
-                        ..item
-                    });
-            }
+        // Fold into a suffix in the existing window. A stale page cannot
+        // update resident rows, but duplicates within the page still reconcile.
+        let count = items.len();
+        for (index, item) in items.into_iter().enumerate() {
+            self.upsert_item(item, Some((old_count, count - index)));
         }
-        let Some(mut prefix) = prefix else {
+        let inserted = self.entries.len() - old_count;
+        if inserted == 0 {
             return Change::None;
-        };
-        let inserted = prefix.entries.len();
-        prefix.entries.append(&mut self.entries);
-        self.entries = prefix.entries;
-        self.external_ids.extend(prefix.external_ids);
-        debug_assert_eq!(self.entries.len(), old_count + inserted);
+        }
+        // Identities map to stable keys, not positions. Move the page once
+        // and release any excess reservation for duplicate rows.
+        self.entries.rotate_right(inserted);
+        self.entries.shrink_to_fit();
         Change::Spliced {
             start: 0,
             removed: 0,
@@ -478,6 +484,31 @@ mod tests {
         assert_eq!(transcript.entries()[0].text.as_ref(), "older");
         assert_eq!(transcript.entries()[1].key, key);
     }
+    #[::core::prelude::v1::test]
+    fn older_page_reconciles_its_own_duplicates_but_never_rewrites_the_anchor() {
+        let mut transcript = Transcript::default();
+        transcript.external_upsert(item("live", "t", "anchor", false));
+        let anchor = transcript.entries()[0].key;
+        transcript.external_prepend(vec![
+            item("a", "t", "draft", false),
+            item("live", "t", "stale", true),
+            item("b", "t", "second", true),
+            item("a", "t", "final", true),
+            item("a", "t", "late", false),
+        ]);
+        let rows = transcript.entries();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].text.as_ref(), "final");
+        assert_eq!(rows[1].text.as_ref(), "second");
+        assert_eq!(rows[2].key, anchor);
+        assert_eq!(rows[2].text.as_ref(), "anchor");
+        assert!(rows[2].streaming);
+        assert_eq!(
+            transcript.external_index(&("t".into(), "a".into())),
+            Some(0)
+        );
+    }
+
     #[::core::prelude::v1::test]
     fn paused_reader_snapshot_survives_live_eviction_with_identical_row_keys() {
         let mut live = Transcript::default();

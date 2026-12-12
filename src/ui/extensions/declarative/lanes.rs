@@ -134,7 +134,7 @@ impl LaneRows {
                             .bg(color.opacity(0.08))
                             .text_xs()
                             .text_color(color)
-                            .child(crate::ui::fade::caption("ref-name", chip.label.clone()))
+                            .child(crate::ui::fade::caption("ref-name", chip.label.as_str()))
                     })),
             )
             .child(graph)
@@ -181,7 +181,7 @@ impl Kind for LaneRows {
                 if column.kind == ColumnKind::Graph {
                     return cell.child(self.graph(row, cx));
                 }
-                let text = row.cells.get(i).cloned().unwrap_or_default();
+                let text = row.cells.get(i).map(String::as_str).unwrap_or_default();
                 let content = h_flex()
                     .size_full()
                     .gap_1p5()
@@ -191,7 +191,7 @@ impl Kind for LaneRows {
                         r.font_family(cx.theme().mono_font_family.clone()).text_xs()
                     })
                     .when(column.kind == ColumnKind::Person, |r| {
-                        r.child(super::person::avatar(&text, 14., cx))
+                        r.child(super::person::avatar(text, 14., cx))
                     })
                     .child(
                         div()
@@ -201,7 +201,7 @@ impl Kind for LaneRows {
                 cell.child(content)
             }))
             .when(ring, |r| r.child(crate::ui::selection::focus(cx)))
-            .when_some(row.hint.clone(), |r, hint| r.tip_text(hint))
+            .when_some(row.hint.as_deref(), |r, hint| r.tip_text(hint))
     }
     fn frame(&self, frame: Stateful<Div>, cx: &Context<Lanes>) -> Stateful<Div> {
         frame
@@ -258,7 +258,7 @@ impl Kind for LaneRows {
             .text_color(cx.theme().muted_foreground)
             .children(self.slots().map(|(i, c, width)| {
                 Self::slot(i, width, cx)
-                    .child(h_flex().size_full().px_2().child(faded(c.label.clone())))
+                    .child(h_flex().size_full().px_2().child(faded(c.label.as_str())))
             }));
         Some(
             header

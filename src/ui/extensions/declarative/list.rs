@@ -59,7 +59,7 @@ impl Kind for ListRows {
                 .min_w_0()
                 .gap_1()
                 .children(row.chips.iter().take(CHIPS).enumerate().map(|(n, chip)| {
-                    super::toggle::label_chip(chip.clone(), cx).id(("list-chip", n))
+                    super::toggle::label_chip(chip.as_str(), cx).id(("list-chip", n))
                 }))
                 .when(hidden > 0, |chips| {
                     let names = row.chips[CHIPS..].join(", ");
@@ -82,7 +82,7 @@ impl Kind for ListRows {
             .child(
                 div()
                     .min_w_0()
-                    .child(caption("list-label", row.label.clone()).anchor(anchor.clone())),
+                    .child(caption("list-label", row.label.as_str()).anchor(anchor.clone())),
             )
             .children(chips)
             .children(mark.map(|icon| {
@@ -114,7 +114,7 @@ impl Kind for ListRows {
                     let text = div()
                         .when(n == 0 && has_next, |text| text.min_w_0())
                         .when(n > 0 || !has_next, |text| text.flex_none())
-                        .child(caption(("list-meta", n), part.clone()).anchor(anchor.clone()));
+                        .child(caption(("list-meta", n), part.as_str()).anchor(anchor.clone()));
                     std::iter::once(text.into_any_element())
                         .chain(has_next.then(|| dot().into_any_element()))
                 }))

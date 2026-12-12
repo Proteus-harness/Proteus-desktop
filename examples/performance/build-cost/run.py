@@ -77,6 +77,32 @@ def artifact(path):
             'binaries': {item.name: item.stat().st_size for item in (path / 'bin').iterdir() if item.is_file()}}
 
 
+def source_checks(manifest, components, inputs):
+    """Compare declared revisions only for inputs used by this build, not reused binaries."""
+    from component_names import SOURCE_NAMES
+
+    def compare(name, output):
+        source = inputs[name]
+        if not isinstance(output, dict) or not output.get('commit'):
+            return 'unknown'
+        if source['head'] != output['commit']:
+            return 'different_head'
+        if source['changes'] or output.get('dirty') is True:
+            return 'dirty'
+        return 'same_clean_head' if output.get('dirty') is False else 'unknown'
+
+    sources = manifest['sources']
+    checks = {name: compare(name, sources[SOURCE_NAMES[name]]) for name in components}
+    if 'modules' in components:
+        # A full build takes the SDK from Core. An old partial manifest without
+        # this field says nothing about which SDK was actually copied.
+        sdk = manifest.get('module_sdk_source')
+        if 'module_sdk_source' not in manifest and 'build_mode' not in manifest:
+            sdk = sources[SOURCE_NAMES['core']]
+        checks['module_sdk'] = compare('core', sdk)
+    return checks
+
+
 def sampler_record(core_source):
     expected = core_source / 'examples/performance/common/proc_sampler.py'
     spec = importlib.util.find_spec('proc_sampler')
@@ -149,9 +175,18 @@ def measure(args, index, environment):
         **summary,
     }
     if process.returncode == 0:
+        import package_record
+        from package_publication import update_lock
         from runtime_paths import portable_destination
         bundle = portable_destination(ROOT / 'build/Proteus', forge=bool(environment.get('PROTEUS_FORGE_BINARY')))
-        result['portable'] = {'root': str(bundle), **artifact(bundle)}
+        # Observe one published tree after timing, not the input --base. Another
+        # updater can win the lock before us, but not halfway through inventory.
+        with update_lock(bundle):
+            manifest = package_record.read(bundle)
+            result['portable'] = {
+                'root': str(bundle), **artifact(bundle), 'source_manifest': manifest,
+                'source_checks': source_checks(manifest, args.components, args.source_revisions),
+            }
     save(target / 'report.json', result)
     return result
 
@@ -192,6 +227,7 @@ def main():
         # Portable copies the hook SDK from Core even on modules-only updates.
         # This source is read-only: it is not a Cargo graph for this build.
         source_revisions['core'] = revision(resolve('harness'))
+    args.source_revisions = source_revisions
     record = {
         'process_sampler': sampler,
         'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

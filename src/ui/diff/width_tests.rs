@@ -6,6 +6,23 @@ fn patch(path: &str, added: &str) -> String {
     )
 }
 
+#[::core::prelude::v1::test]
+fn copy_all_shares_only_an_exact_file_block() {
+    let raw = patch("a.txt", "новая строка");
+    let files = DiffView::parse(&raw, &[]);
+    let shared = PatchSource::embedded(&raw, &files);
+    assert!(std::ptr::eq(
+        shared.as_str().as_ref(),
+        files[0].patch.as_str()
+    ));
+    for input in [format!("\n{raw}"), format!("{raw}{raw}")] {
+        let files = DiffView::parse(&input, &[]);
+        assert_eq!(PatchSource::embedded(&input, &files).as_str(), input);
+    }
+    drop(files);
+    assert_eq!(shared.as_str(), raw);
+}
+
 /// Test the production update_patch wiring separately from OS font metrics.
 /// Distinct deterministic widths expose stale values after a move/change.
 #[::core::prelude::v1::test]
@@ -27,7 +44,7 @@ fn diff_width_cache_patch_updates_measure_only_changed_files() {
         for embedded in [false, true] {
             let view = cx.new(|cx| {
                 if embedded {
-                    DiffView::embedded(original.as_str().to_owned(), Vec::new(), cx)
+                    DiffView::embedded(original.as_str(), Vec::new(), cx)
                 } else {
                     DiffView::new(original.clone(), Vec::new(), cx)
                 }

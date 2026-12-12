@@ -633,7 +633,7 @@ impl DeclarativeView {
     }
 
     /// Face of the compact icon; `None` shows the extension icon.
-    pub(super) fn face(&self, cx: &App) -> Option<(String, Hsla)> {
+    pub(super) fn face(&self, cx: &App) -> Option<(SharedString, Hsla)> {
         self.root
             .as_ref()
             .and_then(|root| render::compact(root, cx))
@@ -748,7 +748,8 @@ impl Render for DeclarativeView {
             // Follow visible tree order, not a HashMap of controls that also
             // contains hidden tabs and collapsed disclosures.
             let focus = self.root.as_ref().and_then(|root| {
-                (0..3).find_map(|priority| self.first_control(root, "root", priority, cx))
+                let mut path = String::new();
+                (0..3).find_map(|priority| self.first_control(root, &mut path, priority, cx))
             });
             if let Some(focus) = focus {
                 let container = self.focus.clone();
@@ -791,7 +792,7 @@ impl Render for DeclarativeView {
                     && let Some(focus) = this
                         .root
                         .as_ref()
-                        .and_then(|root| this.first_control(root, "root", 3, cx))
+                        .and_then(|root| this.first_control(root, &mut String::new(), 3, cx))
                 {
                     focus.focus(window, cx);
                     window.refresh();
@@ -897,7 +898,7 @@ impl DeclarativeView {
     fn first_control(
         &self,
         node: &Node,
-        path: &str,
+        path: &mut String,
         priority: u8,
         cx: &App,
     ) -> Option<FocusHandle> {
@@ -958,20 +959,34 @@ impl DeclarativeView {
         if focus.is_some() {
             return focus;
         }
+        // Only tab choices are keyed by path. Before the first selection
+        // skip formatting; afterwards reuse one buffer across siblings.
+        const ROOT: &str = "root";
+        let descend = |child: &Node, path: &mut String, suffix: std::fmt::Arguments<'_>| {
+            use std::fmt::Write as _;
+            let parent = path.len();
+            if !self.tabs.is_empty() {
+                if path.is_empty() {
+                    path.push_str(ROOT);
+                }
+                path.write_fmt(suffix).expect("writing to a String");
+            }
+            let focus = self.first_control(child, path, priority, cx);
+            path.truncate(parent);
+            focus
+        };
         let children = match node {
             Node::SettingRow { control, id, .. } => {
-                return self.first_control(
-                    control,
-                    &format!("{path}.setting({}:{id})", id.len()),
-                    priority,
-                    cx,
-                );
+                return descend(control, path, format_args!(".setting({}:{id})", id.len()));
             }
             Node::Sortable { items, .. } => {
                 return items.iter().find_map(|item| {
-                    let path = format!("{path}.sort({}:{})", item.id.len(), item.id);
                     item.children.iter().enumerate().find_map(|(i, child)| {
-                        self.first_control(child, &format!("{path}.{i}"), priority, cx)
+                        descend(
+                            child,
+                            path,
+                            format_args!(".sort({}:{}).{i}", item.id.len(), item.id),
+                        )
                     })
                 });
             }
@@ -986,10 +1001,11 @@ impl DeclarativeView {
             | Node::PanelEditor { children }
             | Node::Split { children, .. } => children.as_slice(),
             Node::Tabs { tabs, .. } => {
-                let selected = self.selected_tab(path, tabs.len());
+                let key: &str = if path.is_empty() { ROOT } else { path };
+                let selected = self.selected_tab(key, tabs.len());
                 return tabs.get(selected).and_then(|tab| {
                     tab.children.iter().enumerate().find_map(|(i, child)| {
-                        self.first_control(child, &format!("{path}.{selected}.{i}"), priority, cx)
+                        descend(child, path, format_args!(".{selected}.{i}"))
                     })
                 });
             }
@@ -998,7 +1014,7 @@ impl DeclarativeView {
         children
             .iter()
             .enumerate()
-            .find_map(|(i, child)| self.first_control(child, &format!("{path}.{i}"), priority, cx))
+            .find_map(|(i, child)| descend(child, path, format_args!(".{i}")))
     }
 
     pub(super) fn focus_control(&self, id: &str, window: &mut Window, cx: &mut App) {

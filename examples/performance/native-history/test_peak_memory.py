@@ -28,6 +28,52 @@ class PeakMemoryTests(unittest.TestCase):
     def write_rows(self, *rows):
         (self.case / 'samples.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
 
+    def test_complete_receipt_rejects_partial_and_mixed_streams_even_with_matching_peak(self):
+        report = self.case / 'report.json'
+        saved = json.loads(report.read_text())
+        # The sampler keeps the last tied peak; attribution still uses the first.
+        counters = dict(samples=4, peak_samples={'pss_kib': dict(sequence=1, monotonic_ns=42)})
+        report.write_text(json.dumps(dict(saved, counters=counters)))
+        start = self.sample(0, 'startup', 100, 20)
+        tie = self.sample(1, 'startup', 20, 100)
+        settle = self.sample(2, 'settle', 20, 70)
+        idle = self.sample(3, 'idle', 20, 40)
+        summary = dict(type='summary', **counters)
+        marker = dict(type='phase', phase='settle')
+        rows = [start, tie, marker, settle, idle]
+        self.write_rows(*rows, summary)
+        self.assertEqual(inspect(self.case)['sequence'], 0)
+        for broken in (rows, [*rows[:-1], summary], [start, tie, marker, idle, summary],
+                       [start, tie, tie, idle, summary], [*rows, summary, summary],
+                       [*rows, dict(summary, peak_samples={})]):
+            with self.subTest(events=broken), self.assertRaisesRegex(ValueError, 'sample'):
+                self.write_rows(*broken)
+                inspect(self.case)
+
+    def test_native_termination_census_is_counted_but_not_measured(self):
+        report = self.case / 'report.json'
+        saved = json.loads(report.read_text())
+        counters = dict(samples=4, peak_samples={'pss_kib': dict(sequence=3, phase='teardown')})
+        report.write_text(json.dumps(dict(saved, counters=counters)))
+        summary = dict(type='summary', **counters)
+        start = self.sample(0, 'startup', 100, 20)
+        first = self.sample(1, 'idle', 20, 40)
+        last = self.sample(2, 'idle', 30, 30)
+        marker = dict(type='phase', phase='teardown', details={})
+        # The runner's final census updates Tree.totals() only. A recorder
+        # that actually persisted that sample must not get a second credit.
+        for extra in ([], [self.sample(3, 'teardown', 200, 10)]):
+            self.write_rows(start, first, last, marker, *extra, summary)
+            result = inspect(self.case)
+            self.assertEqual(result['peak']['pss_kib'], 120)
+            self.assertEqual(result['phase_samples'], dict(startup=1, settle=0, idle=2))
+        for broken in ([start, first, marker], [start, first, last],
+                       [start, marker, first, last], [start, first, last, marker, marker],
+                       [start, first, dict(last, phase='settle'), marker]):
+            with self.subTest(events=broken), self.assertRaisesRegex(ValueError, 'sample'):
+                self.write_rows(*broken, summary)
+                inspect(self.case)
+
     def test_first_tied_maximum_preserves_group_attribution_and_missing_category(self):
         self.write_rows(self.sample(0, 'startup', 95, 5), self.sample(1, 'settle', 30, 90),
                         self.sample(2, 'idle', 40, 80), self.sample(3, 'teardown', 200, 10))
@@ -35,6 +81,38 @@ class PeakMemoryTests(unittest.TestCase):
         self.assertEqual((result['sequence'], result['peak']['pss_kib']), (1, 120))
         self.assertEqual(result['groups_at_peak']['gui']['pss_kib'], 30)
         self.assertIsNone(result['groups_at_peak']['modules']['pss_file_kib'])
+
+    def test_phase_peaks_use_first_simultaneous_sample_and_check_startup_receipt(self):
+        report = self.case / 'report.json'
+        saved = json.loads(report.read_text())
+        saved['startup_peak_kib'] = {'pss_kib': 100}
+        report.write_text(json.dumps(saved))
+        self.write_rows(self.sample(0, 'startup', 95, 5), self.sample(1, 'startup', 5, 95),
+                        self.sample(2, 'settle', 30, 90), self.sample(3, 'idle', 40, 75),
+                        self.sample(4, 'teardown', 200, 10))
+        result = inspect(self.case)
+        self.assertEqual(result['phase_samples'], {'startup': 2, 'settle': 1, 'idle': 1})
+        peaks = result['phase_peaks']
+        self.assertEqual([peaks[p]['sequence'] for p in ('startup', 'settle', 'idle')], [0, 2, 3])
+        self.assertEqual(peaks['startup']['groups_at_peak']['modules']['pss_kib'], 5)
+        self.assertEqual(peaks['settle']['groups_at_peak'], result['groups_at_peak'])
+        self.assertEqual(peaks['idle']['peak']['pss_kib'], 115)
+        saved['startup_peak_kib']['pss_kib'] = 120
+        report.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(ValueError, 'startup'):
+            inspect(self.case)
+
+    def test_missing_startup_is_not_zero_and_bad_non_global_phase_cannot_be_attributed(self):
+        report = self.case / 'report.json'
+        saved = json.loads(report.read_text())
+        saved['startup_peak_kib'] = {'pss_kib': None}
+        report.write_text(json.dumps(saved))
+        idle = self.sample(1, 'idle', 30, 90)
+        self.write_rows(idle)
+        self.assertIsNone(inspect(self.case)['phase_peaks']['startup'])
+        self.write_rows(dict(self.sample(0, 'settle', 1, 2), groups={}), idle)
+        with self.assertRaisesRegex(ValueError, 'group PSS'):
+            inspect(self.case)
 
     def test_incomplete_and_mismatched_sources_are_not_a_comparison(self):
         valid = self.sample(1, 'settle', 30, 90)
@@ -88,6 +166,22 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual([result['binary_sha256'][side]['native'] for side in ('before', 'after')],
                          [digest('native-0'), digest('native-1')])
 
+    def test_global_delta_can_hide_a_shift_from_startup_to_settle(self):
+        for case, startup, settle in zip(self.cases, (120, 80), (81, 121)):
+            rows = [dict(type='sample', sequence=i, phase=phase, memory_incomplete_pids=[],
+                         pss_kib=pss, groups={'gui': dict(pss_kib=pss, process_count=1)})
+                    for i, (phase, pss) in enumerate((('startup', startup), ('settle', settle)))]
+            (case / 'samples.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        run = self.run_cli(*self.cases)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = json.loads(run.stdout)
+        self.assertEqual(result['peak_delta_kib']['pss_kib'], 1)
+        delta = result['phase_peak_delta_kib']
+        self.assertEqual(delta['startup']['pss_kib'], -40)
+        self.assertEqual(delta['settle']['pss_kib'], 40)
+        self.assertIsNone(delta['settle']['pss_file_kib'])
+        self.assertIsNone(delta['idle'])
+
     def test_same_row_count_but_different_workload_has_no_delta(self):
         path = self.roots[1] / 'manifest.json'
         baseline = path.read_text()
@@ -136,6 +230,29 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 2)
                 self.assertIn(key, run.stderr)
                 self.assertEqual(run.stdout, '')
+
+    def test_extension_change_needs_two_receipts_and_explicit_intent(self):
+        def fingerprint(index, value):
+            path = self.roots[index] / 'manifest.json'
+            data = json.loads(path.read_text())
+            data['extension_tree_sha256'] = value
+            path.write_text(json.dumps(data))
+
+        allow = '--allow-extension-change'
+        legacy = self.run_cli(*self.cases)
+        self.assertEqual(json.loads(legacy.stdout)['extension_tree_sha256'], dict(before=None, after=None))
+        fingerprint(0, digest('A'))
+        self.assertEqual(self.run_cli(allow, *self.cases).returncode, 2)
+        fingerprint(1, digest('A'))
+        self.assertEqual(self.run_cli(*self.cases).returncode, 0)
+        fingerprint(1, digest('B'))
+        rejected = self.run_cli(*self.cases)
+        self.assertEqual((rejected.returncode, rejected.stdout), (2, ''))
+        self.assertIn('extension_tree_sha256', rejected.stderr)
+        explicit = json.loads(self.run_cli(allow, *self.cases).stdout)
+        self.assertEqual(explicit['extension_tree_sha256'], dict(before=digest('A'), after=digest('B')))
+        fingerprint(1, None)
+        self.assertEqual(self.run_cli(allow, *self.cases).returncode, 2)
 
     def test_single_inspection_without_manifest_still_works(self):
         (self.roots[1] / 'manifest.json').unlink()

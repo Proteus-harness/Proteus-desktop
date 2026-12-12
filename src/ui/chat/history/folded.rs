@@ -102,10 +102,19 @@ pub(super) fn browse(
     // Its hidden members already belong to the protected viewport. Plain
     // reasoning pages are not collapsed in the absence of a tool.
     let clipped = limit.moving_at_edge && page.messages.iter().any(|r| r.tool.is_some());
-    let charge = |p: &AppTranscriptPage| p.messages.iter().map(incoming_bytes).sum::<usize>();
-    if (page.messages.len() + extra > limit.rows && !clipped) || charge(&page) >= limit.bytes {
+    if page.messages.len() + extra > limit.rows && !clipped {
         return (cursor, Ok(page));
     }
+    // Tool arguments and metadata are recursive. Charge each page only once
+    // and stop as soon as a row exceeds the available budget.
+    let remaining = |p: &AppTranscriptPage, bytes: usize| {
+        p.messages
+            .iter()
+            .try_fold(bytes, |left, row| left.checked_sub(incoming_bytes(row)))
+    };
+    let Some(left) = remaining(&page, limit.bytes).filter(|&left| left > 0) else {
+        return (cursor, Ok(page));
+    };
     let next = AppTranscriptCursor {
         before,
         ..cursor.clone()
@@ -117,7 +126,7 @@ pub(super) fn browse(
         && adjacent.base == page.base
         && adjacent.messages.len() == extra
         && adjacent.start.checked_add(extra) == Some(before)
-        && charge(&adjacent) <= limit.bytes.saturating_sub(charge(&page))
+        && remaining(&adjacent, left).is_some()
     {
         match direction {
             Direction::Older => {

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Repeatable synthetic native startup/RAM measurements inside a background display."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import signal
+import stat
 import statistics
 import subprocess
 import sys
@@ -27,6 +29,28 @@ def sha(path):
 def generation(path):
     info = path.stat()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def extension_tree_sha256(root, generations):
+    """Fingerprint the ready bundle once; watch its files AND directories between cases."""
+    digest = hashlib.sha256()
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        generations[directory] = generation(directory)
+        for path in sorted(directory.iterdir()):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                pending.append(path)
+                content = None
+            elif stat.S_ISREG(mode):
+                generations[path] = generation(path)
+                content = sha(path)
+            else:
+                raise ValueError(f'expected a self-contained extension bundle, not a link or special file: {path}')
+            entry = [path.relative_to(root).as_posix(), mode & 0o111, content]
+            digest.update(json.dumps(entry, separators=(',', ':')).encode('ascii') + b'\n')
+    return digest.hexdigest()
 
 
 def verify_inputs(generations):
@@ -71,6 +95,17 @@ def validate_canonical(root, expected):
         deleted = sorted(expected.keys() - actual.keys())
         changed = sorted(key for key in actual.keys() & expected.keys() if actual[key] != expected[key])
         raise AssertionError(f'read-only startup mutated canonical data: added={added}, deleted={deleted}, changed={changed}')
+
+
+def pressure_snapshot(root=Path('/proc/pressure')):
+    # PSI is optional host metadata, not a source of process CPU or memory samples.
+    pressure = {}
+    for name in ('cpu', 'memory', 'io'):
+        try:
+            pressure[name] = (root / name).read_text()
+        except FileNotFoundError:
+            pressure[name] = None
+    return pressure
 
 
 def save(path, value):
@@ -260,8 +295,9 @@ def terminate(process, tree):
             pass
         time.sleep(.15)
     current = table()
-    assert not any(pid in current and current[pid]['start_ticks'] == start
-                   and current[pid]['state'] != 'Z' for pid, start in tree.owned.items()), 'surviving descendants'
+    if any(pid in current and current[pid]['start_ticks'] == start
+           and current[pid]['state'] != 'Z' for pid, start in tree.owned.items()):
+        raise RuntimeError('surviving descendants')
 
 
 def idle_cpu(samples, clock_ticks, *, prior_interval_flags=False):
@@ -336,11 +372,17 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
             raise
-        with Recorder(tree, target / 'samples.jsonl') as recorder:
-            recorder.mark('startup', external_spawn_monotonic=started)
-            try:
+        # Arm cleanup before opening samples.jsonl. Even a failed phase
+        # write must reap the tree, and the final census belongs in summary.
+        with ExitStack() as output:
+            with ExitStack() as teardown:
+                teardown.callback(terminate, process, tree)
+                recorder = output.enter_context(Recorder(tree, target / 'samples.jsonl'))
+                teardown.callback(recorder.mark, 'teardown')
+                recorder.mark('startup', external_spawn_monotonic=started)
                 while True:
-                    assert process.poll() is None, log.read_text(errors='replace')[-4000:]
+                    if process.poll() is not None:
+                        raise RuntimeError('native exited before validation: ' + log.read_text(errors='replace')[-4000:])
                     if ready_at is None and observe_readiness(startup, f'chat.transcript.{args.readiness}'):
                         ready_at = time.monotonic()
                         startup_peak = measured_peak.copy()
@@ -353,7 +395,8 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                     if row is not None:
                         row.pop('processes', None)
                     row = recorder.sample()
-                    assert not row['memory_incomplete_pids'], row['memory_incomplete_pids']
+                    if row['memory_incomplete_pids']:
+                        raise RuntimeError(f"incomplete process memory: {row['memory_incomplete_pids']}")
                     if row['pss_swap_kib'] > args.max_pss_mib * 1024:
                         raise MemoryError('PSS+SwapPss safety threshold exceeded')
                     for key, high in measured_peak.items():
@@ -383,12 +426,10 @@ def run_case(args, case, workspace, config, restart, expected, journal):
                         process.wait(timeout=8)
                     except subprocess.TimeoutExpired:
                         pass
-            finally:
-                recorder.mark('teardown')
-                terminate(process, tree)
     require_single_journal(case / 'config', journal)
     validate_canonical(journal.parent, canonical)
-    assert len(idle) >= 2, 'insufficient steady samples'
+    if len(idle) < 2:
+        raise RuntimeError('insufficient steady samples')
     median_cpu, weighted_cpu, cpu_intervals = idle_cpu(
         idle, tree.clock_ticks, prior_interval_flags=prior_interval_flags)
     median = idle_medians(idle, ('rss_kib', 'pss_kib', 'swap_pss_kib', 'pss_swap_kib', 'private_kib'))
@@ -445,9 +486,14 @@ def main():
     args.storage = storage_binary(args.core, args.storage)
     if args.core in (args.module, args.storage):
         parser.error('--core must resolve to a different executable path than --module and --storage')
-    assert args.repeats >= 1 and all(n > 0 for n in args.messages)
-    assert args.interval >= .05 and args.idle >= 1 and args.settle >= 0
-    assert os.environ.get('WAYLAND_DISPLAY'), 'launch through background-gui exec/run'
+    if args.repeats < 1 or min(args.messages) < 1:
+        parser.error('--repeats and every --messages count must be positive')
+    if not all(map(math.isfinite, (args.interval, args.idle, args.settle, args.timeout))):
+        parser.error('--interval, --idle, --settle and --timeout must be finite')
+    if args.interval < .05 or args.idle < 1 or args.settle < 0 or args.timeout <= 0:
+        parser.error('expected --interval >= .05, --idle >= 1, --settle >= 0 and --timeout > 0')
+    if not os.environ.get('WAYLAND_DISPLAY'):
+        parser.error('launch through background-gui exec/run')
     sys.path.insert(0, str(args.core_source / 'examples/performance/common'))
     args.output.mkdir(parents=True, exist_ok=False)
     binaries = {name: getattr(args, name) for name in ('native', 'core', 'module', 'storage', 'seeder')}
@@ -456,14 +502,16 @@ def main():
                args.core_source/'examples/performance/history-scale/journal.py')
     generations = {path: generation(path) for path in (*binaries.values(), *sources)}
     digests = {path: sha(path) for path in generations}
+    extensions_sha = extension_tree_sha256(args.extensions, generations)
     save(args.output / 'manifest.json', dict(
+        extension_tree_sha256=extensions_sha,
         binaries={name: dict(path=str(path), sha256=digests[path]) for name, path in binaries.items()},
         harness_sources={str(path): digests[path] for path in sources},
         parameters={k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},
         os_cache='warm/uncontrolled; no global cache dropping',
         clock='native stage elapsed from process.start; external observed readiness is polling upper bound',
         scope='native GUI and descendants; observer/compositor/sampler excluded; no model turns',
-        pressure={p:Path('/proc/pressure/'+p).read_text() for p in ('cpu','memory','io')},
+        pressure=pressure_snapshot(),
         meminfo=Path('/proc/meminfo').read_text()))
     workspace = args.output / 'workspace'
     workspace.mkdir()
@@ -502,7 +550,9 @@ def main():
                     raise ValueError('unexpected number of seeded history mutations')
             if model_rows is not None and expected.get('model_history_rows') != model_rows:
                 raise ValueError('seed verifier returned a different model history count')
+            # Snapshot checks only need the verified display tail, not either full ID index.
             expected.pop('ids')
+            expected.pop('model_ids', None)
             history_rows = expected['model_history_rows'] if model_rows is not None else None
             for restart in (False, True):
                 verify_inputs(generations)

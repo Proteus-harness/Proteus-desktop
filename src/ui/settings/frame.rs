@@ -155,6 +155,8 @@ impl SettingsView {
             ),
         };
         let key = format!("{:?}", self.page);
+        let heading = caption("settings-page-title", title)
+            .description((!description.trim().is_empty()).then_some(description));
         let column = page_column(cx)
             .pb_8()
             .gap(prefs::scaled(20.))
@@ -171,9 +173,7 @@ impl SettingsView {
                             })
                             .text_xl()
                             .font_semibold()
-                            .child(caption("settings-page-title", title).description(
-                                (!description.trim().is_empty()).then(|| description.into()),
-                            )),
+                            .child(heading),
                     )
                     .children(switch.map(|switch| div().flex_none().pt_1().child(switch)))
                     .when(self.page == PageId::Providers, |header| {
@@ -393,10 +393,7 @@ impl SettingsView {
                             .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(
-                                caption("settings-profile", profile)
-                                    .description(target.map(|path| path.to_owned().into())),
-                            ),
+                            .child(caption("settings-profile", profile).description(target)),
                     ),
             )
             .child(actions)

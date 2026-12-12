@@ -44,9 +44,9 @@ impl DeclarativeView {
             } => {
                 let title = crate::ui::fade::caption(
                     ElementId::Name(format!("setting-row-title-{id}").into()),
-                    label.clone(),
+                    label.as_str(),
                 )
-                .description(description.clone().map(Into::into));
+                .description(description.as_deref());
                 let title = h_flex().min_w_0().gap_1().child(title).when_some(
                     reset.as_ref(),
                     |title, reset| {
@@ -89,13 +89,13 @@ impl DeclarativeView {
                 .py_3()
                 .gap_2()
                 .child(super::person::avatar(name, 36., cx))
-                .child(div().max_w_full().text_lg().child(faded(name.clone())))
+                .child(div().max_w_full().text_lg().child(faded(name.as_str())))
                 .child(
                     div()
                         .max_w_full()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(faded(detail.clone())),
+                        .child(faded(detail.as_str())),
                 )
                 .into_any_element(),
             Node::Disclosure {
@@ -120,7 +120,7 @@ impl DeclarativeView {
                         cx.theme().muted_foreground,
                         cx,
                     ))
-                    .child(faded(label.clone()))
+                    .child(faded(label.as_str()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(super::view::WillResize);
                         if !opened {
@@ -484,37 +484,25 @@ impl DeclarativeView {
                 let rows = items
                     .iter()
                     .map(|item| {
-                        let child_path = format!("{path}.sort({}:{})", item.id.len(), item.id);
-                        let child = if item.children.is_empty() {
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .child(faded(item.label.clone()))
-                                .into_any_element()
-                        } else {
-                            self.fill(&item.children, &child_path, cx)
-                                .w_full()
-                                .into_any_element()
-                        };
-                        let row = crate::ui::reorder::Row::new(
-                            item.id.clone(),
-                            item.label.clone(),
-                            child,
-                        );
+                        let id = item.id.as_str();
+                        let label = SharedString::from(item.label.as_str());
                         if item.children.is_empty() {
-                            row
-                        } else {
-                            let (view, children) = (cx.weak_entity(), item.children.clone());
-                            row.preview(move |cx| {
-                                view.update(cx, |this, cx| {
-                                    this.fill(&children, &child_path, cx)
-                                        .w_full()
-                                        .into_any_element()
-                                })
-                                .ok()
-                            })
+                            let child = div().px_3().py_2().text_sm().child(faded(label.clone()));
+                            return crate::ui::reorder::Row::new(id, label, child);
                         }
+
+                        let child_path = format!("{path}.sort({}:{id})", id.len());
+                        let child = self.fill(&item.children, &child_path, cx).w_full();
+                        let row = crate::ui::reorder::Row::new(id, label, child);
+                        let (view, children) = (cx.weak_entity(), item.children.clone());
+                        row.preview(move |cx| {
+                            view.update(cx, |this, cx| {
+                                this.fill(&children, &child_path, cx)
+                                    .w_full()
+                                    .into_any_element()
+                            })
+                            .ok()
+                        })
                     })
                     .collect();
                 let (this, action) = (cx.weak_entity(), action.clone());
@@ -595,10 +583,11 @@ impl DeclarativeView {
                     .min_w_0()
                     .text_color(tone_color(*tone, cx))
                     .map(|node| {
+                        let text = SharedString::from(text.as_str());
                         if *single_line {
-                            node.child(faded(text.clone()))
+                            node.child(faded(text))
                         } else {
-                            node.child(text.clone())
+                            node.child(text)
                         }
                     });
                 let text = match size {
@@ -687,7 +676,7 @@ impl DeclarativeView {
             Node::BarChart { bars, unit } => {
                 let peak = bars.iter().map(|bar| bar.value).fold(0., f64::max);
                 let theme = cx.theme();
-                let unit = unit.clone().unwrap_or_default();
+                let unit = unit.as_deref().unwrap_or_default();
                 v_flex()
                     .gap_1()
                     .children(bars.iter().map(|bar| {
@@ -708,7 +697,7 @@ impl DeclarativeView {
                                     .w(prefs::scaled(120.))
                                     .flex_none()
                                     .text_color(theme.muted_foreground)
-                                    .child(faded(bar.label.clone())),
+                                    .child(faded(bar.label.as_str())),
                             )
                             .child(
                                 div().flex_1().h_2().child(
@@ -831,15 +820,15 @@ fn number(value: f64) -> String {
 
 /// The face of a compact icon: short text and its color taken from a badge,
 /// text, metric or progress at the top of the tree.
-pub(super) fn compact(node: &Node, cx: &App) -> Option<(String, Hsla)> {
+pub(super) fn compact(node: &Node, cx: &App) -> Option<(SharedString, Hsla)> {
     match node {
         Node::Badge { label, tone }
         | Node::Text {
             text: label, tone, ..
-        } => Some((label.clone(), tone_color(*tone, cx))),
-        Node::Metric { value, tone, .. } => Some((value.clone(), tone_color(*tone, cx))),
+        } => Some((label.as_str().into(), tone_color(*tone, cx))),
+        Node::Metric { value, tone, .. } => Some((value.as_str().into(), tone_color(*tone, cx))),
         Node::Progress { value, max, .. } => Some((
-            format!("{:.0}%", (value / max).clamp(0., 1.) * 100.),
+            format!("{:.0}%", (value / max).clamp(0., 1.) * 100.).into(),
             cx.theme().foreground,
         )),
         Node::Stack { children, .. } => children.first().and_then(|child| compact(child, cx)),

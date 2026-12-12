@@ -584,9 +584,7 @@ impl Chat {
                     .update(cx, |view, cx| view.set_patch(patch, &[], cx));
                 diff.source = Arc::downgrade(tool);
             } else {
-                let diff = cx.new(|cx| {
-                    crate::ui::diff::DiffView::embedded(patch.to_owned(), Vec::new(), cx)
-                });
+                let diff = cx.new(|cx| crate::ui::diff::DiffView::embedded(patch, Vec::new(), cx));
                 cx.subscribe(
                     &diff,
                     move |this, _, event: &crate::ui::diff::DiffHeightChanged, cx| {
@@ -855,9 +853,11 @@ fn render_subagent(
             status_icon(status, connected).into_any_element()
         })
         .child(
-            div().min_w_0().max_w(relative(0.35)).font_semibold().child(
-                caption(row_id("subagent-role", key), role).description(Some(action.into())),
-            ),
+            div()
+                .min_w_0()
+                .max_w(relative(0.35))
+                .font_semibold()
+                .child(caption(row_id("subagent-role", key), role).description(Some(action))),
         )
         .when_some(description, |row, description| {
             row.child(div().flex_1().min_w_0().child(faded(description)))

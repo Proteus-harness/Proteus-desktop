@@ -121,7 +121,7 @@ pub(super) fn cells(
                     div()
                         .w(prefs::scaled(170.))
                         .flex_none()
-                        .child(faded(segment.label.clone())),
+                        .child(faded(segment.label.as_str())),
                 )
                 .child(
                     div()

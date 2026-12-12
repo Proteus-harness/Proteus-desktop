@@ -8,7 +8,8 @@ import tomllib
 from unittest.mock import patch
 
 from run import (check_snapshot, process_group, canonical_files, validate_canonical, profile, storage_binary,
-                 generation, verify_inputs, idle_cpu, idle_medians, observe_readiness, save_case_report, traces)
+                 extension_tree_sha256, generation, verify_inputs, idle_cpu, idle_medians, observe_readiness,
+                 save_case_report, traces)
 
 
 class ProcessGroups(unittest.TestCase):
@@ -176,6 +177,27 @@ class SnapshotValidation(unittest.TestCase):
 
 
 class CaseReports(unittest.TestCase):
+    def test_pressure_snapshot_preserves_available_counters_and_marks_absent_ones(self):
+        from run import pressure_snapshot
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / 'pressure'
+            self.assertEqual(pressure_snapshot(root), dict(cpu=None, memory=None, io=None))
+            root.mkdir()
+            zero = 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+            busy = 'some avg10=1.50 avg60=0.28 avg300=0.06 total=350000\n'
+            (root / 'memory').write_text(busy)
+            (root / 'io').write_text(zero)
+            self.assertEqual(pressure_snapshot(root), dict(cpu=None, memory=busy, io=zero))
+            (root / 'cpu').write_text(zero)
+            self.assertEqual(pressure_snapshot(root), dict(cpu=zero, memory=busy, io=zero))
+
+    def test_pressure_snapshot_does_not_mask_other_read_errors(self):
+        from run import pressure_snapshot
+
+        with patch.object(Path, 'read_text', side_effect=PermissionError), self.assertRaises(PermissionError):
+            pressure_snapshot()
+
     def test_republished_worker_invalidates_the_measured_generation_even_with_equal_bytes(self):
         with TemporaryDirectory() as directory:
             worker = Path(directory) / 'storage'
@@ -187,6 +209,36 @@ class CaseReports(unittest.TestCase):
             replacement.replace(worker)
             with self.assertRaisesRegex(RuntimeError, 'input changed.*storage'):
                 verify_inputs(before)
+
+    def test_extension_evidence_tracks_layout_content_permissions_and_new_packages(self):
+        with TemporaryDirectory() as directory:
+            a, b = (Path(directory) / name for name in ('before', 'after'))
+            for tree in (a, b):
+                (tree / 'граф/bin').mkdir(parents=True)
+                (tree / 'граф/bin/view').write_bytes(b'worker')
+                (tree / 'граф/extension.json').write_text('{}')
+            expected = extension_tree_sha256(a, {})
+            tracked = {}
+            self.assertEqual(extension_tree_sha256(b, tracked), expected)
+            verify_inputs(tracked)
+            worker = b / 'граф/bin/view'
+            worker.write_bytes(b'Worker')
+            self.assertNotEqual(extension_tree_sha256(b, {}), expected)
+            with self.assertRaises(RuntimeError):
+                verify_inputs(tracked)
+            worker.write_bytes(b'worker')
+            worker.chmod(worker.stat().st_mode | 0o100)
+            executable = extension_tree_sha256(b, {})
+            self.assertNotEqual(executable, expected)
+            worker.rename(worker.with_name('new'))
+            tracked = {}
+            self.assertNotEqual(extension_tree_sha256(b, tracked), executable)
+            (b / 'new-package').mkdir()
+            with self.assertRaises(RuntimeError):
+                verify_inputs(tracked)
+            (b / 'external').symlink_to(a, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'self-contained'):
+                extension_tree_sha256(b, {})
 
     def test_standalone_case_and_aggregate_publish_the_same_result(self):
         for history_rows in (None, 7):
@@ -209,6 +261,50 @@ class CaseReports(unittest.TestCase):
                         self.assertNotIn('model_history_rows', standalone)
                     else:
                         self.assertEqual(standalone['model_history_rows'], history_rows)
+
+
+class RunnerGuards(unittest.TestCase):
+    def test_incomplete_memory_stops_before_validation_and_tears_down(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import run
+
+        with TemporaryDirectory() as directory:
+            case = Path(directory)
+            journal = case / 'journal.jsonl'
+            journal.write_text('fixture')
+            args = SimpleNamespace(output=case, core='core', extensions='extensions',
+                                   native='native', readiness='layout')
+            sampler = MagicMock()
+            recorder = sampler.Recorder.return_value.__enter__.return_value
+            recorder.sample.return_value = dict(memory_incomplete_pids=[17])
+            with patch.dict(sys.modules, proc_sampler=sampler), patch.object(run, 'terminate') as stop, \
+                    patch.object(run.subprocess, 'Popen') as spawn:
+                spawn.return_value.pid = 10
+                spawn.return_value.poll.return_value = None
+                with self.assertRaisesRegex(RuntimeError, r'incomplete process memory: \[17\]'):
+                    run.run_case(args, case, case, case / 'bench.toml', False, {}, journal)
+                stop.assert_called_once_with(spawn.return_value, sampler.Tree.return_value)
+
+    def test_no_empty_or_unbounded_run_under_optimized_python(self):
+        import os
+        import subprocess
+        import sys
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = Path(__file__).with_name('run.py')
+            flags = ('native', 'core', 'module', 'seeder', 'extensions', 'core-source', 'output', 'bgui')
+            args = [arg for flag in flags for arg in ('--' + flag, root / flag)]
+            for option, value in (('--repeats', '0'), ('--timeout', 'nan')):
+                with self.subTest(option=option):
+                    run = subprocess.run(
+                        [sys.executable, '-O', runner, *args, '--bgui-session', 'synthetic', option, value],
+                        env=dict(os.environ, WAYLAND_DISPLAY='synthetic'), capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, 2, run.stderr)
+                    self.assertIn(option, run.stderr.splitlines()[-1])
+                    self.assertFalse((root / 'output').exists())
 
 
 class ReadinessPolling(unittest.TestCase):
@@ -261,6 +357,49 @@ class ReadinessPolling(unittest.TestCase):
                 stages, windows = traces(path)
             self.assertEqual(stages, {'boot': {'stage': 'boot', 'elapsed_ms': 4}})
             self.assertEqual(windows, [{'rows': 50}, {'rows': 51}])
+
+
+class RecorderLifecycle(unittest.TestCase):
+    def test_recorder_failures_still_reap_the_tree_before_summary(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import run
+
+        for failure in ('open', 'enter', 'startup', 'sample', 'teardown', 'summary'):
+            with self.subTest(failure=failure), TemporaryDirectory() as directory:
+                case = Path(directory)
+                journal = case / 'journal.jsonl'
+                journal.write_text('fixture')
+                args = SimpleNamespace(output=case, core='core', extensions='extensions',
+                                       native='native', readiness='layout')
+                events = []
+
+                def record(event, **details):
+                    events.append(event)
+                    if event == failure:
+                        raise OSError(failure)
+
+                sampler = MagicMock()
+                manager = sampler.Recorder.return_value
+                recorder = manager.__enter__.return_value
+                sampler.Recorder.side_effect = lambda *_: record('open') or manager
+                manager.__enter__.side_effect = lambda *_: record('enter') or recorder
+                manager.__exit__.side_effect = lambda *_: record('summary')
+                recorder.mark.side_effect = record
+                # Force teardown without a real GUI or any idle timing assumptions.
+                recorder.sample.side_effect = lambda: record('sample') or dict(memory_incomplete_pids=[17])
+                with patch.dict(sys.modules, proc_sampler=sampler), patch.object(run.subprocess, 'Popen') as spawn, \
+                        patch.object(run, 'terminate', side_effect=lambda *_: events.append('reap')) as stop:
+                    spawn.return_value.pid = 10
+                    spawn.return_value.poll.return_value = None
+                    with self.assertRaisesRegex(OSError, failure):
+                        run.run_case(args, case, case, case / 'bench.toml', False, {}, journal)
+                    stop.assert_called_once_with(spawn.return_value, sampler.Tree.return_value)
+                if failure in ('open', 'enter'):
+                    self.assertEqual(events[-1], 'reap')
+                else:
+                    self.assertEqual(events[-3:], ['teardown', 'reap', 'summary'])
 
 
 class IdleMemory(unittest.TestCase):

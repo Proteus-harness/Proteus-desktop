@@ -136,9 +136,9 @@ impl Chat {
             })
             .when(!label.is_empty(), |row| {
                 let caption = fade::caption(ElementId::NamedInteger("turn-info".into(), key), label)
-                    .description(rate.then(|| {
-                        "Среднее число выходных токенов в секунду за ход. Учитывается время запросов к модели без пауз между ними.".into()
-                    }));
+                    .description(rate.then_some(
+                        "Среднее число выходных токенов в секунду за ход. Учитывается время запросов к модели без пауз между ними.",
+                    ));
                 row.child(div().min_w_0().px_1().text_xs().child(caption))
             })
             .into_any_element()

@@ -169,7 +169,7 @@ impl Tree {
             .child(chevron(&row.id, row.expanded.unwrap_or(true), muted, cx))
             .child(
                 div().flex_1().min_w_0().child(
-                    caption("tree-header-caption", row.label.clone()).anchor(anchor.clone()),
+                    caption("tree-header-caption", row.label.as_str()).anchor(anchor.clone()),
                 ),
             )
     }
@@ -215,7 +215,7 @@ impl Tree {
                     .gap_1p5()
                     .when(row.strike, |text| text.line_through())
                     .child(div().min_w_0().text_color(color).child(
-                        caption("tree-label-caption", row.label.clone()).anchor(anchor.clone()),
+                        caption("tree-label-caption", row.label.as_str()).anchor(anchor.clone()),
                     ))
                     .when(!row.detail.is_empty(), |text| {
                         text.child(
@@ -224,7 +224,7 @@ impl Tree {
                                 .flex_basis(px(0.))
                                 .min_w_0()
                                 .text_color(muted)
-                                .child(faded_start(row.detail.clone())),
+                                .child(faded_start(row.detail.as_str())),
                         )
                     }),
             )

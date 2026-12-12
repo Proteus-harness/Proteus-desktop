@@ -238,13 +238,13 @@ impl Render for Graph {
                                 div()
                                     .text_size(px(12. * zoom))
                                     .font_semibold()
-                                    .child(faded(node.label.clone())),
+                                    .child(faded(node.label.as_str())),
                             )
                             .child(
                                 div()
                                     .text_size(px(10. * zoom))
                                     .text_color(muted)
-                                    .child(faded(node.subtitle.clone())),
+                                    .child(faded(node.subtitle.as_str())),
                             ),
                     )
                     .on_mouse_down(

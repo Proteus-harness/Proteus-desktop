@@ -47,13 +47,10 @@ pub(super) struct Details {
 }
 
 impl Details {
-    pub(super) fn new(
-        title: impl Into<SharedString>,
-        lines: impl IntoIterator<Item = String>,
-    ) -> Self {
+    pub(super) fn new(title: &str, lines: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         Self {
             title: title.into(),
-            lines: lines.into_iter().map(Into::into).collect(),
+            lines: lines.into_iter().map(SharedString::new).collect(),
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Syntax is parsed once for each source side, not for every visible row.
+//! Parse only the source sides painted by the unified diff, once per file.
 //! Colors use the same tree-sitter registry and theme as native code editors.
 use crate::diff::{File, Kind};
 use gpui_kit::base::input::Rope;
@@ -22,23 +22,23 @@ impl Side {
 }
 
 pub(super) struct Syntax {
-    before: Side,
-    after: Side,
+    before: Option<Side>,
+    after: Option<Side>,
 }
 
 impl Syntax {
     pub fn new(file: &File, theme: &HighlightTheme) -> Self {
+        // Unified rows use the old side only for deletions. Context is
+        // painted from the new side, even in a hunk with no additions.
+        let after = file.added > 0 || file.lines.iter().any(|line| line.kind == Kind::Context);
         Self {
-            before: side(file, true, theme),
-            after: side(file, false, theme),
+            before: (file.removed > 0).then(|| side(file, true, theme)),
+            after: after.then(|| side(file, false, theme)),
         }
     }
     pub fn line(&self, index: usize, old: bool) -> &[Span] {
-        if old {
-            self.before.line(index)
-        } else {
-            self.after.line(index)
-        }
+        let side = if old { &self.before } else { &self.after };
+        side.as_ref().map_or(&[], |side| side.line(index))
     }
 }
 
@@ -205,6 +205,30 @@ mod tests {
                 matches!(expand_tabs(raw), Cow::Borrowed(_)),
                 !raw.contains('\t')
             );
+        }
+    }
+
+    #[test]
+    fn unified_syntax_keeps_context_after_a_deletion_but_skips_unused_sides() {
+        let theme = HighlightTheme::default_dark();
+        for (body, expected) in [
+            ("@@ -0,0 +1 @@\n+let a = 1;\n", (false, true)),
+            ("@@ -1 +0,0 @@\n-let a = 1;\n", (true, false)),
+            ("@@ -1,2 +1 @@\n-let a = 1;\n let b = 2;\n", (true, true)),
+            ("@@ -1 +1,2 @@\n let b = 2;\n+let a = 1;\n", (false, true)),
+            ("", (false, false)),
+        ] {
+            let patch = format!("diff --git a/a.rs b/a.rs\n{body}");
+            let file = &crate::diff::parse(&patch, &[])[0];
+            let syntax = Syntax::new(file, &theme);
+            assert_eq!((syntax.before.is_some(), syntax.after.is_some()), expected);
+            for &index in &file.unified {
+                if file.lines[index].kind == Kind::Note {
+                    continue;
+                }
+                let old = file.lines[index].kind == Kind::Removed;
+                assert_eq!(syntax.line(index, old), side(file, old, &theme).line(index));
+            }
         }
     }
 

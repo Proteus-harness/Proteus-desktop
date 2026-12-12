@@ -37,14 +37,20 @@ pub(in crate::ui) fn caption(id: impl Into<ElementId>, text: impl Into<SharedStr
 }
 
 impl Caption {
-    pub(in crate::ui) fn description(mut self, description: Option<SharedString>) -> Self {
+    pub(in crate::ui) fn description(
+        mut self,
+        description: Option<impl AsRef<str> + Into<SharedString>>,
+    ) -> Self {
+        // Bound hover previews before copying text from an extension's schema.
+        const LIMIT: usize = 600;
         self.description = description.map(|text| {
-            // Hover previews remain bounded even for user-supplied schemas.
-            if text.chars().take(601).count() > 600 {
-                format!("{}…", text.chars().take(600).collect::<String>()).into()
-            } else {
-                text
+            let value = text.as_ref();
+            if value.len() > LIMIT
+                && let Some((end, _)) = value.char_indices().nth(LIMIT)
+            {
+                return [&value[..end], "…"].concat().into();
             }
+            text.into()
         });
         self
     }

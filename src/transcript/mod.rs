@@ -194,10 +194,19 @@ impl Transcript {
         }
     }
 
+    // Trimming keeps the row buffer. Avoid doubling a full window for a
+    // single page, but retain geometric growth for long protected tool runs.
+    fn reserve_window_rows(&mut self, incoming: usize) {
+        if incoming >= self.entries.len().div_ceil(2) {
+            self.entries.reserve_exact(incoming);
+        }
+    }
+
     /// Insert a page, sharing identities with the live tail where they overlap.
     pub fn append_page(&mut self, messages: Vec<AppTranscriptMessage>, known: &Self) -> Change {
         let start = self.entries.len();
         let live = matching_rows(&messages, known.entries.iter(), |entry| entry);
+        self.reserve_window_rows(messages.len());
         for message in messages {
             let role = role_of(&message.role);
             let old = wire_identity(&message, role).and_then(|id| live.get(&id).copied());
@@ -214,6 +223,14 @@ impl Transcript {
         }
     }
 
+    /// A decoded page can leave room for several times as many display rows.
+    /// Shrink before eviction so the next equally sized page fits that gap.
+    pub(crate) fn prepend_archive_page(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {
+        let change = self.prepend(messages);
+        self.entries.shrink_to_fit();
+        change
+    }
+
     pub fn remove(&mut self, range: std::ops::Range<usize>) -> Change {
         let change = Change::Spliced {
             start: range.start,
@@ -226,6 +243,7 @@ impl Transcript {
 
     pub fn append_known(&mut self, entries: &[Entry]) -> Change {
         let start = self.entries.len();
+        self.reserve_window_rows(entries.len());
         self.entries.extend_from_slice(entries);
         Change::Spliced {
             start,
@@ -239,6 +257,8 @@ impl Transcript {
     pub(crate) fn complete_history_window(&mut self, live: &Self, keep: usize) {
         debug_assert!(Arc::ptr_eq(&self.next_key, &live.next_key));
         self.entries.extend_from_slice(&live.entries[..keep]);
+        // The first archive page only reaches its final size after this step.
+        self.entries.shrink_to_fit();
         self.external_ids.clone_from(&live.external_ids);
         self.turn_thread = live.turn_thread;
         self.snapshot_root_known = live.snapshot_root_known;

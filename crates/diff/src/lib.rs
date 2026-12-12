@@ -86,7 +86,10 @@ impl File {
                 _ => "Содержимое не изменилось",
             });
         }
+        // Parsed cards outlive the parser and never append more rows.
+        self.lines.shrink_to_fit();
         self.project_rows();
+        self.unified.shrink_to_fit();
     }
 
     /// Preserve patch order, skipping structural markers in the viewport.

@@ -202,7 +202,7 @@ impl SettingsView {
             caption("extension-title", entry.manifest.title.as_str())
                 .description(
                     (!entry.manifest.description.as_str().trim().is_empty())
-                        .then(|| entry.manifest.description.as_str().into()),
+                        .then_some(entry.manifest.description.as_str()),
                 )
                 .anchor(anchor.clone()),
             tags.into_iter().map(IntoElement::into_any_element),

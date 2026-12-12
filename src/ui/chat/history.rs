@@ -438,7 +438,7 @@ impl History {
                 let count = page.messages.len();
                 window.start = page.start;
                 (
-                    window.transcript.prepend(page.messages),
+                    window.transcript.prepend_archive_page(page.messages),
                     visible.start + count..visible.end + count,
                 )
             }

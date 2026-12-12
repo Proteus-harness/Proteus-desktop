@@ -2,20 +2,19 @@ use super::{File, FilePatch, Kind, Line};
 
 pub(super) fn files(patch: &str) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
-    let mut block = String::new();
+    let mut block = "";
+    let (mut block_start, mut kept, mut offset) = (0, 0, 0);
     let (mut old, mut new) = (None, None);
     let (mut hunk, mut envelope) = (false, false);
     let mut remaining = None;
     let mut binary = BinaryPart::Outside;
     let mut input = patch.split_inclusive('\n').peekable();
     while let Some(raw) = input.next() {
-        let line = raw.trim_end_matches(['\r', '\n']);
-        if matches!(
-            line,
-            "*** Begin Patch" | "*** End Patch" | "*** End of File"
-        ) {
+        let line_start = offset;
+        offset += raw.len();
+        let Some(line) = content_line(raw) else {
             continue;
-        }
+        };
         // A plain unified patch has no `diff --git` envelope. Count the
         // current hunk before interpreting ---/+++ as a new file: source
         // lines beginning with --/++ are valid changed content too.
@@ -64,9 +63,11 @@ pub(super) fn files(patch: &str) -> Vec<File> {
         };
         if let Some(file) = start {
             if let Some(previous) = files.last_mut() {
-                previous.patch = FilePatch::new(std::mem::take(&mut block));
+                previous.patch = clipboard(block, kept);
             }
-            block.push_str(raw);
+            block_start = line_start;
+            block = raw;
+            kept = raw.len();
             new = (file.status == "added").then_some(1);
             old = None;
             hunk = envelope;
@@ -79,10 +80,12 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             if line.trim().is_empty() {
                 continue;
             }
+            block_start = line_start;
             files.push(File::default());
         }
         let file = files.last_mut().expect("a file was started");
-        block.push_str(raw);
+        block = &patch[block_start..offset];
+        kept += raw.len();
         if binary.hide(line) {
             continue;
         }
@@ -175,7 +178,7 @@ pub(super) fn files(patch: &str) -> Vec<File> {
         }
     }
     if let Some(last) = files.last_mut() {
-        last.patch = FilePatch::new(block);
+        last.patch = clipboard(block, kept);
     }
     for file in &mut files {
         if file.old_path.as_ref() == Some(&file.path) {
@@ -183,6 +186,28 @@ pub(super) fn files(patch: &str) -> Vec<File> {
         }
     }
     files
+}
+
+fn content_line(raw: &str) -> Option<&str> {
+    match raw.trim_end_matches(['\r', '\n']) {
+        "*** Begin Patch" | "*** End Patch" | "*** End of File" => None,
+        line => Some(line),
+    }
+}
+
+// Copy the exact file slice once instead of growing a String row by row.
+// Only markers embedded between kept lines make the clipboard non-contiguous.
+fn clipboard(block: &str, kept: usize) -> FilePatch {
+    if block.len() == kept {
+        return FilePatch::new(block.to_owned());
+    }
+    let mut text = String::with_capacity(kept);
+    for raw in block.split_inclusive('\n') {
+        if content_line(raw).is_some() {
+            text.push_str(raw);
+        }
+    }
+    FilePatch::new(text)
 }
 
 // Git can include forward and reverse records. Keep their exact bytes in

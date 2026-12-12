@@ -38,17 +38,61 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 
 const LINE: f32 = 20.;
 const HEADER: f32 = 32.;
-/// The complete original input for Copy All, separate from the parsed file patches.
+/// Preserve the complete original input for Copy All.
 enum PatchSource {
     Document(Arc<String>),
     Embedded(String),
+    WholeFile(diff::FilePatch),
+    Wrapped(diff::FilePatch, bool),
 }
 
 impl PatchSource {
-    fn as_str(&self) -> &str {
+    fn embedded(patch: &str, files: &[Rc<File>]) -> Self {
+        if let [file] = files {
+            let block = file.patch.as_str();
+            if block == patch {
+                return Self::WholeFile(file.patch.clone());
+            }
+            for newline in [false, true] {
+                if Self::unwrap(patch, newline) == Some(block) {
+                    return Self::Wrapped(file.patch.clone(), newline);
+                }
+            }
+        }
+        Self::Embedded(patch.into())
+    }
+
+    const BEGIN: &str = "*** Begin Patch\n";
+
+    fn end(newline: bool) -> &'static str {
+        if newline {
+            "*** End Patch\n"
+        } else {
+            "*** End Patch"
+        }
+    }
+
+    fn unwrap(patch: &str, newline: bool) -> Option<&str> {
+        patch
+            .strip_prefix(Self::BEGIN)?
+            .strip_suffix(Self::end(newline))
+    }
+
+    fn matches(&self, text: &str) -> bool {
         match self {
-            Self::Document(patch) => patch.as_str(),
-            Self::Embedded(patch) => patch.as_str(),
+            Self::Wrapped(file, newline) => Self::unwrap(text, *newline) == Some(file.as_str()),
+            _ => self.as_str() == text,
+        }
+    }
+
+    fn as_str(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Document(patch) => patch.as_str().into(),
+            Self::Embedded(patch) => patch.as_str().into(),
+            Self::WholeFile(patch) => patch.as_str().into(),
+            Self::Wrapped(file, newline) => [Self::BEGIN, file.as_str(), Self::end(*newline)]
+                .concat()
+                .into(),
         }
     }
 }
@@ -85,23 +129,26 @@ impl EventEmitter<DiffHeightChanged> for DiffView {}
 
 impl DiffView {
     pub fn new(patch: Arc<String>, info: Vec<FileInfo>, cx: &mut Context<Self>) -> Self {
-        Self::with_viewport(PatchSource::Document(patch), info, true, cx)
+        let files = Self::parse(&patch, &info);
+        Self::with_viewport(PatchSource::Document(patch), info, files, true, cx)
     }
 
-    pub fn embedded(patch: String, info: Vec<FileInfo>, cx: &mut Context<Self>) -> Self {
-        Self::with_viewport(PatchSource::Embedded(patch), info, false, cx)
+    pub fn embedded(patch: &str, info: Vec<FileInfo>, cx: &mut Context<Self>) -> Self {
+        let files = Self::parse(patch, &info);
+        Self::with_viewport(PatchSource::embedded(patch, &files), info, files, false, cx)
+    }
+
+    fn parse(patch: &str, info: &[FileInfo]) -> Vec<Rc<File>> {
+        diff::parse(patch, info).into_iter().map(Rc::new).collect()
     }
 
     fn with_viewport(
         patch: PatchSource,
         info: Vec<FileInfo>,
+        files: Vec<Rc<File>>,
         scrollable: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let files: Vec<_> = diff::parse(patch.as_str(), &info)
-            .into_iter()
-            .map(Rc::new)
-            .collect();
         let list = scrollable.then(|| ListState::new(files.len(), ListAlignment::Top, px(160.)));
         let horizontal = files.iter().map(|_| Default::default()).collect();
         let file_focus = files.iter().map(|_| cx.focus_handle()).collect();
@@ -134,11 +181,11 @@ impl DiffView {
     }
 
     pub(in crate::ui) fn matches_patch_source(&self, patch: &str) -> bool {
-        self.patch.as_str() == patch
+        self.patch.matches(patch)
     }
 
     pub fn set_patch(&mut self, patch: &str, info: &[FileInfo], cx: &mut Context<Self>) {
-        self.update_patch(patch, info, || PatchSource::Embedded(patch.into()), cx);
+        self.update_patch(patch, info, |files| PatchSource::embedded(patch, files), cx);
     }
 
     pub fn set_document_patch(
@@ -150,7 +197,7 @@ impl DiffView {
         self.update_patch(
             patch.as_str(),
             info,
-            || PatchSource::Document(Arc::clone(patch)),
+            |_| PatchSource::Document(Arc::clone(patch)),
             cx,
         );
     }
@@ -159,15 +206,16 @@ impl DiffView {
         &mut self,
         patch: &str,
         info: &[FileInfo],
-        keep_source: impl FnOnce() -> PatchSource,
+        keep_source: impl FnOnce(&[Rc<File>]) -> PatchSource,
         cx: &mut Context<Self>,
     ) {
         if self.matches_patch_source(patch) && self.info == info {
             return;
         }
-        self.patch = keep_source();
+        // Drop a standalone Copy All buffer before building the new rows.
+        self.patch = PatchSource::Embedded(String::new());
         self.info = info.to_vec();
-        let mut files: Vec<_> = diff::parse(patch, info).into_iter().map(Rc::new).collect();
+        let mut files = Self::parse(patch, info);
         // Unchanged file order needs only the final resize. Only a splice
         // can move the anchor to a different index.
         if let Some(list) = &self.list
@@ -213,6 +261,7 @@ impl DiffView {
             && std::sync::Arc::ptr_eq(&self.syntax_theme, &theme);
         widths::retain_unchanged_files(&self.files, &mut files, &mut indices);
         self.measured.reuse(&indices);
+        self.patch = keep_source(&files);
         self.files = files;
         self.syntax = self
             .files
@@ -348,13 +397,13 @@ impl DiffView {
                     move |cx| {
                         view.read_with(cx, |view, _| {
                             let patch = view.patch.as_str();
-                            (!patch.is_empty()).then(|| patch.to_owned())
+                            (!patch.is_empty()).then(|| patch.into_owned())
                         })
                         .ok()
                         .flatten()
                     }
                 })
-                .disabled(self.patch.as_str().is_empty()),
+                .disabled(self.patch.matches("")),
             )
     }
 }
