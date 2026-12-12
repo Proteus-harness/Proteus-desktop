@@ -83,6 +83,7 @@ impl Transcript {
                 images: Vec::new(),
                 tool: None,
                 subagent: None,
+                turn_metrics: None,
                 streaming: offset.is_some(),
                 time: None,
             },

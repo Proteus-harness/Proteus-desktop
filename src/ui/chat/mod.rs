@@ -534,8 +534,16 @@ impl Chat {
         let remeasure = row_sizes_changed(self.view, view) || self.row_fonts != fonts;
         let autoscroll_changed = self.view.autoscroll != view.autoscroll;
         let appearance_changed = self.view.surface_radius != view.surface_radius;
+        let footer_changed = self.view.turn_time != view.turn_time
+            || self.view.turn_model != view.turn_model
+            || self.view.turn_tps != view.turn_tps
+            || self.view.turn_info_always != view.turn_info_always;
         self.view = view;
         self.row_fonts = fonts;
+        if footer_changed && !remeasure {
+            // The fixed footer slot keeps its height, including on hover.
+            self.thread_view.update(cx, |_, cx| cx.notify());
+        }
         if remeasure || autoscroll_changed {
             self.scroller.update(cx, |scroller, cx| {
                 if autoscroll_changed {

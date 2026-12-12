@@ -18,6 +18,7 @@ fn message(message_id: u128, text: &str) -> AppTranscriptMessage {
         images: Vec::new(),
         tool: None,
         subagent: None,
+        turn_metrics: None,
         streaming: true,
     }
 }

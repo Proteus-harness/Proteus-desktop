@@ -314,18 +314,23 @@ impl History {
             }
             _ => None,
         };
-        let change = live.reset(messages);
+        let (change, live_display) = live.reset_with_display_changes(messages);
         if change != Change::None {
             let next_start = next.as_ref().map_or(0, |cursor| cursor.before);
             let start = old_live_start.min(next_start).saturating_sub(1);
             self.height_tail = Some(self.height_tail.map_or(start, |old| old.min(start)));
         }
+        let live_splice = live_display.last().copied();
         let display = match preserved {
             Some(trim) => trim.into_iter().collect(),
             None if self.archive.is_some() => self.latest(live),
-            None => vec![change],
+            None if live_display.is_empty() => vec![Change::None],
+            None => live_display,
         };
-        self.note_live_change(change);
+        // A late footer alone does not mark the frozen window as out of date.
+        if let Some(change @ Change::Spliced { .. }) = live_splice {
+            self.note_live_change(change);
+        }
         self.cursor = next;
         self.epoch += 1;
         self.loading = false;

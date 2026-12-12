@@ -106,6 +106,7 @@ fn reconnect_and_parallel_completion_yield_to_an_approved_running_tool() {
                 text: String::new(),
                 images: vec![],
                 subagent: None,
+                turn_metrics: None,
                 streaming: false,
                 tool: Some(AppTranscriptTool {
                     parent_call_id: None,
@@ -170,6 +171,7 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
         phase: None,
         images: vec![],
         subagent: None,
+        turn_metrics: None,
         streaming: false,
         tool: Some(AppTranscriptTool {
             parent_call_id: None,

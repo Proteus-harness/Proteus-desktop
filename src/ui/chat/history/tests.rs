@@ -2,8 +2,9 @@ use super::{CACHE_ROWS, Direction, History, HistoryRange, ScrollTarget, seek_con
 use crate::transcript::{Change, Transcript};
 use proteus_contracts::app_protocol::AppTranscriptBase;
 use proteus_contracts::app_protocol::{
-    AppTranscriptCursor, AppTranscriptMessage, AppTranscriptPage,
+    AppTranscriptCursor, AppTranscriptMessage, AppTranscriptPage, AppTurnMetrics,
 };
+use proteus_contracts::domain::ModelRef;
 
 fn rows(start: usize, end: usize) -> Vec<AppTranscriptMessage> {
     (start..end)
@@ -16,6 +17,7 @@ fn rows(start: usize, end: usize) -> Vec<AppTranscriptMessage> {
             images: vec![],
             tool: None,
             subagent: None,
+            turn_metrics: None,
             streaming: false,
         })
         .collect()
@@ -525,6 +527,80 @@ fn overlapping_history_can_hide_a_live_edit_without_gaining_a_row() {
         &*history.displayed(&live).entries().last().unwrap().text,
         "updated live reply"
     );
+}
+
+#[test]
+fn turn_metrics_survive_paging_and_remeasure_the_anchor_when_returning_to_live() {
+    use gpui_kit::{ListAlignment, ListOffset, ListState, px};
+
+    let mut history = History::default();
+    let mut live = Transcript::default();
+    let mut messages = rows(950, 1000);
+    messages[0].role = "assistant".into();
+    let metrics = AppTurnMetrics {
+        models: vec![ModelRef::new("provider", "model")],
+        output_tokens: Some(123),
+        elapsed_ms: Some(7_500),
+    };
+    messages[0].turn_metrics = Some(Box::new(metrics.clone()));
+    history.apply(&mut live, messages.clone(), Some(cursor("first", 950)));
+
+    let mut older = page(900, 950);
+    older.messages[49].role = "assistant".into();
+    older.messages[49].turn_metrics = Some(Box::new(metrics.clone()));
+    let encoded = serde_json::to_vec(&older).unwrap();
+    let decoded = serde_json::from_slice(&encoded).unwrap();
+    let request = history.request(Direction::Older, &live).unwrap();
+    history
+        .accept_page(&live, Direction::Older, &request, decoded, 0..2)
+        .unwrap();
+    let displayed = history.displayed(&live).entries();
+    assert_eq!(displayed[49].turn_metrics.as_deref(), Some(&metrics));
+    let frozen = displayed[50].turn_metrics.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        frozen,
+        live.entries()[0].turn_metrics.as_ref().unwrap(),
+    ));
+    let anchor = displayed[50].key;
+
+    let mut revised = metrics.clone();
+    revised.output_tokens = Some(456);
+    messages[0].turn_metrics = Some(Box::new(revised.clone()));
+    let (change, display) = history.apply(&mut live, messages, Some(cursor("first", 950)));
+    assert_eq!(change, Change::Updated(0));
+    assert!(display.is_empty());
+    assert!(!history.archive.as_ref().unwrap().unseen_edit);
+    assert_eq!(
+        history.displayed(&live).entries()[50]
+            .turn_metrics
+            .as_deref(),
+        Some(&metrics),
+    );
+
+    let list = ListState::new(100, ListAlignment::Top, px(400.));
+    list.scroll_to(ListOffset {
+        item_ix: 50,
+        offset_in_item: px(7.),
+    });
+    let changes = history.merge_tail(&live, 50..100);
+    assert_eq!(
+        changes,
+        [
+            Change::Spliced {
+                start: 0,
+                removed: 50,
+                inserted: 0,
+            },
+            Change::Updated(0),
+        ],
+    );
+    list.splice(0..50, 0);
+    list.remeasure_items(0..1);
+    let offset = list.logical_scroll_top();
+    let row = &history.displayed(&live).entries()[offset.item_ix];
+    assert_eq!(offset.offset_in_item, px(7.));
+    assert_eq!(row.key, anchor);
+    assert_eq!(row.turn_metrics.as_deref(), Some(&revised));
 }
 
 #[test]

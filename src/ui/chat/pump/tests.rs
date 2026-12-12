@@ -256,6 +256,7 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
                 role: "assistant".into(),
                 phase: None,
                 text: "start".into(),
+                turn_metrics: None,
                 streaming: i == 59,
                 images: vec![],
                 subagent: None,

@@ -67,6 +67,7 @@ fn text_plans_preserve_appends_fresh_keys_dirty_chains_and_no_snapshot_reconcili
                     images: Vec::new(),
                     tool: None,
                     subagent: None,
+                    turn_metrics: None,
                     streaming: false,
                 }],
                 _ => (0..3)
@@ -89,6 +90,7 @@ fn text_plans_preserve_appends_fresh_keys_dirty_chains_and_no_snapshot_reconcili
                             metadata: json!({}),
                         }),
                         subagent: None,
+                        turn_metrics: None,
                         streaming: false,
                     })
                     .collect(),

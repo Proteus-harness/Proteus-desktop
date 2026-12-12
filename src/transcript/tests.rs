@@ -13,6 +13,7 @@ fn message(role: &str, id: Option<MessageId>, text: &str) -> AppTranscriptMessag
         images: Vec::new(),
         tool: None,
         subagent: None,
+        turn_metrics: None,
         streaming: false,
     }
 }
@@ -586,6 +587,45 @@ fn canonical_page_dates_override_live_fallback_but_unknown_dates_stay_unknown() 
     let mut fresh = Transcript::default();
     fresh.reset(vec![unknown]);
     assert_eq!(fresh.entries()[0].time, None);
+}
+
+#[test]
+fn repeated_snapshots_reuse_metrics_and_remeasure_only_changed_footers() {
+    use proteus_contracts::domain::ModelRef;
+
+    let mut transcript = Transcript::default();
+    let mut rows = vec![
+        message("assistant", Some(Uuid::from_u128(1)), "first"),
+        message("user", None, "next"),
+        message("assistant", Some(Uuid::from_u128(2)), "second"),
+    ];
+    transcript.reset(rows.clone());
+    let before = transcript.entries().to_vec();
+    for index in [0, 2] {
+        rows[index].turn_metrics = Some(Box::new(AppTurnMetrics {
+            models: vec![ModelRef::new("provider", "model")],
+            output_tokens: Some(300),
+            elapsed_ms: Some(700),
+        }));
+    }
+    let (change, display) = transcript.reset_with_display_changes(rows.clone());
+    assert_ne!(change, Change::None);
+    assert_eq!(display, [Change::Updated(0), Change::Updated(2)]);
+    let with_metrics = transcript.entries().to_vec();
+    for (before, after) in before.iter().zip(&with_metrics) {
+        assert_eq!(before.key, after.key);
+        assert!(Arc::ptr_eq(&before.text, &after.text));
+    }
+    assert_eq!(transcript.reset(rows.clone()), Change::None);
+    for index in [0, 2] {
+        assert!(Arc::ptr_eq(
+            with_metrics[index].turn_metrics.as_ref().unwrap(),
+            transcript.entries()[index].turn_metrics.as_ref().unwrap(),
+        ));
+    }
+    rows[0].turn_metrics = None;
+    assert_eq!(transcript.reset(rows), Change::Updated(0));
+    assert!(transcript.entries()[0].turn_metrics.is_none());
 }
 
 #[test]

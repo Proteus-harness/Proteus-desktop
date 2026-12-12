@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use proteus_contracts::app_protocol::{
-    AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool,
+    AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool, AppTurnMetrics,
 };
 use proteus_contracts::domain::{Event, ImageRef, MessageId, ThreadId, ToolResult};
 use serde::Deserialize;
@@ -35,6 +35,8 @@ pub struct Entry<Tool = Arc<AppTranscriptTool>, Child = Arc<AppTranscriptSubagen
     /// Display windows share the frozen payload until a live event changes it.
     pub tool: Option<Tool>,
     pub subagent: Option<Child>,
+    /// Completed turn summary supplied by the authoritative transcript.
+    pub turn_metrics: Option<Arc<AppTurnMetrics>>,
     pub streaming: bool,
     /// Creation time in Unix milliseconds. Canonical history timestamps take
     /// precedence over provisional live/local event times.
@@ -85,10 +87,15 @@ impl Transcript {
         }
     }
 
-    /// Replace the transcript with a server snapshot. Rows that did not change
-    /// keep their key and text allocation, so the change is reported as a
-    /// splice from the first differing row instead of a full reset.
     pub fn reset(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {
+        self.reset_with_display_changes(messages).0
+    }
+
+    /// Report one change for subscribers, with in-place footer updates for the list.
+    pub(crate) fn reset_with_display_changes(
+        &mut self,
+        messages: Vec<AppTranscriptMessage>,
+    ) -> (Change, Vec<Change>) {
         let old = std::mem::take(&mut self.entries);
         // A snapshot consumes the last old duplicate once; a page can reuse
         // its first match repeatedly. Both index just what a short input needs.
@@ -97,18 +104,11 @@ impl Transcript {
         let mut local_rows = old.as_slice();
         for (index, message) in messages.into_iter().enumerate() {
             let role = role_of(&message.role);
-            let reused = match identity(
-                message.message_id,
-                role,
-                message.tool.as_ref(),
-                message.subagent.as_ref(),
-            ) {
-                Some(id) => previous.get(&id).and_then(Cell::take).map(|before| {
-                    // Compare with the owned wire text before allocating another Arc.
-                    let shared =
-                        (before.text.as_ref() == message.text).then(|| before.text.clone());
-                    (before.key, shared, before.time)
-                }),
+            let reused = match wire_identity(&message, role) {
+                Some(id) => previous
+                    .get(&id)
+                    .and_then(Cell::take)
+                    .map(|before| (before, before.time)),
                 // Rows without identity are matched by position and content.
                 None => old
                     .get(index)
@@ -121,42 +121,47 @@ impl Transcript {
                         // Positional reuse keeps the row key, not the clock of
                         // a different attachment-only or same-caption message.
                         let time = before.time.filter(|_| before.images == message.images);
-                        (before.key, Some(before.text.clone()), time)
+                        (before, time)
                     }),
             };
-            let entry = if let Some((key, shared, time)) = reused {
-                let mut entry = self.entry_from_with_text(message, role, shared);
-                entry.key = key;
-                entry.time = entry.time.or(time);
-                entry
-            } else {
-                let mut entry = self.entry_from_with_text(message, role, None);
-                entry.time = entry
-                    .time
-                    .or_else(|| local_time_of(&mut local_rows, &entry));
-                entry
-            };
+            let mut entry =
+                self.entry_from_message(message, role, reused.map(|(before, _)| before));
+            entry.time = entry.time.or_else(|| match reused {
+                Some((_, time)) => time,
+                None => local_time_of(&mut local_rows, &entry),
+            });
             entries.push(entry);
         }
-        let start = old
-            .iter()
-            .zip(&entries)
-            .position(|(before, after)| !same_row(before, after))
-            .unwrap_or(old.len().min(entries.len()));
-        let change = Change::Spliced {
+        let mut display = Vec::new();
+        let mut splice_start = old.len().min(entries.len());
+        for (index, (before, after)) in old.iter().zip(&entries).enumerate() {
+            if same_row(before, after) {
+                continue;
+            }
+            if before.turn_metrics != after.turn_metrics && same_row_without_metrics(before, after)
+            {
+                display.push(Change::Updated(index));
+            } else {
+                splice_start = index;
+                break;
+            }
+        }
+        let splice = |start| Change::Spliced {
             start,
             removed: old.len() - start,
             inserted: entries.len() - start,
         };
-        self.entries = entries;
-        match change {
-            Change::Spliced {
-                removed: 0,
-                inserted: 0,
-                ..
-            } => Change::None,
-            change => change,
+        if splice_start < old.len().max(entries.len()) {
+            display.push(splice(splice_start));
         }
+        let change = match display.as_slice() {
+            [] => Change::None,
+            [change] => *change,
+            [Change::Updated(first), ..] => splice(*first),
+            _ => unreachable!("only one structural change is possible in a snapshot"),
+        };
+        self.entries = entries;
+        (change, display)
     }
 
     pub fn prepend(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {
@@ -196,12 +201,8 @@ impl Transcript {
         for message in messages {
             let role = role_of(&message.role);
             let old = wire_identity(&message, role).and_then(|id| live.get(&id).copied());
-            let shared = old
-                .filter(|old| old.text.as_ref() == message.text)
-                .map(|old| Arc::clone(&old.text));
-            let mut entry = self.entry_from_with_text(message, role, shared);
+            let mut entry = self.entry_from_message(message, role, old);
             if let Some(old) = old {
-                entry.key = old.key;
                 entry.time = entry.time.or(old.time);
             }
             self.entries.push(entry);
@@ -261,6 +262,7 @@ impl Transcript {
             images,
             tool: None,
             subagent: None,
+            turn_metrics: None,
             streaming: false,
             time: None,
         });
@@ -295,7 +297,7 @@ impl Transcript {
                 let Some(message) = AppTranscriptMessage::compaction_notice(report, None) else {
                     return Change::None;
                 };
-                let entry = self.entry_from_with_text(message, Role::System, None);
+                let entry = self.entry_from_message(message, Role::System, None);
                 self.entries.push(entry);
                 Change::Pushed
             }
@@ -386,6 +388,7 @@ impl Transcript {
                         iterations: None,
                         tools: Vec::new(),
                     })),
+                    turn_metrics: None,
                     streaming: false,
                     time: None,
                 });
@@ -530,6 +533,7 @@ impl Transcript {
             images: Vec::new(),
             tool: None,
             subagent: None,
+            turn_metrics: None,
             streaming: !completed,
             time: None,
         });
@@ -582,6 +586,7 @@ impl Transcript {
             images: Vec::new(),
             tool: Some(Arc::new(tool)),
             subagent: None,
+            turn_metrics: None,
             streaming: false,
             time: None,
         });
@@ -637,13 +642,13 @@ impl Transcript {
         self.next_key.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    fn entry_from_with_text(
+    fn entry_from_message(
         &mut self,
         message: AppTranscriptMessage,
         role: Role,
-        shared_text: Option<Arc<str>>,
+        known: Option<&Entry>,
     ) -> Entry {
-        Entry::from_wire(self.allocate_key(), message, role, shared_text)
+        Entry::from_wire(self.allocate_key(), message, role, known)
     }
 }
 
@@ -652,16 +657,25 @@ impl Entry {
         key: u64,
         message: AppTranscriptMessage,
         role: Role,
-        shared_text: Option<Arc<str>>,
+        known: Option<&Self>,
     ) -> Self {
+        let text = known
+            .filter(|before| before.text.as_ref() == message.text)
+            .map_or_else(|| message.text.into(), |before| Arc::clone(&before.text));
+        let known_metrics = known.and_then(|before| before.turn_metrics.as_ref());
+        let turn_metrics = message.turn_metrics.map(|metrics| match known_metrics {
+            Some(previous) if previous.as_ref() == metrics.as_ref() => Arc::clone(previous),
+            _ => Arc::from(metrics),
+        });
         Self {
-            key,
+            key: known.map_or(key, |before| before.key),
             message_id: message.message_id,
             role,
-            text: shared_text.unwrap_or_else(|| message.text.into()),
+            text,
             images: message.images,
             tool: message.tool.map(Arc::new),
             subagent: message.subagent.map(Arc::new),
+            turn_metrics,
             streaming: message.streaming,
             time: message.timestamp_ms,
         }
@@ -832,6 +846,10 @@ fn install_tool_result(tool: &mut AppTranscriptTool, ok: bool, text: String, met
 
 /// Whether a row renders the same after a snapshot replaced it.
 fn same_row(before: &Entry, after: &Entry) -> bool {
+    before.turn_metrics == after.turn_metrics && same_row_without_metrics(before, after)
+}
+
+fn same_row_without_metrics(before: &Entry, after: &Entry) -> bool {
     before.key == after.key
         && before.role == after.role
         && Arc::ptr_eq(&before.text, &after.text)

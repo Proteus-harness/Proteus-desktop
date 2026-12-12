@@ -11,6 +11,7 @@ fn message(role: &str, text: &str) -> AppTranscriptMessage {
         images: vec![],
         tool: None,
         subagent: None,
+        turn_metrics: None,
         streaming: false,
     }
 }

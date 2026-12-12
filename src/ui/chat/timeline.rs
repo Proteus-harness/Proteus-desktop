@@ -786,6 +786,7 @@ mod tests {
                     images: vec![],
                     subagent: None,
                     tool: None,
+                    turn_metrics: None,
                     streaming: false,
                 })
                 .collect();
@@ -947,6 +948,7 @@ mod tests {
                         images: vec![],
                         tool: None,
                         subagent: None,
+                        turn_metrics: None,
                         streaming: false,
                     }],
                 },

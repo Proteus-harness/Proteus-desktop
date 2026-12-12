@@ -263,6 +263,10 @@ pub enum Preference {
     SettingsWidth,
     CompactTools,
     Autoscroll,
+    TurnTime,
+    TurnModel,
+    TurnTps,
+    TurnInfoAlways,
     Notifications,
 }
 
@@ -299,6 +303,12 @@ impl Preference {
                 prefs.view.compact_tools == ViewPreferences::default().compact_tools
             }
             Self::Autoscroll => prefs.view.autoscroll == ViewPreferences::default().autoscroll,
+            Self::TurnTime => prefs.view.turn_time == ViewPreferences::default().turn_time,
+            Self::TurnModel => prefs.view.turn_model == ViewPreferences::default().turn_model,
+            Self::TurnTps => prefs.view.turn_tps == ViewPreferences::default().turn_tps,
+            Self::TurnInfoAlways => {
+                prefs.view.turn_info_always == ViewPreferences::default().turn_info_always
+            }
             Self::Notifications => prefs.notifications == Notifications::default(),
         }
     }
@@ -335,6 +345,12 @@ impl Preference {
                 prefs.view.compact_tools = ViewPreferences::default().compact_tools
             }
             Self::Autoscroll => prefs.view.autoscroll = ViewPreferences::default().autoscroll,
+            Self::TurnTime => prefs.view.turn_time = ViewPreferences::default().turn_time,
+            Self::TurnModel => prefs.view.turn_model = ViewPreferences::default().turn_model,
+            Self::TurnTps => prefs.view.turn_tps = ViewPreferences::default().turn_tps,
+            Self::TurnInfoAlways => {
+                prefs.view.turn_info_always = ViewPreferences::default().turn_info_always
+            }
             Self::Notifications => prefs.notifications = Notifications::default(),
         }
     }
@@ -384,7 +400,7 @@ pub const SETTINGS_WIDTH: RangeInclusive<u16> = 420..=1600;
 /// Radius of large surfaces, px at 100%.
 pub const SURFACE_RADIUS: RangeInclusive<u16> = 0..=32;
 
-/// Sizes of the interface.
+/// Window layout and conversation presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ViewPreferences {
@@ -400,6 +416,14 @@ pub struct ViewPreferences {
     pub compact_tools: bool,
     /// Follow a streaming answer to the end of the chat.
     pub autoscroll: bool,
+    /// Show when the assistant turn completed.
+    pub turn_time: bool,
+    /// Show the model reported for the assistant turn.
+    pub turn_model: bool,
+    /// Show the reported average generation rate in tokens per second.
+    pub turn_tps: bool,
+    /// Show enabled assistant turn metadata without hovering.
+    pub turn_info_always: bool,
 }
 
 impl Default for ViewPreferences {
@@ -413,6 +437,10 @@ impl Default for ViewPreferences {
             surface_radius: 16,
             compact_tools: true,
             autoscroll: true,
+            turn_time: true,
+            turn_model: true,
+            turn_tps: true,
+            turn_info_always: false,
         }
     }
 }
@@ -1058,6 +1086,10 @@ mod tests {
             (SettingsWidth, "/view/settings_width", json!(1000)),
             (CompactTools, "/view/compact_tools", json!(false)),
             (Autoscroll, "/view/autoscroll", json!(false)),
+            (TurnTime, "/view/turn_time", json!(false)),
+            (TurnModel, "/view/turn_model", json!(false)),
+            (TurnTps, "/view/turn_tps", json!(false)),
+            (TurnInfoAlways, "/view/turn_info_always", json!(true)),
             (Notifications, "/notifications", json!("off")),
         ];
         let defaults = Preferences::default();
@@ -1087,6 +1119,20 @@ mod tests {
             let restored: Preferences = serde_json::from_value(expected).unwrap();
             assert_eq!(restored, prefs);
         }
+    }
+
+    #[test]
+    fn assistant_turn_footer_settings_inherit_defaults_from_older_preferences() {
+        let prefs = super::parse(
+            r#"{"view":{"chat_text":18}}"#,
+            std::path::Path::new("fixture.json"),
+        )
+        .unwrap();
+        assert_eq!(prefs.view.chat_text, 18);
+        assert!(prefs.view.turn_time);
+        assert!(prefs.view.turn_model);
+        assert!(prefs.view.turn_tps);
+        assert!(!prefs.view.turn_info_always);
     }
 
     #[test]

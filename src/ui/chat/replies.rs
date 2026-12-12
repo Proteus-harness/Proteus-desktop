@@ -319,6 +319,7 @@ mod tests {
                                 images: Vec::new(),
                                 tool: None,
                                 subagent: None,
+                                turn_metrics: None,
                                 streaming: false,
                                 time: None,
                             };

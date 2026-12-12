@@ -210,6 +210,7 @@ mod tests {
                 iterations: None,
                 tools: Vec::new(),
             })),
+            turn_metrics: None,
             streaming: false,
             time: None,
         };

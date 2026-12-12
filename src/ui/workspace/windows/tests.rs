@@ -321,6 +321,7 @@ fn saved_tail_fills_background_tab_and_replaces_preview_on_retry() {
                 images: Vec::new(),
                 tool: None,
                 subagent: None,
+                turn_metrics: None,
                 streaming: false,
             }],
             base: None,

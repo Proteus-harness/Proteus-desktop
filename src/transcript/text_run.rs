@@ -290,6 +290,7 @@ impl Transcript {
                 images: Vec::new(),
                 tool: None,
                 subagent: None,
+                turn_metrics: None,
                 streaming: true,
                 time: created.map(|(_, at)| at),
             });

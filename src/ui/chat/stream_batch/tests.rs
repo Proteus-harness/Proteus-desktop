@@ -405,6 +405,7 @@ fn original_observer_changes_and_public_metadata_projection_are_preserved() {
                         metadata: json!({"source": "fixture"}),
                     }),
                     subagent: None,
+                    turn_metrics: None,
                     streaming: false,
                 }]);
             }

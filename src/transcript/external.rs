@@ -84,6 +84,7 @@ impl Transcript {
             images: vec![],
             tool: tool.map(Arc::new),
             subagent: None,
+            turn_metrics: None,
             streaming,
             time: item.timestamp_ms,
         });

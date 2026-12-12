@@ -461,6 +461,7 @@ mod tests {
             images: vec![],
             tool: None,
             subagent: None,
+            turn_metrics: None,
             streaming: false,
             time: None,
         };

@@ -13,6 +13,7 @@ fn row(role: &str, id: Option<u128>, text: &str) -> AppTranscriptMessage {
         images: vec![],
         tool: None,
         subagent: None,
+        turn_metrics: None,
         streaming: false,
     }
 }

@@ -10,7 +10,7 @@ use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 
 use super::SettingsView;
-use super::client::{APPEARANCE_ROWS, CHAT_ROWS};
+use super::client::{APPEARANCE_ROWS, CHAT_ROWS, TURN_INFO_ROWS, TURN_INFO_SECTION};
 use super::mcp::mcp_key;
 use super::nav::nav_title;
 use super::spot;
@@ -204,18 +204,7 @@ impl SettingsView {
         if let Some(addons) = self.addons() {
             self.search_addons(addons, &mut finder);
         }
-        for (page, rows) in [
-            (PageId::Appearance, APPEARANCE_ROWS.as_slice()),
-            (PageId::Chat, CHAT_ROWS.as_slice()),
-        ] {
-            let place = page_title(None, &page);
-            for row in rows {
-                finder.add(
-                    Hit::new(row.title, place.clone(), page.clone()).spot(spot::row(row.title)),
-                    &[row.about.unwrap_or_default()],
-                );
-            }
-        }
+        search_client_rows(&mut finder);
         let place = page_title(None, &PageId::Shortcuts);
         for command in Command::ALL {
             finder.add(
@@ -470,6 +459,26 @@ impl SettingsView {
     }
 }
 
+fn search_client_rows(finder: &mut Finder) {
+    for (page, section, rows) in [
+        (PageId::Appearance, "", APPEARANCE_ROWS.as_slice()),
+        (PageId::Chat, "", CHAT_ROWS.as_slice()),
+        (PageId::Chat, TURN_INFO_SECTION, TURN_INFO_ROWS.as_slice()),
+    ] {
+        let mut place = page_title(None, &page);
+        if !section.is_empty() {
+            place.push_str(" · ");
+            place.push_str(section);
+        }
+        for row in rows {
+            finder.add(
+                Hit::new(row.title, place.clone(), page.clone()).spot(spot::row(row.title)),
+                &[row.about.unwrap_or_default(), section],
+            );
+        }
+    }
+}
+
 /// All editable tool rows, including stale enabled names, share Tools.
 fn search_tools(
     snapshot: &ConfigBuilderSnapshot,
@@ -570,6 +579,28 @@ mod tests {
         ConfigBuilderPlugin, ConfigBuilderTool, ConfigBuilderToolPack,
     };
     use proteus_contracts::contracts::ProcessToolOwner;
+
+    #[::core::prelude::v1::test]
+    fn assistant_turn_footer_settings_are_searchable_by_section_and_row() {
+        let mut finder = Finder::new(TURN_INFO_SECTION);
+        search_client_rows(&mut finder);
+        let hits = finder.finish();
+        assert_eq!(hits.len(), TURN_INFO_ROWS.len());
+        for (hit, row) in hits.iter().zip(TURN_INFO_ROWS) {
+            assert_eq!(hit.title, row.title);
+            assert_eq!(hit.target.page, PageId::Chat);
+            assert_eq!(hit.target.spot, Some(spot::row(row.title)));
+        }
+
+        let mut finder = Finder::new("TPS");
+        search_client_rows(&mut finder);
+        let hits = finder.finish();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].target.spot,
+            Some(spot::row("Средняя скорость (TPS)"))
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn exact_title_remains_visible_among_many_prefix_matches() {

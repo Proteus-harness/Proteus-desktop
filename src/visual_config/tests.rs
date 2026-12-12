@@ -42,6 +42,10 @@ fn pure_visual_json_and_toml_roundtrip_with_package_settings() {
     value.fonts.chat = Some("Portable agent font".into());
     value.fonts.user_chat = Some("Portable user font".into());
     value.hints.show_delay_ms = 350;
+    value.view.turn_time = false;
+    value.view.turn_model = false;
+    value.view.turn_tps = false;
+    value.view.turn_info_always = true;
     value.extensions.set_enabled("quota", false);
     value.package_visual_settings.insert(
         "plan".into(),
@@ -53,6 +57,24 @@ fn pure_visual_json_and_toml_roundtrip_with_package_settings() {
         assert_eq!(load(&path, None).unwrap(), value);
     }
     assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2);
+}
+
+#[test]
+fn older_visual_documents_inherit_assistant_turn_footer_defaults() {
+    let fixture = Fixture::new();
+    for (name, source) in [
+        ("visual.json", r#"{"view":{"chat_text":18}}"#),
+        ("visual.toml", "[view]\nchat_text = 18\n"),
+    ] {
+        let path = fixture.path(name);
+        fs::write(&path, source).unwrap();
+        let view = load(&path, None).unwrap().view;
+        assert_eq!(view.chat_text, 18);
+        assert!(view.turn_time);
+        assert!(view.turn_model);
+        assert!(view.turn_tps);
+        assert!(!view.turn_info_always);
+    }
 }
 
 #[test]

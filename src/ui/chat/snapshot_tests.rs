@@ -126,6 +126,7 @@ fn rows(start: usize, end: usize) -> Vec<AppTranscriptMessage> {
             images: Vec::new(),
             tool: None,
             subagent: None,
+            turn_metrics: None,
             streaming: false,
         })
         .collect()
@@ -417,6 +418,7 @@ fn patch_row(
             metadata: serde_json::Value::Null,
         }),
         subagent: None,
+        turn_metrics: None,
         streaming: false,
     }
 }

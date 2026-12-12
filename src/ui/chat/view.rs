@@ -472,6 +472,7 @@ mod tests {
                         text: String::new(),
                         images: vec![],
                         subagent: None,
+                        turn_metrics: None,
                         streaming: false,
                         tool: Some(AppTranscriptTool {
                             parent_call_id: (row == 1).then(|| "call-0".into()),

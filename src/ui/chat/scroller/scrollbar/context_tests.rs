@@ -62,6 +62,7 @@ fn messages(hidden_suffix: bool) -> Vec<AppTranscriptMessage> {
                 terminal: None,
             }),
             subagent: None,
+            turn_metrics: None,
             streaming: false,
         })
         .collect();

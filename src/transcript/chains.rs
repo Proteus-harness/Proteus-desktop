@@ -166,6 +166,7 @@ mod tests {
             images: Vec::new(),
             tool: tool.map(Arc::new),
             subagent: None,
+            turn_metrics: None,
             streaming: false,
             time: None,
         }

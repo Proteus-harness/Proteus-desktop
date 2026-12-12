@@ -1,7 +1,7 @@
 //! Payload accounting and list edits for moving between overlapping windows.
 use super::{Change, Entry, Transcript};
 use proteus_contracts::app_protocol::{
-    AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool,
+    AppTranscriptMessage, AppTranscriptSubagent, AppTranscriptTool, AppTurnMetrics,
 };
 use proteus_contracts::domain::ImageRef;
 use serde_json::Value;
@@ -13,6 +13,7 @@ impl Entry {
             &self.images,
             self.tool.as_deref(),
             self.subagent.as_deref(),
+            self.turn_metrics.as_deref(),
         )
     }
 }
@@ -30,6 +31,7 @@ impl Transcript {
                 &row.images,
                 row.tool.as_ref(),
                 row.subagent.as_ref(),
+                row.turn_metrics.as_deref(),
             )
         });
         let fits = incoming
@@ -51,6 +53,7 @@ fn retained_bytes(
     images: &[ImageRef],
     tool: Option<&AppTranscriptTool>,
     subagent: Option<&AppTranscriptSubagent>,
+    turn_metrics: Option<&AppTurnMetrics>,
 ) -> usize {
     // Keep the historical inline charge even when display windows share frozen payloads.
     std::mem::size_of::<Entry<AppTranscriptTool, AppTranscriptSubagent>>()
@@ -75,6 +78,15 @@ fn retained_bytes(
                 + agent.description.as_ref().map_or(0, String::len)
                 + agent.status.len()
                 + agent.tools.iter().map(tool_bytes).sum::<usize>()
+        })
+        + turn_metrics.map_or(0, |metrics| {
+            std::mem::size_of_val(metrics)
+                + std::mem::size_of_val(metrics.models.as_slice())
+                + metrics
+                    .models
+                    .iter()
+                    .map(|model| model.provider.len() + model.model.len())
+                    .sum::<usize>()
         })
 }
 
@@ -210,6 +222,15 @@ pub fn window_changes(old: &[Entry], new: &[Entry]) -> Vec<Change> {
             inserted: new.len() - b - common,
         });
     }
+    changes.extend(
+        old[a..a + common]
+            .iter()
+            .zip(&new[b..b + common])
+            .enumerate()
+            .filter_map(|(index, (before, after))| {
+                (before.turn_metrics != after.turn_metrics).then_some(Change::Updated(b + index))
+            }),
+    );
     changes
 }
 
@@ -228,10 +249,45 @@ mod tests {
                 images: Vec::new(),
                 tool: None,
                 subagent: None,
+                turn_metrics: None,
                 streaming: false,
                 time: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn startup_page_budget_charges_metrics_and_their_model_names() {
+        use proteus_contracts::domain::ModelRef;
+
+        let mut row: AppTranscriptMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant",
+            "text": "answer",
+            "images": [],
+            "streaming": false,
+        }))
+        .unwrap();
+        let mut history = Transcript::default();
+        let mut plain = Transcript::default();
+        plain.prepend(vec![row.clone()]);
+        let plain_bytes = plain.entries()[0].retained_bytes();
+        let metrics = AppTurnMetrics {
+            models: vec![ModelRef::new("provider", "m".repeat(2_048))],
+            output_tokens: None,
+            elapsed_ms: Some(20),
+        };
+        let payload = std::mem::size_of_val(&metrics)
+            + std::mem::size_of::<ModelRef>()
+            + "provider".len()
+            + 2_048;
+        row.turn_metrics = Some(Box::new(metrics));
+        let total = plain_bytes + payload;
+        assert_eq!(
+            history.prepend_within_bytes(vec![row.clone()], total - 1),
+            None
+        );
+        assert!(history.prepend_within_bytes(vec![row], total).is_some());
+        assert_eq!(history.entries()[0].retained_bytes(), total);
     }
 
     #[test]

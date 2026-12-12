@@ -14,6 +14,7 @@ fn row(role: &str, id: MessageId, text: &str) -> AppTranscriptMessage {
         images: Vec::new(),
         tool: None,
         subagent: None,
+        turn_metrics: None,
         streaming: false,
     }
 }

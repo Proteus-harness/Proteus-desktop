@@ -197,6 +197,30 @@ const NOTIFICATIONS_ROW: RowText = text(
     "Уведомления",
     Some("Когда окно в фоне: агент закончил, ждёт подтверждения или ответа."),
 );
+const TURN_TIME: RowText = text(
+    Preference::TurnTime,
+    "Дата и время ответа",
+    Some("Для ответов за прошлые дни видна также дата."),
+);
+const TURN_MODEL: RowText = text(
+    Preference::TurnModel,
+    "Модель ответа",
+    Some("Показывается, если сервер передал имя модели для этого хода."),
+);
+const TURN_TPS: RowText = text(
+    Preference::TurnTps,
+    "Средняя скорость (TPS)",
+    Some("Выходные токены за секунду работы модели. Паузы между запросами не учитываются."),
+);
+const TURN_INFO_ALWAYS: RowText = text(
+    Preference::TurnInfoAlways,
+    "Показывать сведения постоянно",
+    Some("Кнопка копирования по-прежнему появляется при наведении."),
+);
+
+pub(super) const TURN_INFO_SECTION: &str = "Подпись ответа";
+pub(super) const TURN_INFO_ROWS: [&RowText; 4] =
+    [&TURN_TIME, &TURN_MODEL, &TURN_TPS, &TURN_INFO_ALWAYS];
 
 pub(super) const APPEARANCE_ROWS: [&RowText; 15] = [
     &THEME,
@@ -535,8 +559,51 @@ impl SettingsView {
             )
             .into_any_element(),
         ];
+        let turn_info = [
+            self.text_row(
+                current,
+                &TURN_TIME,
+                setting_switch(
+                    "pref-turn-time",
+                    current.view.turn_time,
+                    |prefs, checked| prefs.view.turn_time = checked,
+                ),
+                cx,
+            ),
+            self.text_row(
+                current,
+                &TURN_MODEL,
+                setting_switch(
+                    "pref-turn-model",
+                    current.view.turn_model,
+                    |prefs, checked| prefs.view.turn_model = checked,
+                ),
+                cx,
+            ),
+            self.text_row(
+                current,
+                &TURN_TPS,
+                setting_switch("pref-turn-tps", current.view.turn_tps, |prefs, checked| {
+                    prefs.view.turn_tps = checked
+                }),
+                cx,
+            ),
+            self.text_row(
+                current,
+                &TURN_INFO_ALWAYS,
+                setting_switch(
+                    "pref-turn-info-always",
+                    current.view.turn_info_always,
+                    |prefs, checked| prefs.view.turn_info_always = checked,
+                ),
+                cx,
+            ),
+        ];
         let mut parts = self.preferences_problem(cx);
         parts.push(section("Диалог", None, None, card(sizes, cx), cx).into_any_element());
+        parts.push(
+            section(TURN_INFO_SECTION, None, None, card(turn_info, cx), cx).into_any_element(),
+        );
         parts.push(section("Поле ввода", None, None, card(rows, cx), cx).into_any_element());
         parts
     }
@@ -559,6 +626,18 @@ impl SettingsView {
         })
         .collect()
     }
+}
+
+fn setting_switch(
+    id: &'static str,
+    checked: bool,
+    apply: fn(&mut Preferences, bool),
+) -> kit::Switch {
+    kit::switch(id)
+        .checked(checked)
+        .on_click(move |checked, _, cx| {
+            prefs::update_settings(cx, |prefs| apply(prefs, *checked));
+        })
 }
 
 fn scale_help(shortcuts: &Shortcuts) -> String {

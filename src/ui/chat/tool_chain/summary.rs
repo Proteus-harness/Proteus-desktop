@@ -82,6 +82,7 @@ mod tests {
                 terminal: None,
             })),
             subagent: None,
+            turn_metrics: None,
             streaming: false,
             time: None,
         };

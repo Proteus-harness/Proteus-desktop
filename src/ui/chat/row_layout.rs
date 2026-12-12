@@ -158,6 +158,7 @@ mod tests {
                         metadata: serde_json::Value::Null,
                     }),
                     subagent: None,
+                    turn_metrics: None,
                     streaming: false,
                 })
                 .collect(),

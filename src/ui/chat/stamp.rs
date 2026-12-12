@@ -2,7 +2,8 @@
 // Local-day comparison follows Zed: crates/time_format/src/time_format.rs.
 
 use chrono::{DateTime, Local, TimeZone as _};
-use gpui_kit::*;
+use proteus_contracts::app_protocol::AppTurnMetrics;
+use std::sync::Arc;
 
 use crate::transcript::{Entry, Role};
 
@@ -43,6 +44,7 @@ pub(super) fn last_visible_except(
 pub(super) struct TurnEnd {
     pub time: Option<i64>,
     pub copyable: bool,
+    pub metrics: Option<Arc<AppTurnMetrics>>,
 }
 
 /// `end` includes the whole represented tool chain. Hidden duplicate progress
@@ -65,11 +67,19 @@ pub(super) fn turn_end(
     if !next.map_or(complete_tail, |(_, entry)| entry.role == Role::User) {
         return None;
     }
+    // A hidden child progress alias may be the last physical row. Only
+    // consider this ending and its hidden suffix, never an adjacent turn.
+    let boundary = next.map_or(entries.len(), |(offset, _)| end + offset);
+    let metrics = entries[end - 1..boundary]
+        .iter()
+        .rev()
+        .find_map(|row| row.turn_metrics.clone());
     // Once either fact is known, continue from that row for just the other.
     let mut tail = entries[..end].iter().rev();
     while let Some(entry) = tail.next() {
         if entry.role == Role::User {
             return Some(TurnEnd {
+                metrics,
                 time: None,
                 copyable: false,
             });
@@ -80,6 +90,7 @@ pub(super) fn turn_end(
                     .find_map(|entry| entry.time)
             });
             return Some(TurnEnd {
+                metrics,
                 time,
                 copyable: true,
             });
@@ -93,6 +104,7 @@ pub(super) fn turn_end(
                 })
                 .unwrap_or(true);
             return Some(TurnEnd {
+                metrics,
                 time: Some(time),
                 copyable,
             });
@@ -100,24 +112,19 @@ pub(super) fn turn_end(
     }
     // A clipped window may not contain the answer; copying can load it.
     Some(TurnEnd {
+        metrics,
         time: None,
         copyable: true,
     })
 }
 
-/// Local time in the message footer, inheriting its secondary text color.
-pub(super) fn message_time(time: Option<i64>, include_today_date: bool) -> Option<AnyElement> {
+pub(super) fn time_text(time: Option<i64>, include_today_date: bool) -> Option<String> {
     let time = Local.timestamp_millis_opt(time?).single()?;
-    let element = div()
-        .flex_none()
-        .px_1()
-        .text_xs()
-        .child(if include_today_date {
-            time.format("%H:%M %d.%m.%Y").to_string()
-        } else {
-            short(time, Local::now())
-        });
-    Some(element.into_any_element())
+    Some(if include_today_date {
+        time.format("%H:%M %d.%m.%Y").to_string()
+    } else {
+        short(time, Local::now())
+    })
 }
 
 fn short(time: DateTime<Local>, now: DateTime<Local>) -> String {
@@ -189,6 +196,7 @@ mod tests {
                             }
                         }),
                         subagent: None,
+                        turn_metrics: None,
                         streaming: false,
                     },
                 )
@@ -242,6 +250,31 @@ mod tests {
         assert_eq!(visited, [1, 2, 3]);
         assert_eq!(footer.time, Some(101));
         assert!(footer.copyable);
+    }
+
+    #[test]
+    fn the_last_hidden_row_can_carry_the_metrics_but_a_page_edge_cannot() {
+        use proteus_contracts::app_protocol::AppTurnMetrics;
+        use std::sync::Arc;
+
+        let mut rows = transcript(&["user", "assistant", "system", "user", "assistant"])
+            .entries()
+            .to_vec();
+        rows[2].turn_metrics = Some(Arc::new(AppTurnMetrics {
+            models: vec![],
+            output_tokens: Some(25),
+            elapsed_ms: Some(500),
+        }));
+        let hidden = |ix: usize, _: &super::Entry| ix == 2;
+        let end = super::turn_end(&rows, 2, false, hidden).unwrap();
+        assert_eq!(end.metrics.unwrap().output_tokens, Some(25));
+        assert!(super::turn_end(&rows[..3], 2, false, hidden).is_none());
+        assert!(
+            super::turn_end(&rows, 5, true, hidden)
+                .unwrap()
+                .metrics
+                .is_none()
+        );
     }
 
     #[test]
@@ -328,6 +361,7 @@ mod tests {
             images: vec![],
             tool: None,
             subagent: None,
+            turn_metrics: None,
             streaming: true,
         };
         transcript.reset(vec![message.clone()]);

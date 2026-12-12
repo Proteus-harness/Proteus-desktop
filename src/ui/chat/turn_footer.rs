@@ -1,7 +1,9 @@
-//! Compact copy and timestamp controls below chat messages.
+//! Compact controls and per-turn metadata below chat messages.
 use super::{Chat, stamp};
+use crate::preferences::ViewPreferences;
 use crate::transcript::Entry;
 use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
+use crate::ui::{fade, prefs};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,21 +11,22 @@ use std::time::Duration;
 
 pub(super) const GROUP: &str = "turn-footer-owner";
 
-fn footer_row(cx: &App) -> Div {
+fn footer_row(always: bool, cx: &App) -> Div {
     h_flex()
         .font_family(cx.theme().font_family.clone())
         .h_5()
         .gap_1()
         .items_center()
-        .invisible()
-        .group_hover(GROUP, |style| style.visible())
+        .when(!always, |row| {
+            row.invisible().group_hover(GROUP, |style| style.visible())
+        })
         .text_color(cx.theme().chat_secondary_foreground)
 }
 
 pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<AnyElement> {
-    let time = stamp::message_time(entry.time, true);
+    let time = stamp::time_text(entry.time, true);
     (copyable || time.is_some()).then(|| {
-        footer_row(cx)
+        footer_row(false, cx)
             .self_end()
             .when(copyable, |row| {
                 row.child(
@@ -36,9 +39,54 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
                     .xsmall(),
                 )
             })
-            .children(time)
+            .children(time.map(|time| div().flex_none().px_1().text_xs().child(time)))
             .into_any_element()
     })
+}
+
+fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
+    let mut text = if view.turn_time {
+        stamp::time_text(end.time, false).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let Some(metrics) = end.metrics.as_deref() else {
+        return (text, false);
+    };
+    let mut add = |part: &str| {
+        if !text.is_empty() {
+            text.push_str("  ·  ");
+        }
+        text.push_str(part);
+    };
+    let mut rate_shown = false;
+    if view.turn_tps
+        && let (Some(tokens), Some(ms)) = (metrics.output_tokens, metrics.elapsed_ms)
+        && ms != 0
+    {
+        let rate = tokens as f64 * 1000. / ms as f64;
+        if rate > 0. && rate < 0.05 {
+            add("<0,1 TPS");
+        } else {
+            add(&format!("{rate:.1} TPS").replace('.', ","));
+        }
+        rate_shown = true;
+    }
+    // Keep the potentially long model identifier last. On narrow panes
+    // only this label fades, the copy control retains its hit target.
+    if view.turn_model {
+        for model in &metrics.models {
+            let name = model.model.trim();
+            if !name.is_empty() {
+                if metrics.models.len() > 1 && !model.provider.is_empty() {
+                    add(&format!("{}/{name}", model.provider));
+                } else {
+                    add(name);
+                }
+            }
+        }
+    }
+    (text, rate_shown)
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -61,38 +109,38 @@ impl Chat {
         &self,
         key: u64,
         end_key: u64,
-        time: Option<i64>,
-        copyable: bool,
+        end: stamp::TurnEnd,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let copied = self.turn_copy.phase == CopyPhase::Copied(key);
-        footer_row(cx)
+        let view = prefs::visual(cx).view;
+        let (label, rate) = turn_label(&end, view);
+        footer_row(view.turn_info_always, cx)
             .self_start()
-            .when(copyable, |row| {
-                row.child(
-                    kit::button(ElementId::NamedInteger("copy-turn".into(), key))
-                        .quiet(cx)
-                        .xsmall()
-                        .icon(if copied {
-                            IconName::Check
-                        } else {
-                            IconName::Copy
-                        })
-                        .disabled(self.turn_copy.phase == CopyPhase::Pending(key))
-                        .hint(
-                            if copied {
-                                "Скопировано"
-                            } else {
-                                "Копировать ответ"
-                            },
-                            cx,
-                        )
-                        .on_click(cx.listener(move |chat, _, _, cx| {
-                            chat.copy_turn(key, end_key, cx);
-                        })),
-                )
+            .w_full()
+            .min_w_0()
+            .when(end.copyable, |row| {
+                let copy = kit::button(ElementId::NamedInteger("copy-turn".into(), key))
+                    .quiet(cx)
+                    .xsmall()
+                    .icon(if copied { IconName::Check } else { IconName::Copy })
+                    .disabled(self.turn_copy.phase == CopyPhase::Pending(key))
+                    .hint(if copied { "Скопировано" } else { "Копировать ответ" }, cx)
+                    .on_click(cx.listener(move |chat, _, _, cx| {
+                        chat.copy_turn(key, end_key, cx);
+                    }));
+                let slot = div().flex_none().when(view.turn_info_always, |button| {
+                    button.invisible().group_hover(GROUP, |style| style.visible())
+                });
+                row.child(slot.child(copy))
             })
-            .children(stamp::message_time(time, false))
+            .when(!label.is_empty(), |row| {
+                let caption = fade::caption(ElementId::NamedInteger("turn-info".into(), key), label)
+                    .description(rate.then(|| {
+                        "Среднее число выходных токенов в секунду за ход. Учитывается время запросов к модели без пауз между ними.".into()
+                    }));
+                row.child(div().min_w_0().px_1().text_xs().child(caption))
+            })
             .into_any_element()
     }
 
@@ -161,5 +209,70 @@ impl Chat {
             }
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ViewPreferences, stamp, turn_label};
+    use proteus_contracts::{app_protocol::AppTurnMetrics, domain::ModelRef};
+    use std::sync::Arc;
+
+    fn end(tokens: Option<u64>, ms: Option<u64>) -> stamp::TurnEnd {
+        stamp::TurnEnd {
+            copyable: true,
+            time: None,
+            metrics: Some(Arc::new(AppTurnMetrics {
+                models: vec![ModelRef::new("provider", "alpha")],
+                output_tokens: tokens,
+                elapsed_ms: ms,
+            })),
+        }
+    }
+
+    #[test]
+    fn footer_fields_are_independent_and_do_not_expose_disabled_values() {
+        let mut end = end(Some(42), Some(2_000));
+        let mut view = ViewPreferences::default();
+        assert_eq!(turn_label(&end, view), ("21,0 TPS  ·  alpha".into(), true));
+        view.turn_tps = false;
+        assert_eq!(turn_label(&end, view), ("alpha".into(), false));
+        view.turn_model = false;
+        end.time = Some(1_700_000_000_000);
+        assert_eq!(
+            turn_label(&end, view).0,
+            stamp::time_text(end.time, false).unwrap()
+        );
+        view.turn_time = false;
+        assert_eq!(turn_label(&end, view), (String::new(), false));
+        view.turn_tps = true;
+        view.turn_info_always = true;
+        assert_eq!(turn_label(&end, view), ("21,0 TPS".into(), true));
+        end.metrics = None;
+        assert_eq!(turn_label(&end, view), (String::new(), false));
+    }
+
+    #[test]
+    fn footer_distinguishes_missing_usage_zero_and_slow_calls() {
+        let view = ViewPreferences::default();
+        for (tokens, ms) in [(None, None), (None, Some(50)), (Some(1), Some(0))] {
+            assert_eq!(turn_label(&end(tokens, ms), view), ("alpha".into(), false));
+        }
+        assert_eq!(
+            turn_label(&end(Some(0), Some(500)), view).0,
+            "0,0 TPS  ·  alpha"
+        );
+        assert_eq!(
+            turn_label(&end(Some(1), Some(45_000)), view).0,
+            "<0,1 TPS  ·  alpha"
+        );
+        let mut multiple = end(None, None);
+        Arc::make_mut(multiple.metrics.as_mut().unwrap())
+            .models
+            .push(ModelRef::new("other", "alpha"));
+        assert_eq!(
+            turn_label(&multiple, view).0,
+            "provider/alpha  ·  other/alpha"
+        );
     }
 }

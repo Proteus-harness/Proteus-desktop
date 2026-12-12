@@ -290,7 +290,7 @@ impl Chat {
         let footer = stamp::turn_end(entries, end, self.complete_stamp_tail(), |row, entry| {
             visible_depth(row, entry).is_none()
         })
-        .filter(|ending| ending.copyable || ending.time.is_some());
+        .filter(|ending| ending.copyable || ending.time.is_some() || ending.metrics.is_some());
         let end_key = entries[end - 1].key;
         let image_edge = super::images::thumbnail_edge(window, cx);
         let missing = self
@@ -439,13 +439,11 @@ impl Chat {
                     .font_family(prefs::chat_font(cx))
                     .child(body)
                     .when_some(footer, |row, footer| {
-                        row.child(div().pt_1().child(self.turn_footer(
-                            key,
-                            end_key,
-                            footer.time,
-                            footer.copyable,
-                            cx,
-                        )))
+                        row.child(
+                            div()
+                                .pt_1()
+                                .child(self.turn_footer(key, end_key, footer, cx)),
+                        )
                     }),
                 row_id("enter", key),
                 fresh,
