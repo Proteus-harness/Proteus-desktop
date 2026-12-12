@@ -83,8 +83,10 @@ pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) ->
 
 #[cfg(test)]
 mod tests {
+    use super::super::remove_files;
     use super::*;
-    use crate::catalog::schema::Kind;
+    use crate::catalog::{Installed, Preferences, Source, schema::Kind};
+
     struct Fixture(std::path::PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -111,11 +113,11 @@ mod tests {
         }
     }
 
-    fn package(fixture: &Fixture, digest: &str) -> (Entry, Contents) {
-        let root = fixture.0.join("package");
+    fn package(fixture: &Fixture, version: &str, bytes: &[u8], digest: &str) -> (Entry, Contents) {
+        let root = fixture.0.join("package").join(version);
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("share/modules/demo")).unwrap();
-        std::fs::write(root.join("bin/demo"), b"synthetic module").unwrap();
+        std::fs::write(root.join("bin/demo"), bytes).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(
             root.join("bin/demo"),
@@ -125,7 +127,7 @@ mod tests {
         std::fs::write(
             root.join("share/modules/demo/module.json"),
             serde_json::json!({
-                "id":"demo", "version":"1", "command":["bin/demo"],
+                "id":"demo", "version":version, "command":["bin/demo"],
                 "exports":{"tool":["demo_tool"]}, "sha256":digest,
             })
             .to_string(),
@@ -137,7 +139,7 @@ mod tests {
             title: "Demo".into(),
             description: String::new(),
             category: "tools".into(),
-            version: "1".into(),
+            version: version.into(),
             path: ".".into(),
             source: None,
         };
@@ -149,6 +151,8 @@ mod tests {
         let fixture = Fixture::new();
         let (entry, files) = package(
             &fixture,
+            "1",
+            b"synthetic module",
             &format!("{:x}", Sha256::digest(b"synthetic module")),
         );
         let first = prepare(&fixture.locations(), &entry, &files).unwrap();
@@ -171,6 +175,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn replacing_installation_receipt_retains_both_process_packages() {
+        let fixture = Fixture::new();
+        let locations = fixture.locations();
+        let profile = fixture.0.join("profile.toml");
+        let install = |version: &str, bytes: &[u8]| {
+            let digest = format!("{:x}", Sha256::digest(bytes));
+            let (entry, files) = package(&fixture, version, bytes, &digest);
+            let target = prepare(&locations, &entry, &files).unwrap();
+            Installed {
+                source: Source {
+                    url: "https://example.invalid/catalog".into(),
+                    branch: None,
+                },
+                entry: entry.id,
+                version: entry.version,
+                kind: entry.kind,
+                profile: Some(profile.clone()),
+                target,
+            }
+        };
+        let old_bytes = b"first process package";
+        let new_bytes = b"next process package";
+        let mut preferences = Preferences::default();
+        let old = install("1", old_bytes);
+        preferences.remember(old.clone());
+        let new = install("2", new_bytes);
+        let verify = |receipt: &Installed, bytes: &[u8]| {
+            let Target::Component { path, command, .. } = &receipt.target else {
+                panic!("expected process package");
+            };
+            let program = path.join("bin/demo");
+            assert!(program.is_absolute());
+            assert_eq!(Path::new(&command[0]), program.as_path());
+            assert_eq!(std::fs::read(&program).unwrap(), bytes);
+            let manifest: Manifest = serde_json::from_slice(
+                &std::fs::read(path.join("share/modules/demo/module.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(manifest.id, receipt.entry);
+            assert_eq!(manifest.version, receipt.version);
+            assert_eq!(manifest.sha256, format!("{:x}", Sha256::digest(bytes)));
+            program
+        };
+        // Preparing B does not update the active receipt. Core can still reject
+        // the candidate or fail to persist the profile before publication.
+        assert_eq!(preferences.installed, std::slice::from_ref(&old));
+        let old_program = verify(&preferences.installed[0], old_bytes);
+        let new_program = verify(&new, new_bytes);
+        assert_ne!(old_program, new_program);
+
+        preferences.remember(new.clone());
+        assert_eq!(preferences.installed, std::slice::from_ref(&new));
+        remove_files(&locations, &old).unwrap();
+        assert_eq!(verify(&old, old_bytes), old_program);
+        assert_eq!(verify(&new, new_bytes), new_program);
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_destination_keeps_existing_artifacts_without_publishing_a_new_package() {
@@ -179,6 +241,8 @@ mod tests {
         let fixture = Fixture::new();
         let (entry, files) = package(
             &fixture,
+            "1",
+            b"synthetic module",
             &format!("{:x}", Sha256::digest(b"synthetic module")),
         );
         let mut locations = fixture.locations();
@@ -203,7 +267,7 @@ mod tests {
     #[test]
     fn invalid_checksum_never_publishes_module_package() {
         let fixture = Fixture::new();
-        let (entry, files) = package(&fixture, &"0".repeat(64));
+        let (entry, files) = package(&fixture, "1", b"invalid digest fixture", &"0".repeat(64));
         assert!(prepare(&fixture.locations(), &entry, &files).is_err());
         assert_eq!(
             std::fs::read_dir(fixture.locations().modules)

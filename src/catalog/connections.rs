@@ -16,7 +16,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{Installed, Target, bundled_modules, local_backend, module_root, schema};
+use super::{
+    Installed, Target, bundled_modules, local_backend, module_root,
+    schema::{self, Kind},
+};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,27 +240,51 @@ pub fn discover(installed: &[Installed]) -> Discovery {
     discover_with_root(installed, backend.as_deref().and_then(module_root))
 }
 
+struct RecordedComponent<'a> {
+    id: &'a str,
+    version: &'a str,
+    command: &'a [String],
+}
+
 fn discover_with_root(installed: &[Installed], root: Option<&Path>) -> Discovery {
     let mut paths = BTreeMap::new();
     if let Some(root) = root {
         for (id, path) in bundled_modules(root) {
-            paths.insert(path.join("module.json"), (root.to_path_buf(), id));
+            paths.insert(
+                path.join("module.json"),
+                (root.to_path_buf(), id, Vec::new()),
+            );
         }
     }
     for entry in installed {
-        if let Target::Component { path, .. } = &entry.target {
-            paths.insert(
-                path.join("share/modules")
-                    .join(&entry.entry)
-                    .join("module.json"),
-                (path.clone(), entry.entry.clone()),
-            );
+        if let Target::Component { path, command, .. } = &entry.target {
+            let (_, _, recorded) = paths
+                .entry(
+                    path.join("share/modules")
+                        .join(&entry.entry)
+                        .join("module.json"),
+                )
+                .or_insert_with(|| (path.clone(), entry.entry.clone(), Vec::new()));
+            // The installer saves an exact argv and nonempty version.
+            // Keep legacy entries without that association discoverable.
+            if entry.kind == Kind::ProcessModule
+                && !entry.version.trim().is_empty()
+                && command
+                    .first()
+                    .is_some_and(|arg| Path::new(arg).is_absolute())
+            {
+                recorded.push(RecordedComponent {
+                    id: &entry.entry,
+                    version: &entry.version,
+                    command,
+                });
+            }
         }
     }
     let mut result = Discovery::default();
     let mut seen = BTreeSet::new();
-    for (manifest, (root, id)) in paths {
-        match read_choices(&manifest, &root) {
+    for (manifest, (root, id, recorded)) in paths {
+        match read_choices(&manifest, &root, &recorded) {
             Ok(choices) => {
                 for choice in choices {
                     if seen.insert(choice.key()) {
@@ -277,7 +304,11 @@ fn discover_with_root(installed: &[Installed], root: Option<&Path>) -> Discovery
     result
 }
 
-fn read_choices(manifest_path: &Path, root: &Path) -> Result<Vec<Choice>> {
+fn read_choices(
+    manifest_path: &Path,
+    root: &Path,
+    recorded: &[RecordedComponent<'_>],
+) -> Result<Vec<Choice>> {
     let metadata = match std::fs::metadata(manifest_path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -296,6 +327,21 @@ fn read_choices(manifest_path: &Path, root: &Path) -> Result<Vec<Choice>> {
     let first = manifest.command.first().context("У модуля нет команды")?;
     schema::relative(Path::new(first))?;
     let executable = root.join(first);
+    let mut command = manifest.command;
+    command[0] = executable
+        .to_str()
+        .context("Путь модуля не в UTF-8")?
+        .to_owned();
+    if !recorded.is_empty() {
+        ensure!(
+            recorded.iter().any(|entry| {
+                entry.id == manifest.id
+                    && entry.version == manifest.version
+                    && entry.command == command.as_slice()
+            }),
+            "id, версия или команда module.json не соответствуют сохранённой установке"
+        );
+    }
     let mut file = std::fs::File::open(&executable)?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -310,11 +356,6 @@ fn read_choices(manifest_path: &Path, root: &Path) -> Result<Vec<Choice>> {
         format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&manifest.sha256),
         "Исполняемый файл не соответствует module.json"
     );
-    let mut command = manifest.command;
-    command[0] = executable
-        .to_str()
-        .context("Путь модуля не в UTF-8")?
-        .to_owned();
     let named = manifest
         .exports
         .get("model")
