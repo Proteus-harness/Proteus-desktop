@@ -21,6 +21,9 @@ use crate::preferences::TabWorkspace;
 use crate::tabs::{self, ChatSpaces, TabLayout};
 use crate::ui::prefs;
 
+mod phone;
+pub(in crate::ui) use phone::PhoneChange;
+
 #[cfg(test)]
 #[path = "windows/tests.rs"]
 mod tests;
@@ -74,8 +77,8 @@ struct Group {
     open_detached_window: Option<OpenDetachedWindow>,
     core: Arc<CoreSlot>,
     operations: Option<Entity<crate::ui::operations::ExecutionState>>,
-    // One ephemeral pairing authority per running Core, shared by detached windows.
-    phone: Option<Rc<proteus_remote::Service>>,
+    // Detached windows share the same local grants and transport.
+    phone: phone::PhoneAccess,
     codex: Arc<Mutex<Option<CodexService>>>,
     windows: Vec<(WeakEntity<Workspace>, ChatSpaces)>,
     restarting_core: bool,
@@ -112,53 +115,6 @@ impl WindowGroup {
 
     pub(super) fn set_core(&self, api: Api, backend: Option<BackendGuard>) {
         self.0.borrow().core.install(api, backend);
-    }
-
-    pub(in crate::ui) fn phone(&self) -> Option<Rc<proteus_remote::Service>> {
-        self.0.borrow().phone.clone()
-    }
-
-    pub(in crate::ui) fn disable_phone(&self) {
-        self.0.borrow_mut().phone = None;
-    }
-
-    pub(in crate::ui) fn enable_phone(
-        &self,
-        api: Api,
-        project: PathBuf,
-        cx: &mut App,
-    ) -> Result<(), &'static str> {
-        let mut group = self.0.borrow_mut();
-        if group.restarting_core || group.quitting || !group.core.has(api.connection_id()) {
-            return Err("Дождитесь подключения к Proteus.");
-        }
-        if group.phone.is_some() {
-            return Ok(());
-        }
-        let (notify, changes) = async_channel::bounded(1);
-        let backend = crate::ui::chat::mobile::Chats::new(api, project, notify);
-        let service = proteus_remote::Service::start(Arc::new(backend))
-            .map_err(|_| "Не удалось запустить подключение.")?;
-        group.phone = Some(Rc::new(service));
-        let weak = Rc::downgrade(&self.0);
-        cx.spawn(async move |cx| {
-            while changes.recv().await.is_ok() {
-                let Some(group) = weak.upgrade() else {
-                    break;
-                };
-                let windows: Vec<_> = group
-                    .borrow()
-                    .windows
-                    .iter()
-                    .map(|(view, _)| view.clone())
-                    .collect();
-                for window in windows {
-                    let _ = window.update(cx, |workspace, cx| workspace.refresh_sessions(cx));
-                }
-            }
-        })
-        .detach();
-        Ok(())
     }
 
     pub(in crate::ui) fn has_core_connection(&self, connection: u64) -> bool {
@@ -245,7 +201,7 @@ impl WindowGroup {
     pub(super) fn take_backend(&self) -> Option<BackendGuard> {
         let mut group = self.0.borrow_mut();
         group.quitting = true;
-        group.phone = None;
+        group.phone = Default::default();
         group.core.close()
     }
 
@@ -293,6 +249,7 @@ impl WindowGroup {
         let Some(exited) = self.0.borrow().core.take_exit_events(connection) else {
             return;
         };
+        self.restore_phone(connection, cx);
         // The waiting task must not retain the server it is waiting for:
         // the last window dropping its lease still stops the backend.
         let weak = Rc::downgrade(&self.0);
@@ -336,7 +293,7 @@ impl WindowGroup {
         if !self.0.borrow().core.retire(connection) {
             return;
         }
-        self.disable_phone();
+        self.0.borrow_mut().phone = Default::default();
         let views: Vec<_> = self
             .0
             .borrow()
@@ -382,7 +339,7 @@ impl WindowGroup {
             if group.restarting_core || group.quitting {
                 return;
             }
-            group.phone = None;
+            group.phone = Default::default();
             group.restarting_core = true;
         }
         let mut chats = Vec::new();
@@ -513,7 +470,7 @@ impl WindowGroup {
             let mut group = self.0.borrow_mut();
             group.windows.retain(|(view, _)| view.entity_id() != id);
             if group.windows.is_empty() {
-                group.phone = None;
+                group.phone = Default::default();
                 drop(group.core.close());
             }
             if group.quitting {

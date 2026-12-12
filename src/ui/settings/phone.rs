@@ -1,5 +1,5 @@
 //! Remote access is a lease on the current core, never a profile draft.
-//! Only an explicit user action starts networking or issues a new ticket.
+//! A saved grant can reconnect without issuing a fresh invitation.
 use super::{
     PageId, SettingsView,
     widgets::{Tone, card, chip, hashed_id},
@@ -7,6 +7,7 @@ use super::{
 use crate::ui::{
     kit::{self, ButtonLabel as _},
     prefs,
+    workspace::PhoneChange,
 };
 use gpui_kit::{component::*, *};
 use proteus_remote::{Device, Invitation, Phase, Route, Service};
@@ -72,6 +73,21 @@ impl SettingsView {
             .flatten()
     }
 
+    fn phone_state(&self, cx: &App) -> (bool, Option<&'static str>) {
+        self.workspace
+            .read_with(cx, |workspace, _| workspace.windows.phone_state())
+            .unwrap_or_default()
+    }
+
+    fn change_phone(&mut self, change: PhoneChange, cx: &mut Context<Self>) {
+        let _ = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.windows.clone())
+            .map(|windows| windows.change_phone(change, cx));
+        self.feedback = None;
+        cx.notify();
+    }
+
     pub(super) fn poll_phone(&self, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut previous = None;
@@ -90,6 +106,7 @@ impl SettingsView {
                                 state.invitation.map(|invite| invite.remaining().as_secs()),
                             )
                         });
+                        let current = Some((current, view.phone_state(cx)));
                         if current != previous {
                             previous = current;
                             cx.notify();
@@ -125,7 +142,11 @@ impl SettingsView {
     pub(super) fn phone_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
         let status = self.phone_service(cx).map(|service| service.status());
-        let phase = status.as_ref().map(|status| status.phase);
+        let (busy, problem) = self.phone_state(cx);
+        let phase = status
+            .as_ref()
+            .map(|status| status.phase)
+            .or(busy.then_some(Phase::Starting));
         let (label, tone) = match phase {
             None | Some(Phase::Stopped) => ("Выключено", Tone::Muted),
             Some(Phase::Starting) => ("Запуск…", Tone::Accent),
@@ -137,16 +158,12 @@ impl SettingsView {
             kit::button("phone-disable")
                 .faded_label("Отключить доступ")
                 .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let _ = this
-                        .workspace
-                        .read_with(cx, |workspace, _| workspace.windows.disable_phone());
-                    this.feedback = None;
-                    cx.notify();
-                }))
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.change_phone(PhoneChange::Disable, cx)))
         } else {
             kit::button("phone-enable")
                 .faded_label("Включить доступ")
+                .disabled(busy)
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.enable_phone(cx)))
         };
@@ -159,8 +176,17 @@ impl SettingsView {
             .child(div().ml_auto().child(action));
         let lead = v_flex().w_full().p_4().gap_2().child(heading)
             .child(div().text_sm().text_color(muted).child("На телефоне можно читать чаты Proteus, отправлять задачи, останавливать ответы и подтверждать действия."))
-            .child(div().text_xs().text_color(muted).child("Оставьте Proteus открытым. После закрытия приложения, перезапуска ядра или отключения доступа телефон нужно привязать заново."));
+            .child(div().text_xs().text_color(muted).child("Пока вы в отъезде, оставьте компьютер включённым и Proteus открытым. По умолчанию телефон привязан до перезапуска. Отключение доступа удаляет все привязки."));
         let mut page = vec![card([lead.into_any_element()], cx)];
+        if let Some(problem) = problem {
+            page.push(
+                div()
+                    .text_sm()
+                    .text_color(crate::ui::theme::danger_text(cx.theme()))
+                    .child(problem)
+                    .into_any_element(),
+            );
+        }
         if let Some(status) = status {
             if status.phase == Phase::Online {
                 if let Some(invite) = status.invitation {
@@ -208,6 +234,7 @@ impl SettingsView {
                 }
             }
             if !status.devices.is_empty() {
+                let can_remember = status.can_remember;
                 page.push(
                     v_flex()
                         .gap_2()
@@ -216,9 +243,14 @@ impl SettingsView {
                             status
                                 .devices
                                 .into_iter()
-                                .map(|device| self.phone_device(device, cx)),
+                                .map(|device| self.phone_device(device, busy, can_remember,cx)),
                             cx,
                         ))
+                        .child(div().text_xs().text_color(muted).child(if can_remember {
+                            "Запомненные телефоны получают доступ при запуске Proteus с теми же проектом и профилем. Ключ компьютера и список устройств хранятся в личной папке на этом ПК."
+                        } else {
+                            "Для этого подключения доступны только временные привязки."
+                        }))
                         .into_any_element(),
                 );
             }
@@ -240,13 +272,20 @@ impl SettingsView {
         page
     }
 
-    fn phone_device(&self, device: Device, cx: &Context<Self>) -> AnyElement {
+    fn phone_device(
+        &self,
+        device: Device,
+        busy: bool,
+        can_remember: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let (label, tone) = match device.route {
             Route::Direct => ("Напрямую", Tone::Success),
             Route::Relay => ("Через ретранслятор", Tone::Accent),
             Route::Offline => ("Не в сети", Tone::Muted),
         };
         let id = device.id;
+        let remember_id = id.clone();
         h_flex()
             .px_4()
             .py_3()
@@ -268,15 +307,30 @@ impl SettingsView {
                     ),
             )
             .child(chip(label, tone, cx))
+            .children(can_remember.then(|| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().child("Запомнить телефон"))
+                    .child(
+                        kit::Switch::new(hashed_id("phone-remember", &remember_id))
+                            .disabled(busy)
+                            .checked(device.remembered)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.change_phone(
+                                    PhoneChange::Remember(remember_id.clone(), *checked),
+                                    cx,
+                                );
+                            })),
+                    )
+            }))
             .child(
                 kit::button(hashed_id("phone-revoke", &id))
+                    .disabled(busy)
                     .faded_label("Отозвать")
                     .small()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(service) = this.phone_service(cx) {
-                            service.revoke(&id);
-                        }
-                        cx.notify();
+                        this.change_phone(PhoneChange::Revoke(id.clone()), cx);
                     })),
             )
             .into_any_element()

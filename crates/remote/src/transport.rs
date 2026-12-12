@@ -29,8 +29,13 @@ pub(crate) async fn serve(
     access: Shared,
     backend: Arc<dyn Backend>,
     mut stop: watch::Receiver<bool>,
+    identity: Option<iroh::SecretKey>,
 ) {
-    let bind = crate::dns::internet().alpns(vec![ALPN.to_vec()]).bind();
+    let mut builder = crate::dns::internet().alpns(vec![ALPN.to_vec()]);
+    if let Some(key) = identity {
+        builder = builder.secret_key(key);
+    }
+    let bind = builder.bind();
     let endpoint = tokio::select! {
         _ = stop.changed() => return,
         result = bind => match result {
@@ -163,7 +168,10 @@ impl Host {
         match request {
             Request::Watch { chat } if valid_id(&chat) => self.watch(chat, send, permit).await,
             Request::Forget {} => {
-                self.access.lock().unwrap().revoke(peer, false);
+                let access = self.access.clone();
+                task::spawn_blocking(move || access.lock().unwrap().revoke(peer, false))
+                    .await
+                    .map_err(|_| Error::Unavailable)??;
                 send_frame(send, &Ack::Ok).await
             }
             Request::List {} => {

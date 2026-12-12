@@ -6926,13 +6926,16 @@ dependencies = [
  "getrandom 0.4.3",
  "iroh",
  "qrcode",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "tempfile",
  "tokio",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

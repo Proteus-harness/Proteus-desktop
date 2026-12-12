@@ -440,3 +440,87 @@ async fn android_interop() {
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 4);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_peer_reconnects_to_same_identity_without_reopening_pairing() {
+    async fn reopen(registry: TrustedDevices) -> (Endpoint, Service) {
+        let server = Endpoint::builder(presets::Minimal)
+            .secret_key(registry.identity())
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![ALPN.to_vec()])
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let (stop, signal) = watch::channel(false);
+        let access = Arc::new(Mutex::new(Access::restored(Some(registry))));
+        let listener = server.clone();
+        let shared = access.clone();
+        tokio::spawn(async move {
+            transport::accept(
+                &listener,
+                shared,
+                Arc::new(Fixture::default()),
+                signal,
+                true,
+            )
+            .await;
+        });
+        let service = Service { access, stop };
+        timeout(Duration::from_secs(5), async {
+            while service.status().phase != Phase::Online {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        (server, service)
+    }
+    let base = tempfile::tempdir().unwrap();
+    let directory = base.path().join("devices");
+    let load = |restore| TrustedDevices::open(&directory, b"test-profile", restore).unwrap();
+    let (server, service) = reopen(load(false).unwrap()).await;
+    let id = server.id();
+    let phone = local().await;
+    let guest = local().await;
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
+    assert!(!service.status().devices[0].remembered);
+    service
+        .devices()
+        .remember(&phone.id().to_string(), true)
+        .unwrap();
+    assert!(service.status().devices[0].remembered);
+    service.issue_invitation().unwrap();
+    let other = guest.connect(server.addr(), ALPN).await.unwrap();
+    assert_eq!(rpc(&other, invitation(&service)).await["type"], "paired");
+    let old = service.devices();
+    drop(service);
+    server.close().await;
+    assert!(old.remember(&phone.id().to_string(), false).is_err());
+    let (server, service) = reopen(load(true).unwrap()).await;
+    assert_eq!(server.id(), id);
+    assert!(service.status().invitation.is_none());
+    assert_eq!(service.status().devices.len(), 1);
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    let other = guest.connect(server.addr(), ALPN).await.unwrap();
+    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
+    assert_eq!(
+        rpc(&other, json!({"op":"list"})).await["code"],
+        "unauthorized"
+    );
+    service
+        .devices()
+        .remember(&phone.id().to_string(), false)
+        .unwrap();
+    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
+    service
+        .devices()
+        .remember(&phone.id().to_string(), true)
+        .unwrap();
+    assert!(service.revoke(&phone.id().to_string()));
+    drop(service);
+    server.close().await;
+    assert!(load(true).is_none());
+}

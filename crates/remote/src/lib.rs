@@ -3,6 +3,7 @@
 mod access;
 mod dns;
 mod protocol;
+mod remember;
 mod transport;
 
 use std::{
@@ -19,6 +20,7 @@ pub use access::{Device, Invitation, Permit, Phase, Route, Status};
 pub use protocol::{
     Ack, Action, Chat, Choice, Error, MAX_TEXT, Message, Prompt, Question, Role, State,
 };
+pub use remember::TrustedDevices;
 pub use uuid::Uuid as ActionId;
 
 pub const ALPN: &[u8] = b"proteus/remote/1";
@@ -75,7 +77,15 @@ pub struct Service {
 
 impl Service {
     pub fn start(backend: Arc<dyn Backend>) -> std::io::Result<Self> {
-        let access = Arc::new(Mutex::new(Access::default()));
+        Self::with_registry(backend, None)
+    }
+
+    pub fn with_registry(
+        backend: Arc<dyn Backend>,
+        registry: Option<TrustedDevices>,
+    ) -> std::io::Result<Self> {
+        let identity = registry.as_ref().map(TrustedDevices::identity);
+        let access = Arc::new(Mutex::new(Access::restored(registry)));
         let (stop, signal) = watch::channel(false);
         let shared = access.clone();
         thread::Builder::new()
@@ -91,7 +101,7 @@ impl Service {
                     shared.lock().unwrap().close(Phase::Failed);
                     return;
                 };
-                rt.block_on(transport::serve(shared, backend, signal));
+                rt.block_on(transport::serve(shared, backend, signal, identity));
                 rt.shutdown_timeout(Duration::from_secs(2));
             })?;
         Ok(Self { access, stop })
@@ -109,9 +119,33 @@ impl Service {
         self.access.lock().unwrap().hide();
     }
 
+    pub fn devices(&self) -> Devices {
+        Devices(self.access.clone())
+    }
+
     pub fn revoke(&self, id: &str) -> bool {
-        id.parse()
-            .is_ok_and(|peer| self.access.lock().unwrap().revoke(peer, true))
+        self.devices().revoke(id).is_ok()
+    }
+}
+
+/// This handle can perform disk work off the UI thread. It cannot keep the
+/// server alive or revive a device after its window group has shut down.
+#[derive(Clone)]
+pub struct Devices(Shared);
+
+impl Devices {
+    pub fn remember(&self, id: &str, enabled: bool) -> Result<(), Error> {
+        let peer = id.parse().map_err(|_| Error::Invalid)?;
+        self.0.lock().unwrap().remember(peer, enabled)
+    }
+
+    pub fn revoke(&self, id: &str) -> Result<(), Error> {
+        let peer = id.parse().map_err(|_| Error::Invalid)?;
+        self.0.lock().unwrap().revoke(peer, true)
+    }
+
+    pub fn clear(&self) -> Result<(), Error> {
+        self.0.lock().unwrap().clear_trust()
     }
 }
 

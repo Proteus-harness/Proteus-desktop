@@ -29,6 +29,7 @@ pub(super) mod startup;
 mod windows;
 use startup::{Boot, BootLayout, boot};
 pub(super) use windows::DetachedWorkspace;
+pub(in crate::ui) use windows::PhoneChange;
 use windows::{OpenDetachedWindow, WindowGroup};
 
 impl Workspace {

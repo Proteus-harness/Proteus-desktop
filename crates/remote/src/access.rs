@@ -1,5 +1,5 @@
-//! Per-enable pairing state. Only the QUIC-authenticated public key can use
-//! a grant. The one-use invitation and all grants disappear on shutdown.
+//! Only the authenticated peer key can use a grant. Invitations, open streams
+//! and in-flight calls are always transient, even for a remembered device.
 use iroh::{EndpointId, endpoint::Connection};
 use qrcode::{Color, QrCode};
 use std::{
@@ -12,10 +12,10 @@ use tokio::sync::watch;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{Ack, Error};
+use crate::{Ack, Error, TrustedDevices};
 
 const PAIR_LIFETIME: Duration = Duration::from_secs(5 * 60);
-const DEVICE_LIMIT: usize = 8;
+pub(super) const DEVICE_LIMIT: usize = 8;
 const RETAINED_ACTIONS: usize = 128;
 
 pub struct Invitation {
@@ -73,6 +73,7 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub route: Route,
+    pub remembered: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -90,6 +91,7 @@ pub struct Status {
     pub phase: Phase,
     pub invitation: Option<Arc<Invitation>>,
     pub devices: Vec<Device>,
+    pub can_remember: bool,
 }
 
 /// Live authorization shared with work queued on a blocking executor.
@@ -117,6 +119,26 @@ struct Grant {
     link: Option<Connection>,
 }
 
+pub(super) fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && name.chars().count() <= 64
+        && !name.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+impl Grant {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            live: watch::channel(true).0,
+            calls: VecDeque::new(),
+            link: None,
+        }
+    }
+}
+
 impl Drop for Grant {
     fn drop(&mut self) {
         self.live.send_replace(false);
@@ -137,11 +159,42 @@ pub(crate) struct Access {
     invitation: Option<Arc<Invitation>>,
     grants: HashMap<EndpointId, Grant>,
     offered: bool,
+    registry: Option<TrustedDevices>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Access>>;
 
 impl Access {
+    pub(super) fn restored(registry: Option<TrustedDevices>) -> Self {
+        let grants: HashMap<_, _> = registry
+            .iter()
+            .flat_map(|store| store.phones().iter())
+            .map(|(key, name)| (*key, Grant::new(name.clone())))
+            .collect();
+        Self {
+            offered: !grants.is_empty(),
+            grants,
+            registry,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn remember(&mut self, peer: EndpointId, remember: bool) -> Result<(), Error> {
+        let grant = self.grants.get(&peer).ok_or(Error::NotFound)?;
+        let registry = self.registry.as_mut().ok_or(Error::Unsupported)?;
+        registry
+            .update(peer, remember.then(|| grant.name.clone()))
+            .map_err(|_| Error::Unavailable)
+    }
+
+    pub(super) fn clear_trust(&mut self) -> Result<(), Error> {
+        if let Some(registry) = self.registry.as_mut() {
+            registry.clear().map_err(|_| Error::Unavailable)?;
+        }
+        self.close(Phase::Stopped);
+        Ok(())
+    }
+
     pub fn status(&mut self) -> Status {
         self.expire();
         let mut devices = self
@@ -169,6 +222,10 @@ impl Access {
                     id: id.to_string(),
                     name: grant.name.clone(),
                     route,
+                    remembered: self
+                        .registry
+                        .as_ref()
+                        .is_some_and(|r| r.phones().contains_key(id)),
                 }
             })
             .collect::<Vec<_>>();
@@ -178,6 +235,7 @@ impl Access {
             phase: self.phase,
             invitation: self.invitation.clone(),
             devices,
+            can_remember: self.registry.is_some(),
         }
     }
 
@@ -203,6 +261,9 @@ impl Access {
 
     pub fn close(&mut self, phase: Phase) {
         self.phase = phase;
+        if phase == Phase::Stopped {
+            self.registry = None;
+        }
         self.host = None;
         self.invitation = None;
         for (_, mut grant) in self.grants.drain() {
@@ -248,32 +309,27 @@ impl Access {
             return Err(Error::Busy);
         }
         let name = name.trim();
-        if name.is_empty()
-            || name.chars().count() > 64
-            || name.chars().any(|ch| {
-                ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-        {
+        if !valid_name(name) {
             return Err(Error::Invalid);
         }
         self.invitation = None;
-        self.grants.entry(peer).or_insert_with(|| Grant {
-            name: name.to_owned(),
-            live: watch::channel(true).0,
-            calls: VecDeque::new(),
-            link: None,
-        });
+        self.grants
+            .entry(peer)
+            .or_insert_with(|| Grant::new(name.to_owned()));
         Ok(())
     }
 
-    pub fn revoke(&mut self, peer: EndpointId, disconnect: bool) -> bool {
-        let Some(mut grant) = self.grants.remove(&peer) else {
-            return false;
-        };
+    pub fn revoke(&mut self, peer: EndpointId, disconnect: bool) -> Result<(), Error> {
+        if let Some(registry) = self.registry.as_mut() {
+            registry
+                .update(peer, None)
+                .map_err(|_| Error::Unavailable)?;
+        }
+        let mut grant = self.grants.remove(&peer).ok_or(Error::NotFound)?;
         if disconnect && let Some(link) = grant.link.take() {
             link.close(0u32.into(), b"revoked");
         }
-        true
+        Ok(())
     }
 
     pub fn paired(&self, peer: EndpointId) -> bool {
