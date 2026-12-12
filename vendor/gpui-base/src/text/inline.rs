@@ -2702,9 +2702,12 @@ pub(super) mod test_fonts {
             for run in runs {
                 let run_text = &text[run_start..run_start + run.len];
                 let advance = font_size * (Self::advance_units(run.font_id) / UNITS_PER_EM);
-                let mut glyphs = Vec::new();
+                let mut shaped_run = ShapedRun {
+                    font_id: run.font_id,
+                    glyphs: Default::default(),
+                };
                 for (ix, ch) in run_text.char_indices() {
-                    glyphs.push(ShapedGlyph {
+                    shaped_run.glyphs.push(ShapedGlyph {
                         id: GlyphId(ch as u32),
                         position: point(position, px(0.)),
                         index: run_start + ix,
@@ -2712,10 +2715,7 @@ pub(super) mod test_fonts {
                     });
                     position += advance;
                 }
-                shaped_runs.push(ShapedRun {
-                    font_id: run.font_id,
-                    glyphs,
-                });
+                shaped_runs.push(shaped_run);
                 run_start += run.len;
             }
             let metrics = self.font_metrics(BODY_ID);

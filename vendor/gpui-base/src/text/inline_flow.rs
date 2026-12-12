@@ -2673,11 +2673,11 @@ mod tests {
                 }
                 let mut runs = vec![ShapedRun {
                     font_id: FontId(0),
-                    glyphs: Vec::new(),
+                    glyphs: Default::default(),
                 }];
                 runs.extend(glyphs.chunks(3).map(|glyphs| ShapedRun {
                     font_id: FontId(0),
-                    glyphs: glyphs.to_vec(),
+                    glyphs: glyphs.iter().cloned().collect(),
                 }));
                 let line = LineLayout {
                     width: px(123.5),
