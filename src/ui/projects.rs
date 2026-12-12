@@ -38,16 +38,18 @@ impl Workspace {
         }
     }
 
-    /// The sidebar lists both drivers. A preferred driver is a choice for
-    /// creation, not a reason to miss an existing chat in this folder.
+    /// Directly opening a saved tab restores its original driver. A folder
+    /// action, however, must not implicitly opt in to the external agent.
     fn available_project_chats<'a>(
         &'a self,
         project: &'a Path,
         cx: &'a App,
     ) -> impl Iterator<Item = &'a ConversationSummary> {
         let marks = &prefs::current(cx).sessions;
+        let agent = self.windows.new_chat_agent();
         project_roots(&self.sessions, project).filter(move |row| {
-            !self.deleting_sessions.contains(&row.key)
+            AgentKind::for_key(&row.key) == agent
+                && !self.deleting_sessions.contains(&row.key)
                 && !marks.get_ref(&row.key).is_some_and(|mark| mark.archived)
         })
     }
@@ -105,7 +107,7 @@ impl Workspace {
             return;
         };
         self.session_list.collapsed.remove(&project);
-        let agent = prefs::current(cx).preferred_agent;
+        let agent = self.windows.new_chat_agent();
         if agent == AgentKind::Codex {
             if let Some(key) = latest_main_session(&self.sessions, &project, agent) {
                 return self.open_chat(key, project_open(), window, cx);
@@ -195,7 +197,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let agent = prefs::current(cx).preferred_agent;
+        let agent = self.windows.new_chat_agent();
         self.new_chat_in_for_agent(project, agent, window, cx);
     }
 
@@ -427,7 +429,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn project_menu_uses_available_roots_across_drivers_and_stable_ties() {
+    fn project_menu_ignores_experimental_chats_and_breaks_ties_stably() {
         let mut app = ::gpui::TestAppContext::single();
         app.update(|cx| {
             gpui_kit::init(cx);
@@ -439,22 +441,24 @@ mod tests {
             let project = Path::new("/project");
             let core = ChatKey::Proteus("/core".into());
             let codex = ChatKey::Codex("opaque:main".into());
-            let archived = ChatKey::Codex("opaque:archived".into());
+            let archived = ChatKey::Proteus("/archived".into());
+            let other = ChatKey::Proteus("/other-root".into());
             let deleting = ChatKey::Proteus("/deleting".into());
             prefs::update(cx, |prefs| {
-                prefs.preferred_agent = AgentKind::Proteus;
+                prefs.preferred_agent = AgentKind::Codex;
                 prefs.sessions.set_pinned(&codex, true);
                 prefs.sessions.set_archived(&archived, true);
             });
             workspace.update(cx, |this, cx| {
                 this.sessions = vec![
                     summary(core.clone(), "/project", 1, None),
-                    summary(codex.clone(), "/project", 2, None),
-                    summary(ChatKey::Codex("opaque:also".into()), "/project", 2, None),
+                    summary(codex.clone(), "/project", 12, None),
+                    summary(other.clone(), "/project", 2, None),
+                    summary(ChatKey::Proteus("/also".into()), "/project", 2, None),
                     summary(archived.clone(), "/project", 3, None),
                     summary(deleting.clone(), "/project", 4, None),
                     summary(
-                        ChatKey::Codex("child".into()),
+                        ChatKey::Proteus("/child".into()),
                         "/project",
                         5,
                         Some(archived),
@@ -462,9 +466,9 @@ mod tests {
                     summary(ChatKey::Proteus("/other".into()), "/other", 6, None),
                 ];
                 this.deleting_sessions.insert(deleting);
-                assert_eq!(this.last_project_chat(project, cx), Some(codex.clone()));
+                assert_eq!(this.last_project_chat(project, cx), Some(other.clone()));
                 this.sessions.reverse();
-                assert_eq!(this.last_project_chat(project, cx), Some(codex));
+                assert_eq!(this.last_project_chat(project, cx), Some(other));
                 this.sessions.retain(|row| row.updated_at_ms != Some(2));
                 assert_eq!(this.last_project_chat(project, cx), Some(core.clone()));
                 this.deleting_sessions.insert(core);

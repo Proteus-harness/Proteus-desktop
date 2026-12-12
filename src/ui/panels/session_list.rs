@@ -4,7 +4,7 @@
 
 use proteus_tabs::ChatKey;
 use std::borrow::Borrow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -47,7 +47,7 @@ pub(in crate::ui) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ItemId {
     Heading(&'static str),
     Project(Rc<Path>),
@@ -71,7 +71,6 @@ pub(super) fn branch_key(path: &ChatKey) -> SharedString {
 #[derive(PartialEq, Eq)]
 pub(super) struct LayoutSlot {
     pub id: ItemId,
-    pub moving: bool,
     pub focus: Option<FocusHandle>,
 }
 
@@ -88,6 +87,9 @@ pub(in crate::ui) struct SessionList {
     /// Index in `shown` of the first direct hit, skipping context-only ancestors.
     first_match: Option<usize>,
     slots: Vec<LayoutSlot>,
+    /// A more button clicked at the viewport top. Its new rows belong here
+    /// even though they are listed above the button.
+    more_at_top: Option<Rc<Path>>,
     pub(super) scroll: ListState,
     row_hint: Pixels,
     pub focus: FocusHandle,
@@ -127,6 +129,7 @@ impl SessionList {
             shown: Vec::new(),
             first_match: None,
             slots: Vec::new(),
+            more_at_top: None,
             scroll: ListState::new(0, ListAlignment::Top, OVERDRAW)
                 .with_uniform_item_height(row_hint),
             row_hint,
@@ -169,9 +172,18 @@ impl SessionList {
         }
     }
 
-    pub(super) fn fold_limit(&self, window: &Window) -> usize {
+    pub(super) fn animation_row_limit(&self, window: &Window) -> usize {
         let viewport = self.scroll.viewport_bounds().size.height;
         ((viewport + 2. * OVERDRAW) / row_height(window)).ceil() as usize
+    }
+
+    pub(super) fn more_toggled(&mut self, path: &Rc<Path>, open: bool) {
+        let at_top = open
+            && self
+                .slots
+                .get(self.scroll.logical_scroll_top().item_ix)
+                .is_some_and(|slot| matches!(&slot.id, ItemId::More(key) if key == path));
+        self.more_at_top = at_top.then(|| path.clone());
     }
 
     pub(super) fn set_layout(
@@ -188,6 +200,7 @@ impl SessionList {
             self.row_hint = hint;
             self.scroll.clone().with_uniform_item_height(hint);
         }
+        let revealed = self.new_rows_at_more(&slots);
         let prefix = self
             .slots
             .iter()
@@ -207,37 +220,95 @@ impl SessionList {
             // Simultaneous folds can bracket the top row. GPUI resets an
             // anchor inside a splice to its start, even when the same row
             // survives between the folds. Preserve that row and pixel offset.
-            let anchor = if removed.contains(&top.item_ix) {
+            let anchor = if self.slots.is_empty() {
+                // Inserting at an empty list's explicit zero offset otherwise
+                // moves that sentinel after the entire first catalog.
+                Some(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                })
+            } else if removed.contains(&top.item_ix) {
                 let id = &self.slots[top.item_ix].id;
-                replacement.iter().position(|slot| &slot.id == id)
+                replacement
+                    .iter()
+                    .position(|slot| &slot.id == id)
+                    .map(|index| ListOffset {
+                        item_ix: prefix + index,
+                        offset_in_item: top.offset_in_item,
+                    })
+                    .or_else(|| self.neighbor_after_removal(&slots, top.item_ix))
             } else {
                 None
             };
             self.scroll
                 .splice_focusable(removed, replacement.iter().map(|slot| slot.focus.clone()));
-            if let Some(index) = anchor {
-                self.scroll.scroll_to(ListOffset {
-                    item_ix: prefix + index,
-                    offset_in_item: top.offset_in_item,
-                });
+            if let Some(anchor) = revealed.or(anchor) {
+                self.scroll.scroll_to(anchor);
             }
         }
         // IDs compare by value, but the current items and keyboard targets already
         // share these Rc keys. Do not keep a previous frame's equal allocations.
         self.slots = slots;
-        // Only moving list items need their dimensions recalculated at each
-        // frame. The splice above also invalidates the final, settled extent.
-        for (index, _) in self
-            .slots
+        self.shown = shown;
+        self.first_match = first_match.filter(|&index| index < self.shown.len());
+    }
+
+    fn new_rows_at_more(&mut self, slots: &[LayoutSlot]) -> Option<ListOffset> {
+        let path = self.more_at_top.clone()?;
+        let more = ItemId::More(path.clone());
+        let old_top = self.scroll.logical_scroll_top().item_ix;
+        if self.slots.get(old_top).is_none_or(|slot| slot.id != more) {
+            self.more_at_top = None;
+            return None;
+        }
+        let Some(end) = slots.iter().position(|slot| slot.id == more) else {
+            self.more_at_top = None;
+            return None;
+        };
+        let folder = ItemId::Project(path);
+        let body_start = |slots: &[LayoutSlot], button: usize| {
+            slots[..button]
+                .iter()
+                .rposition(|slot| slot.id == folder)
+                .map(|index| index + 1)
+        };
+        let start = body_start(slots, end)?;
+        let before = body_start(&self.slots, old_top)?;
+        if end - start <= old_top - before {
+            // A remote page may still be on its way.
+            return None;
+        }
+        let old_rows: HashSet<_> = self.slots[before..old_top]
+            .iter()
+            .map(|slot| &slot.id)
+            .collect();
+        let new = slots[start..end]
+            .iter()
+            .position(|slot| !old_rows.contains(&slot.id))?;
+        self.more_at_top = None;
+        Some(ListOffset {
+            item_ix: start + new,
+            offset_in_item: px(0.),
+        })
+    }
+
+    /// When closing removes the top row, continue with the nearest old row
+    /// below it, or above it at the end. Reset the removed row's inner offset.
+    /// Search the old order so another newly opened folder cannot take over.
+    fn neighbor_after_removal(&self, slots: &[LayoutSlot], old_top: usize) -> Option<ListOffset> {
+        let positions: HashMap<_, _> = slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| slot.moving)
-        {
-            self.scroll.remeasure_items(index..index + 1);
-        }
-        self.shown = shown;
-        // A closing fold can discard its entire body after rows were counted.
-        self.first_match = first_match.filter(|&index| index < self.shown.len());
+            .map(|(index, slot)| (&slot.id, index))
+            .collect();
+        let neighbor = self.slots[old_top + 1..]
+            .iter()
+            .chain(self.slots[..old_top].iter().rev())
+            .find_map(|slot| positions.get(&slot.id))?;
+        Some(ListOffset {
+            item_ix: *neighbor,
+            offset_in_item: px(0.),
+        })
     }
 
     fn cursor_position<K: Borrow<ChatKey>>(
@@ -324,8 +395,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A key and actual native list slot for the same visible target. A fold
-    /// can put multiple keyboard positions inside one measured list item.
+    /// A key and actual native list slot for the same visible target.
     fn session_action_target(&self) -> Option<(ChatKey, usize)> {
         let position = self.session_cursor_position()?;
         let (key, slot) = &self.session_list.shown[position];
@@ -390,9 +460,10 @@ mod tests {
     use proteus_tabs::ChatKey;
 
     #[::core::prelude::v1::test]
-    fn overlapping_project_folds_keep_the_top_row_and_its_pixel_offset() {
+    fn closing_the_anchor_folder_keeps_the_next_old_row_even_if_another_folder_opens() {
         use super::{ItemId, LayoutSlot};
         use std::path::Path;
+        use std::rc::Rc;
 
         let mut app = ::gpui::TestAppContext::single();
         app.update(|cx| {
@@ -403,33 +474,47 @@ mod tests {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             workspace.update(cx, |workspace, _| {
                 let list = &mut workspace.session_list;
-                let folder = |path: &str, moving| LayoutSlot {
+                let folder = |path: &str| LayoutSlot {
                     id: ItemId::Project(Path::new(path).into()),
-                    moving,
                     focus: None,
                 };
-                let layout = |settled: bool| {
-                    let mut slots = vec![folder("/first", !settled)];
-                    if settled {
-                        slots.push(LayoutSlot {
-                            id: ItemId::Session(ChatKey::Codex("child".into()).into()),
-                            moving: false,
-                            focus: None,
-                        });
-                    }
-                    slots.extend([folder("/visible", false), folder("/last", !settled)]);
-                    slots
+                let chat = |name: &str| LayoutSlot {
+                    id: ItemId::Session(Rc::new(ChatKey::Codex(name.into()))),
+                    focus: None,
                 };
-                let top = |item_ix| ListOffset {
-                    item_ix,
+                list.set_layout(
+                    vec![
+                        folder("/closed"),
+                        folder("/open"),
+                        chat("old"),
+                        folder("/anchor"),
+                    ],
+                    vec![],
+                    None,
+                    window,
+                );
+                list.scroll.scroll_to(ListOffset {
+                    item_ix: 2,
                     offset_in_item: px(9.),
-                };
-                list.set_layout(layout(false), vec![], None, window);
-                list.scroll.scroll_to(top(1));
-                list.set_layout(layout(true), vec![], None, window);
-                assert_eq!(list.scroll.logical_scroll_top(), top(2));
-                list.set_layout(layout(false), vec![], None, window);
-                assert_eq!(list.scroll.logical_scroll_top(), top(1));
+                });
+                list.set_layout(
+                    vec![
+                        folder("/closed"),
+                        chat("new"),
+                        folder("/open"),
+                        folder("/anchor"),
+                    ],
+                    vec![],
+                    None,
+                    window,
+                );
+                assert_eq!(
+                    list.scroll.logical_scroll_top(),
+                    ListOffset {
+                        item_ix: 3,
+                        offset_in_item: px(0.),
+                    }
+                );
             });
         });
     }

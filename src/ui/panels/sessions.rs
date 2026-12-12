@@ -34,12 +34,7 @@ const ENTRANCE: Duration = Duration::from_millis(600);
 /// Motion key of the archived chats.
 const ARCHIVE: &str = "sessions-archive";
 
-struct Item {
-    content: Content,
-    fold: Option<Fold>,
-}
-
-enum Content {
+enum Item {
     Heading(&'static str),
     Project {
         path: Rc<Path>,
@@ -63,6 +58,7 @@ enum Content {
         key: Rc<ChatKey>,
         index: usize,
         ordinal: usize,
+        appearing: bool,
         look: Look,
         has_children: bool,
         order_group: Option<Rc<OrderGroup>>,
@@ -90,96 +86,15 @@ impl ProjectCount {
     }
 }
 
-struct Fold {
-    key: SharedString,
-    open: bool,
-    before: bool,
-    body: Vec<Item>,
-}
-
 impl Item {
-    fn new(content: Content) -> Self {
-        Self {
-            content,
-            fold: None,
-        }
-    }
-
     fn id(&self) -> ItemId {
-        match &self.content {
-            Content::Heading(label) => ItemId::Heading(label),
-            Content::Project { path, .. } => ItemId::Project(path.clone()),
-            Content::More { path, .. } => ItemId::More(path.clone()),
-            Content::Archive { .. } => ItemId::Archive,
-            Content::Session { key, .. } => ItemId::Session(key.clone()),
-            Content::Empty => ItemId::Empty,
-        }
-    }
-
-    fn spend_rows(&self, remaining: &mut usize) -> bool {
-        let Some(left) = remaining.checked_sub(1) else {
-            return false;
-        };
-        *remaining = left;
-        self.fold
-            .as_ref()
-            .is_none_or(|fold| fold.body.iter().all(|item| item.spend_rows(remaining)))
-    }
-
-    fn mark_cursor(&mut self, target: &ChatKey) -> bool {
-        if let Content::Session { key, look, .. } = &mut self.content
-            && key.as_ref() == target
-        {
-            look.cursor = true;
-            return true;
-        }
-        self.fold
-            .as_mut()
-            .is_some_and(|fold| fold.body.iter_mut().any(|item| item.mark_cursor(target)))
-    }
-
-    fn cursor_targets(&self, slot: usize, shown: &mut Vec<(Rc<ChatKey>, usize)>) {
-        let visit = |shown: &mut Vec<_>| {
-            if let Some(fold) = &self.fold {
-                for item in &fold.body {
-                    item.cursor_targets(slot, shown);
-                }
-            }
-        };
-        let before = self.fold.as_ref().is_some_and(|fold| fold.before);
-        if before {
-            visit(shown);
-        }
-        if let Content::Session { key, .. } = &self.content {
-            shown.push((key.clone(), slot));
-        }
-        if !before {
-            visit(shown);
-        }
-    }
-}
-
-impl Fold {
-    /// Keep large branches as individual list items instead of laying out
-    /// every descendant in one animated item at each frame.
-    fn append(self, mut head: Item, list: &mut Vec<Item>, limit: usize) {
-        let mut remaining = limit;
-        let fits = !self.body.is_empty()
-            && self.body.len() <= limit
-            && self.body.iter().all(|item| item.spend_rows(&mut remaining));
-        if fits {
-            head.fold = Some(self);
-            list.push(head);
-            return;
-        }
-        if self.before && self.open {
-            list.extend(self.body);
-            list.push(head);
-        } else {
-            list.push(head);
-            if self.open {
-                list.extend(self.body);
-            }
+        match self {
+            Self::Heading(label) => ItemId::Heading(label),
+            Self::Project { path, .. } => ItemId::Project(path.clone()),
+            Self::More { path, .. } => ItemId::More(path.clone()),
+            Self::Archive { .. } => ItemId::Archive,
+            Self::Session { key, .. } => ItemId::Session(key.clone()),
+            Self::Empty => ItemId::Empty,
         }
     }
 }
@@ -207,6 +122,7 @@ impl SessionLayout<'_> {
         &mut self,
         row: &Row,
         depth: usize,
+        appearing: bool,
         order_group: Option<&Rc<OrderGroup>>,
         items: &mut Vec<Item>,
         cx: &App,
@@ -215,20 +131,13 @@ impl SessionLayout<'_> {
         let open = self.searching
             || self.branches.contains(dir)
             || (row.on_active_path && self.current != Some(dir));
-        let branch_fits = row.children.len() <= self.limit;
-        let fold = (!self.searching && !row.children.is_empty() && branch_fits)
-            .then(|| branch_key(dir))
-            .filter(|key| self.moving(key, open, cx));
+        let branch_fits = !self.searching && row.children.len() <= self.limit;
         let key = Rc::new(dir.clone());
-        let child_group = if row.mark.archived || (!open && fold.is_none()) {
-            None
-        } else {
-            self.order_group(row.children.len(), || OrderGroup::Children(key.clone()))
-        };
-        let item = Item::new(Content::Session {
-            key,
+        items.push(Item::Session {
+            key: key.clone(),
             index: row.index,
             ordinal: self.ordinal,
+            appearing,
             look: Look {
                 selected: self.current == Some(dir),
                 cursor: false,
@@ -243,27 +152,21 @@ impl SessionLayout<'_> {
             self.first_match = Some(self.ordinal);
         }
         self.ordinal += 1;
-        if let Some(key) = fold {
-            let mut body = Vec::new();
+        if open && !row.children.is_empty() {
+            let child_group = if row.mark.archived {
+                None
+            } else {
+                self.order_group(row.children.len(), || OrderGroup::Children(key))
+            };
+            let appearing = appearing || (branch_fits && self.opening(&branch_key(dir), cx));
             self.add_all(
                 &row.children,
                 depth + 1,
+                appearing,
                 child_group.as_ref(),
-                &mut body,
+                items,
                 cx,
             );
-            Fold {
-                key,
-                open,
-                before: false,
-                body,
-            }
-            .append(item, items, self.limit);
-        } else {
-            items.push(item);
-            if open {
-                self.add_all(&row.children, depth + 1, child_group.as_ref(), items, cx);
-            }
         }
     }
 
@@ -271,40 +174,42 @@ impl SessionLayout<'_> {
         &mut self,
         rows: &[Row],
         depth: usize,
+        appearing: bool,
         order_group: Option<&Rc<OrderGroup>>,
         items: &mut Vec<Item>,
         cx: &App,
     ) {
         for row in rows {
-            self.add(row, depth, order_group, items, cx);
+            self.add(row, depth, appearing, order_group, items, cx);
         }
     }
 
-    fn moving(&self, key: &str, open: bool, cx: &App) -> bool {
-        !self.searching && motion::moving_at(key, open, self.at, cx)
+    fn opening(&self, key: &str, cx: &App) -> bool {
+        !self.searching && motion::moving_at(key, true, self.at, cx)
     }
 }
 
 impl Workspace {
     pub(super) fn render_sessions(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        self.render_sessions_at(window, cx, Instant::now())
+    }
+
+    fn render_sessions_at(&mut self, window: &Window, cx: &mut Context<Self>, at: Instant) -> Div {
         let current = self.active_chat_key();
-        let at = Instant::now();
         let mut layout = SessionLayout {
             current: current.as_ref(),
             branches: &self.session_list.branches,
             searching: !self.session_list.search.is_empty(),
             at,
-            limit: self.session_list.fold_limit(window),
+            limit: self.session_list.animation_row_limit(window),
             ordinal: 0,
             first_match: None,
         };
-        // A closing archive keeps its rows until the reveal ends.
-        let archive_moving = layout.moving(ARCHIVE, self.show_archived, cx);
         let preferences = prefs::current(cx);
         let mut listing = preferences.sessions.arrange(
             &self.sessions,
             &View {
-                archived: self.show_archived || archive_moving,
+                archived: self.show_archived,
                 search: &self.session_list.search,
                 active: current.as_ref(),
             },
@@ -316,12 +221,12 @@ impl Workspace {
         }
         let mut items = Vec::new();
         if !listing.pinned.is_empty() {
-            items.push(Item::new(Content::Heading("Закреплённые")));
+            items.push(Item::Heading("Закреплённые"));
             let group = layout.order_group(listing.pinned.len(), || OrderGroup::Pinned);
-            layout.add_all(&listing.pinned, 0, group.as_ref(), &mut items, cx);
+            layout.add_all(&listing.pinned, 0, false, group.as_ref(), &mut items, cx);
         }
         if !listing.projects.is_empty() {
-            items.push(Item::new(Content::Heading("Проекты")));
+            items.push(Item::Heading("Проекты"));
         }
         for (index, project) in listing.projects.iter().enumerate() {
             let path: Rc<Path> = project.path.into();
@@ -332,7 +237,7 @@ impl Workspace {
                 .codex_catalogs
                 .get(project.path)
                 .is_some_and(|cursor| cursor.has_more());
-            let head = Item::new(Content::Project {
+            items.push(Item::Project {
                 path: path.clone(),
                 index,
                 open,
@@ -343,97 +248,62 @@ impl Workspace {
                     has_more,
                 },
             });
-            let key = fold_key(project.path);
-            let folding = animate && layout.moving(&key, open, cx);
-            if !open && !folding {
-                items.push(head);
+            if !open {
                 continue;
             }
-            let mut body = Vec::new();
-            let more = more_key(project.path);
+            // The rows exist at their final height from the first frame.
+            // A reveal only changes their opacity while the list scrolls.
+            let appearing = animate && layout.opening(&fold_key(project.path), cx);
             let animate_more = project.rows.len().saturating_sub(PROJECT_ROWS) <= layout.limit;
-            let more_moving = animate_more && layout.moving(&more, all, cx);
+            let opening_more = all && animate_more && layout.opening(&more_key(project.path), cx);
             let group =
                 layout.order_group(project.rows.len(), || OrderGroup::Project(path.clone()));
-            let (hidden, rest) = project_rows::visit(&project.rows, all, more_moving, |row| {
-                layout.add(row, 1, group.as_ref(), &mut body, cx)
+            let mut visible_roots = 0;
+            let (hidden, _) = project_rows::visit(&project.rows, all, false, |row| {
+                // In the expanded layout the visit walks all roots in
+                // order, including any active root shown while collapsed.
+                let extra = opening_more && visible_roots >= PROJECT_ROWS && !row.on_active_path;
+                visible_roots += 1;
+                layout.add(row, 1, appearing || extra, group.as_ref(), &mut items, cx);
             });
             if !layout.searching && (project.rows.len() > PROJECT_ROWS || has_more) {
-                let button = Item::new(Content::More {
+                items.push(Item::More {
                     path,
                     index,
                     hidden,
                     all,
                     animate: animate_more,
                 });
-                if more_moving {
-                    let mut extra = Vec::new();
-                    for row in rest {
-                        layout.add(row, 1, group.as_ref(), &mut extra, cx);
-                    }
-                    Fold {
-                        key: more,
-                        open: all,
-                        before: true,
-                        body: extra,
-                    }
-                    .append(button, &mut body, layout.limit);
-                } else {
-                    body.push(button);
-                }
-            }
-            if folding {
-                Fold {
-                    key,
-                    open,
-                    before: false,
-                    body,
-                }
-                .append(head, &mut items, layout.limit);
-            } else {
-                items.push(head);
-                items.extend(body);
             }
         }
         if layout.searching {
             if !listing.archived.is_empty() {
-                items.push(Item::new(Content::Heading("Архив")));
-                layout.add_all(&listing.archived, 0, None, &mut items, cx);
+                items.push(Item::Heading("Архив"));
+                layout.add_all(&listing.archived, 0, false, None, &mut items, cx);
             }
         } else if listing.archived_count > 0 {
             let animate = listing.archived_count <= layout.limit;
-            let toggle = Item::new(Content::Archive {
+            items.push(Item::Archive {
                 count: listing.archived_count,
                 animate,
             });
-            if archive_moving && animate {
-                let mut body = Vec::new();
-                layout.add_all(&listing.archived, 0, None, &mut body, cx);
-                Fold {
-                    key: ARCHIVE.into(),
-                    open: self.show_archived,
-                    before: false,
-                    body,
-                }
-                .append(toggle, &mut items, layout.limit);
-            } else {
-                items.push(toggle);
-                if self.show_archived {
-                    layout.add_all(&listing.archived, 0, None, &mut items, cx);
-                }
+            if self.show_archived {
+                let appearing = animate && layout.opening(ARCHIVE, cx);
+                layout.add_all(&listing.archived, 0, appearing, None, &mut items, cx);
             }
         }
         let catalog_notice = self.render_codex_catalog_notice(cx);
         if layout.searching && items.is_empty() && catalog_notice.is_none() {
-            items.push(Item::new(Content::Empty));
+            items.push(Item::Empty);
         }
         let mut shown = Vec::new();
         let mut slots = Vec::with_capacity(items.len());
         for (slot, item) in items.iter().enumerate() {
-            item.cursor_targets(slot, &mut shown);
+            if let Item::Session { key, .. } = item {
+                shown.push((key.clone(), slot));
+            }
             slots.push(LayoutSlot {
                 id: item.id(),
-                moving: item.fold.is_some(),
                 focus: None,
             });
         }
@@ -443,8 +313,7 @@ impl Workspace {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
         let first_match = layout.first_match;
-        // Use the last completed layout. Splicing an animated block briefly
-        // estimates it as one normal row, before its real height is measured.
+        // Use the last completed layout until the new rows are measured.
         let scroll = self.session_list.scroll.clone();
         let overflowing = scroll.max_offset_for_scrollbar().y > px(0.);
         self.session_list
@@ -452,9 +321,10 @@ impl Workspace {
         // Highlight the same visible target as the keyboard actions, not a
         // row remembered from before the list was filtered or folded.
         if self.session_list.focus.is_focused(window)
-            && let Some((key, slot)) = self.session_list.visible_cursor(current.as_ref())
+            && let Some((_, slot)) = self.session_list.visible_cursor(current.as_ref())
+            && let Item::Session { look, .. } = &mut items[slot]
         {
-            items[slot].mark_cursor(key);
+            look.cursor = true;
         }
         let entering = self
             .sessions_arrived
@@ -487,7 +357,7 @@ impl Workspace {
                     .children(
                         items
                             .get(index)
-                            .map(|item| this.render_panel_item(item, entering, at, cx)),
+                            .map(|item| this.render_panel_item(item, entering, cx)),
                     )
                     .into_any_element()
             }),
@@ -499,19 +369,18 @@ impl Workspace {
             .child(list)
             .child(gutter_probe)
             .vertical_scrollbar(&scroll);
+        let list = crate::ui::wheel::middle::area(
+            "session-list",
+            list,
+            crate::ui::wheel::middle::Target::List(scroll),
+        );
         v_flex().size_full().children(catalog_notice).child(list)
     }
 
-    fn render_panel_item(
-        &self,
-        item: &Item,
-        entering: bool,
-        at: Instant,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let row = match &item.content {
-            Content::Heading(label) => heading(label, cx).into_any_element(),
-            Content::Project {
+    fn render_panel_item(&self, item: &Item, entering: bool, cx: &Context<Self>) -> AnyElement {
+        match item {
+            Item::Heading(label) => heading(label, cx).into_any_element(),
+            Item::Project {
                 path,
                 index,
                 open,
@@ -520,7 +389,7 @@ impl Workspace {
             } => self
                 .render_project(*index, path, !open, *animate, *count, cx)
                 .into_any_element(),
-            Content::More {
+            Item::More {
                 path,
                 index,
                 hidden,
@@ -529,13 +398,14 @@ impl Workspace {
             } => self
                 .render_more(*index, path, *hidden, *all, *animate, cx)
                 .into_any_element(),
-            Content::Archive { count, animate } => self
+            Item::Archive { count, animate } => self
                 .render_archive_toggle(*count, *animate, cx)
                 .into_any_element(),
-            Content::Session {
+            Item::Session {
                 key,
                 index,
                 ordinal,
+                appearing,
                 look,
                 has_children,
                 order_group,
@@ -553,30 +423,23 @@ impl Workspace {
                     return div().into_any_element();
                 };
                 let mark = prefs::current(cx).sessions.get(key);
-                return self.render_panel_fold(
-                    item,
-                    motion::stagger_in(
-                        div().child(self.render_session_item(
-                            *ordinal,
-                            summary,
-                            mark,
-                            *has_children,
-                            *look,
-                            order_group.clone(),
-                            cx,
-                        )),
-                        ElementId::Name(format!("session-enter-{key}").into()),
-                        *ordinal,
-                        entering,
-                        cx,
-                    )
-                    .into_any_element(),
-                    entering,
-                    at,
+                let row = div().child(self.render_session_item(
+                    *ordinal,
+                    summary,
+                    mark,
+                    *has_children,
+                    *look,
+                    order_group.clone(),
                     cx,
-                );
+                ));
+                let id = ElementId::Name(format!("session-enter-{key}").into());
+                if entering {
+                    motion::stagger_in(row, id, *ordinal, true, cx).into_any_element()
+                } else {
+                    motion::fade_in_if(row, id, *appearing).into_any_element()
+                }
             }
-            Content::Empty => div()
+            Item::Empty => div()
                 .debug_selector(|| "sessions-no-matches".into())
                 .px_2()
                 .py_2()
@@ -584,37 +447,6 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child("Ничего не найдено")
                 .into_any_element(),
-        };
-        self.render_panel_fold(item, row, entering, at, cx)
-    }
-
-    fn render_panel_fold(
-        &self,
-        item: &Item,
-        row: AnyElement,
-        entering: bool,
-        at: Instant,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some(fold) = &item.fold else {
-            return row;
-        };
-        let body = motion::reveal_at(fold.key.clone(), fold.open, at, cx, || {
-            v_flex()
-                .gap(kit::compact_row_gap())
-                .when(fold.before, |stack| stack.pb(kit::compact_row_gap()))
-                .when(!fold.before, |stack| stack.pt(kit::compact_row_gap()))
-                .children(
-                    fold.body
-                        .iter()
-                        .map(|item| self.render_panel_item(item, entering, at, cx)),
-                )
-                .into_any_element()
-        });
-        if fold.before {
-            v_flex().children(body).child(row).into_any_element()
-        } else {
-            v_flex().child(row).children(body).into_any_element()
         }
     }
 
@@ -735,6 +567,9 @@ impl Workspace {
                 let all = !expanded.remove(path.as_ref());
                 if all {
                     expanded.insert(path.to_path_buf());
+                }
+                this.session_list.more_toggled(&path, all);
+                if all {
                     this.more_codex_sessions(path.to_path_buf(), cx);
                 }
                 if animate {
@@ -889,80 +724,177 @@ mod tests {
         }
     }
 
-    fn chat(index: usize) -> Item {
-        Item::new(Content::Session {
-            key: Rc::new(ChatKey::Codex(index.to_string())),
-            index,
-            ordinal: index,
-            look: Look {
-                selected: false,
-                cursor: false,
-                depth: 1,
-                branch_open: false,
-                branch_fits: true,
-            },
-            has_children: false,
-            order_group: None,
-        })
+    fn project_chats(
+        path: &str,
+        recent: u64,
+        count: usize,
+    ) -> Vec<crate::conversations::ConversationSummary> {
+        (0..count)
+            .map(|i| crate::conversations::ConversationSummary {
+                key: project_chat(path, i),
+                proteus_session_id: None,
+                parent: None,
+                workspace_path: path.into(),
+                message_count: 1,
+                updated_at_ms: Some(recent),
+                preview: Some(format!("Synthetic row {i}").into()),
+                activity: None,
+            })
+            .collect()
+    }
+
+    fn project_chat(path: &str, index: usize) -> ChatKey {
+        ChatKey::Proteus(format!("{path}/chat-{index}").into())
+    }
+
+    fn with_session_panel(test: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| test(workspace, window, cx));
+        });
+    }
+
+    fn chat_slot(workspace: &Workspace, key: &ChatKey) -> usize {
+        let (shown, slot) = workspace.session_list.visible_cursor(Some(key)).unwrap();
+        assert_eq!(shown, key);
+        slot
     }
 
     #[::core::prelude::v1::test]
-    fn large_project_extras_keep_individual_slots_and_disappear_on_close() {
-        let shape = |open| {
-            let mut slots = Vec::new();
-            Fold {
-                key: "more".into(),
-                open,
-                before: true,
-                body: (0..900).map(chat).collect(),
+    fn first_catalog_does_not_move_the_empty_panel_anchor_to_the_last_project() {
+        with_session_panel(|workspace, window, cx| {
+            let _ = workspace.render_sessions(window, cx);
+            // An empty prepaint may leave an explicit top at the end of an
+            // empty list. Inserting all sessions must not follow that end.
+            workspace.session_list.scroll.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            for i in 0..7 {
+                workspace
+                    .sessions
+                    .extend(project_chats(&format!("/synthetic/{i}"), 100 - i, 12));
             }
-            .append(Item::new(Content::Heading("More")), &mut slots, 30);
-            slots
-        };
-
-        let open = shape(true);
-        assert_eq!(open.len(), 901);
-        assert!(open.iter().all(|slot| slot.fold.is_none()));
-        let mut targets = Vec::new();
-        for (index, item) in open.iter().enumerate() {
-            item.cursor_targets(index, &mut targets);
-        }
-        assert_eq!(targets.len(), 900);
-        assert_eq!(targets[899], (Rc::new(ChatKey::Codex("899".into())), 899));
-        assert_eq!(shape(false).len(), 1);
+            let _ = workspace.render_sessions(window, cx);
+            assert_eq!(
+                workspace.session_list.scroll.logical_scroll_top().item_ix,
+                0
+            );
+            workspace.session_list.scroll.scroll_to(ListOffset {
+                item_ix: 10,
+                offset_in_item: px(5.),
+            });
+            let _ = workspace.render_sessions(window, cx);
+            assert_eq!(
+                workspace.session_list.scroll.logical_scroll_top(),
+                ListOffset {
+                    item_ix: 10,
+                    offset_in_item: px(5.)
+                }
+            );
+        });
     }
 
     #[::core::prelude::v1::test]
-    fn small_nested_reveal_keeps_navigation_order_and_counts_nested_rows() {
-        let mut inner = Vec::new();
-        Fold {
-            key: "branch".into(),
-            open: false,
-            before: false,
-            body: (2..5).map(chat).collect(),
-        }
-        .append(chat(1), &mut inner, 4);
-        assert_eq!(inner.len(), 1);
-        let mut projected = Vec::new();
-        Fold {
-            key: "project".into(),
-            open: true,
-            before: false,
-            body: std::iter::once(chat(0)).chain(inner).collect(),
-        }
-        .append(Item::new(Content::Heading("Project")), &mut projected, 4);
-        // Two immediate items have five chat rows, because the short inner
-        // animation is still alive. Leave the inner block in its own slot.
-        assert_eq!(projected.len(), 3);
-        let mut targets = Vec::new();
-        for (index, item) in projected.iter().enumerate() {
-            item.cursor_targets(index, &mut targets);
-        }
-        let expected: Vec<_> = [1, 2, 2, 2, 2]
-            .into_iter()
-            .enumerate()
-            .map(|(index, slot)| (Rc::new(ChatKey::Codex(index.to_string())), slot))
-            .collect();
-        assert_eq!(targets, expected);
+    fn show_more_keeps_a_newly_visible_chat_anchored_through_the_fade() {
+        with_session_panel(|workspace, window, cx| {
+            let path = "/synthetic/project";
+            let key = more_key(Path::new(path));
+            workspace.sessions = project_chats(path, 100, 9);
+            workspace
+                .sessions
+                .extend(project_chats("/synthetic/next", 50, 12));
+            let _ = workspace.render_sessions(window, cx);
+            let extra = project_chat(path, 5);
+            assert!(
+                workspace
+                    .session_list
+                    .visible_cursor(Some(&extra))
+                    .is_none()
+            );
+
+            let button = chat_slot(workspace, &project_chat(path, 4)) + 1;
+            workspace.session_list.scroll.scroll_to(ListOffset {
+                item_ix: button,
+                offset_in_item: px(0.),
+            });
+            workspace
+                .session_list
+                .more_toggled(&Path::new(path).into(), true);
+            workspace.session_list.expanded.insert(path.into());
+            motion::toggled(key.clone(), true, cx);
+            let at = Instant::now();
+            assert!(motion::moving_at(&key, true, at, cx));
+            let _ = workspace.render_sessions_at(window, cx, at);
+            let slot = chat_slot(workspace, &extra);
+            assert_eq!(
+                workspace.session_list.scroll.logical_scroll_top().item_ix,
+                slot
+            );
+            // Scroll inside the first newly visible chat while it is fading
+            // in. Its neighbor and the More button must have separate slots.
+            assert_eq!(chat_slot(workspace, &project_chat(path, 6)), slot + 1);
+            let top = ListOffset {
+                item_ix: slot,
+                offset_in_item: px(9.),
+            };
+            workspace.session_list.scroll.scroll_to(top);
+            let _ = workspace.render_sessions_at(window, cx, at + motion::SLOW);
+            assert_eq!(chat_slot(workspace, &extra), top.item_ix);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn overlapping_folder_toggles_keep_the_scrolled_chat_and_its_offset() {
+        with_session_panel(|workspace, window, cx| {
+            let earlier = Path::new("/synthetic/first");
+            let middle = "/synthetic/middle";
+            let later = Path::new("/synthetic/last");
+            workspace.sessions = project_chats(earlier.to_str().unwrap(), 300, 5);
+            workspace.sessions.extend(project_chats(middle, 200, 5));
+            workspace
+                .sessions
+                .extend(project_chats(later.to_str().unwrap(), 100, 5));
+            assert!(!workspace.session_list.toggle_project(later));
+            let _ = workspace.render_sessions(window, cx);
+
+            let anchor = project_chat(middle, 2);
+            let top = ListOffset {
+                item_ix: chat_slot(workspace, &anchor),
+                offset_in_item: px(9.),
+            };
+            workspace.session_list.scroll.scroll_to(top);
+
+            assert!(!workspace.session_list.toggle_project(earlier));
+            motion::toggled(fold_key(earlier), false, cx);
+            assert!(workspace.session_list.toggle_project(later));
+            motion::toggled(fold_key(later), true, cx);
+            let at = Instant::now();
+            let _ = workspace.render_sessions_at(window, cx, at);
+            let shifted = ListOffset {
+                item_ix: top.item_ix - 5,
+                ..top
+            };
+            assert_eq!(chat_slot(workspace, &anchor), shifted.item_ix);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), shifted);
+
+            // Reverse both while the first pair of fades is in flight.
+            assert!(workspace.session_list.toggle_project(earlier));
+            motion::toggled(fold_key(earlier), true, cx);
+            assert!(!workspace.session_list.toggle_project(later));
+            motion::toggled(fold_key(later), false, cx);
+            let reversed_at = Instant::now();
+            let _ = workspace.render_sessions_at(window, cx, reversed_at);
+            assert_eq!(chat_slot(workspace, &anchor), top.item_ix);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
+            let _ = workspace.render_sessions_at(window, cx, reversed_at + motion::SLOW);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
+        });
     }
 }

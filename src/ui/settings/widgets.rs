@@ -497,6 +497,16 @@ pub(super) fn select_menu<T: Clone + 'static>(
     options: Vec<MenuOption<T>>,
     select: impl Fn(T, &mut App) + 'static,
 ) -> AnyElement {
+    select_menu_in(id, label, options, move |choice, _, cx| select(choice, cx))
+}
+
+/// A choice that reveals a text editor can hand focus to it in the same window.
+pub(super) fn select_menu_in<T: Clone + 'static>(
+    id: ElementId,
+    label: impl Into<SharedString>,
+    options: Vec<MenuOption<T>>,
+    select: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let select = Rc::new(select);
     let options = Rc::new(options);
     let id: ElementId = id.into();
@@ -515,7 +525,7 @@ pub(super) fn select_menu<T: Clone + 'static>(
                 let (select, value) = (select.clone(), option.value.clone());
                 menu.item(
                     crate::ui::selection::menu_option(option.label.clone(), option.checked)
-                        .on_click(move |_, _, cx| select(value.clone(), cx)),
+                        .on_click(move |_, window, cx| select(value.clone(), window, cx)),
                 )
             })
         },

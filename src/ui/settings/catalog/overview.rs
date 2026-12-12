@@ -102,6 +102,13 @@ impl SettingsView {
                     .children(sections),
             )
             .vertical_scrollbar(&self.catalogs.overview)
+            .map(|element| {
+                crate::ui::wheel::middle::area(
+                    "catalog-overview",
+                    element,
+                    crate::ui::wheel::middle::Target::Area(self.catalogs.overview.clone()),
+                )
+            })
             .into_any_element()
     }
 

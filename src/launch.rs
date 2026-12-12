@@ -38,7 +38,6 @@ pub struct Launch {
     pub workspace: Option<PathBuf>,
     pub target: Target,
     pub agent: AgentKind,
-    explicit_agent: bool,
     restore_recent: bool,
 }
 
@@ -112,13 +111,10 @@ impl Launch {
         if config_selected && agent == Some(AgentKind::Codex) {
             bail!("--config is available for --agent proteus");
         }
-        let explicit_agent =
-            agent.is_some() || config_selected || matches!(target, Target::Attach { .. });
         Ok(Self {
             workspace,
             target,
             agent: agent.unwrap_or_default(),
-            explicit_agent,
             restore_recent,
         })
     }
@@ -127,9 +123,6 @@ impl Launch {
     /// project folders: one server can have chats from several folders open.
     /// A forced picker and an explicit workspace always keep their meaning.
     pub fn restore_workspace(&mut self, preferences: &crate::preferences::Preferences) {
-        if !self.explicit_agent {
-            self.agent = preferences.preferred_agent;
-        }
         if self.restore_recent {
             self.workspace = preferences
                 .tabs_workspace
@@ -267,12 +260,24 @@ mod tests {
     }
 
     #[test]
-    fn agent_choice_uses_preferences_unless_explicit_or_attached() {
-        let mut prefs = Preferences::default();
-        prefs.preferred_agent = AgentKind::Codex;
-        let mut launch = parse(&[]);
-        launch.restore_workspace(&prefs);
-        assert_eq!(launch.agent, AgentKind::Codex);
+    fn only_an_explicit_launch_selects_the_experimental_driver() {
+        let prefs: Preferences =
+            serde_json::from_str(r#"{"preferred_agent":"codex","send":"ctrl_enter"}"#).unwrap();
+        assert_eq!(prefs.send, crate::preferences::SendMode::CtrlEnter);
+        assert!(
+            serde_json::to_value(&prefs)
+                .unwrap()
+                .get("preferred_agent")
+                .is_none()
+        );
+        for args in [&[][..], &["--choose-workspace"][..], &["."][..]] {
+            let mut launch = parse(args);
+            launch.restore_workspace(&prefs);
+            assert_eq!(launch.agent, AgentKind::Proteus);
+        }
+        let mut experiment = parse(&["--agent", "codex"]);
+        experiment.restore_workspace(&prefs);
+        assert_eq!(experiment.agent, AgentKind::Codex);
         let mut explicit = parse(&["--agent", "proteus"]);
         explicit.restore_workspace(&prefs);
         assert_eq!(explicit.agent, AgentKind::Proteus);

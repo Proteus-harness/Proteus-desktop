@@ -109,6 +109,7 @@ impl SettingsView {
         target: &ModelTarget,
         field: ModelText,
         choice: Choice,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(before) = target.configured(&self.draft).cloned() else {
@@ -123,29 +124,21 @@ impl SettingsView {
         let mut next = before.clone();
         match (field, choice) {
             (_, Choice::Manual) => {
-                self.editors.models.manual.insert((target.clone(), field));
+                let key = (target.clone(), field);
+                if let Some(input) = self.editors.models.fields.get(&key) {
+                    input.state.update(cx, |input, cx| {
+                        input.focus(window, cx);
+                        input.select_all(window, cx);
+                    });
+                }
+                self.editors.models.manual.insert(key);
                 cx.notify();
                 return;
             }
-            (ModelText::Model, Choice::Value(id)) if id != before.model => {
-                let matches =
-                    |m: &&ConfigBuilderModelPreset| m.provider == before.provider && m.model == id;
-                if let Some(preset) = target
-                    .configured(&self.baseline)
-                    .filter(matches)
-                    .or_else(|| ModelTarget::Root.configured(&self.draft).filter(matches))
-                    .or_else(|| self.draft.models.values().find(matches))
-                {
-                    next = preset.clone();
-                } else {
-                    // Discovery may offer an ID with no profile of its own.
-                    // Do not carry over a limit or level from the old model.
-                    next.model = id;
-                    next.reasoning_efforts.clear();
-                    next.reasoning.effort = None;
-                    next.reasoning.budget_tokens = None;
+            (ModelText::Model, Choice::Value(id)) => {
+                if let Some(preset) = target.preset_for_model_id(&self.draft, &self.baseline, &id) {
+                    self.select_target_model(target, Some(preset), cx);
                 }
-                self.select_target_model(target, Some(next), cx);
                 return;
             }
             (ModelText::Effort, Choice::Value(level)) => next.reasoning.effort = Some(level),
@@ -226,7 +219,7 @@ impl SettingsView {
         });
         let view = cx.weak_entity();
         let target = target.clone();
-        let menu = select_menu(
+        let menu = super::super::widgets::select_menu_in(
             hashed_id("model-picker", &key),
             if selected.is_empty() {
                 if effort {
@@ -239,8 +232,10 @@ impl SettingsView {
                 selected
             },
             options,
-            move |choice, cx| {
-                let _ = view.update(cx, |this, cx| this.choose_value(&target, field, choice, cx));
+            move |choice, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.choose_value(&target, field, choice, window, cx)
+                });
             },
         );
         let hint = effort.then(|| {
@@ -299,6 +294,129 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn typing_an_id_keeps_focus_and_binds_only_a_matching_preset() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let window = cx.add_empty_window();
+        let view = window.update(|window, cx| {
+            cx.new(|cx| {
+                SettingsView::new(
+                    WeakEntity::new_invalid(),
+                    SettingsContext::for_chat(None, || None),
+                    window,
+                    cx,
+                )
+            })
+        });
+        let mut first = model("first", "local", "high");
+        first.reasoning.budget_tokens = Some(2048);
+        first.reasoning_efforts = vec!["medium".into(), "high".into()];
+        let mut second = model("second", "local", "low");
+        second.reasoning.budget_tokens = Some(512);
+        second.reasoning_efforts = vec!["minimal".into(), "low".into()];
+        let root = ModelTarget::Root;
+        let key = (root.clone(), ModelText::Model);
+        let input = window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.accept(ConfigBuilderSnapshot {
+                    writable: true,
+                    model_writable: true,
+                    models_writable: true,
+                    model: Some("one".into()),
+                    models: [
+                        ("one".into(), first.clone()),
+                        ("two".into(), second.clone()),
+                        (
+                            "different-connection".into(),
+                            model("sec", "elsewhere", "max"),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    model_roles: vec![ConfigBuilderModelRole {
+                        name: "review".into(),
+                        model: Some("two".into()),
+                        editable: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+                view.page = PageId::Models;
+                view.prepare_model_editors(window, cx);
+                view.choose_value(&root, ModelText::Model, Choice::Manual, window, cx);
+                view.model_text_changed(&root, ModelText::Budget, "invalid", cx);
+                assert!(view.has_errors());
+                let input = view.editors.models.fields[&key].state.clone();
+                assert!(input.read(cx).focus_handle(cx).is_focused(window));
+                input
+            })
+        });
+        for id in ["", "s", "se", "sec", "second", "first"] {
+            window.update(|window, cx| {
+                input.update(cx, |input, cx| input.replace_all(id, window, cx));
+            });
+            window.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.prepare_model_editors(window, cx);
+                    assert!(view.editors.models.manual.contains(&key));
+                    let edited = view.editors.models.fields[&key].state.read(cx);
+                    assert_eq!(
+                        view.editors.models.fields[&key].state.entity_id(),
+                        input.entity_id()
+                    );
+                    assert!(edited.focus_handle(cx).is_focused(window));
+                    assert_eq!(edited.value().as_ref(), id);
+                    assert!(
+                        view.editors.models.fields[&(root.clone(), ModelText::Budget)]
+                            .error
+                            .is_none()
+                    );
+                    let active = root.configured(&view.draft).unwrap();
+                    assert_eq!(active.provider, "local");
+                    assert_eq!(active.model, id);
+                    assert_eq!(view.draft.models["one"], first);
+                    assert_eq!(view.draft.models["two"], second);
+                    let review = ModelTarget::Role("review".into());
+                    assert_eq!(review.configured(&view.draft), Some(&second));
+                    match id {
+                        "first" | "second" => {
+                            let (alias, preset) = if id == "first" {
+                                ("one", &first)
+                            } else {
+                                ("two", &second)
+                            };
+                            assert_eq!(root.alias(&view.draft), Some(alias));
+                            assert_eq!(active, preset);
+                            assert!(view.draft.changes(&view.baseline).models.is_none());
+                        }
+                        _ => {
+                            assert!(active.reasoning_efforts.is_empty());
+                            assert_eq!(active.reasoning.effort, None);
+                            assert_eq!(active.reasoning.budget_tokens, None);
+                        }
+                    }
+                    for field in [ModelText::Effort, ModelText::Efforts, ModelText::Budget] {
+                        assert_eq!(
+                            view.editors.models.fields[&(root.clone(), field)]
+                                .state
+                                .read(cx)
+                                .value()
+                                .as_ref(),
+                            model_text(active, field)
+                        );
+                    }
+                    if id == "first" {
+                        assert_eq!(view.draft, view.baseline);
+                    }
+                });
+            });
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn changing_id_within_one_connection_updates_fields_and_preserves_the_role_after_saving() {
         let mut cx = ::gpui::TestAppContext::single();
         cx.update(|cx| {
@@ -342,7 +460,13 @@ mod tests {
                 view.prepare_model_editors(window, cx);
                 let role_key = (role.clone(), ModelText::Model);
                 let role_editor = view.editors.models.fields[&role_key].state.entity_id();
-                view.choose_value(&root, ModelText::Model, Choice::Value("second".into()), cx);
+                view.choose_value(
+                    &root,
+                    ModelText::Model,
+                    Choice::Value("second".into()),
+                    window,
+                    cx,
+                );
                 assert_eq!(root.alias(&view.draft), Some("two"));
                 view.prepare_model_editors(window, cx);
                 for (field, text) in [(ModelText::Model, "second"), (ModelText::Effort, "low")] {
@@ -355,7 +479,13 @@ mod tests {
                         text
                     );
                 }
-                view.choose_value(&root, ModelText::Effort, Choice::Value("high".into()), cx);
+                view.choose_value(
+                    &root,
+                    ModelText::Effort,
+                    Choice::Value("high".into()),
+                    window,
+                    cx,
+                );
                 assert_eq!(role.configured(&view.draft), Some(&b));
                 assert_eq!(
                     view.editors.models.fields[&role_key].state.entity_id(),
@@ -373,13 +503,19 @@ mod tests {
                 snapshot.model = view.draft.model.clone();
                 snapshot.models = view.draft.models.clone();
                 view.accept(snapshot);
-                view.choose_value(&root, ModelText::Model, Choice::Value("first".into()), cx);
+                view.choose_value(
+                    &root,
+                    ModelText::Model,
+                    Choice::Value("first".into()),
+                    window,
+                    cx,
+                );
                 assert_eq!(root.configured(&view.draft), Some(&a));
                 assert_eq!(role.configured(&view.draft), Some(&b));
-                view.choose_value(&root, ModelText::Effort, Choice::Default, cx);
+                view.choose_value(&root, ModelText::Effort, Choice::Default, window, cx);
                 assert_eq!(root.configured(&view.draft).unwrap().reasoning.effort, None);
                 view.prepare_model_editors(window, cx);
-                view.choose_value(&root, ModelText::Model, Choice::Manual, cx);
+                view.choose_value(&root, ModelText::Model, Choice::Manual, window, cx);
                 view.model_text_changed(&root, ModelText::Model, "custom", cx);
                 view.model_text_changed(&root, ModelText::Model, "custom-2", cx);
                 assert_eq!(view.draft.models["one"].model, "first");

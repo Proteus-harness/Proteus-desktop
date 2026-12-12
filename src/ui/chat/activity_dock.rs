@@ -359,8 +359,9 @@ impl Chat {
         }
     }
 
-    /// Tabs outside the rendered layout have no active contribution probes.
-    pub(in crate::ui) fn release_extension_activities(&mut self, cx: &mut Context<Self>) {
+    /// A tab outside the rendered layout has no pointer boundary or active probes.
+    pub(in crate::ui) fn release_hidden_activities(&mut self, cx: &mut Context<Self>) {
+        super::scroller::ChatScroller::on_hidden(&self.scroller, cx);
         if !self.extension_activities.is_empty() {
             self.extension_activities.clear();
             cx.notify();

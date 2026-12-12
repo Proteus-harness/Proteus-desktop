@@ -132,3 +132,79 @@ fn search_and_collapse_retain_hidden_input_errors_secrets_and_unmodeled_values()
         });
     });
 }
+
+#[::core::prelude::v1::test]
+fn bound_subscriptions_do_not_offer_transport_edits_or_prepare_raw_profile_editors() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    window.update(|window,cx| {
+        let view = cx.new(|cx| SettingsView::new(
+            WeakEntity::new_invalid(), SettingsContext::for_chat(None, || None), window, cx,
+        ));
+        view.update(cx, |view,cx| {
+            let kind = |key:&str, id:&str, label:&str| ConfigField::new(
+                key, "Тип подключения", "", ConfigValueSchema::choices(&[(id, label)])
+            ).required().advanced().with_default(id.to_owned());
+            let key = ConfigField::new("api_key", "Ключ API", "", ConfigValueSchema::String {
+                secret:true, multiline:false,
+            });
+            let server=ConfigField::new("base_url","Адрес сервера","",ConfigValueSchema::text());
+            let custom_limit=ConfigField::new("max_input_tokens","Лимит своего сервера","",ConfigValueSchema::integer(1)).advanced();
+            let module=|id:&str,fields:Vec<ConfigField>|ConfigBuilderModule{
+                id:id.into(),slot:MODEL_SLOT.into(),
+                config_schema:Some(ModuleConfigSchema{fields}), ..Default::default()
+            };
+            let login=json!({"implementation":"openai_codex","auth_file":"/synthetic/user.json",
+                "base_url":"https://staging.invalid","capabilities":{"old":true},"client_version":"private-revision"});
+            let go=json!({"provider":"opencode-go","database_path":"private-path","models_url":"https://private.invalid","api_key":"old"});
+            let modules=vec![
+                module("work",vec![kind("implementation","openai_codex","Подписка ChatGPT")]),
+                module("home",vec![kind("provider","opencode-go","OpenCode Go"),key.clone()]),
+                module("local",vec![kind("implementation","openai_compatible","Своё подключение"),server,key,custom_limit]),
+            ];
+            for (index,settings) in [&login,&go].into_iter().enumerate(){
+                let fields=&modules[index].config_schema.as_ref().unwrap().fields;
+                let form=provider_form(fields,Some(settings),Some(settings),|_|false);
+                assert!(form.compact);
+                assert_eq!(form.primary.len(),index);
+                assert_eq!((form.configured,form.extra),(0,0));
+                assert!(form.kind.is_some());
+            }
+            let cfg=json!({"model":{"work":login.clone(),"home":go.clone(),
+                "local":{"implementation":"openai_compatible","base_url":"http://localhost"}}});
+            view.accept(ConfigBuilderSnapshot{
+                writable:true,permission_mode:"normal".into(),model_modules:modules,
+                module_config:serde_json::from_value(cfg).unwrap(),..Default::default()
+            });
+            view.page=PageId::Providers;
+            view.prepare_editors(window,cx);
+            assert_eq!(view.providers_page(cx).len(),3);
+            assert!(view.editors.json.is_empty());
+            assert!(!view.is_json(MODEL_SLOT,"work"));
+            assert!(!view.editors.fields.keys().any(|f| f.module=="work"));
+            for query in ["private-revision","private-path","client_version","models_url","auth_file"]{
+                assert!(view.search(query,cx).is_empty(),"leaked preset parameter {query}");
+            }
+            assert!(view.search("ChatGPT",cx).iter().any(|hit|hit.target.spot==Some(spot::module(MODEL_SLOT,"work"))));
+            let hits=view.search("base_url",cx);
+            assert!(hits.iter().any(|h|h.target.spot==Some(spot::field(&FieldPath::new(MODEL_SLOT,"local","base_url")))));
+            assert!(hits.iter().all(|h|h.target.spot!=Some(spot::field(&FieldPath::new(MODEL_SLOT,"work","base_url")))));
+            let path=FieldPath::new(MODEL_SLOT,"home","api_key");
+            let TextInput::Line(input)=&view.editors.fields[&path].input else {panic!("expected masked key")};
+            assert!(input.read(cx).presentation().is_masked());
+            view.text_changed(&path,TextFormat::Secret,None,"new",cx);
+            let mut expected=go;
+            expected["api_key"]=json!("new");
+            let changes=view.draft.changes(&view.baseline);
+            assert_eq!(changes.module_config[MODEL_SLOT]["home"],expected);
+            // Saving a slot replaces its entire mapping. Untouched providers
+            // must survive even when their fields have no form controls.
+            assert_eq!(changes.module_config[MODEL_SLOT]["work"], login);
+            assert_eq!(view.draft.module_config(MODEL_SLOT,"work"),Some(&login));
+        });
+    });
+}

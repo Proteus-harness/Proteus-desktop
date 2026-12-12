@@ -279,16 +279,22 @@ impl SettingsView {
                         .child(heading(title))
                         .children(pages.into_iter().map(&builtin));
                 }
-                list.children(
-                    self.extension_page_entries(cx)
-                        .map(|entry| item(NavSource::Extension(entry), &changed)),
-                )
-                .overflow_y_scrollbar()
-                .vertical_gutter(rems(0.5), rems(1.))
-            } else {
-                self.render_hits(cx)
+                crate::ui::wheel::middle::column(
+                    "settings-page-list",
+                    list.children(
+                        self.extension_page_entries(cx)
+                            .map(|entry| item(NavSource::Extension(entry), &changed)),
+                    )
                     .overflow_y_scrollbar()
-                    .vertical_gutter(rems(0.5), rems(1.))
+                    .vertical_gutter(rems(0.5), rems(1.)),
+                )
+            } else {
+                crate::ui::wheel::middle::column(
+                    "settings-search-hits",
+                    self.render_hits(cx)
+                        .overflow_y_scrollbar()
+                        .vertical_gutter(rems(0.5), rems(1.)),
+                )
             })
             .map(|nav| {
                 h_flex()

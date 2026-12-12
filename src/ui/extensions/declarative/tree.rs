@@ -1,12 +1,11 @@
 //! Virtualized hierarchical rows; domain actions belong to the process.
-//! A branch that opens or closes draws its children as one block that grows
-//! or shrinks, like every other disclosure.
+//! Virtual rows keep their individual heights as branches open and close.
+//! Trees embedded in another scroll area can animate the entire branch.
 
 use super::rows::RowTarget;
-use super::tree_row::ROW_HEIGHT;
 use super::widget_action::WidgetAction;
 use crate::declarative::tree::Row;
-use crate::ui::{motion, prefs};
+use crate::ui::motion;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -75,19 +74,19 @@ impl Tree {
         cx: &mut Context<Self>,
         action: WidgetAction,
     ) -> Self {
+        let list = ListState::new(rows.len(), ListAlignment::Top, LIST_OVERDRAW);
         let mut tree = Self {
             rows,
             layout,
             cursor: 0,
             focus: cx.focus_handle().tab_stop(true),
-            list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
+            list,
             folds: Vec::new(),
             entity: cx.entity_id(),
             view,
             action,
             natural,
         };
-        tree.list.splice(0..0, tree.rows.len());
         tree.cursor = tree.rows.iter().position(|row| row.selected).unwrap_or(0);
         tree.cursor = tree.step(tree.cursor, 1);
         tree
@@ -111,7 +110,20 @@ impl Tree {
             |row| row.selected,
         );
         self.cursor = cursor;
-        // Rows keep their measured heights where the ids stay in place.
+        if self.natural {
+            self.update_folds(&rows, cx);
+        } else {
+            self.splice_rows(&rows);
+        }
+        self.rows = rows;
+        self.cursor = self.step(self.cursor, 1);
+        if moved && !self.natural {
+            self.list.scroll_to_reveal_item(self.cursor);
+        }
+        cx.notify();
+    }
+
+    fn splice_rows(&self, rows: &[Row]) {
         let (old, new) = (self.rows.len(), rows.len());
         let same = |a: &Row, b: &Row| a.id == b.id;
         let prefix = self
@@ -120,27 +132,74 @@ impl Tree {
             .zip(rows.iter())
             .take_while(|(a, b)| same(a, b))
             .count();
+        if prefix == old && prefix == new {
+            return;
+        }
         let suffix = self.rows[prefix..]
             .iter()
             .rev()
             .zip(rows[prefix..].iter().rev())
             .take_while(|(a, b)| same(a, b))
             .count();
-        self.list
-            .splice(prefix..old - suffix, new - prefix - suffix);
-        // A fold builds every child as part of a single List item. Larger
-        // branches must use normal virtual rows, including on collapse,
-        // where keeping the children would also clone the whole branch.
-        let max_fold_rows = self.fold_row_limit(cx);
-        for (branch, open, child_rows) in fold_changes(&self.rows, &rows) {
+        let removed = prefix..old - suffix;
+        let top = self.list.logical_scroll_top();
+        let anchor = if old == 0 {
+            Some(ListOffset::default())
+        } else if removed.contains(&top.item_ix) {
+            self.anchor_after_splice(rows, top)
+        } else {
+            None
+        };
+        self.list.splice(removed, new - prefix - suffix);
+        if let Some(anchor) = anchor {
+            self.list.scroll_to(anchor);
+        }
+    }
+
+    fn anchor_after_splice(&self, rows: &[Row], top: ListOffset) -> Option<ListOffset> {
+        // One update can change branches on both sides of the top row. The
+        // list resets an anchor inside the replaced range, even if its ID is
+        // still present. Keep that row and its offset if it survived.
+        let positions: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.id.as_str(), index))
+            .collect();
+        let current = &self.rows[top.item_ix];
+        if let Some(&item_ix) = positions.get(current.id.as_str()) {
+            return Some(ListOffset { item_ix, ..top });
+        }
+
+        // A collapse removes the anchor's children. Prefer the deepest
+        // surviving ancestor so its header stays in view. Use a neighbor
+        // from the old order if the branch was removed too.
+        let above = &self.rows[..top.item_ix];
+        let position = |row: &Row| positions.get(row.id.as_str()).copied();
+        let mut depth = current.depth;
+        let ancestor = above.iter().rev().find_map(|row| {
+            if row.depth >= depth {
+                return None;
+            }
+            depth = row.depth;
+            position(row)
+        });
+        let item_ix = ancestor.or_else(|| {
+            self.rows[top.item_ix + 1..]
+                .iter()
+                .chain(above.iter().rev())
+                .find_map(position)
+        })?;
+        Some(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        })
+    }
+
+    fn update_folds(&mut self, rows: &[Row], cx: &mut Context<Self>) {
+        for (branch, open, child_rows) in fold_changes(&self.rows, rows) {
             let id = &rows[branch].id;
             if let Some(index) = self.folds.iter().position(|fold| fold.id == *id) {
                 self.folds.remove(index);
-                self.list
-                    .remeasure_items(branch..children(&rows, branch).end);
-            }
-            if child_rows.len() > max_fold_rows {
-                continue;
             }
             let gone = if open {
                 Vec::new()
@@ -160,25 +219,11 @@ impl Tree {
                 anchor: None,
             });
         }
-        bind_folds(&mut self.folds, &rows);
-        self.rows = rows;
-        self.cursor = self.step(self.cursor, 1);
-        if moved {
-            self.list.scroll_to_reveal_item(self.cursor);
-        }
-        cx.notify();
+        bind_folds(&mut self.folds, rows);
     }
 
     fn fold_key(entity: EntityId, id: &str) -> SharedString {
         format!("tree-{entity}-{id}").into()
-    }
-
-    fn fold_row_limit(&self, cx: &App) -> usize {
-        if self.natural {
-            return usize::MAX;
-        }
-        let viewport = self.list.viewport_bounds().size.height;
-        ((viewport + LIST_OVERDRAW * 2.) / px(ROW_HEIGHT * prefs::scale(cx))).ceil() as usize
     }
 
     /// Moving folds by row, dropping the ones that have settled.
@@ -186,20 +231,12 @@ impl Tree {
         if self.folds.is_empty() {
             return Vec::new();
         }
-        let max_fold_rows = self.fold_row_limit(cx);
-        let list = &self.list;
         let mut spans = Vec::new();
         self.folds.retain(|fold| {
             let Some(FoldAnchor { branch, children }) = &fold.anchor else {
                 return false;
             };
-            let shown = if fold.open {
-                children.len()
-            } else {
-                fold.gone.len()
-            };
-            if shown > max_fold_rows || !motion::moving(&fold.animation_key, fold.open, cx) {
-                list.remeasure_items(*branch..children.end);
+            if !motion::moving(&fold.animation_key, fold.open, cx) {
                 return false;
             }
             spans.push(Span {
@@ -383,7 +420,9 @@ impl Tree {
             }
             _ => return,
         }
-        self.list.scroll_to_reveal_item(self.cursor);
+        if !self.natural {
+            self.list.scroll_to_reveal_item(self.cursor);
+        }
         self.act("preview", cx);
         cx.notify();
         cx.stop_propagation();
@@ -393,11 +432,11 @@ impl Tree {
 impl Render for Tree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-        motion::drive_owned(window, cx);
         let focused = self.focus.contains_focused(window, cx);
         let guide = self.active_guide();
-        let spans = self.spans(cx);
         let body = if self.natural {
+            motion::drive_owned(window, cx);
+            let spans = self.spans(cx);
             v_flex()
                 .w_full()
                 .children(
@@ -409,7 +448,7 @@ impl Render for Tree {
             list(
                 self.list.clone(),
                 cx.processor(move |this, index: usize, _, cx| {
-                    this.entry(index, &spans, focused, guide.clone(), cx)
+                    this.row(index, focused, guide.clone(), cx)
                 }),
             )
             .flex_1()
@@ -417,7 +456,7 @@ impl Render for Tree {
             .w_full()
             .into_any_element()
         };
-        v_flex()
+        let frame = v_flex()
             .w_full()
             .when(!self.natural, |view| view.h_full())
             .track_focus(&self.focus)
@@ -426,7 +465,17 @@ impl Render for Tree {
                 cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
-            .child(body)
+            .child(body);
+        if self.natural {
+            frame.into_any_element()
+        } else {
+            crate::ui::wheel::middle::area(
+                "tree-list",
+                frame,
+                crate::ui::wheel::middle::Target::List(self.list.clone()),
+            )
+            .into_any_element()
+        }
     }
 }
 
@@ -498,6 +547,168 @@ mod navigation_tests {
     use serde_json::json;
     use std::{cell::RefCell, rc::Rc};
 
+    fn file(id: &str, depth: usize) -> Row {
+        serde_json::from_value(json!({"id": id, "label": id, "depth": depth})).unwrap()
+    }
+
+    fn folder(id: &str, depth: usize, open: bool) -> Row {
+        let mut row = file(id, depth);
+        row.expanded = Some(open);
+        row
+    }
+
+    fn append_tail(rows: &mut Vec<Row>) {
+        rows.extend((0..20).map(|i| file(&format!("tail-{i}"), 0)));
+    }
+
+    fn tree(cx: &mut ::gpui::VisualTestContext, rows: Vec<Row>) -> Entity<Tree> {
+        cx.update(|_, cx| {
+            cx.new(|cx| {
+                Tree::new(
+                    Arc::new(rows),
+                    Layout {
+                        indent: 16.,
+                        chevrons: true,
+                        guides: true,
+                    },
+                    false,
+                    WeakEntity::new_invalid(),
+                    cx,
+                    WidgetAction::new("files", |_, _, _| {}),
+                )
+            })
+        })
+    }
+
+    fn draw(cx: &mut ::gpui::VisualTestContext, tree: &Entity<Tree>) {
+        cx.draw(point(px(0.), px(0.)), size(px(320.), px(240.)), |_, _| {
+            tree.clone().into_any_element()
+        });
+    }
+
+    fn update_rows(cx: &mut ::gpui::VisualTestContext, tree: &Entity<Tree>, rows: Vec<Row>) {
+        cx.update(|_, cx| {
+            tree.update(cx, |tree, cx| {
+                tree.set_rows(Arc::new(rows), tree.layout, cx)
+            })
+        });
+    }
+
+    fn viewport_anchor(
+        cx: &mut ::gpui::VisualTestContext,
+        tree: &Entity<Tree>,
+    ) -> (String, Pixels, Pixels) {
+        tree.read_with(cx, |tree, _| {
+            let top = tree.list.logical_scroll_top();
+            let bounds = tree.list.bounds_for_item(top.item_ix).unwrap();
+            (
+                tree.rows[top.item_ix].id.clone(),
+                top.offset_in_item,
+                bounds.origin.y - tree.list.viewport_bounds().origin.y,
+            )
+        })
+    }
+
+    #[::core::prelude::v1::test]
+    fn opened_branch_keeps_its_children_in_individual_virtual_rows() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let mut closed = vec![folder("folder", 0, false)];
+        append_tail(&mut closed);
+        let tree = tree(cx, closed.clone());
+        draw(cx, &tree);
+
+        let mut opened = vec![folder("folder", 0, true)];
+        opened.extend((0..28).map(|i| file(&format!("child-{i}"), 1)));
+        opened.extend_from_slice(&closed[1..]);
+        update_rows(cx, &tree, opened);
+        draw(cx, &tree);
+
+        let height = tree.read_with(cx, |tree, _| {
+            let parent = tree.list.bounds_for_item(0).unwrap();
+            let child = tree.list.bounds_for_item(1).unwrap();
+            assert_eq!(parent.size.height, child.size.height);
+            assert_eq!(parent.bottom(), child.origin.y);
+            parent.size.height
+        });
+        cx.update(|_, cx| {
+            tree.read(cx).list.scroll_by(height * 8. + px(7.));
+        });
+        draw(cx, &tree);
+        assert_eq!(
+            viewport_anchor(cx, &tree),
+            ("child-7".into(), px(7.), px(-7.))
+        );
+        draw(cx, &tree);
+        assert_eq!(
+            viewport_anchor(cx, &tree),
+            ("child-7".into(), px(7.), px(-7.))
+        );
+
+        update_rows(cx, &tree, closed);
+        draw(cx, &tree);
+        assert_eq!(
+            viewport_anchor(cx, &tree),
+            ("folder".into(), px(0.), px(0.))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn tree_updates_keep_the_top_row_between_changed_branches() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let tree = tree(cx, Vec::new());
+        cx.update(|_, cx| tree.read(cx).list.scroll_to(ListOffset::default()));
+        draw(cx, &tree);
+
+        let mut old = vec![
+            folder("a", 0, true),
+            file("a/1", 1),
+            file("a/2", 1),
+            file("keep", 0),
+            folder("b", 0, false),
+        ];
+        append_tail(&mut old);
+        update_rows(cx, &tree, old);
+        draw(cx, &tree);
+        assert_eq!(viewport_anchor(cx, &tree), ("a".into(), px(0.), px(0.)));
+
+        cx.update(|_, cx| {
+            tree.read(cx).list.scroll_to(ListOffset {
+                item_ix: 3,
+                offset_in_item: px(7.),
+            });
+        });
+        draw(cx, &tree);
+        let anchored = ("keep".into(), px(7.), px(-7.));
+        assert_eq!(viewport_anchor(cx, &tree), anchored);
+
+        let mut new = vec![
+            folder("a", 0, false),
+            file("keep", 0),
+            folder("b", 0, true),
+            file("b/1", 1),
+            file("b/2", 1),
+        ];
+        append_tail(&mut new);
+        update_rows(cx, &tree, new.clone());
+        draw(cx, &tree);
+        assert_eq!(viewport_anchor(cx, &tree), anchored);
+
+        new.remove(1);
+        update_rows(cx, &tree, new);
+        draw(cx, &tree);
+        assert_eq!(viewport_anchor(cx, &tree), ("b".into(), px(0.), px(0.)));
+    }
+
     #[::core::prelude::v1::test]
     fn large_folders_keep_virtual_rows_and_preserve_the_cursor() {
         let rows = |open: bool, count: usize| {
@@ -540,9 +751,9 @@ mod navigation_tests {
             tree.update(cx, |tree, cx| {
                 tree.cursor = 1;
                 tree.set_rows(rows(true, 2), tree.layout, cx);
-                assert_eq!(tree.folds.len(), 1);
+                assert!(tree.folds.is_empty());
                 tree.set_rows(rows(false, 0), tree.layout, cx);
-                assert_eq!(tree.folds[0].gone.len(), 2);
+                assert!(tree.folds.is_empty());
 
                 tree.set_rows(rows(true, 100), tree.layout, cx);
                 assert!(tree.folds.is_empty());
@@ -551,13 +762,6 @@ mod navigation_tests {
                 tree.set_rows(rows(false, 0), tree.layout, cx);
                 assert!(tree.folds.is_empty());
                 assert_eq!(tree.list.item_count(), 2);
-                assert_eq!(tree.rows[tree.cursor].id, "sibling");
-
-                // A small branch may receive more rows while opening.
-                tree.set_rows(rows(true, 2), tree.layout, cx);
-                assert_eq!(tree.folds.len(), 1);
-                tree.set_rows(rows(true, 100), tree.layout, cx);
-                assert!(tree.spans(cx).is_empty());
                 assert_eq!(tree.rows[tree.cursor].id, "sibling");
 
                 // A cosmetic refresh must not move the keyboard back to the extension's selection.

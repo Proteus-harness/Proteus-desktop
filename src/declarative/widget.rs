@@ -169,6 +169,10 @@ pub enum Node {
     Person {
         name: String,
         detail: String,
+        #[serde(default)]
+        github_user_id: Option<std::num::NonZeroU64>,
+        #[serde(default)]
+        inline: bool,
     },
     /// A compact strip at an edge of a panel, like the footers of Zed's git
     /// panel: what comes before a `spacer` sits at the start and may shrink,
@@ -291,14 +295,16 @@ pub enum Node {
         #[serde(default)]
         em_size: Option<f32>,
     },
-    /// A shared read-only diff, with file cards and responsive split/unified
-    /// rows. Optional metadata keeps non-text files visible too.
+    /// Read-only unified lines. Metadata keeps non-text files visible too.
     Diff {
         id: String,
         #[serde(deserialize_with = "document_patch")]
         patch: std::sync::Arc<String>,
         #[serde(default)]
         files: Vec<crate::diff::FileInfo>,
+        /// The document tab already shows the single file's name.
+        #[serde(default)]
+        file_in_tab: bool,
         #[serde(default)]
         height: Option<f32>,
     },

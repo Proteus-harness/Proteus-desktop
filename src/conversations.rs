@@ -23,12 +23,6 @@ impl AgentKind {
             ChatKey::Codex(_) => Self::Codex,
         }
     }
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Proteus => "Proteus",
-            Self::Codex => "Codex",
-        }
-    }
 }
 
 pub fn from_codex(summary: &crate::agents::codex::Summary) -> ConversationSummary {

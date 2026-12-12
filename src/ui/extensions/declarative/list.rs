@@ -7,9 +7,7 @@ use super::rows::{Kind, Rows};
 use crate::declarative::control::MenuItem;
 use crate::declarative::list::Row;
 use crate::ui::fade::caption;
-use crate::ui::prefs;
 use crate::ui::tip::{Tip as _, TooltipAnchor};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,8 +15,6 @@ use std::rc::Rc;
 
 /// Chips shown before the «+k» one, Zed's `MAX_HISTORY_TAG_CHIPS`.
 const CHIPS: usize = 3;
-/// Zed's commit avatar: 14 px and a transparent 1 px layout edge.
-const AVATAR: f32 = 14.;
 
 pub(super) type List = Rows<ListRows>;
 
@@ -108,7 +104,13 @@ impl Kind for ListRows {
             .gap_1p5()
             .text_xs()
             .text_color(muted)
-            .when(row.avatar, |line| line.child(avatar(cx)))
+            .when(row.avatar, |line| {
+                line.child(super::person::avatar(
+                    row.meta.first().map_or("", String::as_str),
+                    row.github_user_id,
+                    16.,
+                ))
+            })
             .when(!row.meta.is_empty(), |line| {
                 line.children(parts.enumerate().flat_map(|(n, (part, has_next))| {
                     let text = div()
@@ -174,18 +176,4 @@ impl Kind for ListRows {
                 })
             })
     }
-}
-
-/// Zed's avatar without a picture: a person in a small muted circle.
-fn avatar(cx: &App) -> Div {
-    let theme = cx.theme();
-    h_flex()
-        .flex_none()
-        .size(prefs::scaled(AVATAR + 2.))
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .border_color(theme.transparent)
-        .bg(theme.muted)
-        .child(Icon::new(Lucide::User).xsmall().tone(IconTone::Muted))
 }

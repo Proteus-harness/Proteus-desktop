@@ -5,7 +5,7 @@ default-members = [".", "crates/diff", "crates/tabs"]
 exclude = ["vendor/gpui-fast", "vendor/gpui-fast-linux", "vendor/gpui-fast-wgpu", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-kit"]
 
 [workspace.dependencies]
-proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "bf88b8cba9164dfc545f44cbcc297f1b5e30112f" }
+proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "98838d476ace06e71c811e0b7190161ccac9db16" }
 
 [patch.crates-io]
 gpui-fast = { path = "vendor/gpui-fast" }
@@ -69,7 +69,7 @@ sha2 = "0.10"
 sum_tree = { package = "gpui-pre-sum-tree", version = "=0.3.16" }
 roxmltree = "0.21"
 serde_yaml = "0.9"
-ureq = { version = "3", default-features = false, features = ["json"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }

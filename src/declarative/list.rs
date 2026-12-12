@@ -23,6 +23,9 @@ pub struct Row {
     /// A round person mark at the start of the second line.
     #[serde(default)]
     pub avatar: bool,
+    /// Public GitHub account number, never an arbitrary image URL.
+    #[serde(default)]
+    pub github_user_id: Option<std::num::NonZeroU64>,
     /// Parts of the second line, joined by dots; the first one gives way
     /// when the row is narrow, empty parts are left out.
     #[serde(default)]

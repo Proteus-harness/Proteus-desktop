@@ -41,12 +41,7 @@ impl SettingsView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let workspace = this.workspace.clone();
                                         let _ = workspace.update(cx, |workspace, cx| {
-                                            workspace.new_session_for(
-                                                crate::conversations::AgentKind::Proteus,
-                                                None,
-                                                window,
-                                                cx,
-                                            );
+                                            workspace.open_proteus_chat(window, cx);
                                         });
                                     })),
                             ),
@@ -223,6 +218,11 @@ impl SettingsView {
                     .child(content),
             )
             .vertical_scrollbar(&handle);
+        let scroll = crate::ui::wheel::middle::area(
+            SharedString::from(format!("settings-hold-{key}")),
+            scroll,
+            crate::ui::wheel::middle::Target::Area(handle),
+        );
         self.page_keys(v_flex().size_full())
             .child(div().flex_1().min_h_0().child(scroll))
             .when(self.page.is_agent(), |frame| {

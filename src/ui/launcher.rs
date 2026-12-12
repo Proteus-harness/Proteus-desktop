@@ -28,6 +28,7 @@ pub struct Launcher {
     focus: FocusHandle,
     preparation: Option<super::Preparation>,
     startup: StartupIntent,
+    agent: crate::conversations::AgentKind,
     _appearance: Subscription,
 }
 
@@ -68,6 +69,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Self {
         prefs::initialize_visual_window(window, cx);
+        let agent = view.read(cx).windows.new_chat_agent();
         let stage = Stage::ready(view, window, cx);
         Self {
             _appearance: prefs::observe_appearance(window, cx),
@@ -77,6 +79,7 @@ impl Launcher {
             focus: cx.focus_handle(),
             preparation: None,
             startup: StartupIntent::Restore,
+            agent,
         }
     }
 
@@ -134,11 +137,6 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Self {
         prefs::initialize_visual_window(window, cx);
-        // The normal restore already reads this preference before launch.
-        // Avoid cloning the whole device snapshot on an unchanged selection.
-        if prefs::current(cx).preferred_agent != agent {
-            prefs::update(cx, |prefs| prefs.preferred_agent = agent);
-        }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut launcher = Self {
@@ -148,6 +146,7 @@ impl Launcher {
             target,
             preparation,
             startup,
+            agent,
             focus,
         };
         if let Some(workspace) = workspace {
@@ -225,13 +224,7 @@ impl Launcher {
         let options = LaunchOptions {
             workspace,
             target: self.target.clone(),
-            // Another window may change the shared preferred driver while
-            // this config's folder picker is open. Its explicit intent wins.
-            agent: if startup == StartupIntent::Fresh {
-                crate::conversations::AgentKind::Proteus
-            } else {
-                prefs::current(cx).preferred_agent
-            },
+            agent: self.agent,
             startup,
         };
         let preparation = self.preparation.take();
@@ -279,43 +272,47 @@ impl Launcher {
         let recent: Vec<_> = prefs::current(cx).recent.iter().collect();
         let has_recent = !recent.is_empty();
         let labels = chrome::recent_labels(&recent);
-        let rows = recent.into_iter().zip(labels).enumerate().map(|(index, (path, name))| {
-            let exists = path.is_dir();
-            let shown = if exists {
-                path.display().to_string()
-            } else {
-                format!("{} · папка не найдена", path.display())
-            };
-            h_flex()
-                .id(("recent-workspace", index))
-                .px_3()
-                .py_2()
-                .gap_3()
-                .items_center()
-                .rounded(theme.radius)
-                .when(exists, |row| {
-                    let path = path.to_path_buf();
-                    row.cursor_pointer()
-                        .pressable(cx)
-                        .hover(|row| row.bg(theme.list_hover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open(path.clone(), window, cx)
-                        }))
-                })
-                .when(!exists, |row| row.opacity(0.5))
-                .child(Icon::new(Lucide::Folder).small().tone(IconTone::Muted))
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .child(div().text_sm().font_medium().child(faded(name)))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(faded(shown)),
-                        ),
-                )
-        });
+        let rows = recent
+            .into_iter()
+            .zip(labels)
+            .enumerate()
+            .map(|(index, (path, name))| {
+                let exists = path.is_dir();
+                let shown = if exists {
+                    path.display().to_string()
+                } else {
+                    format!("{} · папка не найдена", path.display())
+                };
+                h_flex()
+                    .id(("recent-workspace", index))
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .rounded(theme.radius)
+                    .when(exists, |row| {
+                        let path = path.to_path_buf();
+                        row.cursor_pointer()
+                            .pressable(cx)
+                            .hover(|row| row.bg(theme.list_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open(path.clone(), window, cx)
+                            }))
+                    })
+                    .when(!exists, |row| row.opacity(0.5))
+                    .child(Icon::new(Lucide::Folder).small().tone(IconTone::Muted))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_sm().font_medium().child(faded(name)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(faded(shown)),
+                            ),
+                    )
+            });
         v_flex()
             .size_full()
             .items_center()

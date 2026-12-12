@@ -833,3 +833,32 @@ fn node_any_stops_inside_a_nested_tab_without_losing_full_visitation() {
         assert_eq!(found, stop < nodes.len());
     }
 }
+
+#[test]
+fn github_avatar_accepts_only_positive_numbers_and_never_an_image_url() {
+    let legacy = json!({"type":"person","name":"Sample","detail":"Local"});
+    assert!(matches!(
+        parse(legacy.clone()).unwrap(),
+        Node::Person {
+            github_user_id: None,
+            inline: false,
+            ..
+        }
+    ));
+    let mut person = legacy;
+    person["github_user_id"] = json!(583231);
+    person["inline"] = json!(true);
+    assert!(
+        matches!(parse(person.clone()).unwrap(), Node::Person { github_user_id: Some(id), inline:true, .. } if id.get() == 583231)
+    );
+    for bad in [
+        json!(0),
+        json!(-1),
+        json!("1"),
+        json!("https://example.invalid/a"),
+        json!(1.5),
+    ] {
+        person["github_user_id"] = bad;
+        assert!(parse(person.clone()).is_err());
+    }
+}

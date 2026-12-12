@@ -292,6 +292,12 @@ impl SettingsView {
                     })),
             )
             .overflow_y_scrollbar()
+            .map(|pane| {
+                crate::ui::wheel::middle::column(
+                    hashed_id("catalog-details-scroll", &item.key()),
+                    pane,
+                )
+            })
             .into_any_element()
     }
 }

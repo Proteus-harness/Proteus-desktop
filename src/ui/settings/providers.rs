@@ -19,6 +19,7 @@ use crate::ui::{
     kit::{self, ButtonLabel as _, Hint as _},
 };
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,11 +30,29 @@ pub(super) fn advanced_key(module: &str) -> String {
     format!("provider-advanced:{}", form_scope(MODEL_SLOT, module, &[]))
 }
 
+/// A provider can identify itself with a leading, required, single choice
+/// whose only option is also its default. The title comes from the package,
+/// never from profile values or the user-chosen connection name. Other
+/// modules and choices without a default keep their normal editor.
+pub(super) fn declaration(fields: &[ConfigField]) -> (Option<&str>, &[ConfigField]) {
+    if let Some((field, rest)) = fields.split_first()
+        && field.required
+        && field.advanced
+        && let ConfigValueSchema::Enum { options } = &field.value
+        && let [choice] = options.as_slice()
+        && field.default.as_ref() == Some(&choice.value)
+    {
+        return (Some(&choice.title), rest);
+    }
+    (None, fields)
+}
+
 // Only schema titles and counts may reach a collapsed card. Never summarize
 // values from the profile, including unknown fields and unrecognized enums.
 #[derive(Default)]
 struct ProviderForm<'a> {
     kind: Option<&'a str>,
+    compact: bool,
     primary: Vec<&'a ConfigField>,
     configured: usize,
     changed: bool,
@@ -48,12 +67,18 @@ fn provider_form<'a>(
     saved: Option<&Value>,
     invalid: impl Fn(&str) -> bool,
 ) -> ProviderForm<'a> {
-    let mut form = ProviderForm::default();
-    for field in fields.iter().filter(|field| editable_field(field)) {
+    let (kind, controls) = declaration(fields);
+    let mut form = ProviderForm {
+        kind,
+        compact: kind.is_some(),
+        ..Default::default()
+    };
+    for field in controls.iter().filter(|field| editable_field(field)) {
         if !field.advanced {
             form.primary.push(field);
             continue;
         }
+        form.compact = false;
         let key = field.key.as_str();
         let value = current.and_then(|object| object.get(key));
         form.changed |= value != saved.and_then(|object| object.get(key));
@@ -71,7 +96,11 @@ fn provider_form<'a>(
             form.configured += 1;
         }
     }
-    if let Some(object) = current.and_then(Value::as_object) {
+    // Opaque preset settings are preserved in the draft, not advertised as
+    // extra controls or counted as user-configurable options.
+    if !form.compact
+        && let Some(object) = current.and_then(Value::as_object)
+    {
         form.extra = object
             .keys()
             .filter(|key| !fields.iter().any(|field| &field.key == *key))
@@ -140,17 +169,29 @@ impl SettingsView {
                         .editors
                         .group_error(&FieldPath::new(MODEL_SLOT, id, key))
             });
-            let title = v_flex()
+            let title = h_flex()
                 .min_w_0()
                 .flex_1()
-                .gap_0p5()
-                .child(mono_line(module.id.clone(), cx).text_sm().font_semibold())
-                .children(form.kind.map(|kind| {
+                .gap_2()
+                .child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(faded(kind.to_owned()))
-                }));
+                        .min_w_0()
+                        .text_sm()
+                        .font_semibold()
+                        .child(faded(form.kind.unwrap_or(id).to_owned())),
+                )
+                .when(
+                    form.kind.is_some_and(|kind| !kind.eq_ignore_ascii_case(id)),
+                    |title| {
+                        title.child(
+                            mono_line(module.id.clone(), cx)
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    },
+                );
+            let json = self.is_json(MODEL_SLOT, id) && editable_fields(fields);
             let header = h_flex()
                 .px_4()
                 .py_2()
@@ -158,16 +199,21 @@ impl SettingsView {
                 .gap_x_3()
                 .gap_y_1()
                 .child(title)
-                .children(self.provider_auth_action(id, cx));
+                .children(self.provider_auth_action(id, cx))
+                .when(form.compact && !json, |line| {
+                    line.child(self.preset_menu(id, cx))
+                });
             let mut rows = vec![header.into_any_element()];
-            if self.is_json(MODEL_SLOT, id) && editable_fields(fields) {
+            if json {
                 // Explicit JSON mode has its own search anchor and return button.
                 rows.push(self.params_nested(MODEL_SLOT, id, cx));
             } else {
                 rows.extend(form.primary.iter().map(|field| {
                     self.render_field(&FieldPath::new(MODEL_SLOT, id, &field.key), field, cx)
                 }));
-                rows.push(self.provider_advanced(id, fields, &form, cx));
+                if !form.compact {
+                    rows.push(self.provider_advanced(id, fields, &form, cx));
+                }
             }
             parts.push(self.spotted(&spot::module(MODEL_SLOT, id), card(rows, cx), cx));
         }
@@ -236,7 +282,7 @@ impl SettingsView {
             if raw {
                 rows.push(self.params_body(MODEL_SLOT, id, true, cx));
             } else {
-                for section in field_sections(fields) {
+                for section in field_sections(declaration(fields).1) {
                     let mut advanced = section.fields.into_iter().filter(|field| field.advanced).peekable();
                     if advanced.peek().is_none() {
                         continue;
@@ -259,6 +305,63 @@ impl SettingsView {
                 .into_any_element()
         });
         nested_group(header, content, cx)
+    }
+
+    fn preset_menu(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let provider = id.to_owned();
+        let revision = self.profile_revision;
+        crate::ui::context::menu_button(
+            hashed_id("provider-actions", &id),
+            kit::button(hashed_id("provider-more", &id))
+                .icon(Lucide::Ellipsis)
+                .quiet(cx)
+                .small()
+                .hint("Действия с подключением", cx),
+            false,
+            move |mut menu, _, cx| {
+                let Some(owner) = view.upgrade() else {
+                    return menu;
+                };
+                let settings = owner.read(cx);
+                if settings.profile_revision != revision {
+                    return menu;
+                }
+                if let Some(path) = settings.snapshot().and_then(|s| s.target_path.clone()) {
+                    menu = menu.item(PopupMenuItem::new("Открыть файл профиля").on_click(
+                        move |_, _, cx| cx.open_with_system(std::path::Path::new(&path)),
+                    ));
+                }
+                let users = settings.provider_models(&provider);
+                if !users.is_empty() {
+                    let usage = if let [name] = users.as_slice() {
+                        format!(
+                            "Использует модель «{}»",
+                            crate::ui::format::clip_slice(name, 32)
+                        )
+                    } else {
+                        format!("Подключено моделей · {}", users.len())
+                    };
+                    menu = menu.label(usage);
+                }
+                let disabled = !users.is_empty()
+                    || !settings.catalog_idle()
+                    || settings.profile_blocked().is_some();
+                let (view, provider) = (view.clone(), provider.clone());
+                menu.item(
+                    PopupMenuItem::new("Удалить подключение")
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |settings, cx| {
+                                if settings.profile_revision == revision {
+                                    settings.confirm_provider_removal(&provider, window, cx);
+                                }
+                            });
+                        }),
+                )
+            },
+        )
+        .into_any_element()
     }
 
     fn provider_tools(&self, id: &str, cx: &Context<Self>) -> AnyElement {

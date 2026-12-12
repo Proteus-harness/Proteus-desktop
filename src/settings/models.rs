@@ -63,6 +63,38 @@ impl ModelTarget {
         })
     }
 
+    /// Resolve a new ID within the current connection. Existing definitions
+    /// keep their settings. A new ID starts without model-specific limits.
+    pub fn preset_for_model_id(
+        &self,
+        draft: &Draft,
+        baseline: &Draft,
+        id: &str,
+    ) -> Option<ConfigBuilderModelPreset> {
+        let current = self.configured(draft)?;
+        if current.model == id {
+            return None;
+        }
+        let matches = |preset: &&ConfigBuilderModelPreset| {
+            preset.provider == current.provider && preset.model == id
+        };
+        if let Some(preset) = self
+            .alias(baseline)
+            .and_then(|alias| draft.models.get(alias))
+            .filter(matches)
+            .or_else(|| Self::Root.configured(draft).filter(matches))
+            .or_else(|| draft.models.values().find(matches))
+        {
+            return Some(preset.clone());
+        }
+        let mut preset = current.clone();
+        preset.model = id.to_owned();
+        preset.reasoning_efforts.clear();
+        preset.reasoning.effort = None;
+        preset.reasoning.budget_tokens = None;
+        Some(preset)
+    }
+
     pub fn set_choice(&self, draft: &mut Draft, choice: Option<String>) {
         match self {
             Self::Root => draft.model = choice,

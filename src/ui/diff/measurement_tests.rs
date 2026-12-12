@@ -108,3 +108,81 @@ fn stable_diff_geometry_survives_until_a_disclosure_and_after_its_final_frame() 
     });
     assert!(list.bounds_for_item(0).is_some());
 }
+
+/// A viewport mask inside a retained list row is not the full file. Scroll
+/// using consecutive real window frames to exercise layer promotion and reuse.
+#[::core::prelude::v1::test]
+fn a_long_document_paints_lines_beyond_its_first_viewport_in_both_directions() {
+    use ::gpui::AppContext as _;
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let mut patch =
+        "diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -0,0 +1,2000 @@\n"
+            .to_owned();
+    for index in 0..2000 {
+        patch.push_str(&format!("+sample line {index:05}\n"));
+    }
+    let window = app.open_window(size(px(660.), px(420.)), |window, cx| {
+        prefs::initialize_visual_window(window, cx);
+        window.set_view_retention(true);
+        window.set_scroll_layers(true);
+        DiffView::new(Arc::new(patch), Vec::new(), cx)
+    });
+    let list = window
+        .update(&mut app, |root, window, _| {
+            window.activate_window();
+            root.list.clone().unwrap()
+        })
+        .unwrap();
+    app.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    let mut samples = Vec::new();
+    for delta in [
+        5., 5., 5., 5., 5., 5., 25., 125., 155., 150., 234., 563., 1234., 120., -320., -550.,
+        -600., -790.,
+    ] {
+        list.scroll_by(px(delta));
+        app.update_window(window.into(), |root, window, cx| {
+            list.notify_scrolled(root.entity_id(), window, cx);
+        })
+        .unwrap();
+        let sample = app
+            .update_window(window.into(), |_, window, cx| {
+                let count = window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| {
+                        quad.border_color == cx.theme().success
+                            && quad
+                                .bounds
+                                .intersect(&quad.content_mask.bounds)
+                                .size
+                                .height
+                                .0
+                                > 0.
+                    })
+                    .count();
+                let stats = window.layout_stats();
+                (
+                    list.logical_scroll_top().offset_in_item,
+                    count,
+                    stats.layer_frames_composited,
+                    stats.layer_frames_repainted,
+                )
+            })
+            .unwrap();
+        samples.push(sample);
+    }
+    assert!(
+        samples[12].0 > px(2200.),
+        "scroll did not reach sample rows: {samples:?}"
+    );
+    assert!(
+        samples.iter().all(|sample| sample.1 >= 15),
+        "missing visible source rows: {samples:?}"
+    );
+}

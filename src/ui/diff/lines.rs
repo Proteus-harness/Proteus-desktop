@@ -74,6 +74,12 @@ impl Element for Lines {
         cx: &mut App,
     ) -> Vec<AnyElement> {
         let mask = window.content_mask().bounds.intersect(&bounds);
+        // A very tall file is one virtual list row, even in a chat tool.
+        // Its recording is sparse: translating it cannot expose new lines.
+        // Include wholly clipped overdraw rows so they paint on entry.
+        if mask.top() > bounds.top() || mask.bottom() < bounds.bottom() {
+            window.mark_list_row_partial();
+        }
         if mask.size.height <= px(0.) {
             return Vec::new();
         }

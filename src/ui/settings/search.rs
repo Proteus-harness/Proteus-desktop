@@ -365,9 +365,14 @@ impl SettingsView {
         }
         let providers = page_title(None, &PageId::Providers);
         for module in &snapshot.model_modules {
-            finder.add(
+            let kind = module
+                .config_schema
+                .as_ref()
+                .and_then(|schema| super::providers::declaration(&schema.fields).0);
+            finder.add_named(
                 Hit::new(&module.id, &providers, PageId::Providers)
                     .spot(spot::module(MODEL_SLOT, &module.id)),
+                &[&fold(kind.unwrap_or_default())],
                 &[module.description.as_deref().unwrap_or("")],
             );
             let place = format!("{providers} · {}", module.id);
@@ -517,7 +522,12 @@ impl SettingsView {
         }
         let scope = Scope { slot, module, page };
         let first = finder.hits.len();
-        scope.fields(finder, &schema.fields, None, place, &mut open.to_vec());
+        let controls = if slot == MODEL_SLOT {
+            super::providers::declaration(&schema.fields).1
+        } else {
+            &schema.fields
+        };
+        scope.fields(finder, controls, None, place, &mut open.to_vec());
         if finder.hits.len() > first && self.is_json(slot, module) {
             finder.keep_best(first);
             let hit = &mut finder.hits[first].1;

@@ -17,6 +17,15 @@ use std::rc::Rc;
 impl DiffView {
     pub(super) fn file(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let file = self.files[index].clone();
+        if self.compact() {
+            return code(
+                file,
+                self.syntax[index].clone(),
+                self.measured.get(index),
+                &self.horizontal[index],
+                cx,
+            );
+        }
         let open = !self.folded.contains(&file.path);
         let embedded = self.list.is_none();
         let theme = cx.theme();
@@ -103,7 +112,7 @@ impl DiffView {
         });
         let width = self.measured.get(index);
         let syntax = self.syntax[index].clone();
-        let horizontal = embedded.then_some(&self.horizontal[index]);
+        let horizontal = &self.horizontal[index];
         let body = motion::reveal(self.key(index, cx), open, cx, || {
             code(file, syntax, width, horizontal, cx)
         });
@@ -120,7 +129,7 @@ fn code(
     file: Rc<File>,
     syntax: Rc<super::syntax::Syntax>,
     width: Pixels,
-    horizontal: Option<&ScrollHandle>,
+    horizontal: &ScrollHandle,
     cx: &App,
 ) -> AnyElement {
     let id = SharedString::from(format!("diff-code-{}", file.path));
@@ -130,23 +139,19 @@ fn code(
         .font_family(cx.theme().mono_font_family.clone())
         .text_xs()
         .child(lines::Lines::new(file, syntax, width, cx));
-    if let Some(horizontal) = horizontal {
-        // Unlike overflow_x_scrollbar, this does not remap vertical wheel
-        // input onto X: an embedded diff lets it reach the outer chat.
-        div()
-            .relative()
-            .w_full()
-            .min_w_0()
-            .overflow_x_hidden()
-            .child(
-                code.id(id)
-                    .overflow_x_scroll()
-                    .lock_scroll_axis()
-                    .track_scroll(horizontal),
-            )
-            .horizontal_scrollbar(horizontal)
-            .into_any_element()
-    } else {
-        code.overflow_x_scrollbar().id(id).into_any_element()
-    }
+    // Vertical wheel input always belongs to the document or outer chat.
+    // Keep true horizontal input and the scrollbar for wide source lines.
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .overflow_x_hidden()
+        .child(
+            code.id(id)
+                .overflow_x_scroll()
+                .lock_scroll_axis()
+                .track_scroll(horizontal),
+        )
+        .horizontal_scrollbar(horizontal)
+        .into_any_element()
 }

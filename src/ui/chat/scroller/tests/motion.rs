@@ -480,3 +480,91 @@ fn a_page_between_held_samples_keeps_the_next_full_step_in_retained_rows() {
         });
     }
 }
+
+#[test]
+fn the_first_document_row_does_not_emit_older_page_events_on_repeated_input() {
+    for start in [0, 50] {
+        let mut app = TestAppContext::single();
+        let cx = app.add_empty_window();
+        let (state, view) = fixture(
+            cx,
+            HistoryRange {
+                start,
+                rows: 50,
+                total: 5_000,
+            },
+            ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            },
+            |_| 100.,
+        );
+        let hits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _watch = cx.update(|_, cx| {
+            let hits = hits.clone();
+            cx.subscribe(&state, move |_, event: &super::super::HistoryEdge, _| {
+                if matches!(event, super::super::HistoryEdge::Page(Direction::Older)) {
+                    hits.set(hits.get() + 1);
+                }
+            })
+        });
+        for _ in 0..5 {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.user_scroll(point(px(0.), px(180.)));
+                    state.step_frame(Instant::now(), window, cx);
+                })
+            });
+            draw(cx, &view);
+            cx.update(|_, cx| assert_eq!(state.read(cx).page_edges(), (start > 0, false)));
+        }
+        if start == 0 {
+            assert_eq!(hits.get(), 0);
+        } else {
+            assert!(hits.get() > 0);
+        }
+    }
+}
+
+#[test]
+fn hiding_a_held_chat_cancels_motion_even_if_release_is_delivered_elsewhere() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 100,
+            rows: 50,
+            total: 150,
+        },
+        ListOffset {
+            item_ix: 20,
+            offset_in_item: px(0.),
+        },
+        |_| 100.,
+    );
+    cx.update(|window, cx| {
+        state.update(cx, |state, cx| {
+            state.begin_middle(point(px(50.), px(300.)), window, cx);
+            state.move_middle(
+                &MouseMoveEvent {
+                    position: point(px(50.), px(30.)),
+                    pressed_button: Some(MouseButton::Middle),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(state.step_middle(Instant::now() + Duration::from_millis(25), true, cx));
+            assert!(state.middle.marker().is_some());
+        });
+        ChatScroller::on_hidden(&state, cx);
+        ChatScroller::on_hidden(&state, cx);
+        state.update(cx, |state, cx| {
+            assert!(state.middle.marker().is_none());
+            assert!(!state.step_middle(Instant::now() + Duration::from_secs(2), true, cx));
+            assert_eq!(state.wheel.pending(), px(0.));
+        });
+    });
+    draw(cx, &view);
+    cx.update(|_, cx| assert_eq!(state.read(cx).list.logical_scroll_top().item_ix, 20));
+}

@@ -236,7 +236,11 @@ impl<K: Kind> Render for Rows<K> {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
             .children(header)
             .child(list);
-        self.kind.frame(frame, cx)
+        crate::ui::wheel::middle::area(
+            K::NAME,
+            self.kind.frame(frame, cx),
+            crate::ui::wheel::middle::Target::Rows(self.scroll.clone()),
+        )
     }
 }
 

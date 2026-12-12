@@ -137,6 +137,8 @@ pub enum Notifications {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    // Accept older device files without letting a past experiment select a driver.
+    #[serde(skip_serializing)]
     pub preferred_agent: crate::conversations::AgentKind,
     pub codex_selection: crate::conversations::CodexSelections,
     pub theme: ThemePreference,

@@ -105,6 +105,7 @@ pub(in crate::ui) struct DiffView {
     syntax_theme: std::sync::Arc<gpui_kit::component::highlighter::HighlightTheme>,
     syntax_revision: Option<u64>,
     folded: HashSet<String>,
+    file_in_tab: bool,
     /// Documents own a vertical viewport; chat diffs participate in the
     /// surrounding message's natural height instead.
     list: Option<ListState>,
@@ -166,6 +167,7 @@ impl DiffView {
             syntax_theme,
             syntax_revision,
             folded: HashSet::new(),
+            file_in_tab: false,
             list,
             horizontal,
             focus: cx.focus_handle(),
@@ -174,6 +176,18 @@ impl DiffView {
             height: None,
             remeasure_disclosures: false,
         }
+    }
+
+    pub fn set_file_in_tab(&mut self, titled: bool, cx: &mut Context<Self>) {
+        if self.file_in_tab != titled {
+            self.file_in_tab = titled;
+            self.resized(cx);
+            cx.notify();
+        }
+    }
+
+    fn compact(&self) -> bool {
+        self.file_in_tab && self.files.len() == 1 && self.list.is_some()
     }
 
     pub fn has_files(&self) -> bool {
@@ -354,6 +368,7 @@ impl DiffView {
             .iter()
             .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         let muted = cx.theme().muted_foreground;
+        let compact = self.compact();
         h_flex()
             .flex_none()
             .w_full()
@@ -363,34 +378,38 @@ impl DiffView {
             .border_b_1()
             .border_color(cx.theme().border)
             .text_xs()
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_shrink(1.)
-                    .text_color(muted)
-                    .child(faded(format!("Файлов: {}", self.files.len()))),
-            )
+            .when(!compact, |bar| {
+                bar.child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .text_color(muted)
+                        .child(faded(format!("Файлов: {}", self.files.len()))),
+                )
+            })
             .child(stat(added, removed, cx))
             .child(div().flex_1())
-            .child(
-                kit::button("fold-diffs")
-                    .quiet(cx)
-                    .xsmall()
-                    .icon(if self.folded.is_empty() {
-                        Lucide::FoldVertical
-                    } else {
-                        Lucide::UnfoldVertical
-                    })
-                    .hint(
-                        if self.folded.is_empty() {
-                            "Свернуть все файлы"
+            .when(!compact, |bar| {
+                bar.child(
+                    kit::button("fold-diffs")
+                        .quiet(cx)
+                        .xsmall()
+                        .icon(if self.folded.is_empty() {
+                            Lucide::FoldVertical
                         } else {
-                            "Развернуть все файлы"
-                        },
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.fold_all(cx))),
-            )
+                            Lucide::UnfoldVertical
+                        })
+                        .hint(
+                            if self.folded.is_empty() {
+                                "Свернуть все файлы"
+                            } else {
+                                "Развернуть все файлы"
+                            },
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.fold_all(cx))),
+                )
+            })
             .child(
                 kit::copy_button("copy-diffs", "Копировать весь diff", {
                     let view = cx.weak_entity();
@@ -542,14 +561,19 @@ impl Render for DiffView {
             .child(probe)
             .child(self.toolbar(cx))
             .child(if let Some(list) = &self.list {
-                v_flex()
+                let body = v_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .child(content)
-                    .vertical_scrollbar(list)
-                    .into_any_element()
+                    .vertical_scrollbar(list);
+                crate::ui::wheel::middle::area(
+                    "diff-body",
+                    body,
+                    crate::ui::wheel::middle::Target::List(list.clone()),
+                )
+                .into_any_element()
             } else {
                 content
             })

@@ -358,20 +358,6 @@ impl Workspace {
         self.open_chat(key, open, window, cx);
     }
 
-    pub(super) fn new_session_for(
-        &mut self,
-        agent: AgentKind,
-        pane: Option<PaneId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.begin_navigation(cx) {
-            return;
-        }
-        super::prefs::update(cx, |prefs| prefs.preferred_agent = agent);
-        self.new_session(pane, window, cx);
-    }
-
     /// Starts a session; its chat opens in `pane` when the user chose one.
     pub(super) fn new_session(
         &mut self,
@@ -382,9 +368,24 @@ impl Workspace {
         if !self.begin_navigation(cx) {
             return;
         }
-        if super::prefs::current(cx).preferred_agent == AgentKind::Codex {
+        if self.windows.new_chat_agent() == AgentKind::Codex {
             return self.new_codex(self.active_project_path().to_path_buf(), pane, window, cx);
         }
+        self.create_proteus_chat(pane, window, cx);
+    }
+
+    pub(super) fn open_proteus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.begin_navigation(cx) {
+            self.create_proteus_chat(None, window, cx);
+        }
+    }
+
+    fn create_proteus_chat(
+        &mut self,
+        pane: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let creation = self.begin_chat_creation();
         let source = self.active_chat_dir().map(Path::to_path_buf);
         let project = self.active_project_path().to_path_buf();

@@ -160,6 +160,13 @@ impl SettingsView {
                     .track_scroll(&self.catalogs.scroll),
                 )
                 .vertical_scrollbar(&self.catalogs.scroll)
+                .map(|element| {
+                    crate::ui::wheel::middle::area(
+                        "catalog-scroll",
+                        element,
+                        crate::ui::wheel::middle::Target::Rows(self.catalogs.scroll.clone()),
+                    )
+                })
                 .into_any_element()
         };
         let mode_key = format!(

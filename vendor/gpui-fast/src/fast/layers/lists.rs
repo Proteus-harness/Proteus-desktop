@@ -282,9 +282,8 @@ struct Row {
     /// The views drawn in the row, which it is rendered again for when one
     /// is notified.
     views: Rc<[EntityId]>,
-    /// Whether the row was held, but not rendered, through a frame its
-    /// list's view rendered again in (see [`LayerRows::rerendered`]): it is
-    /// rendered again before it shows.
+    /// Render again before showing a row held across an owner rerender
+    /// or recorded with only a subset of its visible-dependent contents.
     suspect: bool,
     /// Whether the row's element states were dropped, as a list without a
     /// layer drops them when the row leaves its viewport: the row is
@@ -375,6 +374,8 @@ struct RowsFrame {
     /// the layer had noted then, where the log of the entities read was and
     /// how many writes had been made.
     open_row: Option<(usize, PrepaintStateIndex, usize, usize, u64)>,
+    /// Rows that virtualized some of their own contents during prepaint.
+    partial_rows: BTreeSet<usize>,
     /// Where the log of the entities read stood when the recording of what
     /// the rows read began, and where in it the reads of the rows the layer
     /// keeps were told again. See [`finish_prepaint`].
@@ -1007,6 +1008,7 @@ pub(crate) fn begin_uniform_list(
         dependencies: RenderDependencies::default(),
         row_prepaints: Vec::new(),
         open_row: None,
+        partial_rows: BTreeSet::new(),
         reads_start: reads_len(),
         replayed: 0..0,
         layout_keys: Some(record_layout_keys(window)),
@@ -1882,6 +1884,7 @@ pub(crate) fn begin_list(
         dependencies: RenderDependencies::default(),
         row_prepaints: Vec::new(),
         open_row: None,
+        partial_rows: BTreeSet::new(),
         reads_start: reads_len(),
         replayed: 0..0,
         layout_keys: Some(record_layout_keys(window)),
@@ -1971,6 +1974,27 @@ pub(crate) fn keeps_row(
     })
 }
 
+impl Window {
+    /// Mark the current list row as only partially prepared. Call during
+    /// prepaint if a child culls its own rows against today's viewport.
+    /// Translating that recording on a later scroll could reveal holes, so
+    /// prepare the row again when shown. Other rows remain reusable.
+    pub fn mark_list_row_partial(&mut self) {
+        let Some(painting) = self.fast_layers.painting.as_ref() else {
+            return;
+        };
+        if let Some(frame) = self
+            .fast_layers
+            .layers
+            .get_mut(&painting.id)
+            .and_then(|layer| layer.rows.frame.as_mut())
+            && let Some((row, ..)) = frame.open_row
+        {
+            frame.partial_rows.insert(row);
+        }
+    }
+}
+
 /// Whether this variable-height list is preparing rows for its own layer.
 pub(crate) fn prepainting_list(window: &Window, version: &StateVersion) -> bool {
     if !LIST_LAYERS {
@@ -2011,6 +2035,7 @@ pub(crate) fn snap_item_origin(
         frame.prepainted.clear();
         frame.row_prepaints.clear();
         frame.open_row = None;
+        frame.partial_rows.clear();
     }
 }
 
@@ -3097,7 +3122,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 views,
                 prepaint,
                 paint: span.paint,
-                suspect: false,
+                suspect: frame.partial_rows.contains(&span.row),
                 dropped: false,
             },
         );

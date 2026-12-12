@@ -68,6 +68,7 @@ pub struct Scrollable<E: InteractiveElement + Styled + ParentElement + Element> 
     id: ElementId,
     element: E,
     axis: ScrollbarAxis,
+    handle: Option<ScrollHandle>,
     scroll_bounce: Option<bool>,
     vertical_gutter: Option<(DefiniteLength, DefiniteLength)>,
 }
@@ -82,6 +83,7 @@ where
             id: caller_id(),
             element,
             axis: axis.into(),
+            handle: None,
             scroll_bounce: None,
             vertical_gutter: None,
         }
@@ -93,6 +95,13 @@ where
     /// otherwise share a single scroll position.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Share the scroll position with an external controller. Without an
+    /// explicit handle the position remains scoped to this element's id.
+    pub fn with_scroll_handle(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
         self
     }
 
@@ -152,7 +161,10 @@ where
     E: InteractiveElement + Styled + ParentElement + Element + 'static,
 {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scroll_handle = scroll_handle_for(&self.id, window, cx);
+        let scroll_handle = self
+            .handle
+            .take()
+            .unwrap_or_else(|| scroll_handle_for(&self.id, window, cx));
 
         if let Some((normal, overflow)) = self.vertical_gutter {
             self.element =

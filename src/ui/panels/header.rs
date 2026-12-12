@@ -59,25 +59,20 @@ impl Workspace {
                                 cx.emit(crate::ui::chrome::WorkspaceRequest::ChooseFolder);
                             })),
                     )
-                    .child(crate::ui::context::menu_button(
-                        "new-session-menu",
+                    .child(
                         kit::button("new-session")
                             .icon(IconName::Plus)
                             .quiet(cx)
                             .small()
                             .hint_keys(
-                                "Новая сессия",
+                                "Новый чат",
                                 kit::command_keys(Command::NewSession, cx).as_deref(),
                                 cx,
-                            ),
-                        false,
-                        {
-                            let workspace = cx.weak_entity();
-                            move |menu, _, _| {
-                                crate::ui::tabs::menu::new_chat_menu(menu, None, &workspace)
-                            }
-                        },
-                    ))
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_session(None, window, cx)
+                            })),
+                    )
             })
     }
 }

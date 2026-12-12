@@ -11,7 +11,6 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use crate::conversations::AgentKind;
 use crate::ui::workspace::Workspace;
 use crate::ui::{format, prefs};
 
@@ -41,17 +40,17 @@ pub(super) fn project(
         return menu;
     };
     let (caption, open) = project_open_item(path, &owner, cx);
-    let agent = prefs::current(cx).preferred_agent;
     let (workspace, path) = (workspace.clone(), path.clone());
-    menu.label(caption).item(open).separator().item(
-        PopupMenuItem::new(format!("Новый чат · {}", agent.title())).on_click(
-            move |_, window, cx| {
+    menu.label(caption)
+        .item(open)
+        .separator()
+        .item(
+            PopupMenuItem::new("Новый чат").on_click(move |_, window, cx| {
                 let _ = workspace.update(cx, |this, cx| {
-                    this.new_chat_in_for_agent(path.to_path_buf(), agent, window, cx);
+                    this.new_chat_in(path.to_path_buf(), window, cx);
                 });
-            },
-        ),
-    )
+            }),
+        )
 }
 
 fn project_open_item(
@@ -69,15 +68,12 @@ fn project_open_item(
     let title = view.session_title_text(&key, cx);
     let short = format::clip_slice(title, 40);
     let suffix = if short.len() < title.len() { "…" } else { "" };
-    let agent = AgentKind::for_key(&key);
     let (workspace, path) = (owner.downgrade(), path.clone());
-    let open = PopupMenuItem::new(format!("Открыть последний чат · {}", agent.title())).on_click(
-        move |_, window, cx| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.open_project_chat(&path, &key, window, cx);
-            });
-        },
-    );
+    let open = PopupMenuItem::new("Открыть последний чат").on_click(move |_, window, cx| {
+        let _ = workspace.update(cx, |this, cx| {
+            this.open_project_chat(&path, &key, window, cx);
+        });
+    });
     (format!("«{short}{suffix}»").into(), open)
 }
 
@@ -227,8 +223,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::codex::Summary;
-    use crate::conversations::from_codex_owned;
+    use crate::conversations::{AgentKind, ConversationSummary};
     use std::cell::Cell;
 
     #[::core::prelude::v1::test]
@@ -242,13 +237,15 @@ mod tests {
         window.update(|window, cx| {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             let path: Rc<Path> = Path::new(env!("CARGO_MANIFEST_DIR")).into();
-            let row = |id: &str, updated_at| {
-                from_codex_owned(Summary {
-                    id: id.into(),
-                    cwd: path.to_path_buf(),
-                    updated_at,
-                    ..Summary::default()
-                })
+            let row = |id: &str, updated_at| ConversationSummary {
+                key: ChatKey::Proteus(path.join(id)),
+                proteus_session_id: None,
+                parent: None,
+                workspace_path: path.to_path_buf(),
+                message_count: 1,
+                updated_at_ms: Some(updated_at),
+                preview: None,
+                activity: None,
             };
             let (_, empty) = project_open_item(&path, &workspace, cx);
             assert!(matches!(
@@ -263,7 +260,7 @@ mod tests {
             let target = row("original", 1);
             let key = target.key.clone();
             prefs::update(cx, |prefs| {
-                prefs.preferred_agent = AgentKind::Proteus;
+                prefs.preferred_agent = AgentKind::Codex;
                 prefs.sessions.rename(&key, "Отладка");
             });
             workspace.update(cx, |this, _| this.sessions.push(target));
@@ -278,7 +275,7 @@ mod tests {
                 panic!("expected a clickable project chat");
             };
             assert_eq!(caption.as_ref(), "«Отладка»");
-            assert_eq!(label.as_ref(), "Открыть последний чат · Codex");
+            assert_eq!(label.as_ref(), "Открыть последний чат");
 
             workspace.update(cx, |this, _| this.sessions.push(row("newer", 2)));
             prefs::update(cx, |prefs| prefs.sessions.set_archived(&key, true));
@@ -298,7 +295,7 @@ mod tests {
             let view = workspace.read(cx);
             assert_eq!(view.active_chat_key(), Some(key));
             assert!(view.creating_chat.is_none());
-            assert_eq!(prefs::current(cx).preferred_agent, AgentKind::Proteus);
+            assert_eq!(view.windows.new_chat_agent(), AgentKind::Proteus);
         });
     }
 }

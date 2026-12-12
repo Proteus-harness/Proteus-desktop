@@ -227,7 +227,7 @@ impl Workspace {
         for (id, chat) in &self.chats {
             if self.settings.is_some() || !layout.is_visible(id) {
                 chat.view
-                    .update(cx, |chat, cx| chat.release_extension_activities(cx));
+                    .update(cx, |chat, cx| chat.release_hidden_activities(cx));
             }
         }
     }
@@ -245,7 +245,12 @@ impl Workspace {
         } else {
             super::prefs::current(cx).spaces_for(&workspace_path, &options.target)
         };
-        let windows = WindowGroup::new(&workspace_path, &options.target, open_detached_window);
+        let windows = WindowGroup::new(
+            &workspace_path,
+            &options.target,
+            options.agent,
+            open_detached_window,
+        );
         let mut workspace = Self::empty(
             workspace_path.clone(),
             options.target.clone(),

@@ -52,6 +52,9 @@ pub struct Row {
     pub refs: Vec<Ref>,
     /// One string per column; the graph column's string is empty.
     pub cells: Vec<String>,
+    /// Public GitHub account number, never an arbitrary image URL.
+    #[serde(default)]
+    pub github_user_id: Option<std::num::NonZeroU64>,
     #[serde(default)]
     pub selected: bool,
     /// Opened on right click.

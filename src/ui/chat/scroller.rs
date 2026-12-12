@@ -510,6 +510,14 @@ impl ChatScroller {
         }
     }
 
+    /// A hidden tab no longer receives the button release. Do not invalidate
+    /// every inactive scroller on tab changes when no gesture was running.
+    pub(super) fn on_hidden(state: &Entity<Self>, cx: &mut App) {
+        if state.read(cx).middle.origin().is_some() {
+            state.update(cx, |scroller, cx| scroller.stop_middle(cx));
+        }
+    }
+
     fn page_edges(&self) -> (bool, bool) {
         const PREFETCH_ROWS: usize = 8;
         // Folded rows can put both document edges in one viewport. Only
@@ -572,7 +580,7 @@ impl ChatScroller {
                             <= OVERDRAW * 2.
                     });
                 let older = !self.following
-                    && (!document || self.scroll_direction == Some(Direction::Older))
+                    && (!document || (more && self.scroll_direction == Some(Direction::Older)))
                     && (at_head || (!short_trip && start.saturating_sub(leading) < prefetch));
                 let threshold = count.saturating_sub(trailing).saturating_sub(prefetch);
                 // An unmeasured suffix has only an estimated gap.

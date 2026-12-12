@@ -7,6 +7,8 @@
 
 #[path = "wheel/fling.rs"]
 mod fling;
+#[path = "wheel/middle.rs"]
+pub(super) mod middle;
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;

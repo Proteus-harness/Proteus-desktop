@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::{Status, Workspace};
 use crate::connection::BackendGuard;
-use crate::conversations::ConversationSummary;
+use crate::conversations::{AgentKind, ConversationSummary};
 use crate::launch::Target;
 use crate::preferences::TabWorkspace;
 use crate::tabs::{self, ChatSpaces, TabLayout};
@@ -69,6 +69,7 @@ pub(in crate::ui) struct WindowGroup(Rc<RefCell<Group>>);
 
 #[derive(Default)]
 struct Group {
+    new_chat_agent: AgentKind,
     owner: Option<TabWorkspace>,
     open_detached_window: Option<OpenDetachedWindow>,
     core: Arc<CoreSlot>,
@@ -83,13 +84,20 @@ impl WindowGroup {
     pub(super) fn new(
         workspace: &std::path::Path,
         target: &Target,
+        new_chat_agent: AgentKind,
         open_detached_window: OpenDetachedWindow,
     ) -> Self {
         Self(Rc::new(RefCell::new(Group {
             owner: TabWorkspace::new(workspace, target),
+            new_chat_agent,
             open_detached_window: Some(open_detached_window),
             ..Group::default()
         })))
+    }
+
+    /// An explicit CLI experiment travels only with windows detached from this launch.
+    pub(in crate::ui) fn new_chat_agent(&self) -> AgentKind {
+        self.0.borrow().new_chat_agent
     }
 
     fn detached_opener(&self) -> Option<OpenDetachedWindow> {

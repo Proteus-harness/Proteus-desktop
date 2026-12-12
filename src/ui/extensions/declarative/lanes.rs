@@ -191,7 +191,7 @@ impl Kind for LaneRows {
                         r.font_family(cx.theme().mono_font_family.clone()).text_xs()
                     })
                     .when(column.kind == ColumnKind::Person, |r| {
-                        r.child(super::person::avatar(text, 14., cx))
+                        r.child(super::person::avatar(text, row.github_user_id, 16.))
                     })
                     .child(
                         div()

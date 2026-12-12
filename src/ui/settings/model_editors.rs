@@ -151,6 +151,16 @@ impl SettingsView {
         text: &str,
         cx: &mut Context<Self>,
     ) {
+        if field == ModelText::Model
+            && self
+                .editors
+                .models
+                .manual
+                .contains(&(target.clone(), field))
+        {
+            self.manual_model_id_changed(target, text, cx);
+            return;
+        }
         let Some(mut model) = target.configured(&self.draft).cloned() else {
             return;
         };
@@ -159,25 +169,33 @@ impl SettingsView {
             input.error = result.as_ref().err().cloned().map(Into::into);
             input.revision.edited(self.edit_revision.wrapping_add(1));
         }
-        if result.is_ok()
-            && field == ModelText::Model
-            && self
-                .editors
-                .models
-                .manual
-                .contains(&(target.clone(), field))
-            && let Some(old) = target.alias(&self.draft)
-            && self.baseline.models.contains_key(old)
-            && let LoadState::Ready(snapshot) = &self.state
-        {
-            // The first character of a new custom ID detaches the old
-            // saved entry. Keep the focused input throughout the edit.
-            target.select_model(&mut self.draft, &self.baseline, snapshot, Some(model));
-            self.draft_changed(cx);
-        } else if result.is_ok() {
+        if result.is_ok() {
             self.set_target_model(target, Some(model), cx);
         } else {
             self.draft_changed(cx);
         }
+    }
+
+    fn manual_model_id_changed(&mut self, target: &ModelTarget, id: &str, cx: &mut Context<Self>) {
+        if let Some(input) = self
+            .editors
+            .models
+            .fields
+            .get_mut(&(target.clone(), ModelText::Model))
+        {
+            input.revision.edited(self.edit_revision.wrapping_add(1));
+        }
+        if let LoadState::Ready(snapshot) = &self.state
+            && let Some(preset) = target.preset_for_model_id(&self.draft, &self.baseline, id)
+            && target.select_model(&mut self.draft, &self.baseline, snapshot, Some(preset))
+        {
+            // Rebuild model-specific controls, while keeping the typed ID,
+            // selection, focus and undo history in the same input.
+            self.editors
+                .models
+                .fields
+                .retain(|(key, field), _| key != target || *field == ModelText::Model);
+        }
+        self.draft_changed(cx);
     }
 }

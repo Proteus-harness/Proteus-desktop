@@ -885,11 +885,12 @@ impl Render for DeclarativeView {
         } else if fill {
             view.overflow_hidden().into_any_element()
         } else {
-            view.overflow_y_scrollbar()
-                .id(ElementId::Name(
-                    format!("declarative-scroll-{}", self.view).into(),
-                ))
-                .into_any_element()
+            let id = ElementId::Name(format!("declarative-scroll-{}", self.view).into());
+            if self.surface == SurfaceKind::Popup {
+                view.overflow_y_scrollbar().id(id).into_any_element()
+            } else {
+                crate::ui::wheel::middle::column(id, view.overflow_y_scrollbar()).into_any_element()
+            }
         }
     }
 }

@@ -83,12 +83,37 @@ impl DeclarativeView {
                     })
                     .into_any_element()
             }
-            Node::Person { name, detail } => v_flex()
+            Node::Person {
+                name,
+                detail,
+                github_user_id,
+                inline: true,
+            } => h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .text_xs()
+                .child(super::person::avatar(name, *github_user_id, 18.))
+                .child(div().min_w_0().child(faded(name.as_str())))
+                .when(!detail.is_empty(), |line| {
+                    line.child(
+                        div()
+                            .min_w_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(faded(detail.as_str())),
+                    )
+                })
+                .into_any_element(),
+            Node::Person {
+                name,
+                detail,
+                github_user_id,
+                inline: false,
+            } => v_flex()
                 .w_full()
                 .items_center()
                 .py_3()
                 .gap_2()
-                .child(super::person::avatar(name, 36., cx))
+                .child(super::person::avatar(name, *github_user_id, 36.))
                 .child(div().max_w_full().text_lg().child(faded(name.as_str())))
                 .child(
                     div()
@@ -398,15 +423,17 @@ impl DeclarativeView {
                     .get(id)
                     .map(|content| content.element());
                 if self.is_document() {
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .p_3()
-                        .children(content)
-                        .overflow_y_scrollbar()
-                        .id(SharedString::from(format!("document-content-{id}")))
-                        .into_any_element()
+                    crate::ui::wheel::middle::column(
+                        SharedString::from(format!("document-content-{id}")),
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .p_3()
+                            .children(content)
+                            .overflow_y_scrollbar(),
+                    )
+                    .into_any_element()
                 } else {
                     content.unwrap_or_else(|| div().into_any_element())
                 }
@@ -430,24 +457,38 @@ impl DeclarativeView {
                     cx,
                 ),
             },
-            Node::Code { id, height, .. } => div()
-                .when(height.is_none(), |node| node.flex_1())
-                .when_some(*height, |node, height| node.h(prefs::scaled(height)))
-                .min_h_0()
-                .children(
-                    self.fields
-                        .codes
-                        .get(id)
-                        .and_then(super::fields::Code::editor)
-                        .map(|editor| {
-                            super::code_block::readonly_editor(editor, cx)
-                                .when(self.is_document(), |editor| {
-                                    editor.bg(cx.theme().background)
-                                })
-                                .h_full()
-                        }),
-                )
-                .into_any_element(),
+            Node::Code { id, height, .. } => {
+                let frame = div()
+                    .when(height.is_none(), |node| node.flex_1())
+                    .when_some(*height, |node, height| node.h(prefs::scaled(height)))
+                    .min_h_0();
+                if let Some(editor) = self
+                    .fields
+                    .codes
+                    .get(id)
+                    .and_then(super::fields::Code::editor)
+                {
+                    let frame = frame.child(
+                        super::code_block::readonly_editor(editor, cx)
+                            .when(self.is_document(), |editor| {
+                                editor.bg(cx.theme().background)
+                            })
+                            .h_full(),
+                    );
+                    if self.is_document() {
+                        crate::ui::wheel::middle::area(
+                            SharedString::from(format!("document-code-{id}")),
+                            frame,
+                            crate::ui::wheel::middle::Target::Editor(editor.clone()),
+                        )
+                        .into_any_element()
+                    } else {
+                        frame.into_any_element()
+                    }
+                } else {
+                    frame.into_any_element()
+                }
+            }
             Node::Diff { id, height, .. } => div()
                 .when(height.is_none(), |node| node.flex_1())
                 .when_some(*height, |node, height| node.h(prefs::scaled(height)))

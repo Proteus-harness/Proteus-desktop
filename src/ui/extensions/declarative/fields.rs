@@ -446,13 +446,25 @@ impl DeclarativeView {
                 }
             }
             Node::Diff {
-                id, patch, files, ..
+                id,
+                patch,
+                files,
+                file_in_tab,
+                ..
             } => {
+                let titled = *file_in_tab && self.is_document();
                 if let Some(diff) = self.fields.diffs.get(id) {
-                    diff.update(cx, |diff, cx| diff.set_document_patch(patch, files, cx));
+                    diff.update(cx, |diff, cx| {
+                        diff.set_document_patch(patch, files, cx);
+                        diff.set_file_in_tab(titled, cx);
+                    });
                 } else {
-                    let diff = cx
-                        .new(|cx| crate::ui::diff::DiffView::new(patch.clone(), files.clone(), cx));
+                    let diff = cx.new(|cx| {
+                        let mut diff =
+                            crate::ui::diff::DiffView::new(patch.clone(), files.clone(), cx);
+                        diff.set_file_in_tab(titled, cx);
+                        diff
+                    });
                     self.fields.diffs.insert(id.clone(), diff);
                 }
             }
