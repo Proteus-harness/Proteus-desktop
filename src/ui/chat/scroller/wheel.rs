@@ -16,6 +16,7 @@ pub(super) struct Boundary {
 pub(super) struct WheelScroll {
     pub(super) layout_ready: Rc<Cell<bool>>,
     remaining: Pixels,
+    pub(super) last_step: Pixels,
     replaying: bool,
 }
 
@@ -50,6 +51,7 @@ impl WheelScroll {
         forward_room: Pixels,
         boundary: Option<Boundary>,
     ) -> bool {
+        self.last_step = px(0.);
         if self.remaining != px(0.) && self.layout_ready.get() {
             let normal = overdraw / 2.;
             let forward = (self.remaining / 2.)
@@ -67,10 +69,11 @@ impl WheelScroll {
                 }
             }
             self.remaining -= distance;
+            self.last_step = distance;
             self.replaying = self.remaining != px(0.);
             if distance != px(0.) {
                 self.invalidate();
-                list.scroll_by(distance);
+                list.scroll_by_anchored(distance);
             }
             // An actual offset change is drawn by the caller. If we hit
             // the loaded edge, wait for a splice to supply more pixels.
@@ -87,6 +90,7 @@ impl WheelScroll {
 
     pub(super) fn clear(&mut self) {
         self.remaining = px(0.);
+        self.last_step = px(0.);
         self.replaying = false;
         self.invalidate();
     }

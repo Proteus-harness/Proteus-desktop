@@ -1,3 +1,11 @@
+# Anchoring upward scroll steps
+
+`ListState::scroll_by_anchored` preserves the previous reading position
+when a scroll crosses into rows that can change height offscreen. A
+top-aligned list uses native backfill to measure the incoming rows from
+the bottom up. Programmatic seeks replace the anchor, and splices keep it
+on the same surviving row. The regular `scroll_by` API is unchanged.
+
 # Fractional list positioning
 
 `ListState::scroll_to_fraction` resolves a pending proportional anchor on the

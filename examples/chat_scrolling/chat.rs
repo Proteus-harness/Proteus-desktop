@@ -18,6 +18,8 @@ mod scroller;
 // History loading is irrelevant here: all fixture rows are resident. The
 // production scroller's edge notifications still execute and are not mocked.
 mod history {
+    pub(super) const PAGE_ROWS: usize = 50;
+
     #[derive(PartialEq, Eq)]
     pub enum Direction {
         Older,

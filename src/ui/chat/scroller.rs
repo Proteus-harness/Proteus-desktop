@@ -19,7 +19,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::history::Direction;
+use super::history::{Direction, PAGE_ROWS};
 use super::row_layout::RowContext;
 use crate::ui::floor::TailFloor;
 use crate::ui::kit::SelectionCopyMenu as _;
@@ -402,6 +402,7 @@ impl ChatScroller {
             self.clear_tail();
             self.scrollbar.invalidate(0..total);
         }
+        let edge = range.start == 0 || range.end == total;
         self.list.splice(range, count);
         self.turn_revision = self.turn_revision.wrapping_add(1);
         self.history_edges = (false, false);
@@ -412,10 +413,26 @@ impl ChatScroller {
         }
         if whole {
             self.wheel.clear();
-        } else {
+        } else if !edge || !self.can_step_after_splice() {
             self.wheel.invalidate();
         }
         self.changed(cx);
+    }
+
+    // A prefetched page changes indices, but the old viewport is still
+    // measured. Reuse its one step only if it fits in the retained rows.
+    // New, unmeasured rows contribute no room at the loaded edge.
+    fn can_step_after_splice(&self) -> bool {
+        let pending = self.wheel.pending();
+        if pending == px(0.) || !self.wheel.layout_ready.get() {
+            return false;
+        }
+        let room = if pending < px(0.) {
+            self.scroll_offset()
+        } else {
+            self.gap(None)
+        };
+        room >= pending.abs().min(OVERDRAW / 2.)
     }
 
     /// After a splice the retained native rows already have their new
@@ -490,11 +507,21 @@ impl ChatScroller {
             return (false, false);
         }
 
-        // Give one adjacent page a head start during a burst. Never
-        // prefetch merely because a history was opened or scrubbed.
+        // This runs after the wheel step. A steady stream of events
+        // can use all its pixels on every frame and leave no backlog.
+        // Give the next page up to one page of lead while moving.
         let pending = self.wheel.pending();
-        let prefetch = if document && pending.abs() >= OVERDRAW {
-            PREFETCH_ROWS * 2
+        let step = self.wheel.last_step.abs();
+        let more = document
+            && if check_newer {
+                !self.scrollbar.document_tail_loaded()
+            } else {
+                self.scrollbar.document_start() > 0
+            };
+        let prefetch = if more && (pending.abs() >= OVERDRAW || step >= OVERDRAW / 2.) {
+            PAGE_ROWS
+        } else if more && step >= OVERDRAW / 4. {
+            PAGE_ROWS / 2
         } else {
             PREFETCH_ROWS
         };
@@ -745,16 +772,8 @@ impl ChatScroller {
         if roles_may_change {
             self.turn_revision = self.turn_revision.wrapping_add(1);
         }
-        // Forward motion uses the existing top edge. Entering a changed
-        // row from below instead needs its new bottom edge. An old 800px
-        // hint can otherwise place the reader 700px into a 100px row.
-        // Keep the layout credit for streaming content below the anchor.
-        if self.wheel.layout_ready.get() && self.wheel.pending() <= px(0.) {
-            let top = self.list.logical_scroll_top();
-            if range.start < top.item_ix && top.offset_in_item < OVERDRAW / 2. {
-                self.wheel.invalidate();
-            }
-        }
+        // The wheel resolves entering rows against the previous visible
+        // anchor in layout. Renderer replies alone must not stall input.
         self.scrollbar.invalidate(range.clone());
         self.list.remeasure_items(range);
         self.changed(cx);

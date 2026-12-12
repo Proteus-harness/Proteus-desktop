@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 
 use super::jump::JumpStatus;
 
+#[path = "tests/backfill.rs"]
+mod backfill;
+
 #[test]
 fn jump_uses_the_side_margin_only_when_the_scaled_button_fits() {
     for scale in [0.75, 1., 1.5, 2.] {
@@ -278,6 +281,22 @@ fn repeated_known_row_remeasurement_does_not_starve_queued_wheel() {
         assert_eq!(top.item_ix, 9);
         assert_eq!(top.offset_in_item, px(0.));
     });
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            state.user_scroll(point(px(0.), px(600.)));
+        });
+    });
+    for expected in [7, 5, 3] {
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, cx| state.remeasure_items(0..1, cx));
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            let top = scroller.read(cx).list.logical_scroll_top();
+            assert_eq!(top.item_ix, expected);
+            assert_eq!(top.offset_in_item, px(0.));
+        });
+    }
 }
 
 #[test]
@@ -425,6 +444,93 @@ fn wheel_waits_at_a_delayed_page_then_travels_the_full_distance_in_both_directio
             let state = scroller.read(cx);
             assert_eq!(position(state) - start, distance);
             assert_eq!(state.wheel.pending(), px(0.));
+        });
+    }
+}
+
+#[test]
+fn fast_steps_prefetch_one_page_and_keep_moving_when_it_arrives() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    for older in [true, false] {
+        let scroller = cx.update(|_, cx| {
+            cx.new(|_| {
+                let mut state = folded_tail(false);
+                state.archived = true;
+                state.following = false;
+                state.scrollbar.set_range(
+                    Some(HistoryRange {
+                        start: 100,
+                        rows: 50,
+                        total: 300,
+                    }),
+                    false,
+                );
+                state.list.scroll_to(ListOffset {
+                    item_ix: if older { 40 } else { 6 },
+                    offset_in_item: px(50.),
+                });
+                state
+            })
+        });
+        let view = cx.update(|_, cx| {
+            cx.new(|_| DisclosureRows {
+                scroller: scroller.clone(),
+                height: std::rc::Rc::new(std::cell::Cell::new(px(100.))),
+            })
+        });
+        let draw = |cx: &mut ::gpui::VisualTestContext| {
+            cx.draw(point(px(0.), px(0.)), size(px(300.), px(400.)), |_, _| {
+                view.clone().into_any_element()
+            });
+        };
+        let direction = if older { 1. } else { -1. };
+        draw(cx);
+        cx.update(|_, cx| {
+            scroller.update(cx, |state, _| {
+                assert_eq!(state.page_edges(), (false, false));
+                state.user_scroll(point(px(0.), px(direction * 200.)));
+            });
+        });
+        draw(cx);
+        let next = cx.update(|_, cx| {
+            scroller.update(cx, |state, cx| {
+                assert_eq!(state.wheel.pending(), px(0.));
+                assert_eq!(state.page_edges(), (older, !older));
+                state.user_scroll(point(px(0.), px(direction * 800.)));
+                let at = if older { 0 } else { 50 };
+                state.splice(at..at, 50, cx);
+                state.set_history_range(
+                    Some(HistoryRange {
+                        start: if older { 50 } else { 100 },
+                        rows: 100,
+                        total: 300,
+                    }),
+                    false,
+                    false,
+                    cx,
+                );
+                let top = state.list.logical_scroll_top();
+                ListOffset {
+                    item_ix: if older {
+                        top.item_ix - 2
+                    } else {
+                        top.item_ix + 2
+                    },
+                    ..top
+                }
+            })
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            let state = scroller.read(cx);
+            assert_eq!(state.list.logical_scroll_top(), next);
+            assert_eq!(state.wheel.pending(), px(-direction * 600.));
+            assert_eq!(state.page_edges(), (false, false));
         });
     }
 }
@@ -597,9 +703,7 @@ fn closing_a_disclosure_keeps_the_anchor_until_the_reader_scrolls_down() {
     cx.update(|_, cx| {
         assert_eq!(scroller.read(cx).list.logical_scroll_top(), anchor);
     });
-    cx.update(|_, cx| {
-        scroller.update(cx, |state, cx| state.toggled(3..4, true, cx))
-    });
+    cx.update(|_, cx| scroller.update(cx, |state, cx| state.toggled(3..4, true, cx)));
     draw(cx);
     height.set(px(100.));
     cx.update(|_, cx| {
@@ -823,11 +927,10 @@ fn following_from_measured_anchor() -> ChatScroller {
     state.list.reset(20);
     let list = state.list.clone().measure_all();
     let mut app = ::gpui::TestAppContext::single();
-    app.add_empty_window().draw(
-        point(px(0.), px(0.)),
-        size(px(300.), px(300.)),
-        |_, cx| cx.new(|_| Rows(list)).into_any_element(),
-    );
+    app.add_empty_window()
+        .draw(point(px(0.), px(0.)), size(px(300.), px(300.)), |_, cx| {
+            cx.new(|_| Rows(list)).into_any_element()
+        });
     state.list.scroll_to(ListOffset {
         item_ix: 10,
         offset_in_item: px(20.),

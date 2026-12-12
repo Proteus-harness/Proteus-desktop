@@ -13,7 +13,7 @@ mod context;
 use context::ContextSeek;
 mod height_key;
 
-const PAGE_ROWS: usize = 50;
+pub(super) const PAGE_ROWS: usize = 50;
 const CACHE_ROWS: usize = 200;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 

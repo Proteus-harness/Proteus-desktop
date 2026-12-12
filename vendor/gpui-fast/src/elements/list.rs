@@ -101,6 +101,9 @@ pub(crate) struct StateInner {
 pub(crate) struct ScrollAnchor {
     pub(crate) position: ListOffset,
     pub(crate) pending: Option<PendingScroll>,
+    // Previous visible row and how much to reveal above it on this layout.
+    // This is independent of the provisional offset used before layout.
+    backward: Option<(usize, Pixels)>,
     pub(crate) provisional: bool,
     pub(crate) pending_end: bool,
 }
@@ -448,6 +451,7 @@ impl ListState {
         crate::fast::dependencies::StateVersion::bump(&state.version);
 
         if let Some(anchor) = state.scroll_anchor.as_mut()
+            && anchor.backward.is_none()
             && range.contains(&anchor.position.item_ix)
         {
             anchor.pending = match mode {
@@ -549,6 +553,15 @@ impl ListState {
         state.items = replace_item_range(&state.items, old_range.clone(), replacements);
 
         if let Some(anchor) = state.scroll_anchor.as_mut() {
+            if let Some((from, pixels)) = anchor.backward {
+                anchor.backward = if old_range.contains(&from) {
+                    None
+                } else if old_range.end <= from {
+                    Some((from - old_range.len() + spliced_count, pixels))
+                } else {
+                    anchor.backward
+                };
+            }
             if anchor.provisional && old_range.start <= anchor.position.item_ix {
                 anchor.provisional = false;
                 anchor.pending = None;
@@ -592,6 +605,18 @@ impl ListState {
 
     /// Scroll the list by the given offset
     pub fn scroll_by(&self, distance: Pixels) {
+        self.scroll_by_inner(distance, false);
+    }
+
+    /// Scroll a virtual list whose offscreen heights can change between
+    /// frames. When moving up across an item boundary, keep the previously
+    /// visible row fixed relative to the gesture until the entering items
+    /// have been laid out at their current heights.
+    pub fn scroll_by_anchored(&self, distance: Pixels) {
+        self.scroll_by_inner(distance, true);
+    }
+
+    fn scroll_by_inner(&self, distance: Pixels, anchor_above: bool) {
         if distance == px(0.) {
             return;
         }
@@ -621,6 +646,18 @@ impl ListState {
         };
         drop(cursor);
         state.set_scroll_anchor(Some(scroll_top));
+        let above = -distance - current_offset.offset_in_item;
+        if anchor_above
+            && above > px(0.)
+            && current_offset.item_ix > 0
+            && current_offset.item_ix < state.items.summary().count
+            && state.alignment == ListAlignment::Top
+            && state.item_measurement_ready.is_none()
+            && let Some(anchor) = state.scroll_anchor.as_mut()
+        {
+            anchor.pending = None;
+            anchor.backward = Some((current_offset.item_ix, above));
+        }
     }
 
     /// Scroll the list to the very end (past the last item).
@@ -743,6 +780,7 @@ impl ListState {
                 offset_in_item: px(0.),
             },
             pending: Some(PendingScroll::Proportional(fraction.min(1.))),
+            backward: None,
             provisional: false,
             pending_end: false,
         });
@@ -1118,6 +1156,7 @@ impl StateInner {
         self.scroll_anchor = Some(ScrollAnchor {
             position,
             pending,
+            backward: None,
             provisional: false,
             pending_end: false,
         });
@@ -1196,6 +1235,15 @@ impl StateInner {
             self.set_scroll_anchor(Some(scroll_top));
         }
 
+        let backward = self.scroll_anchor.as_mut().and_then(|a| a.backward.take());
+        if let Some((from, _)) = backward {
+            // The old top is still the known edge. Lay out forward from
+            // there, then fill the exposed strip above it in reverse.
+            scroll_top = ListOffset {
+                item_ix: from,
+                offset_in_item: px(0.),
+            };
+        }
         let preserve_anchor = scroll_top.item_ix < self.items.summary().count;
         if !preserve_anchor {
             self.follow_state.start_following();
@@ -1281,12 +1329,16 @@ impl StateInner {
         // Prepare to start walking upward from the item at the scroll top.
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
 
-        // If the rendered items do not fill the visible region, then adjust
-        // the scroll top upward.
-        if !provisional && rendered_height - scroll_top.offset_in_item < available_height {
+        // A cached height for a newly visible row can differ from its
+        // first real measurement. Anchor by the bottom of the entering
+        // strip, using the same backfill that keeps the viewport full.
+        let fill_to = backward.map_or(available_height, |(_, above)| {
+            available_height.max(rendered_height + above)
+        });
+        if !provisional && rendered_height - scroll_top.offset_in_item < fill_to {
             let forward_layout_count = item_layouts.len();
             let forward_focused = rendered_focused_item;
-            while rendered_height < available_height {
+            while rendered_height < fill_to {
                 cursor.prev();
                 if let Some(item) = cursor.item() {
                     let item_index = cursor.start().0;
@@ -1324,7 +1376,7 @@ impl StateInner {
             } else {
                 scroll_top = ListOffset {
                     item_ix: cursor.start().0,
-                    offset_in_item: rendered_height - available_height,
+                    offset_in_item: rendered_height - fill_to,
                 };
 
                 match self.alignment {
