@@ -45,6 +45,9 @@ pub(super) struct Runtime {
     process: Option<Process>,
     content_ack: ContentAck,
     views: HashMap<String, Attached>,
+    /// Only IDs already admitted by this process. Pause new renders while
+    /// draining so a stalled writer cannot accumulate detached chat rows.
+    pending_closes: VecDeque<String>,
     /// Why the process is not running, or its last protocol mistake.
     /// Changes and clears must notify the runtime. Content views rely on their observer.
     pub(super) error: Option<String>,
@@ -68,6 +71,7 @@ struct Attached {
     /// requested source, replacing rather than queueing intermediate edits.
     queue: ContentQueue,
     retry_render: bool,
+    sent_to_process: bool,
 }
 
 impl Runtime {
@@ -92,6 +96,7 @@ impl Runtime {
             process: None,
             content_ack: ContentAck::default(),
             views: HashMap::new(),
+            pending_closes: VecDeque::new(),
             error: None,
             popup_closed: 0,
             transport: None,
@@ -137,6 +142,7 @@ impl Runtime {
                 route_generation: 0,
                 queue: ContentQueue::default(),
                 retry_render: false,
+                sent_to_process: false,
             },
         );
         if self.process.is_some() {
@@ -168,16 +174,17 @@ impl Runtime {
             .any(|feature| feature == PANEL_VISIBILITY)
     }
 
-    pub(super) fn detach(&mut self, view: &str) {
-        if self.views.remove(view).is_some() {
-            self.send(&Outgoing::Close { view: view.into() });
-            self.prune_scopes();
+    pub(super) fn detach(&mut self, view: &str, cx: &mut Context<Self>) {
+        if let Some((id, attached)) = self.views.remove_entry(view) {
+            if attached.sent_to_process {
+                self.pending_closes.push_back(id);
+            }
+            self.prune_scopes(cx);
             if self.views.is_empty() && (self.retired || !self.lifetime.session()) {
                 // Temporary and retired processes belong to attached surfaces.
                 self.generation += 1;
-                self.process = None;
                 self.transport = None;
-                self.render_retry = None;
+                self.clear_process(cx);
             }
         }
     }
@@ -381,6 +388,11 @@ impl Runtime {
         let Some(attached) = self.views.get_mut(view) else {
             return;
         };
+        if !self.pending_closes.is_empty() {
+            // The scheduled close retry will render only still-attached views.
+            attached.retry_render = true;
+            return;
+        }
         if attached.surface == SurfaceKind::Content && self.content_ack.waiting() {
             // The retained desired payload is sufficient. Ready readmits all
             // content views after every earlier legacy response was drained.
@@ -440,6 +452,7 @@ impl Runtime {
             render_request_id,
         };
         let result = process.send_render(message);
+        attached.sent_to_process |= result.is_ok();
         let busy = result.is_err_and(|error| error.is::<Busy>());
         attached.retry_render = busy;
         if busy {
@@ -460,6 +473,9 @@ impl Runtime {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.render_retry = None;
+                if !this.prune_scopes(cx) {
+                    return;
+                }
                 let pending = this
                     .views
                     .iter()
@@ -548,25 +564,32 @@ impl Runtime {
         })
     }
 
+    fn clear_process(&mut self, cx: &mut Context<Self>) {
+        self.process = None;
+        self.render_retry = None;
+        self.pending_closes.clear();
+        self.prune_scopes(cx);
+        self.content_ack = ContentAck::default();
+        for attached in self.views.values_mut() {
+            attached.queue.reset();
+            attached.retry_render = false;
+            attached.sent_to_process = false;
+        }
+    }
+
     fn stop(&mut self, reset: Reset, cx: &mut Context<Self>) {
         self.generation += 1;
         self.settings.clear();
         self.settings_bytes = 0;
         self.session_events = scopes::EventCursor::default();
         self.popup_closed += 1;
-        self.process = None;
         self.transport = None;
-        self.render_retry = None;
-        self.content_ack = ContentAck::default();
+        self.clear_process(cx);
         self.reset_scopes();
         for attached in self.views.values() {
             if let Some(view) = attached.view.upgrade() {
                 view.update(cx, |view, cx| view.reset(reset, cx));
             }
-        }
-        for attached in self.views.values_mut() {
-            attached.queue.reset();
-            attached.retry_render = false;
         }
     }
 
@@ -883,13 +906,9 @@ impl Runtime {
             }
             Signal::Invalid(error) => self.error = Some(format!("неверное сообщение: {error}")),
             Signal::Exited(text) => {
-                self.process = None;
                 // A failed process cannot send Done. Retain presentation and
                 // desired content, but release its transport accounting now.
-                self.content_ack = ContentAck::default();
-                for attached in self.views.values_mut() {
-                    attached.queue.reset();
-                }
+                self.clear_process(cx);
                 self.error = Some(text);
             }
         }

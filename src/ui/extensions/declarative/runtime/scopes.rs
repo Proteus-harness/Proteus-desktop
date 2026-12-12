@@ -414,13 +414,21 @@ impl Runtime {
                 {
                     this.render(&view, cx);
                 }
-                this.prune_scopes();
+                this.prune_scopes(cx);
                 cx.notify();
             });
         });
     }
 
-    pub(super) fn prune_scopes(&mut self) {
+    /// The SDK ignores CloseContext while it still has a view in that scope.
+    /// Recheck ownership on each retry in case another row has since mounted.
+    pub(super) fn prune_scopes(&mut self, cx: &mut Context<Self>) -> bool {
+        while let Some(view) = self.pending_closes.front() {
+            if self.close_busy(Outgoing::Close { view: view.clone() }, cx) {
+                return false;
+            }
+            self.pending_closes.pop_front();
+        }
         let unused: Vec<_> = self
             .scopes
             .keys()
@@ -428,9 +436,27 @@ impl Runtime {
             .cloned()
             .collect();
         for context in unused {
+            let close = Outgoing::CloseContext {
+                context: context.clone(),
+            };
+            if self.close_busy(close, cx) {
+                return false;
+            }
             self.scopes.remove(&context);
-            self.send(&Outgoing::CloseContext { context });
         }
+        true
+    }
+
+    fn close_busy(&mut self, message: Outgoing<'_>, cx: &mut Context<Self>) -> bool {
+        if let Some(process) = &self.process
+            && process
+                .send(&message)
+                .is_err_and(|error| error.is::<Busy>())
+        {
+            self.schedule_render_retry(cx);
+            return true;
+        }
+        false
     }
 
     pub(super) fn reset_scopes(&mut self) {

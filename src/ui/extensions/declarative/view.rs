@@ -291,9 +291,9 @@ impl DeclarativeView {
                 runtime.attach(id, surface, argument, content, me, host, window, cx)
             });
         });
-        let detach = (runtime.clone(), view.clone());
+        let (detach_runtime, id) = (runtime.clone(), view.clone());
         cx.on_release(move |_, cx| {
-            detach.0.update(cx, |runtime, _| runtime.detach(&detach.1));
+            detach_runtime.update(cx, |runtime, cx| runtime.detach(&id, cx));
         })
         .detach();
         Self {

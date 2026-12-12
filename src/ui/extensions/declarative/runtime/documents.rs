@@ -304,6 +304,7 @@ mod tests {
                         route_generation: 7,
                         queue: ContentQueue::default(),
                         retry_render: false,
+                        sent_to_process: false,
                     },
                 );
             }

@@ -13,6 +13,10 @@ impl Scratch {
         Self(path)
     }
     fn received(&self, count: usize) -> Vec<Value> {
+        self.received_until(|rows| rows.len() >= count)
+    }
+
+    fn received_until(&self, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let rows: Vec<_> = std::fs::read_to_string(self.0.join("received.jsonl"))
@@ -20,7 +24,7 @@ impl Scratch {
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect();
-            if rows.len() >= count {
+            if ready(&rows) {
                 return rows;
             }
             assert!(Instant::now() < deadline, "extension fixture timed out");
@@ -82,6 +86,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
                     route_generation: 0,
                     queue: ContentQueue::default(),
                     retry_render: false,
+                    sent_to_process: false,
                 },
             );
             runtime.render("content:one", cx);
@@ -224,7 +229,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
             "terminal failure must release accounting and offline render must not reserve a request"
         );
         runtime.views.get_mut("content:one").unwrap().queue.reset();
-        runtime.detach("content:one");
+        runtime.detach("content:one", cx);
         runtime.handle(
             incoming(json!({"type":"render_done", "view":"content:one",
             "render_request_id":second_id, "outcome":"complete"})),
@@ -239,6 +244,138 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
         assert!(!runtime.content_ack.enabled());
     });
     drop(signals);
+}
+
+#[::core::prelude::v1::test]
+fn busy_content_closes_precede_retried_and_new_renders_exactly_once() {
+    busy_content_closes(true);
+}
+
+#[::core::prelude::v1::test]
+fn busy_last_content_detach_closes_context_after_views() {
+    busy_content_closes(false);
+}
+
+fn busy_content_closes(remount: bool) {
+    let scratch = Scratch::new();
+    let script = r#"
+import json, os, sys, time
+with open('received.jsonl', 'w') as out:
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg['type'] not in ('render', 'close', 'close_context', 'enable_content_render_ack'):
+            continue
+        out.write(json.dumps([msg['type'], msg.get('view', msg.get('nonce', '')[:6])]) + '\n')
+        out.flush()
+        if msg.get('view') == 'two':
+            while not os.path.exists('resume'):
+                time.sleep(0.002)
+"#;
+    let installed: &'static Installed = Box::leak(Box::new(Installed {
+        dir: scratch.0.clone(),
+        revision: 0,
+        manifest: serde_json::from_value(json!({
+            "protocol": PROTOCOL, "id": "busy-close-fixture", "title": "Busy close fixture",
+            "surfaces": {"content": {"languages": ["markdown"]}},
+            "command": ["python3", "-u", "-c", script]
+        }))
+        .unwrap(),
+    }));
+    let mut cx = ::gpui::TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = cx.add_empty_window();
+    let (runtime, _workspace, _signals, handle) = window.update(|window, cx| {
+        let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
+        let host = Host::new(workspace.downgrade(), installed.id());
+        let runtime = cx.new(|cx| Runtime::new(installed, host, window, cx));
+        let (process, signals) = Process::spawn(installed).unwrap();
+        runtime.update(cx, |runtime, _| runtime.process = Some(process));
+        (runtime, workspace, signals, window.window_handle())
+    });
+    let attach = |runtime: &mut Runtime, view: &str, cx: &mut Context<Runtime>| {
+        runtime.attach(
+            view.into(),
+            SurfaceKind::Content,
+            None,
+            Some(source(1)),
+            WeakEntity::new_invalid(),
+            runtime.host.clone(),
+            handle,
+            cx,
+        );
+    };
+    runtime.update(&mut cx, |runtime, cx| {
+        attach(runtime, "one", cx);
+        attach(runtime, "two", cx);
+    });
+    assert_eq!(
+        scratch.received(2),
+        [json!(["render", "one"]), json!(["render", "two"])]
+    );
+
+    // Block the writer in the pipe, then fill the control slots too. The
+    // child will not drain anything until all detaches have returned.
+    let control = |nonce: String| Outgoing::EnableContentRenderAck { nonce };
+    let marker = control("marker".into());
+    let filled = runtime.update(&mut cx, |runtime, cx| {
+        runtime
+            .send_action(&control("x".repeat(2 * 1024 * 1024)))
+            .unwrap();
+        let mut filled = 1;
+        let error = loop {
+            match runtime.send_action(&marker) {
+                Ok(()) => filled += 1,
+                Err(error) => break error,
+            }
+        };
+        assert!(error.is::<Busy>());
+        attach(runtime, "unsent", cx);
+        assert!(runtime.views["unsent"].retry_render);
+        for view in ["one", "unsent", "two"] {
+            runtime.detach(view, cx);
+        }
+        if remount {
+            attach(runtime, "retry", cx);
+            assert!(runtime.views["retry"].retry_render);
+        }
+        filled
+    });
+    let tick = |cx: &::gpui::TestAppContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    // Retry while the pipe is still full to exercise repeated Busy.
+    tick(&cx);
+    std::fs::write(scratch.0.join("resume"), b"").unwrap();
+    let drained = 2 + filled;
+    scratch.received(drained);
+
+    // Capacity is now available before the next virtual retry tick.
+    if remount {
+        runtime.update(&mut cx, |runtime, cx| attach(runtime, "new", cx));
+    }
+    tick(&cx);
+    runtime.update(&mut cx, |runtime, _| {
+        runtime.send_action(&control("end".into())).unwrap()
+    });
+    let end = json!(["enable_content_render_ack", "end"]);
+    let rows = scratch.received_until(|rows| rows.last() == Some(&end));
+    let events = &rows[drained..rows.len() - 1];
+    assert_eq!(events.len(), if remount { 4 } else { 3 }, "{events:?}");
+    for view in ["one", "two"] {
+        assert!(events[..2].contains(&json!(["close", view])), "{events:?}");
+    }
+    if remount {
+        for view in ["retry", "new"] {
+            assert!(events[2..].contains(&json!(["render", view])), "{events:?}");
+        }
+    } else {
+        assert_eq!(events[2], json!(["close_context", ""]));
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -292,6 +429,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
                         route_generation: 0,
                         queue: ContentQueue::default(),
                         retry_render: false,
+                        sent_to_process: false,
                     },
                 );
             }
@@ -385,6 +523,7 @@ fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately()
                     route_generation: 0,
                     queue: ContentQueue::default(),
                     retry_render: false,
+                    sent_to_process: false,
                 },
             );
             signals
@@ -405,8 +544,8 @@ fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately()
         old.update(cx, |runtime, cx| runtime.render("old-panel", cx));
     });
     assert_eq!(scratch.received(1)[0]["view"], "old-panel");
-    old.update(&mut cx, |runtime, _| {
-        runtime.detach("old-panel");
+    old.update(&mut cx, |runtime, cx| {
+        runtime.detach("old-panel", cx);
         assert!(runtime.process.is_none());
     });
     drop(signals);
