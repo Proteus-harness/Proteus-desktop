@@ -22,7 +22,7 @@
   },
   "tui": {
     "url": "https://github.com/Proteus-harness/Proteus-tui.git",
-    "rev": "30cc1d8a8e2f1db61bcb4ca8ae24fd6bcbaa8304",
+    "rev": "b7cc2a1bac9ca7bf7f1a21b09c254a72752a9a89",
     "env": "PROTEUS_TUI_SOURCE",
     "local": "../Proteus-tui",
     "marker": "packages/cli-rs/crates/cli/Cargo.toml"
