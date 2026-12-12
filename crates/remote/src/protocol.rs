@@ -308,6 +308,7 @@ pub enum Error {
     Unsupported,
     TooLarge,
     Attachment,
+    Persistence,
 }
 
 impl Error {
@@ -322,6 +323,9 @@ impl Error {
             Self::Unavailable => "Нет связи с ядром Proteus.",
             Self::Unsupported => "Завершите действие на компьютере.",
             Self::Attachment => "Не удалось сохранить файл в папке проекта.",
+            Self::Persistence => {
+                "Не удалось сохранить привязки на компьютере. Проверьте доступ к папке phones и повторите попытку."
+            }
             Self::TooLarge => "Превышен размер сообщения.",
         }
     }

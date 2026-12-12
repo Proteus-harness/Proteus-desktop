@@ -8,20 +8,34 @@ use std::path::Path;
 #[derive(Default)]
 pub(super) struct PhoneAccess {
     service: Option<Rc<Service>>,
+    connecting: Option<Rc<()>>,
     starting: Option<u64>,
+    scope: Option<PhoneScope>,
     editing: bool,
     error: Option<&'static str>,
 }
 
 pub(in crate::ui) enum PhoneChange {
-    Remember(String, bool),
     Revoke(String),
     Disable,
 }
 
-enum Startup {
-    Dormant,
-    Start(Option<TrustedDevices>),
+const LOCAL_OWNER: &str = "Не удалось подтвердить владельца проекта. Для подключения телефона запустите локальное ядро Proteus без --origin.";
+const PROFILE_UNAVAILABLE: &str = "Не удалось определить профиль запущенного ядра. Проверьте настройки Proteus и повторите попытку.";
+const CONNECTING: &str = "Дождитесь подключения к Proteus.";
+
+// The bootstrap draft can be closed before the phone settings are opened.
+// Only reuse the resolved identity for that very same local Core process.
+#[derive(Clone)]
+struct PhoneScope {
+    connection: u64,
+    dir: PathBuf,
+    binding: Vec<u8>,
+}
+
+struct Startup {
+    scope: PhoneScope,
+    registry: Result<Option<TrustedDevices>, &'static str>,
 }
 
 // A launch alias alone is not enough. Bind the grant to the project, to the
@@ -34,49 +48,125 @@ fn scope_dir(base: &Path, owner: &TabWorkspace) -> Option<PathBuf> {
     )
 }
 
-fn prepare(api: &Api, owner: Option<TabWorkspace>, restore: bool) -> Result<Startup, &'static str> {
-    let no_store = if restore {
-        Startup::Dormant
-    } else {
-        Startup::Start(None)
-    };
-    let Some(dir) = owner.and_then(|owner| scope_dir(&crate::preferences::config_dir()?, &owner))
-    else {
-        return Ok(no_store);
-    };
-    if restore && !dir.is_dir() {
-        return Ok(Startup::Dormant);
-    }
-    let Some(session) = api.bootstrap().ok().and_then(|boot| boot.session_dir) else {
-        return Ok(no_store);
-    };
-    let Ok(active) = api.active_config(&session) else {
-        return Ok(no_store);
-    };
-    let Some(source) = active
-        .config_path
-        .as_deref()
-        .and_then(|s| Path::new(s).canonicalize().ok())
-    else {
-        return Ok(no_store);
-    };
-    let binding = serde_json::to_vec(&(
-        "proteus-phone-v1",
-        source,
-        active.profile,
-        std::env::var_os("PROTEUS_CONFIG_HOME"),
-        std::env::var_os("PROTEUS_HOME"),
-    ))
-    .map_err(|_| "Не удалось определить профиль для подключения.")?;
-    match TrustedDevices::open(&dir, &binding, restore) {
-        Ok(Some(registry)) => Ok(Startup::Start(Some(registry))),
-        Ok(None) => Ok(Startup::Dormant),
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-            Err("Другой экземпляр Proteus уже использует эту привязку.")
+impl PhoneScope {
+    fn for_connection(
+        cached: Option<Self>,
+        connection: u64,
+        resolve: impl FnOnce() -> Result<Self, &'static str>,
+    ) -> Result<Self, &'static str> {
+        match cached {
+            Some(scope) if scope.connection == connection => Ok(scope),
+            _ => resolve(),
         }
-        Err(_) => Err(
-            "Не удалось открыть локальные привязки. Проверьте права на папку phones в настройках Proteus.",
-        ),
+    }
+
+    fn resolve(api: &Api, owner: &TabWorkspace) -> Result<Self, &'static str> {
+        let base = crate::preferences::config_dir().ok_or(LOCAL_OWNER)?;
+        let dir = scope_dir(&base, owner).ok_or(LOCAL_OWNER)?;
+        let session = api
+            .bootstrap()
+            .ok()
+            .and_then(|boot| boot.session_dir)
+            .ok_or(PROFILE_UNAVAILABLE)?;
+        let active = api
+            .active_config(&session)
+            .map_err(|_| PROFILE_UNAVAILABLE)?;
+        let source = active
+            .config_path
+            .as_deref()
+            .and_then(|s| Path::new(s).canonicalize().ok())
+            .ok_or(PROFILE_UNAVAILABLE)?;
+        // Keep the existing v1 namespace and byte representation for upgrades.
+        let binding = serde_json::to_vec(&(
+            "proteus-phone-v1",
+            source,
+            active.profile,
+            std::env::var_os("PROTEUS_CONFIG_HOME"),
+            std::env::var_os("PROTEUS_HOME"),
+        ))
+        .map_err(|_| PROFILE_UNAVAILABLE)?;
+        Ok(Self {
+            connection: api.connection_id(),
+            dir,
+            binding,
+        })
+    }
+}
+
+fn prepare(
+    api: &Api,
+    owner: TabWorkspace,
+    cached: Option<PhoneScope>,
+    restore: bool,
+) -> Result<Startup, &'static str> {
+    let scope = PhoneScope::for_connection(cached, api.connection_id(), || {
+        PhoneScope::resolve(api, &owner)
+    })?;
+    let registry = TrustedDevices::open(&scope.dir, &scope.binding, restore).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            "Другой экземпляр Proteus уже использует эту привязку."
+        } else {
+            "Не удалось открыть локальные привязки. Проверьте права на папку phones в настройках Proteus."
+        }
+    });
+    Ok(Startup { scope, registry })
+}
+
+impl Workspace {
+    pub(in crate::ui) fn enable_phone_access(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        // An empty or Codex-only window can start a local backend without
+        // creating a chat tab. The backend and its watcher belong to the group.
+        let token = Rc::new(());
+        {
+            let mut group = self.windows.0.borrow_mut();
+            if group.owner.is_none() {
+                return Err(LOCAL_OWNER);
+            }
+            if group.restarting_core || group.quitting {
+                return Err(CONNECTING);
+            }
+            if group.phone.connecting.is_some() {
+                return Ok(());
+            }
+            if let Some(api) = group.core.current_api() {
+                drop(group);
+                return self.windows.start_phone(api, false, cx);
+            }
+            group.phone.error = None;
+            group.phone.connecting = Some(token.clone());
+        }
+        let weak = Rc::downgrade(&self.windows.0);
+        let job = self.core_job(|_| Ok(()), cx);
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let Some(group) = weak.upgrade() else { return };
+            if !group
+                .borrow()
+                .phone
+                .connecting
+                .as_ref()
+                .is_some_and(|active| Rc::ptr_eq(active, &token))
+            {
+                return;
+            }
+            let started = this
+                .update(cx, |workspace, cx| {
+                    workspace
+                        .finish_core_job(result, cx)
+                        .ok_or("Не удалось запустить локальное ядро Proteus.")?;
+                    let api = workspace.api().ok_or(CONNECTING)?;
+                    workspace.windows.start_phone(api, false, cx)
+                })
+                .unwrap_or(Err("Окно закрыто."));
+            let mut group = group.borrow_mut();
+            group.phone.connecting = None;
+            group.phone.error = started.err();
+        })
+        .detach();
+        Ok(())
     }
 }
 
@@ -85,63 +175,58 @@ impl WindowGroup {
         self.0.borrow().phone.service.clone()
     }
 
-    pub(in crate::ui) fn phone_state(&self) -> (bool, Option<&'static str>) {
+    pub(in crate::ui) fn phone_state(&self) -> (bool, Option<&'static str>, bool) {
         let group = self.0.borrow();
         (
-            group.phone.editing || group.phone.starting.is_some(),
+            group.phone.editing
+                || group.phone.connecting.is_some()
+                || group.phone.starting.is_some(),
             group.phone.error,
+            group.owner.is_some(),
         )
     }
 
     pub(super) fn restore_phone(&self, connection: u64, cx: &mut App) {
-        let (Some(api), Some(project)) = ({
+        let api = {
             let group = self.0.borrow();
-            (
-                group.core.current_api(),
-                group.owner.as_ref().map(|owner| owner.workspace.clone()),
-            )
-        }) else {
-            return;
+            if group.owner.is_none() || group.phone.connecting.is_some() {
+                return;
+            }
+            group.core.current_api()
         };
-        if api.connection_id() == connection {
-            let _ = self.start_phone(api, project, true, cx);
+        if let Some(api) = api.filter(|api| api.connection_id() == connection) {
+            let _ = self.start_phone(api, true, cx);
         }
     }
 
-    pub(in crate::ui) fn enable_phone(
-        &self,
-        api: Api,
-        project: PathBuf,
-        cx: &mut App,
-    ) -> Result<(), &'static str> {
-        self.start_phone(api, project, false, cx)
-    }
-
-    fn start_phone(
-        &self,
-        api: Api,
-        project: PathBuf,
-        restore: bool,
-        cx: &mut App,
-    ) -> Result<(), &'static str> {
+    fn start_phone(&self, api: Api, restore: bool, cx: &mut App) -> Result<(), &'static str> {
         let connection = api.connection_id();
-        let owner = {
+        let (owner, cached) = {
             let mut group = self.0.borrow_mut();
             if group.restarting_core || group.quitting || !group.core.has(connection) {
-                return Err("Дождитесь подключения к Proteus.");
+                return Err(CONNECTING);
             }
-            if group.phone.service.is_some() || group.phone.starting.is_some() {
+            if group.phone.starting.is_some() || group.phone.editing {
                 return Ok(());
             }
+            if let Some(service) = &group.phone.service {
+                if restore || service.status().phase != proteus_remote::Phase::Failed {
+                    return Ok(());
+                }
+                // Release the failed listener's lease, retaining all device keys.
+                group.phone.service = None;
+            }
+            let owner = group.owner.clone().ok_or(LOCAL_OWNER)?;
             group.phone.starting = Some(connection);
             group.phone.error = None;
-            group.owner.clone()
+            (owner, group.phone.scope.clone())
         };
+        let project = owner.workspace.clone();
         let weak = Rc::downgrade(&self.0);
         let check = api.clone();
         let prepare = cx
             .background_executor()
-            .spawn(async move { prepare(&check, owner, restore) });
+            .spawn(async move { prepare(&check, owner, cached, restore) });
         cx.spawn(async move |cx| {
             let result = prepare.await;
             let Some(group) = weak.upgrade() else {
@@ -157,17 +242,17 @@ impl WindowGroup {
                 if group.quitting || group.restarting_core || !group.core.has(connection) {
                     return;
                 }
-                match result {
-                    Ok(Startup::Dormant) => {}
+                let registry = result.and_then(|ready| {
+                    group.phone.scope = Some(ready.scope);
+                    ready.registry
+                });
+                match registry {
+                    Ok(None) => {}
                     Err(message) => group.phone.error = Some(message),
-                    Ok(Startup::Start(registry)) => {
+                    Ok(Some(registry)) => {
                         let (notify, changes) = async_channel::bounded(8);
-                        let backend = crate::ui::chat::mobile::Chats::new(
-                            api,
-                            project,
-                            notify,
-                            group.owner.is_some(),
-                        );
+                        let backend =
+                            crate::ui::chat::mobile::Chats::new(api, project, notify, true);
                         match Service::with_registry(Arc::new(backend), registry) {
                             Ok(service) => {
                                 group.phone.service = Some(Rc::new(service));
@@ -243,7 +328,6 @@ impl WindowGroup {
         let disable = matches!(action, PhoneChange::Disable);
         let work = cx.background_executor().spawn(async move {
             match action {
-                PhoneChange::Remember(id, enabled) => devices.remember(&id, enabled),
                 PhoneChange::Revoke(id) => devices.revoke(&id),
                 PhoneChange::Disable => devices.clear(),
             }
@@ -268,7 +352,7 @@ impl WindowGroup {
                     "Не удалось изменить привязку. Проверьте права на локальную папку phones.",
                 );
             } else if disable {
-                group.phone = PhoneAccess::default();
+                group.phone.service = None;
             }
         })
         .detach();
@@ -278,6 +362,19 @@ impl WindowGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn resolved_profile_survives_a_closed_draft_but_never_a_new_core() {
+        let cached = PhoneScope {
+            connection: 7,
+            dir: PathBuf::from("/private/project"),
+            binding: b"profile-a".to_vec(),
+        };
+        let same =
+            PhoneScope::for_connection(Some(cached), 7, || Err(PROFILE_UNAVAILABLE)).unwrap();
+        assert_eq!(same.binding, b"profile-a");
+        assert!(PhoneScope::for_connection(Some(same), 8, || Err(PROFILE_UNAVAILABLE)).is_err());
+    }
+
     #[::core::prelude::v1::test]
     fn local_pairing_isolated_by_profile_and_canonical_workspace_not_attach_origin() {
         let base = Path::new("/private");

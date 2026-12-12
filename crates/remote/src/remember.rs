@@ -66,8 +66,12 @@ impl TrustedDevices {
         }
         let binding = format!("{:x}", Sha256::digest(scope));
         let path = directory.join(format!("{binding}.json"));
-        if restore_only && !path.try_exists()? {
-            return Ok(None);
+        if restore_only {
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+                Ok(metadata) => check(&metadata, false)?,
+            }
         }
         if !restore_only {
             fs::DirBuilder::new()
@@ -140,27 +144,37 @@ impl TrustedDevices {
         &self.record.phones
     }
 
-    pub(super) fn update(&mut self, peer: EndpointId, name: Option<String>) -> io::Result<()> {
-        let mut next = self.record.phones.clone();
-        if let Some(name) = name {
-            if !valid_name(&name) || peer == self.record.host.public() {
-                return Err(invalid());
-            }
-            next.insert(peer, name);
-        } else {
-            next.remove(&peer);
+    /// Recheck the one-use invitation immediately before publication. The
+    /// callback never runs during a file write, a sync or a rename.
+    pub(super) fn enroll(
+        &mut self,
+        peer: EndpointId,
+        name: String,
+        admit: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
+        if !valid_name(&name) || peer == self.record.host.public() {
+            return Err(invalid());
         }
-        self.replace(next)
+        let mut next = self.record.phones.clone();
+        next.insert(peer, name);
+        self.replace(next, admit)
+    }
+
+    pub(super) fn revoke(&mut self, peer: EndpointId) -> io::Result<()> {
+        let mut next = self.record.phones.clone();
+        next.remove(&peer);
+        self.replace(next, || true).map(drop)
     }
 
     pub(super) fn clear(&mut self) -> io::Result<()> {
-        self.replace(BTreeMap::new())
+        self.replace(BTreeMap::new(), || true).map(drop)
     }
 
-    fn replace(&mut self, phones: BTreeMap<EndpointId, String>) -> io::Result<()> {
-        if phones == self.record.phones {
-            return Ok(());
-        }
+    fn replace(
+        &mut self,
+        phones: BTreeMap<EndpointId, String>,
+        admit: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
         if phones.len() > DEVICE_LIMIT {
             return Err(invalid());
         }
@@ -173,7 +187,30 @@ impl TrustedDevices {
             host: self.identity(),
             phones,
         };
-        if next.phones.is_empty() {
+        if !self.publish(&next, directory, admit)? {
+            return Ok(false);
+        }
+        if let Err(error) = dir.sync_all() {
+            // The replacement was already visible. Attempt to restore the
+            // previous grant set, and never confirm an ambiguous write.
+            self.publish(&self.record, directory, || true)?;
+            dir.sync_all()?;
+            return Err(error);
+        }
+        self.record = next;
+        Ok(true)
+    }
+
+    fn publish(
+        &self,
+        record: &Record,
+        directory: &Path,
+        admit: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
+        if record.phones.is_empty() {
+            if !admit() {
+                return Ok(false);
+            }
             match fs::remove_file(&self.path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -182,12 +219,14 @@ impl TrustedDevices {
         } else {
             let mut tmp = NamedTempFile::new_in(directory)?;
             check(&tmp.as_file().metadata()?, false)?;
-            serde_json::to_writer(&mut tmp, &next).map_err(|_| invalid())?;
+            serde_json::to_writer(&mut tmp, record).map_err(|_| invalid())?;
             tmp.as_file().sync_all()?;
+            if !admit() {
+                return Ok(false);
+            }
             tmp.persist(&self.path).map_err(|error| error.error)?;
         }
-        self.record = next;
-        dir.sync_all()
+        Ok(true)
     }
 }
 
@@ -201,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn only_explicit_peers_survive_and_removing_the_last_one_forgets_the_host() {
+    fn enrolled_peers_survive_and_removing_the_last_one_forgets_the_host() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("trust");
         let open = |restore| TrustedDevices::open(&dir, b"one", restore);
@@ -211,13 +250,13 @@ mod tests {
         let path = vault.path.clone();
         let original = vault.identity().public();
         assert!(!path.exists());
-        vault.update(peer(1), Some("Phone".into())).unwrap();
+        assert!(vault.enroll(peer(1), "Phone".into(), || true).unwrap());
         assert!(open(false).is_err());
         assert!(TrustedDevices::open(&dir, b"two", true).unwrap().is_none());
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o700);
-        vault.update(peer(2), Some("Tablet".into())).unwrap();
-        vault.update(peer(1), None).unwrap();
+        assert!(vault.enroll(peer(2), "Tablet".into(), || true).unwrap());
+        vault.revoke(peer(1)).unwrap();
         drop(vault);
         let mut vault = open(true).unwrap().unwrap();
         assert_eq!(vault.identity().public(), original);
@@ -231,11 +270,46 @@ mod tests {
     }
 
     #[test]
+    fn v1_record_keeps_its_host_and_old_phone_when_an_enrollment_is_cancelled_or_committed() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("trust");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let host = SecretKey::from_bytes(&[23; 32]);
+        let binding = format!("{:x}", Sha256::digest(b"existing"));
+        let path = dir.join(format!("{binding}.json"));
+        // Write the previous release's layout without using the new publisher.
+        let saved = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "binding": binding, "host": host,
+            "phones": { (peer(1).to_string()): "First" }
+        }))
+        .unwrap();
+        fs::write(&path, &saved).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let load = || {
+            TrustedDevices::open(&dir, b"existing", true)
+                .unwrap()
+                .unwrap()
+        };
+        let mut vault = load();
+        let count = fs::read_dir(&dir).unwrap().count();
+        assert!(!vault.enroll(peer(2), "New".into(), || false).unwrap());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), count);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(vault.phones().len(), 1);
+        assert!(vault.enroll(peer(2), "New".into(), || true).unwrap());
+        drop(vault);
+        let reopened = load();
+        assert_eq!(reopened.identity().public(), host.public());
+        assert_eq!(reopened.phones()[&peer(1)], "First");
+        assert_eq!(reopened.phones()[&peer(2)], "New");
+    }
+
+    #[test]
     fn refuse_foreign_scope_broad_modes_links_and_malformed_data_without_replacement() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("trust");
         let mut vault = TrustedDevices::open(&dir, b"one", false).unwrap().unwrap();
-        vault.update(peer(3), Some("test".into())).unwrap();
+        assert!(vault.enroll(peer(3), "test".into(), || true).unwrap());
         let path = vault.path.clone();
         let wrong = TrustedDevices::open(&dir, b"two", false)
             .unwrap()
@@ -249,6 +323,8 @@ mod tests {
         assert!(open().is_err());
         fs::remove_file(&path).unwrap();
         symlink(&wrong, &path).unwrap();
+        assert!(open().is_err());
+        fs::remove_file(&wrong).unwrap();
         assert!(open().is_err());
         fs::remove_file(&path).unwrap();
         fs::write(&path, b"invalid").unwrap();

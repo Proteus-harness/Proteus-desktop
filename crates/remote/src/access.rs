@@ -1,5 +1,5 @@
 //! Only the authenticated peer key can use a grant. Invitations, open streams
-//! and in-flight calls are always transient, even for a remembered device.
+//! and in-flight calls are transient. Each authorized key is durable.
 use iroh::{EndpointId, endpoint::Connection};
 use qrcode::{Color, QrCode};
 use std::{
@@ -13,6 +13,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{Ack, Error, TrustedDevices};
+
+mod persistence;
 
 const PAIR_LIFETIME: Duration = Duration::from_secs(5 * 60);
 pub(super) const DEVICE_LIMIT: usize = 8;
@@ -73,7 +75,6 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub route: Route,
-    pub remembered: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -91,7 +92,7 @@ pub struct Status {
     pub phase: Phase,
     pub invitation: Option<Arc<Invitation>>,
     pub devices: Vec<Device>,
-    pub can_remember: bool,
+    pub persistence_error: bool,
 }
 
 /// Live authorization shared with work queued on a blocking executor.
@@ -159,40 +160,27 @@ pub(crate) struct Access {
     invitation: Option<Arc<Invitation>>,
     grants: HashMap<EndpointId, Grant>,
     offered: bool,
-    registry: Option<TrustedDevices>,
+    // The registry serializes disk operations. A reader of live state never
+    // waits on this second mutex, including during endpoint shutdown.
+    registry: Option<Arc<Mutex<TrustedDevices>>>,
+    persistence_error: bool,
 }
 
 pub(crate) type Shared = Arc<Mutex<Access>>;
 
 impl Access {
-    pub(super) fn restored(registry: Option<TrustedDevices>) -> Self {
+    pub(super) fn restored(registry: TrustedDevices) -> Self {
         let grants: HashMap<_, _> = registry
+            .phones()
             .iter()
-            .flat_map(|store| store.phones().iter())
             .map(|(key, name)| (*key, Grant::new(name.clone())))
             .collect();
         Self {
             offered: !grants.is_empty(),
             grants,
-            registry,
+            registry: Some(Arc::new(Mutex::new(registry))),
             ..Self::default()
         }
-    }
-
-    pub(super) fn remember(&mut self, peer: EndpointId, remember: bool) -> Result<(), Error> {
-        let grant = self.grants.get(&peer).ok_or(Error::NotFound)?;
-        let registry = self.registry.as_mut().ok_or(Error::Unsupported)?;
-        registry
-            .update(peer, remember.then(|| grant.name.clone()))
-            .map_err(|_| Error::Unavailable)
-    }
-
-    pub(super) fn clear_trust(&mut self) -> Result<(), Error> {
-        if let Some(registry) = self.registry.as_mut() {
-            registry.clear().map_err(|_| Error::Unavailable)?;
-        }
-        self.close(Phase::Stopped);
-        Ok(())
     }
 
     pub fn status(&mut self) -> Status {
@@ -222,10 +210,6 @@ impl Access {
                     id: id.to_string(),
                     name: grant.name.clone(),
                     route,
-                    remembered: self
-                        .registry
-                        .as_ref()
-                        .is_some_and(|r| r.phones().contains_key(id)),
                 }
             })
             .collect::<Vec<_>>();
@@ -235,7 +219,7 @@ impl Access {
             phase: self.phase,
             invitation: self.invitation.clone(),
             devices,
-            can_remember: self.registry.is_some(),
+            persistence_error: self.persistence_error,
         }
     }
 
@@ -260,21 +244,28 @@ impl Access {
     }
 
     pub fn close(&mut self, phase: Phase) {
-        self.phase = phase;
-        if phase == Phase::Stopped {
-            self.registry = None;
+        if self.phase == Phase::Stopped {
+            return;
         }
+        self.phase = phase;
         self.host = None;
         self.invitation = None;
-        for (_, mut grant) in self.grants.drain() {
+        for grant in self.grants.values_mut() {
+            grant.live.send_replace(false);
             if let Some(link) = grant.link.take() {
                 link.close(0u32.into(), b"stopped");
             }
         }
+        // Binding can fail before the first connection. Keep the saved list
+        // available for revocation and retry, with no usable permits.
+        if phase == Phase::Stopped {
+            self.registry = None;
+            self.grants.clear();
+        }
     }
 
     pub fn issue(&mut self) -> Result<(), Error> {
-        if self.phase != Phase::Online {
+        if self.phase != Phase::Online || self.registry.is_none() {
             return Err(Error::Unavailable);
         }
         if self.grants.len() >= DEVICE_LIMIT {
@@ -299,44 +290,14 @@ impl Access {
         }
     }
 
-    pub fn pair(&mut self, peer: EndpointId, code: &str, name: &str) -> Result<(), Error> {
-        self.expire();
-        let invite = self.invitation.as_ref().ok_or(Error::Expired)?;
-        if !bool::from(invite.code.as_bytes().ct_eq(code.as_bytes())) {
-            return Err(Error::Unauthorized);
-        }
-        if self.grants.len() >= DEVICE_LIMIT {
-            return Err(Error::Busy);
-        }
-        let name = name.trim();
-        if !valid_name(name) {
-            return Err(Error::Invalid);
-        }
-        self.invitation = None;
-        self.grants
-            .entry(peer)
-            .or_insert_with(|| Grant::new(name.to_owned()));
-        Ok(())
-    }
-
-    pub fn revoke(&mut self, peer: EndpointId, disconnect: bool) -> Result<(), Error> {
-        if let Some(registry) = self.registry.as_mut() {
-            registry
-                .update(peer, None)
-                .map_err(|_| Error::Unavailable)?;
-        }
-        let mut grant = self.grants.remove(&peer).ok_or(Error::NotFound)?;
-        if disconnect && let Some(link) = grant.link.take() {
-            link.close(0u32.into(), b"revoked");
-        }
-        Ok(())
-    }
-
     pub fn paired(&self, peer: EndpointId) -> bool {
-        self.grants.contains_key(&peer)
+        !matches!(self.phase, Phase::Stopped | Phase::Failed) && self.grants.contains_key(&peer)
     }
 
     pub fn authorize(&mut self, connection: &Connection) -> Result<Permit, Error> {
+        if matches!(self.phase, Phase::Stopped | Phase::Failed) {
+            return Err(Error::Unauthorized);
+        }
         let grant = self
             .grants
             .get_mut(&connection.remote_id())

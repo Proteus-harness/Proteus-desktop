@@ -1,5 +1,5 @@
-//! Remote access is a lease on the current core, never a profile draft.
-//! A saved grant can reconnect without issuing a fresh invitation.
+//! The local Core owns the live transport. A saved device can reconnect
+//! to the same project and profile without a fresh invitation.
 use super::{
     PageId, SettingsView,
     widgets::{Tone, card, chip, hashed_id},
@@ -73,7 +73,7 @@ impl SettingsView {
             .flatten()
     }
 
-    fn phone_state(&self, cx: &App) -> (bool, Option<&'static str>) {
+    fn phone_state(&self, cx: &App) -> (bool, Option<&'static str>, bool) {
         self.workspace
             .read_with(cx, |workspace, _| workspace.windows.phone_state())
             .unwrap_or_default()
@@ -103,6 +103,7 @@ impl SettingsView {
                             (
                                 state.phase,
                                 state.devices,
+                                state.persistence_error,
                                 state.invitation.map(|invite| invite.remaining().as_secs()),
                             )
                         });
@@ -124,12 +125,7 @@ impl SettingsView {
     fn enable_phone(&mut self, cx: &mut Context<Self>) {
         let result = self
             .workspace
-            .update(cx, |workspace, cx| {
-                let api = workspace.api().ok_or("Сначала откройте чат Proteus.")?;
-                workspace
-                    .windows
-                    .enable_phone(api, workspace.workspace_path.clone(), cx)
-            })
+            .update(cx, |workspace, cx| workspace.enable_phone_access(cx))
             .unwrap_or(Err("Окно закрыто."));
         if let Err(message) = result {
             self.show_feedback(message, true, cx);
@@ -142,7 +138,12 @@ impl SettingsView {
     pub(super) fn phone_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
         let status = self.phone_service(cx).map(|service| service.status());
-        let (busy, problem) = self.phone_state(cx);
+        let (busy, problem, available) = self.phone_state(cx);
+        let problem = problem.or_else(|| {
+            status.as_ref().is_some_and(|state| state.persistence_error).then_some(
+                "Не удалось сохранить привязки. Проверьте права на папку phones в настройках Proteus и повторите попытку.",
+            )
+        });
         let phase = status
             .as_ref()
             .map(|status| status.phase)
@@ -163,7 +164,7 @@ impl SettingsView {
         } else {
             kit::button("phone-enable")
                 .faded_label("Включить доступ")
-                .disabled(busy)
+                .disabled(busy || !available)
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.enable_phone(cx)))
         };
@@ -176,7 +177,11 @@ impl SettingsView {
             .child(div().ml_auto().child(action));
         let lead = v_flex().w_full().p_4().gap_2().child(heading)
             .child(div().text_sm().text_color(muted).child("На телефоне можно читать чаты Proteus, отправлять задачи, останавливать ответы и подтверждать действия."))
-            .child(div().text_xs().text_color(muted).child("Пока вы в отъезде, оставьте компьютер включённым и Proteus открытым. По умолчанию телефон привязан до перезапуска. Отключение доступа удаляет все привязки."));
+            .child(div().text_xs().text_color(muted).child(if available {
+                "Телефон подключится снова, когда вы откроете этот проект с тем же профилем. Для удалённой работы оставьте компьютер включённым и Proteus открытым."
+            } else {
+                "Для подключения телефона нужен локальный проект Proteus. При запуске с --origin нельзя подтвердить постоянного владельца сервера."
+            }));
         let mut page = vec![card([lead.into_any_element()], cx)];
         if let Some(problem) = problem {
             page.push(
@@ -188,6 +193,19 @@ impl SettingsView {
             );
         }
         if let Some(status) = status {
+            if status.phase == Phase::Failed {
+                page.push(
+                    h_flex()
+                        .child(
+                            kit::button("phone-retry")
+                                .faded_label("Повторить запуск")
+                                .small()
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.enable_phone(cx))),
+                        )
+                        .into_any_element(),
+                );
+            }
             if status.phase == Phase::Online {
                 if let Some(invite) = status.invitation {
                     let secs = invite.remaining().as_secs().max(1);
@@ -234,7 +252,6 @@ impl SettingsView {
                 }
             }
             if !status.devices.is_empty() {
-                let can_remember = status.can_remember;
                 page.push(
                     v_flex()
                         .gap_2()
@@ -243,14 +260,12 @@ impl SettingsView {
                             status
                                 .devices
                                 .into_iter()
-                                .map(|device| self.phone_device(device, busy, can_remember,cx)),
+                                .map(|device| self.phone_device(device, busy, cx)),
                             cx,
                         ))
-                        .child(div().text_xs().text_color(muted).child(if can_remember {
-                            "Запомненные телефоны получают доступ при запуске Proteus с теми же проектом и профилем. Ключ компьютера и список устройств хранятся в личной папке на этом ПК."
-                        } else {
-                            "Для этого подключения доступны только временные привязки."
-                        }))
+                        .child(div().text_xs().text_color(muted).child(
+                            "«Отозвать» удаляет привязку выбранного телефона. «Отключить доступ» удаляет все привязки этого проекта и профиля.",
+                        ))
                         .into_any_element(),
                 );
             }
@@ -272,20 +287,13 @@ impl SettingsView {
         page
     }
 
-    fn phone_device(
-        &self,
-        device: Device,
-        busy: bool,
-        can_remember: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn phone_device(&self, device: Device, busy: bool, cx: &Context<Self>) -> AnyElement {
         let (label, tone) = match device.route {
             Route::Direct => ("Напрямую", Tone::Success),
             Route::Relay => ("Через ретранслятор", Tone::Accent),
             Route::Offline => ("Не в сети", Tone::Muted),
         };
         let id = device.id;
-        let remember_id = id.clone();
         h_flex()
             .px_4()
             .py_3()
@@ -307,23 +315,6 @@ impl SettingsView {
                     ),
             )
             .child(chip(label, tone, cx))
-            .children(can_remember.then(|| {
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_sm().child("Запомнить телефон"))
-                    .child(
-                        kit::Switch::new(hashed_id("phone-remember", &remember_id))
-                            .disabled(busy)
-                            .checked(device.remembered)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.change_phone(
-                                    PhoneChange::Remember(remember_id.clone(), *checked),
-                                    cx,
-                                );
-                            })),
-                    )
-            }))
             .child(
                 kit::button(hashed_id("phone-revoke", &id))
                     .disabled(busy)

@@ -213,20 +213,55 @@ impl Backend for Fixture {
     }
 }
 
-async fn local() -> Endpoint {
+fn local_builder() -> iroh::endpoint::Builder {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .alpns(vec![ALPN.to_vec()])
         .bind_addr("127.0.0.1:0")
         .unwrap()
-        .bind()
-        .await
-        .unwrap()
 }
 
-async fn start(server: &Endpoint, backend: Arc<Fixture>, direct: bool) -> Service {
+async fn local() -> Endpoint {
+    local_builder().bind().await.unwrap()
+}
+
+async fn revoke(service: &Service, device: &Endpoint) {
+    let devices = service.devices();
+    let id = device.id().to_string();
+    tokio::task::spawn_blocking(move || devices.revoke(&id))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn start(backend: Arc<Fixture>, direct: bool) -> (tempfile::TempDir, Endpoint, Service) {
+    let base = tempfile::tempdir().unwrap();
+    let registry = TrustedDevices::open(&base.path().join("devices"), b"test-profile", false)
+        .unwrap()
+        .unwrap();
+    let (endpoint, service) = listener(backend, direct, registry).await;
+    (base, endpoint, service)
+}
+
+async fn listener(
+    backend: Arc<Fixture>,
+    direct: bool,
+    registry: TrustedDevices,
+) -> (Endpoint, Service) {
+    let builder = if direct {
+        local_builder()
+    } else {
+        crate::dns::internet()
+            .alpns(vec![ALPN.to_vec()])
+            .clear_ip_transports()
+    };
+    let server = builder
+        .secret_key(registry.identity())
+        .bind()
+        .await
+        .unwrap();
     let (stop, signal) = watch::channel(false);
-    let access = Arc::new(Mutex::new(Access::default()));
+    let access = Arc::new(Mutex::new(Access::restored(registry)));
     let shared = access.clone();
     let endpoint = server.clone();
     tokio::spawn(async move {
@@ -234,7 +269,7 @@ async fn start(server: &Endpoint, backend: Arc<Fixture>, direct: bool) -> Servic
     });
     let service = Service { access, stop };
     timeout(Duration::from_secs(if direct { 5 } else { 40 }), async {
-        while service.status().invitation.is_none() {
+        while service.status().phase != Phase::Online {
             sleep(Duration::from_millis(20)).await;
         }
     })
@@ -251,7 +286,7 @@ async fn start(server: &Endpoint, backend: Arc<Fixture>, direct: bool) -> Servic
         }
         panic!("no available route");
     });
-    service
+    (server, service)
 }
 
 fn invitation(service: &Service) -> Value {
@@ -311,11 +346,10 @@ async fn viewer_count(fixture: &Fixture, expected: usize) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
-    let server = local().await;
     let client = local().await;
     let other = local().await;
     let fixture = Arc::new(Fixture::default());
-    let service = start(&server, fixture.clone(), true).await;
+    let (_base, server, service) = start(fixture.clone(), true).await;
     let target = server.addr();
     let peer = client.connect(target.clone(), ALPN).await.unwrap();
     let stranger = other.connect(target.clone(), ALPN).await.unwrap();
@@ -363,7 +397,7 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(rpc(&reconnected, list.clone()).await["type"], "chats");
     let mut watch = open(&reconnected, json!({"op":"watch","chat":CHAT})).await;
     next_state(&mut watch).await;
-    assert!(service.revoke(&client.id().to_string()));
+    revoke(&service, &client).await;
     viewer_count(&fixture, 0).await;
     assert!(service.status().devices.is_empty());
     let denied = client.connect(target, ALPN).await.unwrap();
@@ -390,10 +424,9 @@ async fn settings_and_uploads_respect_limits_and_deduplicate_the_entire_body() {
         .await
         .unwrap()
     }
-    let server = local().await;
     let client = local().await;
     let fixture = Arc::new(Fixture::default());
-    let service = start(&server, fixture.clone(), true).await;
+    let (_base, server, service) = start(fixture.clone(), true).await;
     let peer = client.connect(server.addr(), ALPN).await.unwrap();
     let options = json!({"op":"options","chat":CHAT});
     let mut change = json!({"op":"set_option","chat":CHAT,"setting":"server","value":"Orion","id":Uuid::from_u128(1)});
@@ -429,9 +462,8 @@ async fn settings_and_uploads_respect_limits_and_deduplicate_the_entire_body() {
 
 #[tokio::test]
 async fn cancel_invitation_and_forget_are_immediate() {
-    let server = local().await;
     let client = local().await;
-    let service = start(&server, Arc::default(), true).await;
+    let (_base, server, service) = start(Arc::default(), true).await;
     let peer = client.connect(server.addr(), ALPN).await.unwrap();
     let pair = invitation(&service);
     service.cancel_invitation();
@@ -451,13 +483,7 @@ async fn cancel_invitation_and_forget_are_immediate() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Requires the public iroh relay. Only the synthetic fixture is exposed."]
 async fn public_relay_without_direct_transport() {
-    let server = crate::dns::internet()
-        .alpns(vec![ALPN.to_vec()])
-        .clear_ip_transports()
-        .bind()
-        .await
-        .unwrap();
-    let service = start(&server, Arc::default(), false).await;
+    let (_base, server, service) = start(Arc::default(), false).await;
     let client = crate::dns::internet()
         .clear_ip_transports()
         .bind()
@@ -496,18 +522,8 @@ async fn android_interop() {
     );
     assert!(path.is_absolute());
     let direct = std::env::var_os("PROTEUS_TEST_USE_RELAY").is_none();
-    let server = if direct {
-        local().await
-    } else {
-        crate::dns::internet()
-            .alpns(vec![ALPN.to_vec()])
-            .clear_ip_transports()
-            .bind()
-            .await
-            .unwrap()
-    };
     let fixture = Arc::new(Fixture::default());
-    let service = start(&server, fixture.clone(), direct).await;
+    let (_base, server, service) = start(fixture.clone(), direct).await;
     let address = server.addr();
     let invite = service.status().invitation.unwrap();
     if direct {
@@ -550,84 +566,137 @@ async fn android_interop() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn persistent_peer_reconnects_to_same_identity_without_reopening_pairing() {
-    async fn reopen(registry: TrustedDevices) -> (Endpoint, Service) {
-        let server = Endpoint::builder(presets::Minimal)
-            .secret_key(registry.identity())
-            .relay_mode(RelayMode::Disabled)
-            .alpns(vec![ALPN.to_vec()])
-            .bind_addr("127.0.0.1:0")
-            .unwrap()
-            .bind()
-            .await
-            .unwrap();
-        let (stop, signal) = watch::channel(false);
-        let access = Arc::new(Mutex::new(Access::restored(Some(registry))));
-        let listener = server.clone();
-        let shared = access.clone();
-        tokio::spawn(async move {
-            transport::accept(
-                &listener,
-                shared,
-                Arc::new(Fixture::default()),
-                signal,
-                true,
-            )
-            .await;
-        });
-        let service = Service { access, stop };
-        timeout(Duration::from_secs(5), async {
-            while service.status().phase != Phase::Online {
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        (server, service)
-    }
-    let base = tempfile::tempdir().unwrap();
+    let (base, server, service) = start(Arc::default(), true).await;
     let directory = base.path().join("devices");
     let load = |restore| TrustedDevices::open(&directory, b"test-profile", restore).unwrap();
-    let (server, service) = reopen(load(false).unwrap()).await;
     let id = server.id();
     let phone = local().await;
     let guest = local().await;
     let peer = phone.connect(server.addr(), ALPN).await.unwrap();
     assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
-    assert!(!service.status().devices[0].remembered);
-    service
-        .devices()
-        .remember(&phone.id().to_string(), true)
+    // The registry must already be physically published on receiving the ACK.
+    let saved = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
         .unwrap();
-    assert!(service.status().devices[0].remembered);
+    let record: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(record["phones"][phone.id().to_string()], "Fixture");
     service.issue_invitation().unwrap();
     let other = guest.connect(server.addr(), ALPN).await.unwrap();
     assert_eq!(rpc(&other, invitation(&service)).await["type"], "paired");
-    let old = service.devices();
+    let stale = service.devices();
     drop(service);
     server.close().await;
-    assert!(old.remember(&phone.id().to_string(), false).is_err());
-    let (server, service) = reopen(load(true).unwrap()).await;
+    assert!(stale.revoke(&phone.id().to_string()).is_err());
+    assert!(stale.clear().is_err());
+    let (server, service) = listener(Arc::default(), true, load(true).unwrap()).await;
+    assert_eq!(server.id(), id);
+    assert!(service.status().invitation.is_none());
+    assert_eq!(service.status().devices.len(), 2);
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    let other = guest.connect(server.addr(), ALPN).await.unwrap();
+    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
+    assert_eq!(rpc(&other, json!({"op":"list"})).await["type"], "chats");
+    revoke(&service, &phone).await;
+    drop(service);
+    server.close().await;
+
+    let (server, service) = listener(Arc::default(), true, load(true).unwrap()).await;
     assert_eq!(server.id(), id);
     assert!(service.status().invitation.is_none());
     assert_eq!(service.status().devices.len(), 1);
     let peer = phone.connect(server.addr(), ALPN).await.unwrap();
     let other = guest.connect(server.addr(), ALPN).await.unwrap();
-    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
     assert_eq!(
-        rpc(&other, json!({"op":"list"})).await["code"],
+        rpc(&peer, json!({"op":"list"})).await["code"],
         "unauthorized"
     );
-    service
-        .devices()
-        .remember(&phone.id().to_string(), false)
-        .unwrap();
-    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
-    service
-        .devices()
-        .remember(&phone.id().to_string(), true)
-        .unwrap();
-    assert!(service.revoke(&phone.id().to_string()));
+    assert_eq!(rpc(&other, json!({"op":"list"})).await["type"], "chats");
+    assert_eq!(rpc(&other, json!({"op":"forget"})).await["type"], "ok");
+    assert!(!saved.exists());
     drop(service);
     server.close().await;
     assert!(load(true).is_none());
+    assert_ne!(load(false).unwrap().identity().public(), id);
+    tokio::join!(phone.close(), guest.close());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vault_failure_never_acknowledges_a_temporary_pairing_or_forgets_existing_grants() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let (base, server, service) = start(Arc::default(), true).await;
+    let directory = base.path().join("devices");
+    let phone = local().await;
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    let ticket = invitation(&service);
+    let mode = |bits| fs::set_permissions(&directory, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o755);
+    assert_eq!(rpc(&peer, ticket.clone()).await["code"], "persistence");
+    assert!(service.status().persistence_error);
+    assert!(service.status().devices.is_empty());
+    assert_eq!(
+        rpc(&peer, json!({"op":"list"})).await["code"],
+        "unauthorized"
+    );
+    mode(0o700);
+    assert_eq!(rpc(&peer, ticket).await["type"], "paired");
+    assert!(!service.status().persistence_error);
+    mode(0o755);
+    assert_eq!(
+        rpc(&peer, json!({"op":"forget"})).await["code"],
+        "persistence"
+    );
+    assert_eq!(service.devices().clear(), Err(Error::Persistence));
+    assert_eq!(
+        service.devices().revoke(&phone.id().to_string()),
+        Err(Error::Persistence)
+    );
+    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
+    mode(0o700);
+    drop(service);
+    server.close().await;
+    let registry = TrustedDevices::open(&directory, b"test-profile", true)
+        .unwrap()
+        .unwrap();
+    let (server, service) = listener(Arc::default(), true, registry).await;
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    assert_eq!(rpc(&peer, json!({"op":"list"})).await["type"], "chats");
+    service.devices().clear().unwrap();
+    assert_eq!(service.status().phase, Phase::Stopped);
+    assert!(
+        TrustedDevices::open(&directory, b"test-profile", true)
+            .unwrap()
+            .is_none()
+    );
+    drop(service);
+    tokio::join!(server.close(), phone.close());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_invitation_accepts_only_one_concurrent_device() {
+    let (base, server, service) = start(Arc::default(), true).await;
+    let one = local().await;
+    let two = local().await;
+    let a = one.connect(server.addr(), ALPN).await.unwrap();
+    let b = two.connect(server.addr(), ALPN).await.unwrap();
+    let ticket = invitation(&service);
+    let (left, right) = tokio::join!(rpc(&a, ticket.clone()), rpc(&b, ticket));
+    let owner = if left["type"] == "paired" {
+        assert_eq!(right["code"], "expired");
+        one.id()
+    } else {
+        assert_eq!(right["type"], "paired");
+        assert_eq!(left["code"], "expired");
+        two.id()
+    };
+    assert_eq!(service.status().devices[0].id, owner.to_string());
+    drop(service);
+    tokio::join!(server.close(), one.close(), two.close());
+    let registry = TrustedDevices::open(&base.path().join("devices"), b"test-profile", true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(registry.phones().len(), 1);
+    assert!(registry.phones().contains_key(&owner));
 }

@@ -82,15 +82,11 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(backend: Arc<dyn Backend>) -> std::io::Result<Self> {
-        Self::with_registry(backend, None)
-    }
-
     pub fn with_registry(
         backend: Arc<dyn Backend>,
-        registry: Option<TrustedDevices>,
+        registry: TrustedDevices,
     ) -> std::io::Result<Self> {
-        let identity = registry.as_ref().map(TrustedDevices::identity);
+        let identity = registry.identity();
         let access = Arc::new(Mutex::new(Access::restored(registry)));
         let (stop, signal) = watch::channel(false);
         let shared = access.clone();
@@ -128,10 +124,6 @@ impl Service {
     pub fn devices(&self) -> Devices {
         Devices(self.access.clone())
     }
-
-    pub fn revoke(&self, id: &str) -> bool {
-        self.devices().revoke(id).is_ok()
-    }
 }
 
 /// This handle can perform disk work off the UI thread. It cannot keep the
@@ -140,18 +132,13 @@ impl Service {
 pub struct Devices(Shared);
 
 impl Devices {
-    pub fn remember(&self, id: &str, enabled: bool) -> Result<(), Error> {
-        let peer = id.parse().map_err(|_| Error::Invalid)?;
-        self.0.lock().unwrap().remember(peer, enabled)
-    }
-
     pub fn revoke(&self, id: &str) -> Result<(), Error> {
         let peer = id.parse().map_err(|_| Error::Invalid)?;
-        self.0.lock().unwrap().revoke(peer, true)
+        Access::revoke(&self.0, peer, true)
     }
 
     pub fn clear(&self) -> Result<(), Error> {
-        self.0.lock().unwrap().clear_trust()
+        Access::clear_trust(&self.0)
     }
 }
 

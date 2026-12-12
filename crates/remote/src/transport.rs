@@ -14,7 +14,7 @@ use tokio::{
 
 use crate::{
     ALPN, Ack, Action, Backend, Error, Permit, Phase, Updates,
-    access::Shared,
+    access::{Access, Shared},
     protocol::{MAX_FRAME, Reply, Request, valid_id},
 };
 
@@ -29,12 +29,11 @@ pub(crate) async fn serve(
     access: Shared,
     backend: Arc<dyn Backend>,
     mut stop: watch::Receiver<bool>,
-    identity: Option<iroh::SecretKey>,
+    identity: iroh::SecretKey,
 ) {
-    let mut builder = crate::dns::internet().alpns(vec![ALPN.to_vec()]);
-    if let Some(key) = identity {
-        builder = builder.secret_key(key);
-    }
+    let builder = crate::dns::internet()
+        .alpns(vec![ALPN.to_vec()])
+        .secret_key(identity);
     let bind = builder.bind();
     let endpoint = tokio::select! {
         _ = stop.changed() => return,
@@ -102,7 +101,9 @@ pub(super) async fn accept(
             }
         }
     }
-    host.access.lock().unwrap().close(Phase::Stopped);
+    // A normal shutdown already transitioned to Stopped. An unexpected
+    // listener exit offers retry without discarding the saved devices.
+    host.access.lock().unwrap().close(Phase::Failed);
 }
 
 impl Host {
@@ -155,11 +156,19 @@ impl Host {
             .map_err(|_| Error::Invalid)??;
         let peer = conn.remote_id();
         if let Request::Pair { code, name } = header.request {
-            {
-                let mut access = self.access.lock().unwrap();
-                access.pair(peer, &code, &name)?;
-                access.authorize(conn)?;
-            }
+            let access = self.access.clone();
+            let slot = self
+                .requests
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| Error::Busy)?;
+            task::spawn_blocking(move || {
+                let _slot = slot;
+                Access::pair(&access, peer, &code, &name)
+            })
+            .await
+            .map_err(|_| Error::Persistence)??;
+            self.access.lock().unwrap().authorize(conn)?.check()?;
             return send_frame(send, &Reply::Paired { name: "Proteus" }).await;
         }
 
@@ -186,9 +195,17 @@ impl Host {
             Request::Watch { chat } if valid_id(&chat) => self.watch(chat, send, permit).await,
             Request::Forget {} => {
                 let access = self.access.clone();
-                task::spawn_blocking(move || access.lock().unwrap().revoke(peer, false))
-                    .await
-                    .map_err(|_| Error::Unavailable)??;
+                let slot = self
+                    .requests
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Busy)?;
+                task::spawn_blocking(move || {
+                    let _slot = slot;
+                    Access::revoke(&access, peer, false)
+                })
+                .await
+                .map_err(|_| Error::Persistence)??;
                 send_frame(send, &Ack::Ok).await
             }
             Request::List {} => {
