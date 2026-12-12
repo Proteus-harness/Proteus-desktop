@@ -237,7 +237,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.resolved = []
         self.built = []
         self.executed = []
-        for name in ("source_resolver", "limit", "build_binary", "prepare_desktop", "run", "install_file",
+        for name in ("source_resolver", "limit", "build_binary", "prepare_desktop", "prepare_tui", "run", "install_file",
                      "install_component_notices", "assemble_modules", "require_node", "source_record", "version"):
             patcher = patch.object(self.portable, name)
             setattr(self, name, patcher.start())
@@ -248,6 +248,10 @@ class PortableSelectionTests(unittest.TestCase):
         self.prepare_desktop.side_effect = lambda root, flags, env: {
             **(os.environ if env is None else env), "ZIG": "/prepared/zig",
         }
+        self.prepare_tui.side_effect = lambda desktop, source, build, env: {
+            **(os.environ if env is None else env), "OPENTUI_LIB_DIR": str(source / "native"),
+        }
+        self.install_component_notices.side_effect = self.notices
         self.run.side_effect = self.fake_run
         self.install_file.side_effect = self.copy_file
         self.version.return_value = "9.0.0"
@@ -269,7 +273,9 @@ class PortableSelectionTests(unittest.TestCase):
             path.write_text("old " + name)
             if name.startswith("bin/") or "/bin/" in name or name in ("proteus-native", "install-shortcut"):
                 path.chmod(0o755)
-        for name in self.portable.SOURCE_NAMES.values():
+        # Old, otherwise complete bundle, built before Core included the TUI.
+        names = [self.portable.SOURCE_NAMES[c] for c in self.portable.COMPONENTS]
+        for name in names:
             path = base / "share/licenses" / name / "LICENSE"
             path.parent.mkdir(parents=True)
             path.write_text("old license " + name)
@@ -278,7 +284,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.write_json(base / "share/modules/old/module.json", {"command": ["bin/old-module"]})
         self.write_json(base / "share/release-sources.json", {
             "version": "1.2.3", "desktop_protocol": 4, "desktop_features": [], "sources": {name: {"commit": "old-" + name}
-                                                 for name in self.portable.SOURCE_NAMES.values()},
+                                                 for name in names},
         })
 
     @staticmethod
@@ -298,6 +304,14 @@ class PortableSelectionTests(unittest.TestCase):
         if name == "extensions" and not (root / "packages/new/extension.json").exists():
             self.write_json(root / "packages/new/extension.json", {"protocol": 4})
         return root
+
+    def notices(self, stage, name, root):
+        from component_names import TUI_AUDIO_LICENSE
+        dest = stage / "share/licenses" / name
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "LICENSE").write_text("fixture notice")
+        if name == "Proteus-tui":
+            self.copy_file(root / TUI_AUDIO_LICENSE, dest / TUI_AUDIO_LICENSE)
 
     def fake_build(self, root, package, binary, flags, manifest, *, environ=None):
         self.built.append((package, flags))
@@ -344,6 +358,8 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertEqual(env["CARGO_PROFILE_RELEASE_STRIP"], "none")
         self.assertEqual(self.build_binary.call_args.kwargs["environ"]["CARGO_TARGET_DIR"], target)
         self.assertEqual(self.resolved, [])
+        self.prepare_tui.assert_not_called()
+        self.assertFalse((self.portable.PORTABLE / "bin/proteus-tui").exists())
         self.run.assert_not_called()
         self.assemble_modules.assert_not_called()
         self.require_node.assert_not_called()
@@ -375,9 +391,40 @@ class PortableSelectionTests(unittest.TestCase):
         self.assertFalse(self.portable.PORTABLE.exists())
         self.assertEqual(
             {build.args[1]: build.kwargs["environ"]["CARGO_TARGET_DIR"]
-             for build in self.build_binary.call_args_list},
+             for build in self.build_binary.call_args_list if build.args[1] != "proteus-tui"},
             {"proteus-core": str(target / "core"), "proteus-native": str(target)},
         )
+        self.prepare_tui.assert_called_once()
+
+    def test_core_refresh_adds_native_frontend_and_reuses_it_offline(self):
+        config = self.root / "harness/configs/profile"
+        config.parent.mkdir(parents=True)
+        config.write_text("Core profile")
+        subprocess.run(["git", "init", "-q"], cwd=config.parents[1], check=True)
+        subprocess.run(["git", "add", "configs/profile"], cwd=config.parents[1], check=True)
+        def split(programs, debug_root):
+            programs = {item.name: item for item in programs}
+            self.assertEqual(set(programs), {"proteus", "proteus-tui"})
+            programs["proteus-tui"].write_bytes(b"stripped client")
+            return set(programs.values())
+        with patch.object(self.portable, "split_symbols", side_effect=split):
+            self.invoke("--components", "core")
+        self.assertEqual(self.resolved, ["harness", "tui"])
+        self.assertEqual(self.built, [("proteus-core", ["--release"]), ("proteus-tui", ["--release"])])
+        workspace = self.root / "tui/packages/cli-rs"
+        self.assertEqual(self.build_binary.call_args.args, (
+            workspace, "proteus-tui", "proteus-tui", ["--release"], workspace / "crates/cli/Cargo.toml"))
+        record = self.record()
+        self.assertEqual(record["build_components"], ["core"])
+        self.assertEqual(record["sources"]["Proteus-tui"]["commit"], "current-Proteus-tui")
+        self.assertEqual(record["binary_sha256"]["proteus-tui"], hashlib.sha256(b"stripped client").hexdigest())
+        self.assertEqual(record["module_sdk_source"]["commit"], "old-Proteus-core")
+        self.assertFalse((self.base / "bin/proteus-tui").exists())
+        for operation in (self.source_resolver, self.prepare_tui, self.build_binary, self.run):
+            operation.side_effect = AssertionError("unexpected build or source fetch")
+        self.invoke("--reuse-binaries", base=self.portable.PORTABLE)
+        self.assertEqual(self.record(), record)
+        self.assertEqual((self.portable.PORTABLE / "bin/proteus-tui").read_bytes(), b"stripped client")
 
     def test_extension_only_never_builds_desktop_or_resolves_core_and_replaces_assets(self):
         self.invoke("--components", "extensions")
@@ -617,11 +664,6 @@ class PortableSelectionTests(unittest.TestCase):
                        for name in self.portable.SOURCE_NAMES.values()}}
         def metadata(stage, *roots):
             self.write_json(stage / "share/release-sources.json", full_record)
-        def notices(stage, name, root):
-            path = stage / "share/licenses" / name
-            path.mkdir(parents=True)
-            (path / "LICENSE").write_text("fixture notice")
-        self.install_component_notices.side_effect = notices
         def core(stage, root, flags, env):
             self.fake_build(root, "proteus-core", "proteus", flags, root / "Cargo.toml",
                             environ=env)
@@ -634,8 +676,8 @@ class PortableSelectionTests(unittest.TestCase):
         with patch.object(self.portable, "install_core", side_effect=core), \
              patch.object(self.portable, "write_manifest", side_effect=metadata):
             self.invoke("--full", base=unused)
-        self.assertEqual([name for name, flags in self.built], ["proteus-native", "proteus-core"])
-        self.assertEqual(self.resolved, ["harness", "modules", "extensions"])
+        self.assertEqual([name for name, flags in self.built], ["proteus-native", "proteus-core", "proteus-tui"])
+        self.assertEqual(self.resolved, ["harness", "modules", "extensions", "tui"])
         self.assertEqual(len(self.executed), 2)
         self.assertNotIn("build_mode", self.record())
 
@@ -676,6 +718,10 @@ class PortableSelectionTests(unittest.TestCase):
         manifest = core / "crates/proteus-core/Cargo.toml"
         manifest.parent.mkdir(parents=True)
         manifest.touch()
+        tui = self.root / "tui source"
+        marker = tui / "packages/cli-rs/crates/cli/Cargo.toml"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
         tools = self.root / "inert tools"
         tools.mkdir()
         cargo = tools / "cargo"
@@ -686,7 +732,8 @@ class PortableSelectionTests(unittest.TestCase):
             [sys.executable, script, "--components", "core", "--base", self.base],
             cwd=self.root, capture_output=True, text=True, timeout=10,
             env={"PATH": str(tools), "PYTHONPATH": str(SCRIPTS), "HOME": str(self.root),
-                 "PROTEUS_HARNESS_SOURCE": str(core), "PROTEUS_BUILD_SHARE": "100",
+                 "PROTEUS_HARNESS_SOURCE": str(core), "PROTEUS_TUI_SOURCE": str(tui),
+                 "PROTEUS_BUILD_SHARE": "100",
                  "CARGO_NET_OFFLINE": "true", "PYTHONDONTWRITEBYTECODE": "1"},
         )
         self.assertEqual(result.returncode, 101, result.stderr)

@@ -11,12 +11,30 @@ from runtime_paths import (binary_paths, desktop_compatibility, extension_manife
 from storage_compatibility import verify_storage
 from extension_packages import source_packages
 
-from component_names import DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, SOURCE_NAMES, primary_license_files
+from component_names import (DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, OPENTUI_NOTICES, SOURCE_NAMES,
+                             TUI_AUDIO_LICENSE, TUI_BINARY, primary_license_files)
 
-COMPONENTS = tuple(SOURCE_NAMES)
+COMPONENTS = tuple(name for name in SOURCE_NAMES if name != "tui")
 # Owned Cargo executables; unlike module workers they have no package manifest.
 COMPONENT_BINARIES = {"core": "proteus", "desktop": "proteus-native"}
 READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
+
+
+def verify_tui_files(base, record):
+    """Permit legacy bundles only when they have no signs of an installed TUI."""
+    name = SOURCE_NAMES["tui"]
+    client = base / "bin" / TUI_BINARY
+    notices = base / "share/licenses" / name
+    if (name not in record["sources"] and TUI_BINARY not in record.get("binary_sha256", {})
+            and not client.exists() and not client.is_symlink() and not notices.exists()):
+        return
+    if not isinstance(record["sources"][name]["commit"], str):
+        raise ValueError(f"missing source provenance for {name}")
+    if client.is_symlink() or not client.is_file() or not os.access(client, os.X_OK):
+        raise ValueError(f"missing native executable: bin/{TUI_BINARY}")
+    for path in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICES)):
+        if not (notices / path).is_file():
+            raise ValueError(f"missing notice for {name}: {path}")
 
 
 def read_record(base, *, verify_compatibility=False, desktop_update=None, retain_desktop=False):
@@ -36,7 +54,9 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
         if any(not (base / "share" / name).is_dir()
                for name in ("configs", "modules", "extensions", "licenses", "icons")):
             raise ValueError("missing runtime assets")
-        for name in SOURCE_NAMES.values():
+        verify_tui_files(base, record)
+        for component in COMPONENTS:
+            name = SOURCE_NAMES[component]
             if not isinstance(record["sources"][name]["commit"], str):
                 raise ValueError("missing source provenance")
             notices = base / "share/licenses" / name

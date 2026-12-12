@@ -47,7 +47,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         template = tempfile.TemporaryDirectory(prefix="proteus-release-template-")
         cls.addClassCleanup(template.cleanup)
         cls.template = Path(template.name)
-        cls.components = ("harness", "modules", "extensions")
+        cls.components = ("harness", "modules", "extensions", "tui")
         roots = {name: cls.template / name for name in ("desktop", *cls.components)}
         for path in roots.values():
             path.mkdir()
@@ -454,6 +454,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             "Proteus-core": self.source["harness"],
             "Proteus-modules": self.source["modules"],
             "Proteus-desktop-extensions": self.source["extensions"],
+            "Proteus-tui": self.source["tui"],
         }
         protocol = self.desktop / "src/declarative/protocol/advertised.rs"
         protocol.parent.mkdir(parents=True)
@@ -838,6 +839,7 @@ class MetadataTests(unittest.TestCase):
                     "src/ui/theme/palettes/SOURCES.json",
                 }),
                 "core": ("Proteus-core", {"LICENSE"}),
+                "tui": ("Proteus-tui", {"LICENSE", "packages/cli-rs/assets/audio/LICENSE"}),
                 "modules": ("Proteus-modules", {
                     "LICENSE", "tool/codex-patch/LICENSE", "tool/codex-patch/NOTICE",
                     "hook/codex-context-preparation/src/upstream/LICENSE",
@@ -855,6 +857,12 @@ class MetadataTests(unittest.TestCase):
                     source.write_text(contents)
                     expected[f"{repository}/{relative}"] = contents
             stage = base / "portable"
+            native = base / "opentui"
+            (native / "licenses").mkdir(parents=True)
+            for name in portable.OPENTUI_NOTICES:
+                contents = f"notice {name}"
+                (native / "licenses" / name).write_text(contents)
+                expected[f"Proteus-tui/opentui/{name}"] = contents
             licenses = stage / "share/licenses"
             stale = licenses / "Proteus-modules/retired.txt"
             stale.parent.mkdir(parents=True)
@@ -863,7 +871,10 @@ class MetadataTests(unittest.TestCase):
                 portable, NATIVE=sources["desktop"], install_desktop=DEFAULT,
                 install_core=DEFAULT, run=DEFAULT, assemble_modules=DEFAULT,
                 write_manifest=DEFAULT,
-            ):
+                prepare_tui=DEFAULT, build_binary=DEFAULT,
+            ) as mocks:
+                mocks["prepare_tui"].return_value = {"OPENTUI_LIB_DIR": str(native)}
+                mocks["build_binary"].return_value = sources["tui"] / "LICENSE"
                 portable.assemble(stage, portable.COMPONENTS, sources, "debug")
             actual = {path.relative_to(licenses).as_posix(): path.read_text()
                       for path in licenses.rglob("*") if path.is_file()}
@@ -959,17 +970,22 @@ class GateScopeTests(unittest.TestCase):
         self.assertFalse(any('cargo' == str(arg) and 'build' in call for call in calls for arg in call))
 
     def test_release_script_tests_precede_desktop_builds_once(self):
-        sources = {name: Path('/synthetic') / name for name in ('harness', 'modules', 'extensions')}
+        sources = {name: Path('/synthetic') / name for name in ('harness', 'modules', 'extensions', 'tui')}
         suite = [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']
         for section in ('desktop', 'all', 'core', 'modules', 'extensions'):
             with self.subTest(section=section):
                 with patch.object(release, 'check_sources', return_value=(sources, '0.1.0')) as check, \
-                     patch.object(release, 'run') as run, patch.object(release, 'sdk_gate'):
+                     patch.object(release, 'run') as run, patch.object(release, 'sdk_gate'), \
+                     patch.object(release, 'tui_gate') as tui:
                     def record(command, *_args, **_settings):
                         if command == suite:
                             self.assertEqual(check.call_count, 1)
                     run.side_effect = record
                     release.gates(section)
+                    if section in ('core', 'all'):
+                        tui.assert_called_once_with(sources['tui'])
+                    else:
+                        tui.assert_not_called()
                 self.assertEqual(check.call_count, 2)
                 self.assertEqual(sum(call.args[0] == suite for call in run.call_args_list),
                                  int(section in ('desktop', 'all')))
@@ -1039,7 +1055,8 @@ class DesktopGateSourceTests(unittest.TestCase):
             env_name = "PROTEUS_EXTENSIONS_SOURCE"
             spec = {"env": env_name, "local": "../development-extensions", "marker": "package.py"}
             (root / "repositories.json").write_text(json.dumps({"extensions": spec}))
-            pins = {"harness": parent / "core", "modules": parent / "modules", "extensions": checked}
+            pins = {"harness": parent / "core", "modules": parent / "modules", "extensions": checked,
+                    "tui": parent / "tui"}
             resolved = []
 
             def observe(command, _cwd=None, **settings):
@@ -1055,6 +1072,7 @@ class DesktopGateSourceTests(unittest.TestCase):
                 patch.object(release, "SPECS", {"extensions": spec}),
                 patch.object(release, "check_sources", return_value=(pins, "0.1.0-test")) as check,
                 patch.object(release, "sdk_gate"),
+                patch.object(release, "tui_gate"),
                 patch.object(release, "run", side_effect=observe),
                 patch.dict(os.environ, {"PROTEUS_RELEASE_TAG": "v0.1.0-test"}, clear=True),
             ):

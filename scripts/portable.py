@@ -21,9 +21,11 @@ import package_record
 from sources import copy_tracked, source_resolver
 from limits import limit
 from cargo_binary import build_binary
-from component_names import DESKTOP_ENTRYPOINTS, PINNED_COMPONENTS, SOURCE_NAMES
+from component_names import (DESKTOP_ENTRYPOINTS, OPENTUI_NOTICES, PINNED_COMPONENTS,
+                             SOURCE_NAMES, TUI_BINARY)
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules, require_node
+from portable_tui import prepare_tui
 from package_publication import publish, update_lock
 from portable_state import (COMPONENTS, OPENCODE_LAUNCHER, OPENCODE_WORKER,
                             binary_hashes, clear_modules,
@@ -31,8 +33,8 @@ from portable_state import (COMPONENTS, OPENCODE_LAUNCHER, OPENCODE_WORKER,
                             verify_extension_source, COMPONENT_BINARIES)
 from runtime_paths import desktop_compatibility, portable_destination
 from release_archive import linux_archive_stem, normalize_member, open_archive
-from release_metadata import (forge_build_environment, install_component_notices,
-                              source_record, version, write_manifest)
+from release_metadata import (NOTICE_README, TUI_NOTICE, forge_build_environment,
+                              install_component_notices, source_record, version, write_manifest)
 from runtime_paths import binary_paths
 from release_symbols import split_symbols
 
@@ -90,6 +92,19 @@ def install_core(stage, core, flags, build_env):
     copy_tracked(core, "configs", stage / "share/configs", required=False)
 
 
+def install_tui(stage, source, flags, build_env):
+    environment = prepare_tui(NATIVE, source, BUILD, build_env)
+    workspace = source / "packages/cli-rs"
+    client = build_binary(workspace, TUI_BINARY, TUI_BINARY, flags,
+                          workspace / "crates/cli/Cargo.toml", environ=environment)
+    install_file(client, stage / "bin" / TUI_BINARY, True)
+    name = SOURCE_NAMES["tui"]
+    install_component_notices(stage, name, source)
+    for notice in OPENTUI_NOTICES:
+        install_file(Path(environment["OPENTUI_LIB_DIR"]) / "licenses" / notice,
+                     stage / "share/licenses" / name / "opentui" / notice)
+
+
 def split_packaged_symbols(stage, selected, debug_root):
     """Update only rebuilt programs and record their final shipped digests."""
     root = stage.resolve()
@@ -97,6 +112,8 @@ def split_packaged_symbols(stage, selected, debug_root):
     for component, binary in COMPONENT_BINARIES.items():
         if component in selected:
             programs.add(stage / "bin" / binary)
+    if "core" in selected:
+        programs.add(stage / "bin" / TUI_BINARY)
     module_programs = {}
     if "modules" in selected:
         for manifest in (stage / "share/modules").glob("*/module.json"):
@@ -127,13 +144,14 @@ def split_packaged_symbols(stage, selected, debug_root):
 
 def assemble(stage, selected, roots, profile, base_record=None):
     flags = [] if profile == "debug" else ["--release"]
-    # All four builds must keep symbols for the split below; debug inherits the caller.
+    # All builds must keep symbols for the split below; debug inherits the caller.
     build_env = {**os.environ, "CARGO_PROFILE_RELEASE_STRIP": "none"} if flags else None
     for component in selected:
         if component == "desktop":
             install_desktop(stage, flags, build_env)
         elif component == "core":
             install_core(stage, roots["core"], flags, build_env)
+            install_tui(stage, roots["tui"], flags, build_env)
         elif component == "modules":
             clear_modules(stage)
             modules = roots["modules"]
@@ -154,7 +172,6 @@ def assemble(stage, selected, roots, profile, base_record=None):
     if base_record is None:
         # Official full release metadata keeps exactly the release.py manifest schema.
         write_manifest(stage, roots)
-        from release_metadata import NOTICE_README
         (stage / "share/licenses/README.txt").write_text(NOTICE_README)
     else:
         # Reused metadata is read-only. Copy only mappings whose entries we update.
@@ -175,7 +192,8 @@ def assemble(stage, selected, roots, profile, base_record=None):
                     del record[key]
         environment_overrides = copy.copy(record.get("component_build_environment", {}))
         forge = forge_build_environment(NATIVE)
-        for component in selected:
+        sources = (*selected, "tui") if "core" in selected else selected
+        for component in sources:
             if forge:
                 environment_overrides[component] = forge
             else:
@@ -189,9 +207,16 @@ def assemble(stage, selected, roots, profile, base_record=None):
         # Preserve that source before a partial update can replace Core alone.
         if "modules" not in selected and "build_mode" not in base_record:
             record.setdefault("module_sdk_source", record["sources"][core])
-        for component in selected:
+        for component in sources:
             record["sources"][SOURCE_NAMES[component]] = source_record(
                 SOURCE_NAMES[component], roots[component])
+        if "core" in selected:
+            summary = stage / "share/licenses/README.txt"
+            if summary.is_symlink():
+                raise SystemExit("Refusing to replace a linked license summary")
+            previous = summary.read_text() if summary.is_file() else ""
+            if TUI_NOTICE not in previous:
+                summary.write_text((previous.rstrip() + "\n" if previous else "") + TUI_NOTICE)
         if "modules" in selected:
             # Only reuse Core's record if this update built it from the same checkout.
             record["module_sdk_source"] = (record["sources"][core] if "core" in selected
@@ -226,14 +251,14 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     scope = result.add_mutually_exclusive_group()
     scope.add_argument("--components", nargs="+", choices=COMPONENTS,
-                       help="components to build (default: desktop)")
+                       help="components to build (default: desktop). core includes the Rust terminal client")
     scope.add_argument("--full", action="store_true", help="explicitly build all four components")
     scope.add_argument("--reuse-binaries", action="store_true",
                        help="copy a complete ready --base intact; no builds or source resolution")
     result.add_argument("--base", type=Path, default=None,
                         help=f"ready portable (default: {forge_base} under Forge, otherwise {default_base})")
     result.add_argument("--pinned", action="store_true",
-                        help="use the recorded Core, Modules and Extensions revisions; Desktop uses this checkout")
+                        help="use the recorded Core, TUI, Modules and Extensions revisions; Desktop uses this checkout")
     result.add_argument("--forge", action="store_true",
                         help=f"use {forge_base} (run through Core's scripts/with-forge)")
     result.add_argument("--debug", action="store_true", help="use debug instead of ordinary release builds")
@@ -253,7 +278,7 @@ def main(argv=None):
     if args.reuse_binaries:
         selected = ()
     if args.pinned and not args.full:
-        arguments.error("--pinned requires --full to build Core, Modules and Extensions from their pins")
+        arguments.error("--pinned requires --full to build Core, TUI, Modules and Extensions from their pins")
     forge_active = bool(os.environ.get("PROTEUS_FORGE_BINARY"))
     if args.forge and selected and not args.plan and not forge_active:
         arguments.error("--forge builds must run through Core's scripts/with-forge")
@@ -273,25 +298,29 @@ def _ordinary_directory(directory):
     return stat.S_ISDIR(mode) and mode & (ordinary | special) == ordinary
 
 
-def _ignore_replaced_binary(base, name):
+def _ignore_replaced_binary(base, *names):
     bin_dir = base / "bin"
-    binary = bin_dir / name
     if not _ordinary_directory(bin_dir):
         return None
-    try:
-        mode = binary.lstat().st_mode
+
+    def ordinary(binary):
         # copy2 retains destination-only xattrs on an overwrite. Keep the old
         # staging path for unusual files, attributes and inherited directory ACLs.
         special = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
-        if (not stat.S_ISREG(mode) or mode & (stat.S_IRWXU | special) != stat.S_IRWXU
-                or not os.access(binary, os.R_OK)
-                or any(os.listxattr(path, follow_symlinks=False) for path in (bin_dir, binary))):
-            return None
-    except OSError:
+        try:
+            mode = binary.lstat().st_mode
+            return (stat.S_ISREG(mode) and mode & (stat.S_IRWXU | special) == stat.S_IRWXU
+                    and os.access(binary, os.R_OK)
+                    and not any(os.listxattr(path, follow_symlinks=False) for path in (bin_dir, binary)))
+        except OSError:
+            return False
+
+    omitted = tuple(name for name in names if ordinary(bin_dir / name))
+    if not omitted:
         return None
 
     def ignore(directory, _names):
-        return (name,) if Path(directory) == bin_dir else ()
+        return omitted if Path(directory) == bin_dir else ()
 
     return ignore
 
@@ -349,11 +378,13 @@ def _update(args, selected, portable):
         print(f"Base: {base}")
     pinned = getattr(args, "pinned", False)
     if pinned:
-        print("Sources: pinned Core, Modules and Extensions; Desktop uses this checkout")
+        print("Sources: pinned Core, TUI, Modules and Extensions; Desktop uses this checkout")
     if args.forge:
         print(f"Forge portable: {portable}")
     for component in COMPONENTS:
         print(f"{component}: {'build' if component in selected else 'reuse ready base'}")
+    if "core" in selected:
+        print("  core includes bin/proteus-tui (native Rust client)")
     if args.plan:
         return
     desktop_update = NATIVE if "desktop" in selected and "extensions" not in selected else None
@@ -373,7 +404,8 @@ def _update(args, selected, portable):
         resolve_source = source_resolver(pinned=pinned)
         # Modules also need the read-only Core sources for their hook SDK.
         for key, component in PINNED_COMPONENTS.items():
-            if component in selected or (component == "core" and "modules" in selected):
+            if (component in selected or (component == "core" and "modules" in selected)
+                    or (component == "tui" and "core" in selected)):
                 roots[component] = resolve_source(key)
     if "extensions" in selected and "desktop" not in selected:
         verify_extension_source(roots["extensions"], record)
@@ -384,15 +416,16 @@ def _update(args, selected, portable):
             ignore = None
             if base_input.absolute() == base:
                 if base == portable and selected and selected[0] in COMPONENT_BINARIES:
-                    first = _ignore_replaced_binary(base, COMPONENT_BINARIES[selected[0]])
-                    ignore = first
                     # These installers replace their own staged binary from
                     # source before a later package can read the stage.
-                    if first is not None and len(selected) > 1 and selected[1] in COMPONENT_BINARIES:
-                        second = _ignore_replaced_binary(base, COMPONENT_BINARIES[selected[1]])
-                        if second is not None:
-                            def ignore(directory, entries):
-                                return (*first(directory, entries), *second(directory, entries))
+                    replaced = []
+                    for component in selected:
+                        if component not in COMPONENT_BINARIES:
+                            break
+                        replaced.append(COMPONENT_BINARIES[component])
+                        if component == "core":
+                            replaced.append(TUI_BINARY)
+                    ignore = _ignore_replaced_binary(base, *replaced)
                 elif selected[:1] == ("extensions",):
                     # The first installer replaces the complete tree before any
                     # later selected component can consume it.

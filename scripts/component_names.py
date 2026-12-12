@@ -5,11 +5,21 @@ SOURCE_NAMES = {
     "core": "Proteus-core",
     "modules": "Proteus-modules",
     "extensions": "Proteus-desktop-extensions",
+    "tui": "Proteus-tui",
 }
 
 
 # repositories.json uses the historical key "harness" for the Core component.
-PINNED_COMPONENTS = {"harness": "core", "modules": "modules", "extensions": "extensions"}
+PINNED_COMPONENTS = {"harness": "core", "modules": "modules", "extensions": "extensions", "tui": "tui"}
+
+# Core and its terminal frontend form one installable unit, from two independent pins.
+TUI_BINARY = "proteus-tui"
+TUI_AUDIO_LICENSE = "packages/cli-rs/assets/audio/LICENSE"
+OPENTUI_NOTICES = (
+    "AUTHORS-LIBWEBP", "FFMPEG-SOURCE.md", "LICENSE", "LICENSE-FFMPEG", "LICENSE-GDTOA",
+    "LICENSE-GHOSTTY", "LICENSE-LCMS2", "LICENSE-LIBWEBP", "LICENSE-LLVM", "LICENSE-MINGW-W64",
+    "LICENSE-STB", "LICENSE-WUFFS", "LICENSE-YOGA", "LICENSE-ZIG", "LICENSE-ZLIB", "PATENTS-LIBWEBP",
+)
 
 
 def primary_license_files(directory):

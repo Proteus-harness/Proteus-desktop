@@ -54,6 +54,7 @@ def load_portable():
         'portable_modules': module('portable_modules', assemble=forbidden, require_node=lambda: None),
         'portable_state': state,
         'release_metadata': module('release_metadata',
+            NOTICE_README='notices', TUI_NOTICE='terminal notice',
             forge_build_environment=lambda _root: {},
             install_component_notices=forbidden, source_record=forbidden,
             version=forbidden, write_manifest=forbidden),
@@ -201,7 +202,7 @@ class PortableSerializationTests(unittest.TestCase):
         calls.clear()
         portable.limit = lambda: calls.append('limit')
         portable.main(args)
-        self.assertEqual(calls, ['read_base', 'limit', 'resolve_harness', 'validate_stage'])
+        self.assertEqual(calls, ['read_base', 'limit', 'resolve_harness', 'resolve_tui', 'validate_stage'])
 
     def test_lock_covers_snapshot_assembly_publication_and_archive(self):
         portable = configure(self.root)

@@ -50,7 +50,7 @@ def load_portable():
         "desktop_toolchain": module("desktop_toolchain", prepare_desktop=forbidden),
         "portable_modules": module("portable_modules", assemble=forbidden, require_node=forbidden),
         "portable_state": state,
-        "release_metadata": module("release_metadata", NOTICE_README="synthetic notices",
+        "release_metadata": module("release_metadata", NOTICE_README="synthetic notices", TUI_NOTICE="client",
             forge_build_environment=lambda _root: {},
             install_component_notices=forbidden, source_record=forbidden,
             version=forbidden, write_manifest=forbidden),
@@ -80,6 +80,14 @@ def core_files(stage):
     put(stage / "share/configs/default.config.toml")
 
 
+def tui_files(stage):
+    from component_names import OPENTUI_NOTICES, TUI_AUDIO_LICENSE
+    put(stage / "bin/proteus-tui", executable=True)
+    notices = stage / "share/licenses/Proteus-tui"
+    for path in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICES)):
+        put(notices / path)
+
+
 def module_files(stage):
     put(stage / "bin/module", executable=True)
     put(stage / "share/modules/sample/module.json", json.dumps({"command": ["bin/module"]}))
@@ -100,6 +108,7 @@ def record(state, protocol=4, features=()):
 def seed(stage, state, protocol=4, features=(), extension_protocol=4, required=()):
     desktop_files(stage)
     core_files(stage)
+    tui_files(stage)
     module_files(stage)
     extension_files(stage / "share/extensions", extension_protocol, required)
     for name in state.SOURCE_NAMES.values():
@@ -175,7 +184,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.NATIVE = self.root / "desktop"
         p.BUILD = self.root / "build"
         p.PORTABLE = p.BUILD / "Proteus"
-        self.source = {name: self.root / name for name in ("harness", "modules", "extensions")}
+        self.source = {name: self.root / name for name in ("harness", "modules", "extensions", "tui")}
         self.protocol = 4
         self.features = []
         self.shipped_protocol = 4
@@ -187,6 +196,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.limit = Mock()
         p.install_desktop = Mock(side_effect=lambda stage, flags, env: desktop_files(stage))
         p.install_core = Mock(side_effect=lambda stage, core, flags, env: core_files(stage))
+        p.install_tui = Mock(side_effect=lambda stage, source, flags, env: tui_files(stage))
         p.assemble_modules = Mock()
         p.require_node = Mock()
         p.install_component_notices = lambda stage, name, root: put(stage / "share/licenses" / name / "LICENSE")
@@ -368,6 +378,20 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertEqual(saved["desktop_features"], [FEATURE])
         self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
 
+    def test_pinned_full_rejects_wrong_tui_revision_before_publication(self):
+        p = self.portable
+        put(p.NATIVE / "repositories.json", json.dumps({
+            key: {"rev": "a" * 40} for key in p.PINNED_COMPONENTS
+        }))
+        def manifest(stage, roots):
+            saved = record(self.state)
+            for source in saved["sources"].values():
+                source.update(commit="a" * 40, dirty=False)
+            saved["sources"]["Proteus-tui"]["commit"] = "b" * 40
+            put(stage / "share/release-sources.json", json.dumps(saved))
+        p.write_manifest = manifest
+        self.assert_rejected_unchanged(["--full", "--pinned"], "Staged tui does not match pinned revision")
+
     def test_partial_updates_keep_the_source_of_the_packaged_hook_sdk(self):
         p = self.portable
         core = self.state.SOURCE_NAMES["core"]
@@ -518,7 +542,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         with patch.dict(sys.modules, {"portable_state": self.state}), \
              patch.object(Path, "read_text", observe):
             manifest = release.manifest({"desktop": native, "core": self.root,
-                                         "modules": self.root, "extensions": self.root})
+                                         "modules": self.root, "extensions": self.root, "tui": self.root})
             self.assertEqual(reads, [protocol_file])
             self.assertEqual(manifest["desktop_protocol"], self.protocol)
             self.assertEqual(manifest["desktop_features"], [FEATURE])
@@ -751,8 +775,8 @@ class PortableCompatibilityTests(unittest.TestCase):
         base = self.portable.PORTABLE
         for selected, omitted in (
             (("desktop", "modules"), {"bin/proteus-native"}),
-            (("core", "extensions"), {"bin/proteus"}),
-            (("desktop", "core", "modules"), {"bin/proteus-native", "bin/proteus"}),
+            (("core", "extensions"), {"bin/proteus", "bin/proteus-tui"}),
+            (("desktop", "core", "modules"), {"bin/proteus-native", "bin/proteus", "bin/proteus-tui"}),
         ):
             with self.subTest(selected=selected):
                 for name in omitted:
@@ -1036,7 +1060,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 output = self.run_main(["--full", "--plan", *flags])
                 if flags:
-                    self.assertIn("pinned Core, Modules and Extensions", output)
+                    self.assertIn("pinned Core, TUI, Modules and Extensions", output)
                     self.assertIn("Desktop uses this checkout", output)
                 self.assertEqual(snapshot(self.root), before)
         self.portable.source_resolver.assert_not_called()

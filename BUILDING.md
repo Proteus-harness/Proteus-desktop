@@ -36,7 +36,7 @@ Android собирается [отдельно с помощью Gradle и NDK](
 | Интерфейс Desktop, сборка для замеров | `python3 scripts/portable.py --no-archive` |
 | Desktop и процессный протокол расширений | `python3 scripts/portable.py --components desktop extensions --no-archive` |
 | Набор расширений | `python3 scripts/portable.py --components extensions --no-archive` |
-| Сервер Core | `python3 scripts/portable.py --components core --no-archive` |
+| Сервер Core и терминальный клиент | `python3 scripts/portable.py --components core --no-archive` |
 | Backend-модули | `python3 scripts/portable.py --components modules --no-archive` |
 | Явный bootstrap всего стека | `python3 scripts/portable.py --full --no-archive` |
 | Копирование готовой поставки без сборки | `python3 scripts/portable.py --reuse-binaries --base /absolute/ready/Proteus --no-archive` |
@@ -53,10 +53,10 @@ toolchain, настройки Cargo и каталог сборки. Команд
 собирает в release и при выборе `--debug` для остальных компонентов.
 
 Для воспроизводимой поставки используйте `portable.py --full --pinned`.
-Режим берёт Core, Modules и Extensions по закреплённым ревизиям из
+Режим берёт Core, TUI, Modules и Extensions по закреплённым ревизиям из
 `repositories.json` и сверяет ревизии готовой папки перед установкой.
 Обычная сборка разработки может брать исходники из соседних checkout или из
-`PROTEUS_HARNESS_SOURCE`, `PROTEUS_MODULES_SOURCE` и `PROTEUS_EXTENSIONS_SOURCE`.
+`PROTEUS_HARNESS_SOURCE`, `PROTEUS_TUI_SOURCE`, `PROTEUS_MODULES_SOURCE` и `PROTEUS_EXTENSIONS_SOURCE`.
 
 Перед выполнением можно посмотреть выбор без Cargo, клонирования исходников
 и изменения готовой поставки:
@@ -92,15 +92,16 @@ python3 scripts/portable.py --components desktop extensions --base /absolute/rea
 используйте Forge 0.1.4 и Rust 1.100.1. Установка тулчейна описана в
 [README Core](https://github.com/Proteus-harness/Proteus-core#локальная-сборка-с-forge).
 
-Из `GPUI/Client` в общем checkout Proteus:
+При соседних checkout выполните из `Proteus-desktop` следующую команду.
 
 ```sh
-repo=$(cd ../.. && pwd)
-PROTEUS_HARNESS_SOURCE="$repo/Harness/Core" \
-PROTEUS_MODULES_SOURCE="$repo/Harness/Modules" \
-PROTEUS_EXTENSIONS_SOURCE="$repo/GPUI/Extensions" \
+repo=$(cd .. && pwd)
+PROTEUS_HARNESS_SOURCE="$repo/Proteus-core" \
+PROTEUS_TUI_SOURCE="$repo/Proteus-tui" \
+PROTEUS_MODULES_SOURCE="$repo/Proteus-modules" \
+PROTEUS_EXTENSIONS_SOURCE="$repo/Proteus-desktop-extensions" \
 FORGE_HOME=/absolute/path/to/forge-0.1.4 \
-  "$repo/Harness/Core/scripts/with-forge" python3 scripts/portable.py \
+  "$repo/Proteus-core/scripts/with-forge" python3 scripts/portable.py \
   --full --no-archive
 ```
 
@@ -110,16 +111,48 @@ FORGE_HOME=/absolute/path/to/forge-0.1.4 \
 готовой поставки передайте `--base build/Proteus`.
 Ярлык из меню переключается командой `./build/Proteus-Forge/install-shortcut`.
 Для Desktop упаковщик использует `CARGO_TARGET_DIR`, заданный `with-forge`,
-а артефакты Core хранит в его подкаталоге `core`. Хранилище скомпилированных
+а артефакты Core и TUI хранит в его подкаталогах `core` и `tui`. Хранилище скомпилированных
 крейтов Forge остаётся общим.
 Forge 0.1.3 останавливается при сборке SIMD-кода зависимости Desktop `pulp`.
 В `share/release-sources.json` полная сборка записывает версии в
 `build_environment`, частичная — для выбранных компонентов в
 `component_build_environment`. Архивы этого режима имеют имя `Proteus-Forge-*.tar.gz`.
 
+## Терминальный клиент
+
+`--full` и `--components core` устанавливают `bin/proteus` и `bin/proteus-tui` вместе.
+В интерактивном терминале запускайте `./build/Proteus/bin/proteus tui`.
+Для сборки с Forge используйте `./build/Proteus-Forge/bin/proteus tui`.
+Справка доступна через `proteus tui --help`. Переменная `PROTEUS_TUI_CLIENT`
+позволяет указать другой клиент при запуске и на состав поставки не влияет.
+
+Исходники нативного Rust-клиента OpenCode находятся в
+[`Proteus-tui/packages/cli-rs`](https://github.com/Proteus-harness/Proteus-tui/tree/proteus/packages/cli-rs).
+Запуск TUI обходится без Bun и Node.js. Упакованные hook-модули используют Node.js отдельно.
+При сборке нужен Linux с родной архитектурой. Кросс-компиляция portable не поддерживается.
+Скрипт из закреплённой ревизии TUI скачивает статическую библиотеку OpenTUI, сверяет
+SHA-256 архива и заголовок, затем подготавливает библиотеку в `packages/cli-rs/.opentui/`.
+Архив остаётся в `build/opentui/` и проверяется при повторном использовании.
+На Linux x86-64 с glibc для локального архива подходит, например,
+`PROTEUS_OPENTUI_ARCHIVE=/path/to/opentui-native-v0.9.15-linux-x64.zip`.
+Переменная `PROTEUS_TUI_TARGET_DIR` задаёт прежний каталог Cargo для клиента, в том числе
+с Forge. Для повторного использования должны совпадать профиль и параметры компилятора.
+
+Чтобы повторить сборку Core без сети, заранее подготовьте оба checkout, Rust,
+зависимости Cargo, архив OpenTUI и готовую базу. Затем выполните
+`CARGO_NET_OFFLINE=true python3 scripts/portable.py --components core --no-archive`.
+В этом режиме отсутствие архива в кэше остановит подготовку OpenTUI до загрузки.
+`--components desktop` и `--reuse-binaries` сохраняют прежний комплект Core,
+включая старые поставки без TUI. Эти команды не загружают исходники или библиотеки TUI.
+
+Ревизия `Proteus-tui` записывается отдельно в `share/release-sources.json`.
+Лицензии клиента, звуков и OpenTUI находятся в `share/licenses/Proteus-tui/`.
+Проверка перенесённого релизного архива дважды запускает `proteus-tui --version`
+и запрашивает `proteus tui --help` с пустым каталогом программ в `PATH`.
+
 ## Граница готового компонента
 
-Готовый Core переносится вместе с профилями, модули — со своими исполняемыми
+Готовый Core переносится вместе с профилями и терминальным клиентом, модули — со своими исполняемыми
 файлами и assets, расширения — целыми пакетами, Desktop — с launcher и значками.
 Не смешивайте бинарники из произвольных `target` с assets другого checkout.
 `--reuse-binaries` копирует целую базу; изменённые исходники расширений при этом
@@ -163,7 +196,7 @@ Desktop нужно восстановить его явной пересборк
 во временной папке. При несовместимости обновите Core и модули вместе.
 
 Разрешение исходников выполняется только для выбранных компонентов:
-`PROTEUS_HARNESS_SOURCE`, `PROTEUS_MODULES_SOURCE`, `PROTEUS_EXTENSIONS_SOURCE`,
+`PROTEUS_HARNESS_SOURCE`, `PROTEUS_TUI_SOURCE`, `PROTEUS_MODULES_SOURCE`, `PROTEUS_EXTENSIONS_SOURCE`,
 соседние checkout или закреплённые revisions из `repositories.json` в
 `build/sources`. При выборе модулей дополнительно читаются исходники Core для
 hook SDK; сервер Core это не собирает. Для обычной правки UI не нужны pull всех

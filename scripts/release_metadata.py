@@ -7,7 +7,7 @@ import subprocess
 import tomllib
 
 import package_record
-from component_names import SOURCE_NAMES, primary_license_files
+from component_names import SOURCE_NAMES, TUI_AUDIO_LICENSE, primary_license_files
 
 
 _NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -102,6 +102,7 @@ def manifest(roots):
 # Source-relative notice paths are also their paths inside the component's
 # packaged license directory. Keep the inventory independent of copy policy.
 EXTRA_NOTICES = {
+    SOURCE_NAMES["tui"]: (TUI_AUDIO_LICENSE,),
     "Proteus-modules": (
         "tool/codex-patch/LICENSE",
         "tool/codex-patch/NOTICE",
@@ -148,6 +149,12 @@ def install_component_notices(portable, name, root):
         shutil.copy2(root / relative, target)
 
 
+TUI_NOTICE = (
+        "The native terminal frontend is derived from OpenCode (MIT). Its license,\n"
+        "audio credits and OpenTUI dependency notices are under Proteus-tui/.\n"
+)
+
+
 NOTICE_README = (
         "Proteus-core and Proteus-modules are MIT licensed. Proteus-desktop and the\n"
         "bundled extensions are GPL-3.0-or-later (they include code derived from Zed);\n"
@@ -161,7 +168,8 @@ NOTICE_README = (
         "copyright notices and pinned source provenance are included there.\n"
         "Bundled GPUI Kit palettes retain their upstream license and pinned\n"
         "source list below Proteus-desktop/src/ui/theme/palettes/.\n"
-        "The release sources archive also contains the four exact Proteus source snapshots.\n"
+        "The release sources archive contains the exact Proteus source snapshots.\n"
+        + TUI_NOTICE
     )
 
 

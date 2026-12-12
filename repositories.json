@@ -19,5 +19,12 @@
     "env": "PROTEUS_EXTENSIONS_SOURCE",
     "local": "../Proteus-desktop-extensions",
     "marker": "package.py"
+  },
+  "tui": {
+    "url": "https://github.com/Proteus-harness/Proteus-tui.git",
+    "rev": "c67606987ef2b868fd1f125979eed91f1d5bd24a",
+    "env": "PROTEUS_TUI_SOURCE",
+    "local": "../Proteus-tui",
+    "marker": "packages/cli-rs/crates/cli/Cargo.toml"
   }
 }

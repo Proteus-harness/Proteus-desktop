@@ -23,7 +23,7 @@ import uuid
 from json_lines import output_lines
 from extension_packages import source_packages
 import package_record
-from component_names import SOURCE_NAMES, primary_license_files
+from component_names import OPENTUI_NOTICES, SOURCE_NAMES, TUI_BINARY, primary_license_files
 from release_metadata import EXTRA_NOTICES
 from runtime_paths import binary_paths
 from release_symbols import build_id, is_elf
@@ -211,6 +211,27 @@ def verify_release_notices(licenses):
         for relative in notices:
             path = licenses / name / relative
             assert path.is_file(), f"Missing packaged notice: {path}"
+    for relative in OPENTUI_NOTICES:
+        path = licenses / SOURCE_NAMES["tui"] / "opentui" / relative
+        assert path.is_file(), f"Missing packaged notice: {path}"
+
+
+def verify_terminal_client(portable, source_manifest, workspace, env):
+    """Exercise both entry points after relocation, with no PATH fallback or JS runtime."""
+    assert source_manifest["sources"][SOURCE_NAMES["tui"]]["commit"]
+    client = portable / "bin" / TUI_BINARY
+    assert not client.is_symlink() and is_elf(client) and os.access(client, os.X_OK), client
+    clean = {key: value for key, value in env.items() if key == "HOME" or key.startswith("XDG_")}
+    clean["PATH"] = str(workspace / "no-programs")
+
+    def run(program, *args):
+        return subprocess.check_output([program, *args], cwd=workspace, env=clean,
+                                       timeout=15, text=True).strip()
+
+    version = run(client, "--version")
+    assert version.startswith(f"{TUI_BINARY} "), version
+    assert run(client, "--version") == version
+    assert "tui" in run(portable / "bin/proteus", "tui", "--help")
 
 
 def relocated_settings(portable, work, command):
@@ -294,6 +315,8 @@ def probe(archive, extensions):
             return result.stdout
 
         checks = []
+        verify_terminal_client(portable, source_manifest, workspace, env)
+        checks.append("native_terminal_entry_points_without_path")
         # Test the delivered installer and assets, not their checkout copies.
         # Only this private XDG home is populated; no menu or GUI is launched.
         installer = portable / "install-shortcut"

@@ -16,6 +16,7 @@ import package_record
 from cargo_binary import build_binary
 from component_names import PINNED_COMPONENTS, SOURCE_NAMES
 from package_publication import publish, update_lock
+from portable_tui import prepare_tui
 from release_archive import linux_archive_stem, normalize_member, open_archive
 from release_metadata import manifest, package_version, version, worktree_status
 from release_symbols import release_symbol_files
@@ -161,12 +162,20 @@ def gates(section="all"):
                 run([sys.executable, "scripts/test.py", "full"], path)
             if name == "core":
                 sdk_gate(path)
+                tui_gate(source["tui"])
     if section in ("all", "extensions"):
         run([sys.executable, ROOT / "scripts/check_licenses.py", source["extensions"]])
         run(["cargo", "fmt", "--all", "--", "--check"], source["extensions"])
         run(["cargo", "test", "--locked", "--workspace"], source["extensions"])
         run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], source["extensions"])
     check_sources(os.environ.get("PROTEUS_RELEASE_TAG"), checked_heads=checked_heads)
+
+
+def tui_gate(source):
+    """Check the exact Rust frontend shipped alongside this Core, without JS plugins."""
+    env = prepare_tui(ROOT, source, BUILD)
+    run(["cargo", "test", "--locked", "-p", "proteus-tui", "-p", "opencode-ui",
+         "-p", "opencode-tui", "--lib", "--bins"], source / "packages/cli-rs", env=env)
 
 
 def source_tar_member(member):
@@ -203,7 +212,7 @@ def component_roots(source):
 
 
 def source_archive(roots, destination, records):
-    """Package one validated Git export at a time, without staging all four trees."""
+    """Package one validated Git export at a time, without staging all sources at once."""
     with (tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary,
           tempfile.TemporaryDirectory(dir=destination.parent, prefix=".source-archive.") as output):
         exported = Path(temporary) / "sources"
