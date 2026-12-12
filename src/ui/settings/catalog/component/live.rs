@@ -238,8 +238,18 @@ fn send(api: &Api, session: &Path, text: &str) {
         options: Default::default(),
     })
     .unwrap();
+    // /send-async admits the turn before the first durable write. Querying
+    // history immediately can race the creation of the Conversation owner.
+    api.finish_session_draft(session);
+    wait_for(|| {
+        api.sessions()
+            .unwrap()
+            .iter()
+            .any(|row| row.session_dir == session && row.message_count > 0)
+    });
 }
 
+#[track_caller]
 fn replies(api: &Api, session: &Path) -> Vec<String> {
     api.initial_history_page(session)
         .unwrap()
@@ -248,6 +258,20 @@ fn replies(api: &Api, session: &Path) -> Vec<String> {
         .filter(|m| m.role == "assistant" && !m.streaming)
         .map(|m| m.text)
         .collect()
+}
+
+/// Do not race /history/page against the final append. A pinned page can
+/// correctly reject a source that changed while its recovery was running.
+#[track_caller]
+fn expect_reply(api: &Api, session: &Path, expected: &str) {
+    wait_for(|| {
+        api.sessions().unwrap().iter().any(|row| {
+            row.session_dir == session
+                && row.message_count >= 2
+                && row.activity.as_ref().is_none_or(|a| a.running_runs == 0)
+        })
+    });
+    assert_eq!(replies(api, session), [expected]);
 }
 
 fn run(root: &Path, bin: &Path) {
@@ -337,13 +361,13 @@ fn run(root: &Path, bin: &Path) {
     }
     let restored = api.new_session(None, None).unwrap().session_dir;
     send(&api, &restored, "now");
-    wait_for(|| replies(&api, &restored) == ["completed-1"]);
+    expect_reply(&api, &restored, "completed-1");
     for dir in [&a, &b] {
         assert!(replies(&api, dir).is_empty());
     }
     for (dir, version) in [(&b, "2"), (&a, "1")] {
         fs::write(root.join(format!("release-{version}")), b"").unwrap();
-        wait_for(|| replies(&api, dir) == [format!("completed-{version}")]);
+        expect_reply(&api, dir, &format!("completed-{version}"));
         assert!(dir.join(".conversation").is_dir());
         assert!(!dir.join("journal.jsonl").exists());
     }
@@ -359,5 +383,5 @@ fn run(root: &Path, bin: &Path) {
             .any(|p| p.id == PACKAGE && Path::new(&p.command) == rollback)
     );
     send(&api, &new, "after restart");
-    wait_for(|| replies(&api, &new) == ["completed-1"]);
+    expect_reply(&api, &new, "completed-1");
 }
