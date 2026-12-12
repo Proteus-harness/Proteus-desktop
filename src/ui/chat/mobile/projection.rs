@@ -25,7 +25,21 @@ const INTERVAL: Duration = Duration::from_millis(130);
 const PROMPT_LIMIT: usize = 48 * 1024;
 
 pub(super) fn approval(request: &AppApprovalRequest) -> Option<Prompt> {
-    let body = serde_json::to_string_pretty(&request.call.args).ok()?;
+    // A question can require approval before its typed input request exists.
+    // Apply the same desktop-only rule at both points in its lifecycle.
+    let args = &request.call.args;
+    if request.call.name == "request_user_input" {
+        let private = |item: &serde_json::Value| {
+            ["is_secret", "secret"]
+                .iter()
+                .any(|key| item.get(*key).is_some_and(|v| v.as_bool() != Some(false)))
+        };
+        let questions = args.get("questions")?.as_array()?;
+        if private(args) || questions.iter().any(private) {
+            return None;
+        }
+    }
+    let body = serde_json::to_string_pretty(args).ok()?;
     let detail = format!("{}\n{}\n\n{}", request.reason, request.cwd.display(), body);
     (detail.len() <= PROMPT_LIMIT).then(|| Prompt::Approval {
         id: request.approval_id.clone(),
@@ -360,6 +374,25 @@ mod tests {
         assert_eq!(state.messages.len(), 1);
         assert!(state.messages[0].text.starts_with("Черновик · ✦"));
         assert!(state.messages[0].text.len() <= TEXT_BUDGET);
+    }
+
+    #[test]
+    fn private_questions_cannot_leak_through_the_earlier_approval() {
+        let request = |flag| {
+            AppApprovalRequest::new(
+                "a".into(),
+                proteus_contracts::domain::ToolCall::new(
+                    "tool",
+                    "request_user_input",
+                    serde_json::json!({"questions":[{"question":"sensitive", "is_secret":flag}]}),
+                ),
+                "/mock/project".into(),
+                "once".into(),
+                None,
+            )
+        };
+        assert!(approval(&request(true)).is_none());
+        assert!(approval(&request(false)).is_some());
     }
 
     #[test]
