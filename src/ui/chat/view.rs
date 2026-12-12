@@ -85,11 +85,6 @@ impl Render for Chat {
         };
         let indent_activity = footer_state.thinking && activity_chain.is_some_and(|(_, open)| open);
         let running = self.session.connected && self.session.running();
-        // The track spans the composer, while its handle measures the list.
-        let scrollbar = Scrollbar::vertical(&self.scrollbar)
-            .id("chat-scrollbar")
-            .viewport_from_layout()
-            .scroll_viewport_from_handle();
         // This is still the same display transcript used for the stamp above.
         let row_context = super::row_layout::row_context(
             self.display_transcript().entries(),
@@ -211,7 +206,47 @@ impl Render for Chat {
             .when(self.readonly.is_none(), |view| {
                 view.child(self.render_composer(window, cx))
             })
-            .child(div().absolute().inset_0().child(scrollbar))
+            .child(self.scrollbar.clone())
+    }
+}
+
+/// The thumb's hover, fade and wheel updates must not notify Chat. Every
+/// retained row reads Chat, so that notification would rebuild them all.
+pub(super) struct ChatScrollbar {
+    handle: super::scroller::HistoryScrollbar,
+    _position: Subscription,
+    _input: Subscription,
+}
+
+impl ChatScrollbar {
+    pub(super) fn new(
+        scroller: &Entity<ChatScroller>,
+        thread: &Entity<ChatListView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let handle = scroller.read(cx).scrollbar_handle();
+        let owner = scroller.entity_id();
+        Self {
+            handle,
+            _position: cx.observe(thread, |_, _, cx| cx.notify()),
+            _input: cx.observe_self(move |bar, cx| {
+                if bar.handle.take_thumb_input() {
+                    App::notify(cx, owner);
+                }
+            }),
+        }
+    }
+}
+
+impl Render for ChatScrollbar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // The track spans the composer, while its handle measures the list.
+        div().absolute().inset_0().child(
+            Scrollbar::vertical(&self.handle)
+                .id("chat-scrollbar")
+                .viewport_from_layout()
+                .scroll_viewport_from_handle(),
+        )
     }
 }
 
@@ -398,6 +433,44 @@ mod tests {
     };
 
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn thumb_chrome_stays_local_but_drag_input_reaches_the_list_once() {
+        use gpui_kit::component::scroll::ScrollbarHandle as _;
+        let app = TestAppContext::single();
+        let changes = Rc::new(Cell::new(0));
+        let (track, thread, _observe) = app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+            let state = cx.new(|_| ChatScroller::new(true));
+            let thread =
+                cx.new(|cx| ChatListView::new(WeakEntity::new_invalid(), state.clone(), cx));
+            let track = cx.new(|cx| ChatScrollbar::new(&state, &thread, cx));
+            let count = changes.clone();
+            let observe = cx.observe(&thread, move |_, _| count.set(count.get() + 1));
+            (track, thread, observe)
+        });
+        // The scrollbar emits these for wheel activity and the fade timer.
+        for _ in 0..8 {
+            app.update(|cx| cx.notify(track.entity_id()));
+        }
+        assert_eq!(changes.get(), 0);
+        app.update(|cx| {
+            let handle = &track.read(cx).handle;
+            handle.start_drag();
+            handle.set_offset(point(px(0.), px(-40.)));
+            cx.notify(track.entity_id());
+        });
+        assert_eq!(changes.get(), 1);
+        app.update(|cx| {
+            track.read(cx).handle.end_drag();
+            cx.notify(track.entity_id());
+        });
+        assert_eq!(changes.get(), 2);
+        // Reflecting the new position must not notify the list recursively.
+        app.update(|cx| cx.notify(thread.entity_id()));
+        assert_eq!(changes.get(), 3);
+    }
 
     #[::core::prelude::v1::test]
     fn unchanged_chat_render_does_not_notify_the_thread_view() {

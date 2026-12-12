@@ -189,7 +189,7 @@ pub(super) struct Chat {
     history: history::History,
     scroller: Entity<ChatScroller>,
     thread_view: Entity<view::ChatListView>,
-    scrollbar: scroller::HistoryScrollbar,
+    scrollbar: Entity<view::ChatScrollbar>,
     composer: Entity<TextareaState>,
     composer_input: Entity<composer::ComposerInput>,
     composer_blank: bool,
@@ -402,7 +402,6 @@ impl Chat {
     ) -> Self {
         let autoscroll = prefs::visual(cx).view.autoscroll;
         let scroller = cx.new(|_| ChatScroller::new(autoscroll));
-        let scrollbar = scroller.read(cx).scrollbar_handle();
         let enter_sends = prefs::current(cx).send == SendMode::Enter;
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -437,6 +436,7 @@ impl Chat {
         let composer_input =
             cx.new(|_| composer::ComposerInput::new(chat.clone(), composer.clone()));
         let thread_view = cx.new(|cx| view::ChatListView::new(chat, scroller.clone(), cx));
+        let scrollbar = cx.new(|cx| view::ChatScrollbar::new(&scroller, &thread_view, cx));
         let row_positions = session
             .transcript
             .entries()

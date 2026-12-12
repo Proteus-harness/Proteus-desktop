@@ -55,6 +55,7 @@ struct State {
     displayed: Option<(ScrollTarget, Pixels)>,
     local: Option<ScrollTarget>,
     waiting: bool,
+    thumb_input: bool,
     drag_height: Option<Pixels>,
     seek_height: Option<Pixels>,
 }
@@ -199,6 +200,18 @@ impl HistoryScrollbar {
 
     pub fn pending_target(&self) -> Option<ScrollTarget> {
         self.state.get().pending
+    }
+
+    /// ScrollbarHandle records input before the scrollbar notifies its view.
+    /// Coalesce drag changes without consuming the list's seek target.
+    pub fn take_thumb_input(&self) -> bool {
+        let mut state = self.state.get();
+        if !state.thumb_input {
+            return false;
+        }
+        state.thumb_input = false;
+        self.state.set(state);
+        true
     }
 
     pub fn take_target(&self) -> Option<ScrollTarget> {
@@ -608,6 +621,10 @@ impl ScrollbarHandle for HistoryScrollbar {
 
     fn set_offset(&self, offset: Point<Pixels>) {
         let Some(range) = self.state.get().range else {
+            self.state.set(State {
+                thumb_input: true,
+                ..self.state.get()
+            });
             return self.list.set_offset(offset);
         };
         let held_height = self.height();
@@ -649,6 +666,7 @@ impl ScrollbarHandle for HistoryScrollbar {
         state.local = None;
         state.pending = Some(target);
         state.displayed = Some((target, offset));
+        state.thumb_input = true;
         self.state.set(state);
     }
 
@@ -660,6 +678,7 @@ impl ScrollbarHandle for HistoryScrollbar {
         self.begin_browsing();
         let mut state = self.state.get();
         state.drag_height = Some(height);
+        state.thumb_input = true;
         state.seek_height = Some(height);
         self.state.set(state);
         if let Some(range) = state.range {
@@ -674,6 +693,7 @@ impl ScrollbarHandle for HistoryScrollbar {
     fn end_drag(&self) {
         let mut state = self.state.get();
         state.drag_height = None;
+        state.thumb_input = true;
         // Keep a seek's display extent while idle: releasing the pointer must
         // not move its visual fraction or the content. New browsing frees it.
         if !state.waiting && state.local.is_none() && state.pending.is_none() {

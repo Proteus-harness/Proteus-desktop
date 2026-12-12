@@ -185,13 +185,26 @@ impl Replies {
                 .observe_body_layout()
                 .defer_body_source(defer_body_source)
         });
-        let changes = cx.subscribe(&view, move |chat, _, _: &content::LayoutChanged, cx| {
-            chat.remeasure_row(key, cx)
+        // A content surface can settle while a reader scrolls. Read the
+        // current row by key without updating the whole Chat: every retained
+        // row subscribes to it, even when only this body's height changed.
+        let owner = cx.weak_entity();
+        let locate = move |cx: &App| {
+            let chat = owner.upgrade()?;
+            let chat = chat.read(cx);
+            Some((chat.scroller.clone(), chat.row_of(key)?))
+        };
+        let layout = locate.clone();
+        let changes = App::subscribe(cx, &view, move |_, _: &content::LayoutChanged, cx| {
+            if let Some((scroller, row)) = layout(cx) {
+                scroller.update(cx, |scroller, cx| {
+                    scroller.remeasure_geometry(row..row + 1, cx)
+                });
+            }
         });
-        let resize = cx.subscribe(&view, move |chat, _, _: &content::WillResize, cx| {
-            if let Some(row) = chat.row_of(key) {
-                chat.scroller
-                    .update(cx, |scroller, cx| scroller.toggled(row..row + 1, true, cx));
+        let resize = App::subscribe(cx, &view, move |_, _: &content::WillResize, cx| {
+            if let Some((scroller, row)) = locate(cx) {
+                scroller.update(cx, |scroller, cx| scroller.toggled(row..row + 1, true, cx));
             }
         });
         self.mounted.insert(

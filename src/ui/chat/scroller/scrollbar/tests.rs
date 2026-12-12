@@ -21,6 +21,22 @@ fn fixture() -> HistoryScrollbar {
 }
 
 #[test]
+fn forwarding_coalesced_thumb_input_leaves_the_history_seek_for_layout() {
+    let bar = fixture();
+    assert!(!bar.take_thumb_input());
+    bar.start_drag();
+    bar.set_offset(point(px(0.), px(-24_125.)));
+    bar.set_offset(point(px(0.), px(-31_325.)));
+    let wanted = bar.pending_target().expect("drag queued a history seek");
+    assert!(bar.take_thumb_input());
+    assert!(!bar.take_thumb_input());
+    assert_eq!(bar.take_target(), Some(wanted));
+    bar.end_drag();
+    assert!(bar.take_thumb_input());
+    assert!(!bar.take_thumb_input());
+}
+
+#[test]
 fn loading_and_evicting_older_pages_preserves_thumb_extent_and_global_anchor() {
     let bar = fixture();
     let extent = bar.content_size();
