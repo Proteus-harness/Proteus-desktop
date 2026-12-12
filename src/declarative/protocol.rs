@@ -76,7 +76,7 @@ pub enum Outgoing<'a> {
     },
     /// The surface is gone; its view is no longer needed.
     Close {
-        view: String,
+        view: &'a str,
     },
     /// One retained surface moved to another window; its identity and process
     /// state are unchanged. Context is announced before this message.
@@ -98,7 +98,7 @@ pub enum Outgoing<'a> {
         error: Option<String>,
     },
     CloseContext {
-        context: String,
+        context: &'a str,
     },
     /// The user pressed a button or a list row.
     Action {

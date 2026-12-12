@@ -10,34 +10,47 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 mod width;
-pub(super) use width::Width;
+
+/// State of one opening, including its inert exit. Only the saved home
+/// snapshot survives on the badge for the next opening.
+pub(super) struct BadgePopup {
+    view: Entity<super::view::DeclarativeView>,
+    width: width::Width,
+    anchor_width: Pixels,
+    restore: Option<FocusHandle>,
+}
 
 impl DeclarativeBadge {
     pub(super) fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_open() {
             self.close_popup(window, cx);
         } else {
-            self.restore = window.focused(cx);
-            self.popup_anchor_width = self.bounds.get().size.width;
+            let restore = window.focused(cx);
+            let anchor_width = self.bounds.get().size.width;
             let popup = local_view(self.host.clone(), SurfaceKind::Popup, window, cx);
             if let Some((root, keys)) = self.last_popup.clone() {
                 popup.update(cx, |view, cx| view.show(root, 0, keys, cx));
             }
             popup.read(cx).focus().focus(window, cx);
-            self.popup.show(popup);
+            self.popup.show(BadgePopup {
+                view: popup,
+                width: width::Width::default(),
+                anchor_width,
+                restore,
+            });
         }
         cx.notify();
     }
 
     pub(super) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popup) = self.popup.current().cloned() else {
-            return;
-        };
-        self.popup.close();
-        let view = popup.read(cx);
-        self.last_popup = view.snapshot().or(self.last_popup.take());
-        motion::restore_focus(&view.focus(), self.restore.take(), window, cx);
-        cx.notify();
+        if self.popup.close()
+            && let Some(popup) = self.popup.value_mut()
+        {
+            let view = popup.view.read(cx);
+            self.last_popup = view.snapshot().or(self.last_popup.take());
+            motion::restore_focus(&view.focus(), popup.restore.take(), window, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn render_popup(
@@ -58,8 +71,11 @@ impl DeclarativeBadge {
         // A changed badge label may resize its anchor while the popup is open.
         // Keep the opening center relative to the same left edge.
         let mut anchor = self.bounds.get();
-        if place.is_composer() && self.popup_anchor_width > px(0.) {
-            anchor.size.width = self.popup_anchor_width;
+        if place.is_composer()
+            && let Some(popup) = self.popup.value()
+            && popup.anchor_width > px(0.)
+        {
+            anchor.size.width = popup.anchor_width;
         }
         let frame = self
             .popup
@@ -72,9 +88,11 @@ impl DeclarativeBadge {
         let height = prefs::scaled(height)
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_height(window));
-        let popup = self.popup.value()?.clone();
-        let width = self.popup_width.fit(&popup, max_width, window, cx);
-        let focus = popup.read(cx).focus();
+        let mounted = self.popup.value_mut()?;
+        let view = mounted.view.read(cx);
+        let width = mounted.width.fit(view, max_width, window, cx);
+        let focus = view.focus();
+        let popup = mounted.view.clone();
         let generation = self.popup.generation();
         let this = cx.entity().downgrade();
         let trigger = self.bounds.clone();
@@ -92,7 +110,7 @@ impl DeclarativeBadge {
                         if event.keystroke.key == "tab" {
                             if let Some(popup) = this.popup.current() {
                                 crate::ui::kit::cycle_focus(
-                                    &popup.read(cx).focus(),
+                                    &popup.view.read(cx).focus(),
                                     !event.keystroke.modifiers.shift,
                                     window,
                                     cx,
@@ -104,9 +122,9 @@ impl DeclarativeBadge {
                                 .and_then(|extension| extension.manifest.surfaces.popup.as_ref())
                                 .and_then(|popup| popup.escape_action.clone());
                             if let Some(action) = action
-                                && let Some(view) = this.popup.current()
+                                && let Some(popup) = this.popup.current()
                             {
-                                view.update(cx, |view, cx| view.act(action, None, cx));
+                                popup.view.update(cx, |view, cx| view.act(action, None, cx));
                             } else {
                                 this.close_popup(window, cx);
                             }

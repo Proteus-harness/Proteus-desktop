@@ -220,9 +220,7 @@ impl Launcher {
     }
 
     fn replace(&mut self, workspace: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if prefs::current(cx).recent.touch_changes(&workspace) {
-            prefs::update(cx, |prefs| prefs.recent.touch(&workspace));
-        }
+        prefs::touch_recent(&workspace, cx);
         let startup = std::mem::take(&mut self.startup);
         let options = LaunchOptions {
             workspace,

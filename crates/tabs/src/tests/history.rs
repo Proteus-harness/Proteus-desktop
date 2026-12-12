@@ -86,6 +86,25 @@ fn moving_and_invalidating_pages_never_fill_the_closed_stack() {
 }
 
 #[test]
+fn filtering_adjacent_tabs_preserves_pins_focus_and_visit_order() {
+    let mut layout = five();
+    layout.set_pinned("a", true);
+    layout.set_pinned("b", true);
+    layout.split("e", PaneId(0), Edge::Right);
+    layout.open("f", |_| false);
+    layout.open_preview("preview", |_| false);
+    layout.activate(PaneId(0), "a");
+    layout.activate(PaneId(0), "c");
+    let mut expected = layout.clone();
+    for id in ["b", "c", "e", "preview"] {
+        expected.extract(id);
+    }
+    layout.retain(|id| matches!(id, "a" | "d" | "f"));
+    assert_eq!(layout, expected);
+    assert_eq!(layout.validate(), Ok(()));
+}
+
+#[test]
 fn keyboard_close_protects_pins_and_moves_to_an_unpinned_page() {
     let mut layout = five();
     layout.set_pinned("a", true);

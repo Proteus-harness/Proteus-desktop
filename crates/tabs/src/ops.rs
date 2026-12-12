@@ -150,16 +150,34 @@ impl TabLayout {
     /// Closes tabs whose pages are gone, e.g. of a switched-off extension or
     /// a deleted session.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        let ids = self.pane_ids();
-        let gone: Vec<String> = self
-            .panes()
-            .into_iter()
-            .flat_map(|pane| pane.tabs.iter())
-            .filter(|tab| !keep(tab))
-            .cloned()
-            .collect();
-        for id in gone {
-            self.detach(&id);
+        let mut ids = Vec::new();
+        let mut gone = Vec::new();
+        self.root.for_each_pane_mut(&mut |pane| {
+            let index = ids.len();
+            ids.push(pane.id);
+            // Removing in reading order preserves activation history. Only
+            // surviving tabs precede each removal once earlier ones are gone.
+            let mut kept = 0;
+            for tab in &pane.tabs {
+                if keep(tab) {
+                    kept += 1;
+                } else {
+                    gone.push((index, kept));
+                }
+            }
+        });
+        if !gone.is_empty() {
+            let mut gone = gone.into_iter().peekable();
+            let mut index = 0;
+            self.root.for_each_pane_mut(&mut |pane| {
+                while let Some((_, ix)) = gone.next_if(|&(owner, _)| owner == index) {
+                    if self.preview.as_ref() == Some(&pane.tabs[ix]) {
+                        self.preview = None;
+                    }
+                    pane.remove_at(ix);
+                }
+                index += 1;
+            });
         }
         self.settle(&ids);
     }

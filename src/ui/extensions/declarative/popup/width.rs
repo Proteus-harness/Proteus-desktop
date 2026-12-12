@@ -11,11 +11,10 @@ use super::super::cells;
 use super::super::view::DeclarativeView;
 
 #[derive(Default)]
-pub(in super::super) struct Width(Option<(Key, Pixels)>);
+pub(super) struct Width(Option<(Key, Pixels)>);
 
 #[derive(PartialEq)]
 struct Key {
-    view: EntityId,
     revision: u64,
     font: SharedString,
     mono: SharedString,
@@ -66,14 +65,13 @@ fn needs_caption_slack(node: &Node) -> bool {
 }
 
 impl Width {
-    pub(in super::super) fn fit(
+    pub(super) fn fit(
         &mut self,
-        view: &Entity<DeclarativeView>,
+        state: &DeclarativeView,
         limit: Pixels,
         window: &Window,
         cx: &App,
     ) -> Pixels {
-        let state = view.read(cx);
         let Some(root) = state.popup_tree() else {
             return limit;
         };
@@ -82,7 +80,6 @@ impl Width {
         }
         let theme = cx.theme();
         let key = Key {
-            view: view.entity_id(),
             revision: state.root_revision,
             font: theme.font_family.clone(),
             mono: theme.mono_font_family.clone(),

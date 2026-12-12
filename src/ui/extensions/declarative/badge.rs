@@ -23,13 +23,10 @@ mod metric;
 pub(super) struct DeclarativeBadge {
     pub(super) host: Host,
     pub(super) view: Entity<DeclarativeView>,
-    pub(super) popup: crate::ui::motion::Popup<Entity<DeclarativeView>>,
-    pub(super) popup_width: super::popup::Width,
-    pub(super) popup_anchor_width: Pixels,
+    pub(super) popup: crate::ui::motion::Popup<super::popup::BadgePopup>,
     pub(super) last_popup: Option<Snapshot>,
     pub(super) popup_epoch: u64,
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub(super) restore: Option<FocusHandle>,
     _view: Subscription,
 }
 
@@ -52,12 +49,9 @@ pub(in crate::ui) fn build(host: Host, window: &mut Window, cx: &mut App) -> Any
         host,
         view,
         popup: crate::ui::motion::Popup::default(),
-        popup_width: super::popup::Width::default(),
-        popup_anchor_width: px(0.),
         last_popup: None,
         popup_epoch: 0,
         bounds: Rc::default(),
-        restore: None,
     })
     .into()
 }

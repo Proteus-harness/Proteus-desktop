@@ -54,12 +54,14 @@ impl Workspace {
             branch_fits,
         } = look;
         let theme = cx.theme();
-        let dir = summary.key.clone();
+        // Keep the painted row's address across delayed clicks. Only actions
+        // that take ownership need their own copy of the path or thread id.
+        let dir = Rc::new(summary.key.clone());
         let tab_id = dir.tab_id();
         let renaming = self
             .renaming
             .as_ref()
-            .filter(|renaming| renaming.key == dir)
+            .filter(|renaming| renaming.key == *dir)
             .map(|renaming| renaming.input.clone());
         let order_group = order_group.filter(|_| self.renaming.is_none());
         let status = summary.activity.as_ref().map(|activity| activity.status);
@@ -236,9 +238,9 @@ impl Workspace {
                         .tip_text("Дочерние сессии")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let open = !this.session_list.branches.remove(&branch);
+                            let open = !this.session_list.branches.remove(branch.as_ref());
                             if open {
-                                this.session_list.branches.insert(branch.clone());
+                                this.session_list.branches.insert(branch.as_ref().clone());
                             }
                             if branch_fits {
                                 motion::toggled(branch_key(&branch), open, cx);
@@ -251,6 +253,7 @@ impl Workspace {
             .on_click(cx.listener({
                 let dir = dir.clone();
                 move |this, event: &ClickEvent, window, cx| {
+                    let dir = dir.as_ref();
                     this.session_list.cursor = Some(dir.clone());
                     this.session_list.focus.focus(window, cx);
                     this.select_session(dir.clone(), event.click_count(), window, cx)

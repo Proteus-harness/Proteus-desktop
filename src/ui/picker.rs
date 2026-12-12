@@ -131,7 +131,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
     ) {
         self.update_captions(placeholder, empty, window, cx);
         if self.options != options {
-            self.replace_options(options, cx);
+            self.replace_options(|| options, cx);
         }
     }
 
@@ -153,7 +153,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
                 .zip(options.clone())
                 .all(|(current, incoming)| current.borrowed() == incoming)
         {
-            self.replace_options(options.map(ChoiceRef::materialize).collect(), cx);
+            self.replace_options(|| options.map(ChoiceRef::materialize).collect(), cx);
         }
     }
 
@@ -178,14 +178,16 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         }
     }
 
-    fn replace_options(&mut self, options: Vec<Choice<T>>, cx: &mut Context<Self>) {
-        // The old list is discarded below; move out its selected value instead
-        // of duplicating an arbitrary extension payload to restore the cursor.
+    fn replace_options(&mut self, build: impl FnOnce() -> Vec<Choice<T>>, cx: &mut Context<Self>) {
+        // Keep only the cursor value while copying the next extension catalog.
+        // A row can own an arbitrary JSON payload, not just a short name.
+        let mut old = std::mem::take(&mut self.options);
         let cursor = self
             .matches
             .get(self.cursor)
-            .map(|item| self.options.swap_remove(item.option).value);
-        self.options = options;
+            .map(|item| old.swap_remove(item.option).value);
+        drop(old);
+        self.options = build();
         self.filter(cursor, cx);
     }
 

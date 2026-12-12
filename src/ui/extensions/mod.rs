@@ -219,12 +219,16 @@ pub(super) fn ordered(cx: &App) -> Vec<&'static Installed> {
     ordered_installations(catalog(), &prefs::visual(cx).extensions)
 }
 
+// Without a saved order, strictly ascending ids need no first-id deduplication.
+fn can_use_catalog_order(catalog: &[&Installed], saved: &[String]) -> bool {
+    saved.is_empty() && catalog.windows(2).all(|pair| pair[0].id() < pair[1].id())
+}
+
 fn ordered_installations(
     all: Vec<&'static Installed>,
     extensions: &crate::preferences::ExtensionPreferences,
 ) -> Vec<&'static Installed> {
-    // A strictly ascending catalog already has the default first-id order.
-    if extensions.order.is_empty() && all.windows(2).all(|pair| pair[0].id() < pair[1].id()) {
+    if can_use_catalog_order(&all, &extensions.order) {
         return all;
     }
     let ids: Vec<&'static str> = all.iter().map(|entry| entry.id()).collect();
@@ -284,6 +288,18 @@ pub(super) fn fits(place: BadgePlace, entry: &Installed) -> bool {
 pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
     let catalog = catalog();
     let extensions = &prefs::visual(cx).extensions;
+    let placed = |entry: &Installed, id| {
+        let place = badge_place(entry, cx);
+        (place != BadgePlace::Hidden).then_some((place, id))
+    };
+    if can_use_catalog_order(&catalog, &extensions.badge_order) {
+        return catalog
+            .into_iter()
+            .filter(|entry| entry.manifest.surfaces.badge.is_some())
+            .filter(|entry| extensions.is_enabled(entry.id()))
+            .filter_map(|entry| placed(entry, entry.id()))
+            .collect();
+    }
     let known: Vec<_> = badge_ids_in(&catalog).collect();
     extensions
         .badges_ordered(&known)
@@ -291,8 +307,7 @@ pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
         .filter(|id| extensions.is_enabled(id))
         .filter_map(|id| {
             let entry = catalog.iter().copied().find(|entry| entry.id() == id)?;
-            let place = badge_place(entry, cx);
-            (place != BadgePlace::Hidden).then_some((place, id))
+            placed(entry, id)
         })
         .collect()
 }

@@ -151,6 +151,14 @@ fn selected_tool_projection_preserves_indices_without_unrelated_payloads() {
         },
     )
     .unwrap();
+    for index in [1, 2] {
+        let single = session_projection::changed(&session, Change::Updated(index)).unwrap();
+        assert_eq!(
+            serde_json::to_value(single.only_tools(&names).unwrap()).unwrap(),
+            json!({"type": "entries", "start": index, "removed": 1,
+                   "entries": [expected[index]]})
+        );
+    }
     let wire = serde_json::to_value(update.only_tools(&names).unwrap()).unwrap();
     assert_eq!(
         wire,

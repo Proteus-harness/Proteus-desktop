@@ -170,6 +170,10 @@ impl<T> Popup<T> {
     pub fn value(&self) -> Option<&T> {
         self.mounted.as_ref().map(|m| &m.value)
     }
+    /// Includes the inert exit, like `value`. Route input via `current` only.
+    pub fn value_mut(&mut self) -> Option<&mut T> {
+        self.mounted.as_mut().map(|m| &mut m.value)
+    }
     pub fn current(&self) -> Option<&T> {
         self.mounted
             .as_ref()

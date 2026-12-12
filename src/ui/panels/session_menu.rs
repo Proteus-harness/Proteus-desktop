@@ -3,6 +3,7 @@
 //! are client preferences; deleting is a server call.
 
 use proteus_tabs::ChatKey;
+use std::rc::Rc;
 
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -31,7 +32,7 @@ pub(super) fn pin_label(pinned: bool) -> &'static str {
 /// The menu of one row, both on right click and behind its «⋯» button.
 pub(super) fn build(
     menu: PopupMenu,
-    dir: &ChatKey,
+    dir: &Rc<ChatKey>,
     workspace: &WeakEntity<Workspace>,
     cx: &App,
 ) -> PopupMenu {
@@ -46,7 +47,7 @@ pub(super) fn build(
             let (workspace, dir) = (workspace.clone(), dir.clone());
             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                 workspace
-                    .update(cx, |this, cx| run(this, dir.clone(), window, cx))
+                    .update(cx, |this, cx| run(this, dir.as_ref().clone(), window, cx))
                     .ok();
             })
         };

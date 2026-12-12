@@ -22,6 +22,22 @@ impl Workspace {
         self.project_for_key(self.space_root_key().as_ref())
     }
 
+    /// Recheck the folder even after a catalog read: its target may have
+    /// changed while the chooser was waiting.
+    fn visit_project(&mut self, project: &Path, cx: &mut Context<Self>) -> Option<PathBuf> {
+        match project.canonicalize() {
+            Ok(path) if path.is_dir() => {
+                prefs::touch_recent(&path, cx);
+                Some(path)
+            }
+            _ => {
+                prefs::update(cx, |prefs| prefs.recent.forget(project));
+                self.report(format!("Папка недоступна: {}", project.display()), cx);
+                None
+            }
+        }
+    }
+
     /// Open a project's latest main conversation without replacing the
     /// shared backend or disturbing running chats in other projects.
     pub(super) fn open_project(
@@ -34,14 +50,9 @@ impl Workspace {
             return;
         }
         let navigation = self.navigation_generation;
-        let project = match project.canonicalize() {
-            Ok(path) if path.is_dir() => path,
-            _ => {
-                prefs::update(cx, |prefs| prefs.recent.forget(&project));
-                return self.report(format!("Папка недоступна: {}", project.display()), cx);
-            }
+        let Some(project) = self.visit_project(&project, cx) else {
+            return;
         };
-        prefs::update(cx, |prefs| prefs.recent.touch(&project));
         self.session_list.collapsed.remove(&project);
         let agent = prefs::current(cx).preferred_agent;
         if agent == AgentKind::Codex {
@@ -64,12 +75,11 @@ impl Workspace {
     ) {
         let epoch = self.session_catalog_epoch;
         if agent == AgentKind::Codex {
-            let listed_project = project.clone();
             return self.call_codex_in(
                 window,
                 cx,
-                move |service| Ok(service.list_until_main(&listed_project)?),
-                move |this, summaries, window, cx| {
+                move |service| Ok((service.list_until_main(&project)?, project)),
+                move |this, (summaries, project), window, cx| {
                     if epoch != this.session_catalog_epoch {
                         if navigation == this.navigation_generation {
                             this.request_project_catalog(project, agent, navigation, window, cx);
@@ -149,15 +159,9 @@ impl Workspace {
         if !self.begin_navigation(cx) {
             return;
         }
-        let project = match project.canonicalize() {
-            Ok(path) if path.is_dir() => path,
-            _ => {
-                prefs::update(cx, |prefs| prefs.recent.forget(&project));
-                let message = format!("Папка недоступна: {}", project.display());
-                return self.report(message, cx);
-            }
+        let Some(project) = self.visit_project(&project, cx) else {
+            return;
         };
-        prefs::update(cx, |prefs| prefs.recent.touch(&project));
         if let Some(chat) = self.active_chat_view()
             && let Some(key) = self.active_chat_key()
             && AgentKind::for_key(&key) == agent

@@ -118,6 +118,14 @@ pub enum Update {
         removed: usize,
         entries: Vec<Entry>,
     },
+    // Pushes and individual updates fit in the space of the batch Vec.
+    // Keep even a filtered-out row as [null] so subsequent indices agree.
+    #[serde(rename = "entries")]
+    SingleToolEntry {
+        start: usize,
+        removed: usize,
+        entries: [Option<ToolEntry>; 1],
+    },
     #[serde(rename = "entries")]
     ToolEntries {
         start: usize,
@@ -136,13 +144,18 @@ impl Update {
         else {
             return None;
         };
-        Some(Self::ToolEntries {
-            start: *start,
-            removed: *removed,
-            entries: entries
-                .iter()
-                .map(|entry| ToolEntry::project(entry.role, entry.tool.as_ref(), names))
-                .collect(),
+        let project = |entry: &Entry| ToolEntry::project(entry.role, entry.tool.as_ref(), names);
+        Some(match entries.as_slice() {
+            [entry] => Self::SingleToolEntry {
+                start: *start,
+                removed: *removed,
+                entries: [project(entry)],
+            },
+            _ => Self::ToolEntries {
+                start: *start,
+                removed: *removed,
+                entries: entries.iter().map(project).collect(),
+            },
         })
     }
 }

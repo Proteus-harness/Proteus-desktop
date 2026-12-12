@@ -189,6 +189,14 @@ pub(in crate::ui) fn update_settings(cx: &mut App, change: impl FnOnce(&mut Pref
     });
 }
 
+/// Opening a new chat often revisits the first folder. Check the small
+/// recent list before copying the entire preferences snapshot.
+pub(super) fn touch_recent(path: &std::path::Path, cx: &mut App) {
+    if current(cx).recent.touch_changes(path) {
+        update(cx, |prefs| prefs.recent.touch(path));
+    }
+}
+
 /// Applies the change right away and stores it on this device.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
     let previous = &cx.global::<ClientPreferences>().value;

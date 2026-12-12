@@ -90,13 +90,17 @@ impl Pane {
         let Some(ix) = self.position(id) else {
             return false;
         };
-        self.tabs.remove(ix);
+        self.remove_at(ix)
+    }
+
+    pub(super) fn remove_at(&mut self, ix: usize) -> bool {
+        let id = self.tabs.remove(ix);
         let pinned = ix < self.pinned;
         if pinned {
             self.pinned -= 1;
         }
-        self.history.retain(|tab| tab != id);
-        if self.active.as_deref() == Some(id) {
+        self.history.retain(|tab| tab != &id);
+        if self.active.as_ref() == Some(&id) {
             let next = self
                 .history
                 .last()

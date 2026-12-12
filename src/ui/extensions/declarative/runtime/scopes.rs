@@ -6,33 +6,37 @@ use crate::ui::chat::Chat;
 use crate::ui::workspace::Workspace;
 use gpui_kit::component::*;
 
-/// Refresh an existing scope's folder without a session lifecycle transition.
+/// Keep even a spelling-only change for later messages, but don't query
+/// the session, selection or package preferences unless the folder changed.
+fn replace_workspace(current: &mut PathBuf, workspace: PathBuf) -> bool {
+    let changed = *current != workspace;
+    *current = workspace;
+    changed
+}
+
 /// NavigationChanged makes existing protocol-4 extensions redraw after Context;
 /// Context alone only updates the SDK's metadata.
-fn workspace_update(
+fn workspace_messages(
     context: &str,
-    current: &std::path::Path,
-    workspace: &std::path::Path,
+    workspace: PathBuf,
     session_dir: Option<PathBuf>,
     document: Option<String>,
     window_visual: crate::declarative::protocol::WindowVisual,
-) -> Option<[Outgoing<'static>; 2]> {
-    (current != workspace).then(|| {
-        [
-            Outgoing::Context {
-                context: context.into(),
-                workspace: workspace.into(),
-                session_dir: session_dir.clone(),
-                window_visual,
-            },
-            Outgoing::Event {
-                context: context.into(),
-                event: HostEventKind::NavigationChanged,
-                session_dir,
-                document,
-            },
-        ]
-    })
+) -> [Outgoing<'static>; 2] {
+    [
+        Outgoing::Context {
+            context: context.into(),
+            workspace,
+            session_dir: session_dir.clone(),
+            window_visual,
+        },
+        Outgoing::Event {
+            context: context.into(),
+            event: HostEventKind::NavigationChanged,
+            session_dir,
+            document,
+        },
+    ]
 }
 
 /// GPUI preserves the originating Chat event's FIFO order. A shared runtime
@@ -67,8 +71,8 @@ mod bootstrap_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::workspace_update;
-    use std::path::{Path, PathBuf};
+    use super::{replace_workspace, workspace_messages};
+    use std::path::PathBuf;
 
     #[test]
     fn originating_event_is_forwarded_once_without_electing_a_destination_subscription() {
@@ -86,15 +90,15 @@ mod tests {
     #[test]
     fn restored_chat_gets_its_late_project_without_a_second_session_open() {
         let session = Some(PathBuf::from("/sessions/chat-b"));
-        let messages = workspace_update(
+        let mut workspace = PathBuf::from("/project-a");
+        assert!(replace_workspace(&mut workspace, "/project-b".into()));
+        let messages = workspace_messages(
             "window",
-            Path::new("/project-a"),
-            Path::new("/project-b"),
+            workspace.clone(),
             session,
             Some("README.md".into()),
             Default::default(),
-        )
-        .unwrap();
+        );
         let messages: Vec<_> = messages
             .iter()
             .map(|message| serde_json::to_value(message).unwrap())
@@ -106,18 +110,11 @@ mod tests {
                 serde_json::json!({"type":"event", "context":"window", "event":"navigation_changed", "session_dir":"/sessions/chat-b", "document":"README.md"}),
             ]
         );
-        // Repeated status/catalog refreshes leave retained extension views alone.
-        assert!(
-            workspace_update(
-                "window",
-                Path::new("/project-b"),
-                Path::new("/project-b"),
-                Some("/sessions/chat-b".into()),
-                None,
-                Default::default(),
-            )
-            .is_none()
-        );
+        // A later visual refresh must see the latest spelling even when
+        // the platform considers these two paths equal.
+        assert!(!replace_workspace(&mut workspace, "/project-b".into()));
+        assert!(!replace_workspace(&mut workspace, "/project-b/".into()));
+        assert_eq!(workspace.as_os_str(), "/project-b/");
     }
 }
 
@@ -296,22 +293,19 @@ impl Runtime {
                 return;
             }
             let workspace = scope.host.workspace_path(cx).unwrap_or_default();
+            if !replace_workspace(&mut scope.workspace, workspace) {
+                return;
+            }
             let window = scope.window;
-            let window_visual = self.visual_snapshot(window, cx);
-            let scope = self.scopes.get_mut(context).expect("live scope");
-            let messages = workspace_update(
+            let messages = workspace_messages(
                 context,
-                &scope.workspace,
-                &workspace,
+                scope.workspace.clone(),
                 scope.host.session_dir(cx),
                 scope.host.active_document(cx),
-                window_visual,
+                self.visual_snapshot(window, cx),
             );
-            scope.workspace = workspace;
-            if let Some(messages) = messages {
-                for message in messages {
-                    self.send(&message);
-                }
+            for message in messages {
+                self.send(&message);
             }
             return;
         }
@@ -423,40 +417,36 @@ impl Runtime {
     /// The SDK ignores CloseContext while it still has a view in that scope.
     /// Recheck ownership on each retry in case another row has since mounted.
     pub(super) fn prune_scopes(&mut self, cx: &mut Context<Self>) -> bool {
+        // Control frames are encoded synchronously. Borrow each ID in place
+        // so a busy writer leaves the original available for retry.
+        let close_busy = |message: Outgoing<'_>| {
+            self.process.as_ref().is_some_and(|process| {
+                process
+                    .send(&message)
+                    .is_err_and(|error| error.is::<Busy>())
+            })
+        };
         while let Some(view) = self.pending_closes.front() {
-            if self.close_busy(Outgoing::Close { view: view.clone() }, cx) {
+            if close_busy(Outgoing::Close { view }) {
+                self.schedule_render_retry(cx);
                 return false;
             }
             self.pending_closes.pop_front();
         }
-        let unused: Vec<_> = self
-            .scopes
-            .keys()
-            .filter(|context| !self.views.values().any(|view| &view.context == *context))
-            .cloned()
-            .collect();
-        for context in unused {
-            let close = Outgoing::CloseContext {
-                context: context.clone(),
-            };
-            if self.close_busy(close, cx) {
-                return false;
-            }
-            self.scopes.remove(&context);
-        }
-        true
-    }
 
-    fn close_busy(&mut self, message: Outgoing<'_>, cx: &mut Context<Self>) -> bool {
-        if let Some(process) = &self.process
-            && process
-                .send(&message)
-                .is_err_and(|error| error.is::<Busy>())
-        {
+        let mut busy = false;
+        self.scopes.retain(|context, _| {
+            // After the first rejection, leave all remaining scopes for retry.
+            if busy || self.views.values().any(|view| &view.context == context) {
+                return true;
+            }
+            busy = close_busy(Outgoing::CloseContext { context });
+            busy
+        });
+        if busy {
             self.schedule_render_retry(cx);
-            return true;
         }
-        false
+        !busy
     }
 
     pub(super) fn reset_scopes(&mut self) {
