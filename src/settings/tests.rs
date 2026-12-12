@@ -274,6 +274,7 @@ fn navigation_starts_with_client_and_profile_and_ends_with_extension_manager() {
             PageId::Chat,
             PageId::Appearance,
             PageId::Shortcuts,
+            PageId::Phone,
             PageId::Providers,
             PageId::Models,
             PageId::Modes,

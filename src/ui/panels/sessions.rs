@@ -616,7 +616,7 @@ impl Workspace {
 
 /// The whole path identifies a project even when several folders have the
 /// same name. A fixed FNV-1a hash keeps the hue across restarts and sorting.
-fn project_ink(path: &Path, theme: &Theme) -> Hsla {
+pub(in crate::ui) fn project_hue(path: &Path) -> u16 {
     let hash = path
         .as_os_str()
         .as_encoded_bytes()
@@ -624,7 +624,11 @@ fn project_ink(path: &Path, theme: &Theme) -> Hsla {
         .fold(0x811c9dc5u32, |hash, byte| {
             (hash ^ u32::from(*byte)).wrapping_mul(0x01000193)
         });
-    let hue = ((hash ^ (hash >> 16)) % 360) as f32 / 360.;
+    ((hash ^ (hash >> 16)) % 360) as u16
+}
+
+fn project_ink(path: &Path, theme: &Theme) -> Hsla {
+    let hue = f32::from(project_hue(path)) / 360.;
     let (base, lightness) = if theme.is_dark() {
         (gpui_kit::black(), 0.68)
     } else {

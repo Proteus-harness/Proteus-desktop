@@ -1,5 +1,12 @@
 # Выборочная сборка Desktop
 
+Android собирается [отдельно с помощью Gradle и NDK](android/README.md).
+Для сборки Linux Desktop и portable Android SDK не нужен. Локальные тесты
+`proteus-remote` используют синтетический чат. Для проверки публичного
+ретранслятора запустите из корня Desktop команду
+`python3 scripts/test.py -p proteus-remote --lib -- tests::public_relay_without_direct_transport --ignored --exact`.
+Сетевой тест не читает профиль пользователя.
+
 Правка интерфейса собирает только Desktop. Core, backend-модули и стандартные
 расширения берутся из готовой portable-папки целиком. Отсутствие готового
 компонента означает ошибку с подсказкой; скрипты не расширяют сборку автоматически.

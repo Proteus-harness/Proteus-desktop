@@ -1,0 +1,126 @@
+//! Opt-in iroh transport. No HTTP forwarding or general-purpose desktop control.
+//! Creating a service is the only operation that starts networking.
+mod access;
+mod dns;
+mod protocol;
+mod transport;
+
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+use tokio::{runtime, sync::watch};
+use uuid::Uuid;
+
+use access::{Access, Shared};
+pub use access::{Device, Invitation, Permit, Phase, Route, Status};
+pub use protocol::{
+    Ack, Action, Chat, Choice, Error, MAX_TEXT, Message, Prompt, Question, Role, State,
+};
+pub use uuid::Uuid as ActionId;
+
+pub const ALPN: &[u8] = b"proteus/remote/1";
+
+/// All calls run off both the GPUI thread and the QUIC event loop. Backends
+/// supply only the narrow chat operations and recheck the permit before writes.
+pub trait Backend: Send + Sync + 'static {
+    fn list(&self) -> Result<Vec<Chat>, Error>;
+    fn watch(&self, chat: String, updates: Updates) -> Result<(), Error>;
+    fn execute(&self, permit: &Permit, id: Uuid, action: Action) -> Result<Ack, Error>;
+}
+
+/// One latest state per viewer. A slow mobile link never owns a token backlog.
+pub struct Updates {
+    tx: watch::Sender<Option<Result<Arc<State>, Error>>>,
+    permit: Permit,
+}
+
+impl Updates {
+    pub fn active(&self) -> bool {
+        !self.tx.is_closed() && self.permit.check().is_ok()
+    }
+
+    pub fn publish(&self, state: State) -> bool {
+        self.active() && self.tx.send(Some(Ok(Arc::new(state)))).is_ok()
+    }
+
+    /// Used on a blocking backend worker to wait for a Core stream item. The
+    /// viewer disappearing or losing its grant also drops the pending read.
+    pub fn wait<T>(&self, event: impl Future<Output = T>) -> Option<T> {
+        let mut permit = self.permit.clone();
+        runtime::Handle::current().block_on(async {
+            tokio::select! {
+                biased;
+                _ = self.tx.closed() => None,
+                _ = permit.revoked() => None,
+                value = event => Some(value),
+            }
+        })
+    }
+
+    pub fn pause(&self, time: Duration) -> bool {
+        self.wait(async { tokio::time::sleep(time).await })
+            .is_some()
+    }
+}
+
+/// Dropping the controller immediately invalidates grants. The background
+/// thread drains the endpoint without blocking an application window.
+pub struct Service {
+    access: Shared,
+    stop: watch::Sender<bool>,
+}
+
+impl Service {
+    pub fn start(backend: Arc<dyn Backend>) -> std::io::Result<Self> {
+        let access = Arc::new(Mutex::new(Access::default()));
+        let (stop, signal) = watch::channel(false);
+        let shared = access.clone();
+        thread::Builder::new()
+            .name("proteus-pairing".into())
+            .spawn(move || {
+                let Ok(rt) = runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .thread_name("proteus-p2p")
+                    .worker_threads(2)
+                    .max_blocking_threads(16)
+                    .build()
+                else {
+                    shared.lock().unwrap().close(Phase::Failed);
+                    return;
+                };
+                rt.block_on(transport::serve(shared, backend, signal));
+                rt.shutdown_timeout(Duration::from_secs(2));
+            })?;
+        Ok(Self { access, stop })
+    }
+
+    pub fn status(&self) -> Status {
+        self.access.lock().unwrap().status()
+    }
+
+    pub fn issue_invitation(&self) -> Result<(), Error> {
+        self.access.lock().unwrap().issue()
+    }
+
+    pub fn cancel_invitation(&self) {
+        self.access.lock().unwrap().hide();
+    }
+
+    pub fn revoke(&self, id: &str) -> bool {
+        id.parse()
+            .is_ok_and(|peer| self.access.lock().unwrap().revoke(peer, true))
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.access.lock().unwrap().close(Phase::Stopped);
+        self.stop.send_replace(true);
+    }
+}
+
+#[cfg(test)]
+mod tests;

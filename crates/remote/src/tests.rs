@@ -1,0 +1,442 @@
+//! The normal suite only uses two local iroh endpoints. Network interoperability
+//! is explicit, opt-in, and always talks to this in-memory backend.
+use super::*;
+use iroh::{
+    Endpoint, EndpointAddr, RelayMode,
+    endpoint::{Connection, presets},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use tokio::time::{sleep, timeout};
+use url::Url;
+
+const CHAT: &str = "synthetic";
+
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    sent: bool,
+    approved: bool,
+    answered: bool,
+    stopped: bool,
+}
+
+struct Fixture {
+    calls: AtomicUsize,
+    viewers: AtomicUsize,
+    turn: watch::Sender<Turn>,
+}
+
+impl Default for Fixture {
+    fn default() -> Self {
+        Self {
+            calls: 0.into(),
+            viewers: 0.into(),
+            turn: watch::channel(Turn::default()).0,
+        }
+    }
+}
+
+impl Turn {
+    fn state(self) -> State {
+        let active = self.sent && !self.stopped;
+        let mut requests = Vec::new();
+        if active && !self.approved {
+            requests.push(Prompt::Approval {
+                id: "a".into(),
+                title: "Подтверждение".into(),
+                detail: "Разрешить один раз?".into(),
+            });
+        }
+        if active && !self.answered {
+            requests.push(Prompt::Input {
+                id: "q".into(),
+                title: "Выбор".into(),
+                questions: vec![Question {
+                    id: "color".into(),
+                    question: "Какой цвет?".into(),
+                    header: "Цвет".into(),
+                    is_other: false,
+                    multi_select: false,
+                    options: vec![Choice {
+                        label: "Синий".into(),
+                        description: String::new(),
+                    }],
+                }],
+            });
+        }
+        let mut messages = Vec::new();
+        if self.sent {
+            messages.push(Message {
+                id: "1".into(),
+                role: Role::User,
+                text: "Проба".into(),
+                streaming: false,
+            });
+            messages.push(Message {
+                id: "2".into(),
+                role: Role::Assistant,
+                streaming: active,
+                text: if active {
+                    "Отвечаю…"
+                } else {
+                    "Остановлено"
+                }
+                .into(),
+            });
+        }
+        State {
+            chat: CHAT.into(),
+            title: "Привет".into(),
+            run_id: active.then(|| "turn".into()),
+            messages,
+            requests,
+            truncated: false,
+        }
+    }
+}
+
+impl Backend for Fixture {
+    fn list(&self) -> Result<Vec<Chat>, Error> {
+        Ok(vec![Chat {
+            id: CHAT.into(),
+            title: "Привет".into(),
+            workspace: "Proteus".into(),
+            project: Uuid::from_u128(42),
+            hue: 218,
+            updated_at_ms: 1,
+            running: false,
+            pending: 0,
+        }])
+    }
+
+    fn watch(&self, chat: String, updates: Updates) -> Result<(), Error> {
+        if chat != CHAT {
+            return Err(Error::NotFound);
+        }
+        let mut rx = self.turn.subscribe();
+        self.viewers.fetch_add(1, Ordering::SeqCst);
+        loop {
+            if !updates.publish(rx.borrow_and_update().state()) {
+                break;
+            }
+            if !matches!(updates.wait(rx.changed()), Some(Ok(()))) {
+                break;
+            }
+        }
+        self.viewers.fetch_sub(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn execute(&self, permit: &Permit, _: ActionId, action: Action) -> Result<Ack, Error> {
+        permit.check()?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut turn = *self.turn.borrow();
+        match action {
+            Action::New { .. } => return Ok(Ack::Created { chat: CHAT.into() }),
+            Action::Send { chat, text } if chat == CHAT && text == "Проба" => turn.sent = true,
+            Action::Cancel { chat, run_id } if chat == CHAT && run_id == "turn" => {
+                turn.stopped = true
+            }
+            Action::Approve {
+                chat,
+                request_id,
+                approved: true,
+            } if chat == CHAT && request_id == "a" => turn.approved = true,
+            Action::Answer {
+                chat,
+                request_id,
+                answers,
+            } if chat == CHAT
+                && request_id == "q"
+                && answers == BTreeMap::from([("color".into(), vec!["Синий".into()])]) =>
+            {
+                turn.answered = true
+            }
+            _ => return Err(Error::Stale),
+        }
+        self.turn.send_replace(turn);
+        Ok(Ack::Ok)
+    }
+}
+
+async fn local() -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap()
+}
+
+async fn start(server: &Endpoint, backend: Arc<Fixture>, direct: bool) -> Service {
+    let (stop, signal) = watch::channel(false);
+    let access = Arc::new(Mutex::new(Access::default()));
+    let shared = access.clone();
+    let endpoint = server.clone();
+    tokio::spawn(async move {
+        transport::accept(&endpoint, shared, backend, signal, direct).await;
+    });
+    let service = Service { access, stop };
+    timeout(Duration::from_secs(if direct { 5 } else { 40 }), async {
+        while service.status().invitation.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        use iroh::Watcher;
+        for item in server.home_relay_status().get() {
+            eprintln!(
+                "Relay {} online={} error={:?}",
+                item.url(),
+                item.is_connected(),
+                item.last_error()
+            );
+        }
+        panic!("no available route");
+    });
+    service
+}
+
+fn invitation(service: &Service) -> Value {
+    let invite = service.status().invitation.unwrap();
+    assert_eq!(invite.qr_width.pow(2), invite.dark.len());
+    let uri = Url::parse(&invite.link).unwrap();
+    let fields: BTreeMap<_, _> = uri.query_pairs().collect();
+    assert_eq!(fields["v"], "1");
+    assert_eq!(fields["peer"].len(), 64);
+    assert_eq!(fields["code"].len(), 64);
+    json!({"op":"pair","code":fields["code"],"name":"Fixture"})
+}
+
+async fn open(peer: &Connection, request: Value) -> iroh::endpoint::RecvStream {
+    let (mut send, recv) = peer.open_bi().await.unwrap();
+    send.write_all(&serde_json::to_vec(&request).unwrap())
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    recv
+}
+async fn rpc(peer: &Connection, request: Value) -> Value {
+    timeout(Duration::from_secs(10), async {
+        let response = open(peer, request)
+            .await
+            .read_to_end(1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&response).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+async fn next_state(recv: &mut iroh::endpoint::RecvStream) -> Value {
+    timeout(Duration::from_secs(5), async {
+        let mut buf = Vec::new();
+        while !buf.ends_with(b"\n") {
+            let chunk = recv.read_chunk(32_768).await.unwrap().unwrap();
+            buf.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&buf).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+async fn viewer_count(fixture: &Fixture, expected: usize) {
+    timeout(Duration::from_secs(3), async {
+        while fixture.viewers.load(Ordering::SeqCst) != expected {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
+    let server = local().await;
+    let client = local().await;
+    let other = local().await;
+    let fixture = Arc::new(Fixture::default());
+    let service = start(&server, fixture.clone(), true).await;
+    let target = server.addr();
+    let peer = client.connect(target.clone(), ALPN).await.unwrap();
+    let stranger = other.connect(target.clone(), ALPN).await.unwrap();
+    let list = json!({"op":"list"});
+    assert_eq!(rpc(&peer, list.clone()).await["code"], "unauthorized");
+    let old = invitation(&service);
+    service.issue_invitation().unwrap();
+    assert_eq!(rpc(&peer, old).await["code"], "unauthorized");
+    let pair = invitation(&service);
+    assert_eq!(rpc(&peer, pair.clone()).await["type"], "paired");
+    assert!(service.status().invitation.is_none());
+    assert_eq!(rpc(&stranger, pair).await["code"], "expired");
+    assert_eq!(rpc(&stranger, list.clone()).await["code"], "unauthorized");
+    assert_eq!(rpc(&peer, list.clone()).await["chats"][0]["id"], CHAT);
+    assert_eq!(
+        rpc(&peer, json!({"op":"list","path":"/"})).await["code"],
+        "invalid"
+    );
+    assert_eq!(
+        rpc(&peer, json!({"op":"watch","chat":"missing"})).await["code"],
+        "not_found"
+    );
+    let mut stream = open(&peer, json!({"op":"watch","chat":CHAT})).await;
+    assert_eq!(next_state(&mut stream).await["messages"], json!([]));
+    let mut task =
+        json!({"op":"send","id":"038edb7e-78ba-42e3-8774-d63d583ebf95","chat":CHAT,"text":"Проба"});
+    assert_eq!(rpc(&peer, task.clone()).await["type"], "ok");
+    let state = next_state(&mut stream).await;
+    assert_eq!(state["requests"].as_array().unwrap().len(), 2);
+    assert_eq!(state["messages"][1]["streaming"], true);
+    assert_eq!(rpc(&peer, task.clone()).await["type"], "ok");
+    task["text"] = "Другое".into();
+    assert_eq!(rpc(&peer, task).await["code"], "invalid");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rpc(&peer, json!({"op":"cancel","id":"a771666e-8157-4458-9cfb-68d127a18545","chat":CHAT,"run_id":"turn"})).await["type"], "ok");
+    assert_eq!(
+        next_state(&mut stream).await["messages"][1]["text"],
+        "Остановлено"
+    );
+    stream.stop(0u32.into()).unwrap();
+    viewer_count(&fixture, 0).await;
+    assert_eq!(service.status().devices[0].route, Route::Direct);
+    peer.close(0u32.into(), b"reconnect");
+    let reconnected = client.connect(target.clone(), ALPN).await.unwrap();
+    assert_eq!(rpc(&reconnected, list.clone()).await["type"], "chats");
+    let mut watch = open(&reconnected, json!({"op":"watch","chat":CHAT})).await;
+    next_state(&mut watch).await;
+    assert!(service.revoke(&client.id().to_string()));
+    viewer_count(&fixture, 0).await;
+    assert!(service.status().devices.is_empty());
+    let denied = client.connect(target, ALPN).await.unwrap();
+    assert_eq!(rpc(&denied, list).await["code"], "unauthorized");
+    drop(service);
+    tokio::join!(client.close(), other.close(), server.close());
+}
+
+#[tokio::test]
+async fn cancel_invitation_and_forget_are_immediate() {
+    let server = local().await;
+    let client = local().await;
+    let service = start(&server, Arc::default(), true).await;
+    let peer = client.connect(server.addr(), ALPN).await.unwrap();
+    let pair = invitation(&service);
+    service.cancel_invitation();
+    assert_eq!(rpc(&peer, pair).await["code"], "expired");
+    service.issue_invitation().unwrap();
+    assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
+    assert_eq!(rpc(&peer, json!({"op":"forget"})).await["type"], "ok");
+    assert_eq!(
+        rpc(&peer, json!({"op":"list"})).await["code"],
+        "unauthorized"
+    );
+    assert!(service.status().devices.is_empty());
+    drop(service);
+    tokio::join!(client.close(), server.close());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires the public iroh relay. Only the synthetic fixture is exposed."]
+async fn public_relay_without_direct_transport() {
+    let server = crate::dns::internet()
+        .alpns(vec![ALPN.to_vec()])
+        .clear_ip_transports()
+        .bind()
+        .await
+        .unwrap();
+    let service = start(&server, Arc::default(), false).await;
+    let client = crate::dns::internet()
+        .clear_ip_transports()
+        .bind()
+        .await
+        .unwrap();
+    let address = EndpointAddr::new(server.id())
+        .with_relay_url(server.addr().relay_urls().next().unwrap().clone());
+    let peer = timeout(Duration::from_secs(40), client.connect(address, ALPN))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
+    assert_eq!(
+        rpc(&peer, json!({"op":"list"})).await["chats"][0]["id"],
+        CHAT
+    );
+    assert_eq!(service.status().devices[0].route, Route::Relay);
+    drop(service);
+    tokio::join!(client.close(), server.close());
+}
+
+/// Companion to Android DesktopInteropTest. Normal cargo test neither opens a
+/// public relay nor writes invitations. The harness owns an empty directory.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Start explicitly with the Android interop harness and a private temporary directory"]
+async fn android_interop() {
+    use std::{
+        fs::{self, OpenOptions},
+        io::Write,
+        os::unix::fs::OpenOptionsExt,
+        path::PathBuf,
+    };
+    let path = PathBuf::from(
+        std::env::var_os("PROTEUS_TEST_PAIRING_FILE").expect("set a private fixture path"),
+    );
+    assert!(path.is_absolute());
+    let direct = std::env::var_os("PROTEUS_TEST_USE_RELAY").is_none();
+    let server = if direct {
+        local().await
+    } else {
+        crate::dns::internet()
+            .alpns(vec![ALPN.to_vec()])
+            .clear_ip_transports()
+            .bind()
+            .await
+            .unwrap()
+    };
+    let fixture = Arc::new(Fixture::default());
+    let service = start(&server, fixture.clone(), direct).await;
+    let address = server.addr();
+    let invite = service.status().invitation.unwrap();
+    if direct {
+        let local = address
+            .ip_addrs()
+            .find(|ip| ip.ip().is_loopback())
+            .expect("loopback");
+        let mut addr = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.with_extension("addr"))
+            .unwrap();
+        writeln!(addr, "{local}").unwrap();
+    }
+    let mut ticket = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    writeln!(ticket, "{}", invite.link).unwrap();
+    drop(ticket);
+    let done = timeout(Duration::from_secs(225), async {
+        while !fixture.turn.borrow().stopped || !service.status().devices.is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+    })
+    .await;
+    let _ = fs::remove_file(path);
+    drop(service);
+    server.close().await;
+    done.expect("Android peer did not finish");
+    let turn = *fixture.turn.borrow();
+    assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 4);
+}

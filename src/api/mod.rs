@@ -270,6 +270,13 @@ impl Api {
         self.command_ack("/cancel", Some(session_dir), &body)
     }
 
+    pub(crate) fn pending(
+        &self,
+        session_dir: &Path,
+    ) -> Result<proteus_contracts::app_protocol::AppPendingRequests> {
+        self.get("/pending", Some(session_dir))
+    }
+
     pub fn approve(
         &self,
         session_dir: &Path,

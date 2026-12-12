@@ -755,7 +755,7 @@ fn render_note(entry: &Entry, cx: &App) -> AnyElement {
         .text_color(cx.theme().chat_secondary_foreground)
         .hover(|style| style.text_color(cx.theme().foreground))
         .min_w_0()
-        .child(faded(format::clip(&entry.text, 200)))
+        .child(faded(format::clip(entry.display_text(), 200)))
         .into_any_element()
 }
 

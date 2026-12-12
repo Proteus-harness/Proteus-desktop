@@ -126,6 +126,7 @@ impl SettingsView {
             PageId::Appearance => self.appearance_page(cx),
             PageId::Chat => self.chat_page(cx),
             PageId::Shortcuts => self.shortcuts_page(cx),
+            PageId::Phone => self.phone_page(cx),
             PageId::Extensions => self.extensions_page(cx),
             PageId::Extension(id) => self.extension_page(id, cx),
         };

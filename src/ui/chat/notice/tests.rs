@@ -201,3 +201,31 @@ fn close_from_an_old_row_keeps_the_new_notice_of_the_same_kind() {
         assert!(chat.notice.current(Kind::Info).is_some());
     });
 }
+
+#[::core::prelude::v1::test]
+fn remote_stop_settles_its_error_without_clearing_a_different_failure() {
+    let (mut app, chat) = test_chat();
+    chat.update(&mut app, |chat, cx| {
+        for (id, notice, remains) in [
+            ("one", "run canceled", false),
+            ("two", "history failed", true),
+        ] {
+            apply(
+                chat,
+                execution(Some(run(id, AppRunStatus::CancelRequested)), None),
+                cx,
+            );
+            apply(
+                chat,
+                AppServerEvent::Error {
+                    message: notice.to_owned(),
+                },
+                cx,
+            );
+            let mut last = run(id, AppRunStatus::Canceled);
+            last.error = Some("run canceled".to_owned());
+            apply(chat, execution(None, Some(last)), cx);
+            assert_eq!(chat.notice.error.is_some(), remains);
+        }
+    });
+}

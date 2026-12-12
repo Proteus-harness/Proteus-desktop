@@ -673,6 +673,20 @@ impl Transcript {
 }
 
 impl Entry {
+    /// Core reserves this system-row prefix for a user-initiated stop.
+    /// Preserve the raw row for reconciliation, search and diagnostics.
+    pub(crate) fn display_text(&self) -> &str {
+        if self.role == Role::System
+            && self.tool.is_none()
+            && self.subagent.is_none()
+            && self.text.starts_with("AppServer canceled: ")
+        {
+            "Ответ остановлен"
+        } else {
+            &self.text
+        }
+    }
+
     fn from_wire(
         key: u64,
         message: AppTranscriptMessage,

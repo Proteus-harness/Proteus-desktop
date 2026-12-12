@@ -50,6 +50,7 @@ pub enum PageId {
     Appearance,
     Chat,
     Shortcuts,
+    Phone,
     /// Extension manager.
     Extensions,
     /// Page of one extension, by its id.
@@ -65,6 +66,7 @@ impl PageId {
                 | Self::Appearance
                 | Self::Chat
                 | Self::Shortcuts
+                | Self::Phone
                 | Self::Extensions
                 | Self::Extension(_)
         )
@@ -151,7 +153,12 @@ pub fn builtin_page_groups(
     [
         (
             "Клиент",
-            vec![PageId::Chat, PageId::Appearance, PageId::Shortcuts],
+            vec![
+                PageId::Chat,
+                PageId::Appearance,
+                PageId::Shortcuts,
+                PageId::Phone,
+            ],
         ),
         (
             "Профиль",
@@ -199,6 +206,7 @@ pub fn page_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> St
         PageId::Appearance => "Внешний вид".into(),
         PageId::Chat => "Чат".into(),
         PageId::Shortcuts => "Сочетания клавиш".into(),
+        PageId::Phone => "Телефон".into(),
         PageId::Extensions => "Управление расширениями".into(),
         // The client names extension pages after their manifests.
         PageId::Extension(id) => id.clone(),
@@ -243,6 +251,7 @@ pub fn page_description(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId)
         PageId::Appearance => "Тема, шрифты, размеры, анимации и подсказки интерфейса.",
         PageId::Chat => "Вид сообщений и поведение чата.",
         PageId::Shortcuts => "Сочетания клавиш команд приложения.",
+        PageId::Phone => "Удалённый доступ к чатам с Android через интернет. Связка по QR-коду.",
         PageId::Extensions => {
             "Установка, включение и порядок виджетов, визуализаций, панелей и вкладок."
         }

@@ -15,7 +15,7 @@ from extension_packages import build_dev_packages, source_packages
 
 HEADLESS_PACKAGES = {
     "proteus-client-common", "proteus-diff", "proteus-tabs", "proteus-codex-client",
-    "proteus-terminal",
+    "proteus-terminal", "proteus-remote",
 }
 # These take a value but do not select packages, targets or tests.
 BUILD_OUTPUT_OPTIONS = {"--target-dir", "--profile", "--color", "--message-format"}

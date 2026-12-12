@@ -53,6 +53,7 @@ fn page_icon_name(page: &PageId) -> Lucide {
         PageId::Appearance => IconName::Palette.into(),
         PageId::Chat => Lucide::MessageSquare,
         PageId::Shortcuts => Lucide::Keyboard,
+        PageId::Phone => Lucide::Smartphone,
         PageId::Extensions => Lucide::Blocks,
         PageId::Extension(id) => extensions::find(id).map_or(Lucide::Puzzle, extensions::icon),
     }

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/client-common", "crates/diff", "crates/tabs", "crates/codex-client", "crates/terminal"]
+members = ["crates/client-common", "crates/diff", "crates/tabs", "crates/codex-client", "crates/terminal", "crates/remote"]
 default-members = [".", "crates/diff", "crates/tabs"]
 exclude = ["vendor/gpui-fast", "vendor/gpui-fast-linux", "vendor/gpui-fast-wgpu", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-kit"]
 
 [workspace.dependencies]
-proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "98838d476ace06e71c811e0b7190161ccac9db16" }
+proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "2f60602c6ebae4d08c9108419d6d079783fd5a45" }
 
 [patch.crates-io]
 gpui-fast = { path = "vendor/gpui-fast" }
@@ -30,6 +30,7 @@ default = ["ghostty-vt"]
 ghostty-vt = ["proteus-terminal/ghostty-vt"]
 
 [dependencies]
+proteus-remote = { path = "crates/remote" }
 proteus-terminal = { path = "crates/terminal" }
 proteus-codex-client = { path = "crates/codex-client" }
 gpui-kit = { version = "=0.9.0", default-features = false, features = [

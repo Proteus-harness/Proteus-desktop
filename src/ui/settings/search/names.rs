@@ -6,6 +6,15 @@ use crate::settings::catalog::{CONTEXT_SLOT, PageId, SESSION_STORAGE_SLOT};
 
 pub(super) fn page(page: &PageId) -> &'static [&'static str] {
     match page {
+        PageId::Phone => &[
+            "android",
+            "удаленный доступ",
+            "телефон",
+            "qr",
+            "remote",
+            "p2p",
+            "связка",
+        ],
         PageId::Configurations => &[
             "configurations",
             "config",

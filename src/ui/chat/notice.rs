@@ -131,6 +131,22 @@ impl Chat {
     /// Start once per authoritative CancelRequested run, including a reconnect
     /// baseline. The timer only changes presentation.
     pub(super) fn sync_cancel_notice(&mut self, cx: &mut Context<Self>) {
+        // An asynchronous send publishes its error text before the typed
+        // settlement. Retire only the matching cancellation, keeping other
+        // failures (including a failed history refresh) actionable.
+        if self.session.execution.active.is_none()
+            && let Some(last) = self.session.execution.last.as_ref()
+            && last.status == AppRunStatus::Canceled
+            && let Some(detail) = last.error.as_deref()
+            && self
+                .notice
+                .error
+                .as_ref()
+                .is_some_and(|error| error.text.as_ref() == detail)
+        {
+            self.notice.error = None;
+            cx.notify();
+        }
         let Some(run) = self
             .session
             .execution

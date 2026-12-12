@@ -1,0 +1,270 @@
+//! The allowlist of phone operations is independent of the Core HTTP API.
+//! Session directories, profile JSON and transport credentials never cross it.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+pub(crate) const MAX_REQUEST: usize = 64 * 1024;
+pub(crate) const MAX_FRAME: usize = 4 * 1024 * 1024;
+pub const MAX_TEXT: usize = 32_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
+pub(crate) enum Request {
+    Pair {
+        code: String,
+        name: String,
+    },
+    List {},
+    Watch {
+        chat: String,
+    },
+    New {
+        id: Uuid,
+        project: Option<Uuid>,
+    },
+    Send {
+        id: Uuid,
+        chat: String,
+        text: String,
+    },
+    Cancel {
+        id: Uuid,
+        chat: String,
+        run_id: String,
+    },
+    Approve {
+        id: Uuid,
+        chat: String,
+        request_id: String,
+        approved: bool,
+    },
+    Answer {
+        id: Uuid,
+        chat: String,
+        request_id: String,
+        answers: BTreeMap<String, Vec<String>>,
+    },
+    Forget {},
+}
+
+pub enum Action {
+    New {
+        project: Option<Uuid>,
+    },
+    Send {
+        chat: String,
+        text: String,
+    },
+    Cancel {
+        chat: String,
+        run_id: String,
+    },
+    Approve {
+        chat: String,
+        request_id: String,
+        approved: bool,
+    },
+    Answer {
+        chat: String,
+        request_id: String,
+        answers: BTreeMap<String, Vec<String>>,
+    },
+}
+
+pub(crate) fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+}
+
+impl Request {
+    pub(crate) fn action(self) -> Result<(Uuid, Action), Error> {
+        let pair = match self {
+            Self::New { id, project } if project.is_none_or(|id| !id.is_nil()) => {
+                (id, Action::New { project })
+            }
+            Self::Send { id, chat, text } if valid_id(&chat) && !text.trim().is_empty() => {
+                if text.len() > MAX_TEXT {
+                    return Err(Error::TooLarge);
+                }
+                (id, Action::Send { chat, text })
+            }
+            Self::Cancel { id, chat, run_id } if valid_id(&chat) && valid_id(&run_id) => {
+                (id, Action::Cancel { chat, run_id })
+            }
+            Self::Approve {
+                id,
+                chat,
+                request_id,
+                approved,
+            } if valid_id(&chat) && valid_id(&request_id) => (
+                id,
+                Action::Approve {
+                    chat,
+                    request_id,
+                    approved,
+                },
+            ),
+            Self::Answer {
+                id,
+                chat,
+                request_id,
+                answers,
+            } if valid_id(&chat)
+                && valid_id(&request_id)
+                && (1..=32).contains(&answers.len())
+                && answers.iter().all(|(id, values)| {
+                    valid_id(id)
+                        && (1..=64).contains(&values.len())
+                        && values
+                            .iter()
+                            .all(|v| !v.trim().is_empty() && v.len() <= MAX_TEXT)
+                }) =>
+            {
+                (
+                    id,
+                    Action::Answer {
+                        chat,
+                        request_id,
+                        answers,
+                    },
+                )
+            }
+            _ => return Err(Error::Invalid),
+        };
+        if pair.0.is_nil() {
+            return Err(Error::Invalid);
+        }
+        Ok(pair)
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub workspace: String,
+    /// An opaque, service-local ID distinguishes folders with the same name.
+    pub project: Uuid,
+    pub hue: u16,
+    pub running: bool,
+    pub pending: usize,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Default, Serialize)]
+pub struct State {
+    pub chat: String,
+    pub title: String,
+    pub run_id: Option<String>,
+    pub messages: Vec<Message>,
+    pub requests: Vec<Prompt>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct Message {
+    pub id: String,
+    pub role: Role,
+    pub text: String,
+    pub streaming: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+    System,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Prompt {
+    Desktop {
+        id: String,
+        title: String,
+    },
+    Approval {
+        id: String,
+        title: String,
+        detail: String,
+    },
+    Input {
+        id: String,
+        title: String,
+        questions: Vec<Question>,
+    },
+}
+
+#[derive(Serialize)]
+pub struct Question {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    pub multi_select: bool,
+    pub is_other: bool,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Serialize)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Error {
+    Unauthorized,
+    Expired,
+    Invalid,
+    NotFound,
+    Busy,
+    Stale,
+    Unavailable,
+    Unsupported,
+    TooLarge,
+}
+
+impl Error {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Unauthorized => "Нет доступа. Привяжите телефон на компьютере.",
+            Self::Expired => "Ссылка больше не действует. Создайте новую на компьютере.",
+            Self::Invalid => "Не удалось обработать запрос.",
+            Self::NotFound => "Чат больше недоступен.",
+            Self::Busy => "Предыдущий запрос ещё выполняется.",
+            Self::Stale => "Состояние чата изменилось. Проверьте последние сообщения.",
+            Self::Unavailable => "Нет связи с ядром Proteus.",
+            Self::Unsupported => "Завершите действие на компьютере.",
+            Self::TooLarge => "Превышен размер сообщения.",
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Ack {
+    Ok,
+    Created { chat: String },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum Reply<'a> {
+    Paired { name: &'static str },
+    Chats { chats: Vec<Chat> },
+    State(&'a State),
+    Ping,
+    Error { code: Error, message: &'static str },
+}
+
+impl Error {
+    pub(crate) fn reply(self) -> Reply<'static> {
+        Reply::Error {
+            code: self,
+            message: self.message(),
+        }
+    }
+}

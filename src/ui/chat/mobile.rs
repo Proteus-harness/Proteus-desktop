@@ -1,0 +1,342 @@
+//! Mobile views use the same Core as this group of desktop windows. Only
+//! sessions advertised by that server and drafts created here can be addressed.
+//! Connection strings, arbitrary paths, config and model credentials have no RPC.
+mod projection;
+
+use crate::api::Api;
+use proteus_contracts::{
+    app_protocol::http::SendRequest,
+    contracts::{ApprovalCacheScope, UserInputAnswer, UserInputRequest, UserInputResponse},
+};
+use proteus_remote::{Ack, Action, ActionId, Backend, Chat, Error, Permit, Updates};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+pub(in crate::ui) struct Chats {
+    api: Api,
+    project: PathBuf,
+    catalog: Mutex<Catalog>,
+    refresh: async_channel::Sender<()>,
+}
+
+#[derive(Default)]
+struct Catalog {
+    sessions: HashMap<PathBuf, Address>,
+    projects: HashMap<PathBuf, Uuid>,
+}
+
+impl Catalog {
+    fn identify(&mut self, workspace: &Path) -> Uuid {
+        *self
+            .projects
+            .entry(workspace.to_owned())
+            .or_insert_with(Uuid::new_v4)
+    }
+
+    fn workspace(&self, project: Uuid) -> Result<PathBuf, Error> {
+        self.projects
+            .iter()
+            .find_map(|(dir, id)| (*id == project).then(|| dir.clone()))
+            .ok_or(Error::NotFound)
+    }
+}
+
+#[derive(Clone)]
+struct Address {
+    workspace: PathBuf,
+    project: Uuid,
+    id: String,
+    title: String,
+    draft: bool,
+}
+
+impl Address {
+    fn new(draft: bool, workspace: PathBuf, project: Uuid) -> Self {
+        Self {
+            workspace,
+            project,
+            id: Uuid::new_v4().to_string(),
+            title: "Новый чат".into(),
+            draft,
+        }
+    }
+}
+
+impl Chats {
+    pub(in crate::ui) fn new(
+        api: Api,
+        project: PathBuf,
+        refresh: async_channel::Sender<()>,
+    ) -> Self {
+        Self {
+            api,
+            project,
+            catalog: Mutex::default(),
+            refresh,
+        }
+    }
+
+    fn resolve(&self, id: &str) -> Result<(PathBuf, Address), Error> {
+        self.catalog
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|(_, item)| item.id == id)
+            .map(|(dir, item)| (dir.clone(), item.clone()))
+            .ok_or(Error::NotFound)
+    }
+
+    fn notify(&self) {
+        // One pending refresh is enough. This never changes the desktop's focus.
+        let _ = self.refresh.try_send(());
+    }
+}
+
+fn title(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(128).collect())
+}
+
+fn folder(dir: &Path) -> String {
+    dir.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .take(128)
+        .collect()
+}
+
+impl Backend for Chats {
+    fn list(&self) -> Result<Vec<Chat>, Error> {
+        let rows = self.api.sessions().map_err(|_| Error::Unavailable)?;
+        let mut items = self.catalog.lock().unwrap();
+        let mut seen = HashSet::new();
+        let mut chats = Vec::new();
+        for session in rows {
+            if session.parent_session_id.is_some() {
+                continue;
+            }
+            let activity = session.activity.as_ref();
+            let project = items.identify(&session.workspace_path);
+            let item = items
+                .sessions
+                .entry(session.session_dir)
+                .or_insert_with(|| Address::new(false, session.workspace_path.clone(), project));
+            if !seen.insert(item.id.clone()) {
+                continue;
+            }
+            if item.project != project {
+                // A reassigned session belongs to its newly reported workspace.
+                item.project = project;
+                item.workspace.clone_from(&session.workspace_path);
+            }
+            item.draft = false;
+            if let Some(first) = session.preview.as_deref().and_then(title) {
+                item.title = first;
+            }
+            chats.push(Chat {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                workspace: folder(&session.workspace_path),
+                project,
+                hue: crate::ui::panels::project_hue(&session.workspace_path),
+                running: activity.is_some_and(|a| a.running_runs > 0),
+                pending: activity.map_or(0, |a| a.pending_approvals + a.pending_user_inputs),
+                updated_at_ms: session.updated_at_ms.unwrap_or(0),
+            });
+        }
+        items
+            .sessions
+            .retain(|_, entry| entry.draft || seen.contains(&entry.id));
+        let live_projects = items
+            .sessions
+            .values()
+            .map(|entry| entry.project)
+            .collect::<HashSet<_>>();
+        items.projects.retain(|_, id| live_projects.contains(id));
+        for draft in items.sessions.values().filter(|item| item.draft) {
+            chats.push(Chat {
+                id: draft.id.clone(),
+                title: draft.title.clone(),
+                workspace: folder(&draft.workspace),
+                project: draft.project,
+                hue: crate::ui::panels::project_hue(&draft.workspace),
+                running: false,
+                pending: 0,
+                updated_at_ms: 0,
+            });
+        }
+        chats.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
+        Ok(chats)
+    }
+
+    fn watch(&self, chat: String, updates: Updates) -> Result<(), Error> {
+        let (dir, item) = self.resolve(&chat)?;
+        if !updates.active() {
+            return Ok(());
+        }
+        // A cold chat has no live stream until Core admits the resume.
+        if !item.draft {
+            let opened = self.api.resume(&dir).map_err(|_| Error::Unavailable)?;
+            if opened.session_dir != dir {
+                return Err(Error::Stale);
+            }
+        }
+        if !updates.active() {
+            return Ok(());
+        }
+        projection::follow(&self.api, dir, item, updates)
+    }
+
+    fn execute(&self, permit: &Permit, id: ActionId, action: Action) -> Result<Ack, Error> {
+        permit.check()?;
+        match action {
+            Action::New { project } => {
+                // Clients can select only a project already advertised by this
+                // group. No directory path is ever accepted over the wire.
+                let workspace = match project {
+                    Some(id) => self.catalog.lock().unwrap().workspace(id)?,
+                    None => self.project.clone(),
+                };
+                permit.check()?;
+                let opened = self
+                    .api
+                    .new_session(None, Some(&workspace))
+                    .map_err(|_| Error::Unavailable)?;
+                let mut catalog = self.catalog.lock().unwrap();
+                let project = catalog.identify(&workspace);
+                let entry = catalog
+                    .sessions
+                    .entry(opened.session_dir)
+                    .or_insert_with(|| Address::new(true, workspace, project));
+                return Ok(Ack::Created {
+                    chat: entry.id.clone(),
+                });
+            }
+            Action::Send { chat, text } => {
+                let (dir, _) = self.resolve(&chat)?;
+                permit.check()?;
+                let request = SendRequest {
+                    id: Some(format!("phone-{id}")),
+                    text,
+                    session_dir: dir.clone(),
+                    images: Vec::new(),
+                    options: Default::default(),
+                };
+                self.api.send(&request).map_err(|_| Error::Unavailable)?;
+                self.api.finish_session_draft(&dir);
+                if let Some(address) = self.catalog.lock().unwrap().sessions.get_mut(&dir)
+                    && address.draft
+                    && let Some(first) = title(&request.text)
+                {
+                    address.title = first;
+                }
+            }
+            Action::Cancel { chat, run_id } => {
+                let (dir, _) = self.resolve(&chat)?;
+                permit.check()?;
+                self.api.cancel(&dir, &run_id).map_err(|_| Error::Stale)?;
+            }
+            Action::Approve {
+                chat,
+                request_id,
+                approved,
+            } => {
+                let (dir, _) = self.resolve(&chat)?;
+                let pending = self.api.pending(&dir).map_err(|_| Error::Unavailable)?;
+                let request = pending
+                    .approvals
+                    .iter()
+                    .find(|a| a.approval_id == request_id)
+                    .ok_or(Error::Stale)?;
+                // Approval must always refer to a complete request the user can inspect.
+                if projection::approval(request).is_none() {
+                    return Err(Error::Unsupported);
+                }
+                permit.check()?;
+                self.api
+                    .approve(&dir, &request_id, approved, ApprovalCacheScope::None)
+                    .map_err(|_| Error::Stale)?;
+            }
+            Action::Answer {
+                chat,
+                request_id,
+                answers,
+            } => {
+                let (dir, _) = self.resolve(&chat)?;
+                let pending = self.api.pending(&dir).map_err(|_| Error::Unavailable)?;
+                let request = pending
+                    .user_inputs
+                    .iter()
+                    .find(|q| q.request_id == request_id)
+                    .ok_or(Error::Stale)?;
+                let response = validate_answers(request, answers)?;
+                permit.check()?;
+                self.api
+                    .answer_user_input(&dir, &request_id, response)
+                    .map_err(|_| Error::Stale)?;
+            }
+        }
+        self.notify();
+        Ok(Ack::Ok)
+    }
+}
+
+fn validate_answers(
+    request: &UserInputRequest,
+    mut values: BTreeMap<String, Vec<String>>,
+) -> Result<UserInputResponse, Error> {
+    if projection::input(request).is_none() {
+        return Err(Error::Unsupported);
+    }
+    if values.len() != request.questions.len() {
+        return Err(Error::Invalid);
+    }
+    let mut answers = HashMap::new();
+    for question in &request.questions {
+        let answer = values.remove(&question.id).ok_or(Error::Invalid)?;
+        if answer.is_empty()
+            || (!question.multi_select && answer.len() != 1)
+            || answer.iter().any(|item| {
+                item.trim().is_empty()
+                    || (!question.is_other
+                        && !question.options.is_empty()
+                        && !question.options.iter().any(|option| option.label == *item))
+            })
+            || answer.iter().collect::<HashSet<_>>().len() != answer.len()
+        {
+            return Err(Error::Invalid);
+        }
+        answers.insert(question.id.clone(), UserInputAnswer::new(answer));
+    }
+    Ok(UserInputResponse::new(answers))
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+
+    #[test]
+    fn same_name_projects_have_distinct_ids_bound_to_one_service() {
+        let mut catalog = Catalog::default();
+        let one = Path::new("/mock/one/demo");
+        let two = Path::new("/mock/two/demo");
+        let left = catalog.identify(one);
+        let right = catalog.identify(two);
+        assert_ne!(left, right);
+        assert_eq!(left, catalog.identify(one));
+        assert_eq!(catalog.workspace(left).unwrap(), one);
+        assert_eq!(catalog.workspace(right).unwrap(), two);
+        assert!(matches!(
+            Catalog::default().workspace(left),
+            Err(Error::NotFound)
+        ));
+    }
+}

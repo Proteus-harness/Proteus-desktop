@@ -29,6 +29,7 @@ mod modules;
 mod nav;
 mod packages;
 mod params;
+mod phone;
 mod provider_auth;
 mod provider_creation;
 mod providers;
@@ -109,6 +110,7 @@ pub struct SettingsView {
     profile_revision: u64,
     feedback: Option<Feedback>,
     feedback_timer: Option<Task<()>>,
+    phone_refresh: Option<Task<()>>,
     /// A saved catalog delta overlaps a newer local addon edit. Keep this
     /// visible through unrelated edits until Save or an explicit reset.
     catalog_conflict: Option<SharedString>,
@@ -223,6 +225,7 @@ impl SettingsView {
             profile_revision: 0,
             feedback: None,
             feedback_timer: None,
+            phone_refresh: None,
             catalog_conflict: None,
             page,
             scrolls: HashMap::new(),
@@ -432,6 +435,7 @@ impl SettingsView {
             self.recording = None;
         }
         self.page = page;
+        self.phone_refresh = (self.page == PageId::Phone).then(|| self.poll_phone(cx));
         cx.emit(SettingsEvent::NavigationChanged);
         self.removing = None;
         self.spot = None;

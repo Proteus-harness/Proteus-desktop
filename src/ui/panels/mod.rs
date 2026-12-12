@@ -7,6 +7,7 @@ mod session_list;
 mod session_menu;
 mod session_row;
 mod sessions;
+pub(in crate::ui) use sessions::project_hue;
 mod sidebar;
 
 pub(super) use session_list::{SessionList, bind_keys};

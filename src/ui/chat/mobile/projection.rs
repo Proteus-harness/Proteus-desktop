@@ -1,0 +1,430 @@
+use proteus_contracts::{
+    app_protocol::{AppApprovalRequest, AppServerEvent},
+    contracts::UserInputRequest,
+};
+use proteus_remote::{Choice, Error, Message, Prompt, Question, Role, State, Updates};
+use std::{borrow::Cow, path::PathBuf, time::Duration};
+
+use super::super::{
+    history::History,
+    session::Session,
+    stream_batch::{self, BatchItem},
+};
+use super::Address;
+use crate::{
+    api::Api,
+    connection::{self, PumpItem},
+    transcript::{Change, Entry, Role as LocalRole},
+};
+
+// Full replacement states allow a phone to recover after missing any number of
+// intermediate frames. Bound the visible tail and the update cadence on mobile.
+const ROWS: usize = 100;
+const TEXT_BUDGET: usize = 96 * 1024;
+const INTERVAL: Duration = Duration::from_millis(130);
+const PROMPT_LIMIT: usize = 48 * 1024;
+
+pub(super) fn approval(request: &AppApprovalRequest) -> Option<Prompt> {
+    let body = serde_json::to_string_pretty(&request.call.args).ok()?;
+    let detail = format!("{}\n{}\n\n{}", request.reason, request.cwd.display(), body);
+    (detail.len() <= PROMPT_LIMIT).then(|| Prompt::Approval {
+        id: request.approval_id.clone(),
+        title: request.call.name.clone(),
+        detail,
+    })
+}
+
+pub(super) fn input(request: &UserInputRequest) -> Option<Prompt> {
+    if !(1..=32).contains(&request.questions.len()) || request.questions.iter().any(|q| q.is_secret)
+    {
+        return None;
+    }
+    let prompt = Prompt::Input {
+        id: request.request_id.clone(),
+        title: request.title.clone().unwrap_or_else(|| "Вопрос".into()),
+        questions: request
+            .questions
+            .iter()
+            .map(|q| Question {
+                id: q.id.clone(),
+                header: q.header.clone(),
+                question: q.question.clone(),
+                multi_select: q.multi_select,
+                is_other: q.is_other,
+                options: q
+                    .options
+                    .iter()
+                    .map(|item| Choice {
+                        label: item.label.clone(),
+                        description: item.description.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    (serde_json::to_vec(&prompt).ok()?.len() <= PROMPT_LIMIT).then_some(prompt)
+}
+
+struct View {
+    address: Address,
+    session: Session,
+    history: History,
+    earlier: bool,
+    baseline: bool,
+}
+
+impl View {
+    fn apply(&mut self, item: BatchItem) -> Result<bool, Error> {
+        let event = match item {
+            BatchItem::Text(run) => return Ok(self.session.apply_text_run(run).shown()),
+            BatchItem::Barrier(PumpItem::Connected) => {
+                self.session.stream_connected();
+                return Ok(false);
+            }
+            BatchItem::Barrier(PumpItem::Disconnected(_)) => return Err(Error::Unavailable),
+            BatchItem::Barrier(PumpItem::Event(event)) => *event,
+        };
+        let session = &mut self.session;
+        if !session.cursor.accept(&event) {
+            return Ok(false);
+        }
+        match event {
+            AppServerEvent::SessionSnapshot { snapshot } => {
+                self.earlier = snapshot
+                    .history
+                    .as_ref()
+                    .is_some_and(|cursor| cursor.before > 0);
+                session.apply_snapshot(*snapshot, &mut self.history);
+                self.baseline = true;
+            }
+            AppServerEvent::EventStreamLagged { .. } => {
+                self.baseline = false;
+                session.pending = None;
+                return Ok(false);
+            }
+            AppServerEvent::ExecutionUpdated { execution } => session.execution = execution,
+            AppServerEvent::Runtime { envelope } => {
+                session.runtime_feedback(&envelope);
+                let change = session
+                    .transcript
+                    .apply_runtime_owned(envelope.thread_id, envelope.event);
+                if change == Change::None {
+                    return Ok(false);
+                }
+            }
+            AppServerEvent::UserMessageSubmitted { text, images } => {
+                if self.address.draft
+                    && let Some(new_title) = super::title(&text)
+                {
+                    self.address.title = new_title;
+                    self.address.draft = false;
+                }
+                session.transcript.push_user(None, &text, images);
+            }
+            AppServerEvent::PendingRequestsUpdated { snapshot } => {
+                if !session.pending_cursor.accept_stream(
+                    &snapshot.session_id.to_string(),
+                    &snapshot.stream_id,
+                    snapshot.seq,
+                ) {
+                    return Ok(false);
+                }
+                session.pending = Some(snapshot.into());
+            }
+            AppServerEvent::Shutdown => return Err(Error::NotFound),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn state(&self) -> State {
+        let session = &self.session;
+        let mut state = State {
+            chat: self.address.id.clone(),
+            title: self.address.title.clone(),
+            run_id: session
+                .execution
+                .active
+                .as_ref()
+                .map(|run| run.run_id.clone()),
+            truncated: self.earlier,
+            ..Default::default()
+        };
+        let mut remaining = TEXT_BUDGET;
+        if let Some(pending) = session.pending.as_deref() {
+            for item in &pending.approvals {
+                state
+                    .requests
+                    .push(approval(item).unwrap_or_else(|| Prompt::Desktop {
+                        id: item.approval_id.clone(),
+                        title: "Проверьте полное действие на компьютере".into(),
+                    }));
+            }
+            for item in &pending.user_inputs {
+                state
+                    .requests
+                    .push(input(item).unwrap_or_else(|| Prompt::Desktop {
+                        id: item.request_id.clone(),
+                        title: "Ответьте на компьютере".into(),
+                    }));
+            }
+            // Queue entries share the 100-row envelope with history. The Android
+            // decoder rejects an entire frame if even one extra row is appended.
+            for item in pending.queued_user_messages.iter().rev() {
+                if state.messages.len() >= ROWS {
+                    state.truncated = true;
+                    break;
+                }
+                let prefix = if item.retained {
+                    "Черновик · "
+                } else {
+                    "В очереди · "
+                };
+                if remaining <= prefix.len() {
+                    remaining = 0;
+                    state.truncated = true;
+                    break;
+                }
+                let text = tail(&item.text, remaining - prefix.len(), &mut state.truncated);
+                remaining = remaining.saturating_sub(prefix.len() + item.text.len());
+                state.messages.push(Message {
+                    id: format!("queued-{}", item.message_id),
+                    role: Role::User,
+                    text: format!("{prefix}{text}"),
+                    streaming: false,
+                });
+            }
+        }
+        for row in session.transcript.entries().iter().rev() {
+            if state.messages.len() >= ROWS || remaining == 0 {
+                state.truncated = true;
+                break;
+            }
+            let Some(msg) = message(row, &mut remaining, &mut state.truncated) else {
+                continue;
+            };
+            state.messages.push(msg);
+        }
+        state.messages.reverse();
+        state
+    }
+}
+
+// Avoid cloning an entire long, streaming reply just to retain its suffix.
+fn tail<'a>(value: &'a str, remaining: usize, truncated: &mut bool) -> &'a str {
+    let start = value.len().saturating_sub(remaining);
+    *truncated |= start > 0;
+    &value[value.ceil_char_boundary(start)..]
+}
+
+fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option<Message> {
+    let (role, text) = if let Some(tool) = &entry.tool {
+        // Tool outputs can contain files, environment values or large structured
+        // data. Only display the step's name and lifecycle on this surface.
+        (
+            Role::Tool,
+            Cow::Owned(format!("{} · {}", tool.name, tool.status)),
+        )
+    } else if let Some(child) = &entry.subagent {
+        (
+            Role::Tool,
+            Cow::Owned(format!("{} · {}", child.role, child.status)),
+        )
+    } else {
+        let role = match entry.role {
+            LocalRole::User => Role::User,
+            LocalRole::Assistant => Role::Assistant,
+            LocalRole::System => Role::System,
+            LocalRole::Reasoning => return None,
+        };
+        let text = if entry.text.is_empty() && !entry.images.is_empty() {
+            Cow::Owned(format!("Изображения · {}", entry.images.len()))
+        } else {
+            Cow::Borrowed(entry.display_text())
+        };
+        (role, text)
+    };
+    let visible = tail(&text, *remaining, truncated);
+    *remaining = remaining.saturating_sub(text.len());
+    Some(Message {
+        id: format!("row-{}", entry.key),
+        role,
+        text: visible.to_owned(),
+        streaming: entry.streaming,
+    })
+}
+
+pub(super) fn follow(
+    api: &Api,
+    dir: PathBuf,
+    address: Address,
+    updates: Updates,
+) -> Result<(), Error> {
+    let events = connection::spawn_pump(api.clone(), dir.clone());
+    let mut view = View {
+        address,
+        session: Session::new(dir),
+        history: History::default(),
+        earlier: false,
+        baseline: false,
+    };
+    while let Some(first) = updates.wait(events.recv()) {
+        let mut changed = false;
+        let mut result = Ok(());
+        stream_batch::ready_batch(first.map_err(|_| Error::Unavailable)?, &events).for_each(
+            |item| {
+                if result.is_ok() {
+                    match view.apply(item) {
+                        Ok(visible) => changed |= visible,
+                        Err(err) => result = Err(err),
+                    }
+                }
+            },
+        );
+        result?;
+        if changed && view.baseline {
+            if !updates.publish(view.state()) {
+                break;
+            }
+            if view.session.running() && !updates.pause(INTERVAL) {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proteus_contracts::{
+        app_protocol::{AppPendingRequests, AppSessionSnapshot, AppTranscriptMessage},
+        contracts::{UserInputQuestion, UserInputQuestionOption},
+    };
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    fn question(secret: bool) -> UserInputRequest {
+        UserInputRequest::new(
+            "q",
+            "/private/fixture".into(),
+            vec![
+                UserInputQuestion::new(
+                    "choice",
+                    "Заголовок",
+                    "Вопрос",
+                    vec![UserInputQuestionOption::new("Синий", "Описание")],
+                )
+                .with_secret(secret)
+                .with_other(false),
+            ],
+        )
+    }
+
+    fn view() -> View {
+        let mut session = Session::new("/private/fixture".into());
+        session.stream_connected();
+        View {
+            address: Address::new(false, "/mock".into(), Uuid::from_u128(42)),
+            session,
+            history: History::default(),
+            baseline: false,
+            earlier: false,
+        }
+    }
+
+    #[test]
+    fn queued_messages_and_history_share_one_ordered_phone_budget() {
+        use proteus_contracts::{app_protocol::AppQueuedUserMessage, domain::new_message_id};
+        let mut view = view();
+        for _ in 0..ROWS {
+            view.session.transcript.push_user(None, "history", vec![]);
+        }
+        let mut pending = AppPendingRequests::new(Uuid::from_u128(1), "s".into());
+        let mut queue = vec![
+            AppQueuedUserMessage::new(new_message_id(), "первое"),
+            AppQueuedUserMessage::new(new_message_id(), "второе"),
+        ];
+        queue[1].retained = true;
+        pending.queued_user_messages = queue;
+        view.session.pending = Some(pending.clone().into());
+        let state = view.state();
+        assert_eq!(state.messages.len(), ROWS);
+        assert!(state.truncated);
+        assert_eq!(state.messages[ROWS - 2].text, "В очереди · первое");
+        assert_eq!(state.messages[ROWS - 1].text, "Черновик · второе");
+        pending.queued_user_messages[1].text = "✦".repeat(TEXT_BUDGET);
+        view.session.pending = Some(pending.into());
+        let state = view.state();
+        assert!(state.truncated);
+        assert_eq!(state.messages.len(), 1);
+        assert!(state.messages[0].text.starts_with("Черновик · ✦"));
+        assert!(state.messages[0].text.len() <= TEXT_BUDGET);
+    }
+
+    #[test]
+    fn secret_requests_stay_on_desktop_and_only_current_choices_are_valid() {
+        let mut view = view();
+        let mut pending = AppPendingRequests::new(Uuid::from_u128(1), "s".into());
+        pending.user_inputs.push(question(true));
+        view.session.pending = Some(pending.into());
+        let state = serde_json::to_string(&view.state()).unwrap();
+        assert!(state.contains("desktop"));
+        for field in ["Заголовок", "Синий", "Описание", "/private/fixture"] {
+            assert!(!state.contains(field));
+        }
+        let answer = |value: &str| BTreeMap::from([("choice".into(), vec![value.to_owned()])]);
+        assert!(matches!(
+            super::super::validate_answers(&question(true), answer("Синий")),
+            Err(Error::Unsupported)
+        ));
+        assert!(matches!(
+            super::super::validate_answers(&question(false), answer("Красный")),
+            Err(Error::Invalid)
+        ));
+        assert!(super::super::validate_answers(&question(false), answer("Синий")).is_ok());
+    }
+
+    #[test]
+    fn bounded_mobile_state_uses_the_desktop_cursor_and_drops_reasoning() {
+        let mut view = view();
+        let message = |role: &str, text: &str| -> AppTranscriptMessage {
+            serde_json::from_value(
+                serde_json::json!({"role":role,"text":text,"images":[],"streaming":false}),
+            )
+            .unwrap()
+        };
+        let snapshot = |seq, text: &str| {
+            BatchItem::Barrier(PumpItem::Event(Box::new(AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: Uuid::from_u128(1),
+                    stream_id: "a".to_owned(),
+                    seq,
+                    root_thread_id: None,
+                    history: None,
+                    execution: Default::default(),
+                    transcript: vec![
+                        message("user", "Задача"),
+                        message("reasoning", "hidden summary"),
+                        message("assistant", text),
+                    ],
+                }),
+            })))
+        };
+        assert!(view.apply(snapshot(2, "Ответ")).unwrap());
+        assert!(!view.apply(snapshot(1, "Старый текст")).unwrap());
+        let state = view.state();
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.messages[1].text, "Ответ");
+        for _ in 0..120 {
+            view.session.transcript.push_user(None, "Текст", vec![]);
+        }
+        assert_eq!(view.state().messages.len(), ROWS);
+        view.session
+            .transcript
+            .push_user(None, &"★".repeat(TEXT_BUDGET + 1), vec![]);
+        let state = view.state();
+        assert!(state.truncated);
+        assert!(state.messages.iter().map(|m| m.text.len()).sum::<usize>() <= TEXT_BUDGET);
+    }
+}
