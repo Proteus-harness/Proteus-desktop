@@ -2,7 +2,10 @@
 //! chosen modules, tools, modules, skills, connections and client rows. A
 //! hit names its page, the disclosures on the way and the row to point at.
 
+mod names;
+
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use gpui_kit::*;
 use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
@@ -11,19 +14,20 @@ use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 
 use super::SettingsView;
 use super::client::{APPEARANCE_ROWS, CHAT_ROWS, TURN_INFO_ROWS, TURN_INFO_SECTION};
-use super::mcp::mcp_key;
-use super::nav::nav_title;
+use super::mcp::{mcp_advanced_key, mcp_key};
+use super::mcp_form;
 use super::spot;
 use super::tools::pack_key;
 use crate::declarative::manifest::Installed;
-use crate::settings::FieldPath;
 use crate::settings::addons;
 use crate::settings::catalog::{
-    CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId, TOOL_SLOT,
-    editable_field, exports, find_slot, missing_tools, module_info, page_description, page_title,
-    selected_module, slot_pages,
+    CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId,
+    SESSION_STORAGE_SLOT, TOOL_SLOT, builtin_page_groups, editable_field, exports, find_slot,
+    missing_tools, module_info, page_description, page_title, selected_module, slot_pages,
 };
+use crate::settings::mcp::McpText;
 use crate::settings::models::{ModelTarget, ModelText};
+use crate::settings::{Draft, FieldPath};
 use crate::shortcuts::Command;
 
 /// More hits than fit the navigation column only scroll it.
@@ -48,7 +52,7 @@ impl Hit {
 
     fn from_extension(entry: &'static Installed) -> Self {
         let page = PageId::Extension(entry.id().to_owned());
-        let mut hit = Self::new(entry.manifest.title.as_str(), "Раздел", page);
+        let mut hit = Self::new(entry.manifest.title.as_str(), "Расширения", page);
         hit.extension = Some(entry);
         hit
     }
@@ -64,9 +68,8 @@ impl Hit {
     }
 }
 
-/// Every word of the query must occur in the title or the other texts of a
-/// hit. Exact titles come first, then titles starting with the first term,
-/// then other title-only matches, then the rest, stably in screen order.
+/// Exact titles and aliases come first, followed by title prefixes, other
+/// name matches and finally descriptions. Ties keep navigation order.
 struct Finder {
     terms: Vec<String>,
     description: String,
@@ -77,7 +80,7 @@ struct Finder {
 impl Finder {
     fn new(query: &str) -> Self {
         Self {
-            terms: query.split_whitespace().map(str::to_lowercase).collect(),
+            terms: query.split_whitespace().map(fold).collect(),
             description: String::new(),
             hits: Vec::new(),
             retained_by_rank: [0; 4],
@@ -85,35 +88,58 @@ impl Finder {
     }
 
     fn add(&mut self, hit: Hit, texts: &[&str]) -> Option<&mut spot::Destination> {
-        let title = hit.title.to_lowercase();
-        let mut missing = self
-            .terms
-            .iter()
-            .filter(|term| !title.contains(term.as_str()));
-        let rank = if let Some(first) = missing.next() {
-            // Only a description match is still possible. Its rank is last,
-            // so it cannot displace any of the first LIMIT retained hits.
+        self.add_named(hit, &[], texts)
+    }
+
+    fn exact(&self, name: &str) -> bool {
+        name.split_whitespace()
+            .eq(self.terms.iter().map(String::as_str))
+    }
+
+    /// Index all names in one pass so a match in both an alias and the
+    /// visible title still produces one row. The place can narrow a query
+    /// ("MCP таймаут"), but never list every field of a page by itself.
+    fn add_named(
+        &mut self,
+        hit: Hit,
+        names: &[&str],
+        texts: &[&str],
+    ) -> Option<&mut spot::Destination> {
+        let title = fold(&hit.title);
+        let in_title = |term: &str| contains(&title, term);
+        let in_name = |term: &str| in_title(term) || names.iter().any(|name| contains(name, term));
+        let rank = if self.exact(&title) || names.iter().any(|name| self.exact(name)) {
+            0
+        } else if title.starts_with(self.terms.first()?.as_str())
+            && self.terms.iter().all(|term| in_title(term))
+        {
+            1
+        } else if self.terms.iter().all(|term| in_name(term)) {
+            2
+        } else {
             if self.hits.len() >= LIMIT {
                 return None;
             }
             let rest = match texts {
-                [] => return None,
-                [only] => Cow::Owned(only.to_lowercase()),
+                [] => Cow::Borrowed(""),
+                [only] => Cow::Owned(fold(only)),
                 _ => folded_description(texts, &mut self.description),
             };
-            if !rest.contains(first.as_str()) || missing.any(|term| !rest.contains(term.as_str())) {
+            let mut place = None;
+            let mut matched = false;
+            for term in &self.terms {
+                if in_name(term) || contains(&rest, term) {
+                    matched = true;
+                } else if self.terms.len() == 1
+                    || !contains(place.get_or_insert_with(|| fold(&hit.place)), term)
+                {
+                    return None;
+                }
+            }
+            if !matched {
                 return None;
             }
             3
-        } else if title
-            .split_whitespace()
-            .eq(self.terms.iter().map(String::as_str))
-        {
-            0
-        } else if title.starts_with(self.terms[0].as_str()) {
-            1
-        } else {
-            2
         };
         // Later ties cannot displace earlier hits of the same rank. Keep
         // discovery order here: field groups retarget their own appended hits.
@@ -126,14 +152,55 @@ impl Finder {
         None
     }
 
+    /// A role card or JSON editor has one anchor for all its fields. Keep
+    /// the best label before duplicate matches can crowd out later results.
+    fn keep_best(&mut self, start: usize) {
+        if let Some((best, rest)) = self.hits[start..].split_first_mut() {
+            for other in rest {
+                if other.0 < best.0 {
+                    std::mem::swap(best, other);
+                }
+                self.retained_by_rank[usize::from(other.0)] -= 1;
+            }
+            self.hits.truncate(start + 1);
+        }
+    }
+
     fn finish(mut self) -> Vec<Hit> {
         self.hits.sort_by_key(|(rank, _)| *rank);
+        // Multiple catalogs can report the same skill or tool.
+        let mut seen = HashSet::new();
         self.hits
             .into_iter()
-            .take(LIMIT)
             .map(|(_, hit)| hit)
+            .filter(|hit| {
+                hit.target
+                    .spot
+                    .as_ref()
+                    .is_none_or(|spot| seen.insert((hit.target.page.clone(), spot.clone())))
+            })
+            .take(LIMIT)
             .collect()
     }
+}
+
+fn fold(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains('ё') {
+        lower.replace('ё', "е")
+    } else {
+        lower
+    }
+}
+
+// Match abbreviations inside technical keys (view.turn_tps), but do not
+// mistake the end of every https URL for a token rate.
+fn contains(text: &str, term: &str) -> bool {
+    text.contains(term)
+        && (!matches!(term, "tps" | "fps" | "mcp" | "api")
+            || text
+                .split(|ch: char| !ch.is_alphanumeric())
+                .any(|word| word == term))
 }
 
 fn folded_description<'a>(texts: &[&str], scratch: &'a mut String) -> Cow<'a, str> {
@@ -149,33 +216,25 @@ fn folded_description<'a>(texts: &[&str], scratch: &'a mut String) -> Cow<'a, st
         Cow::Borrowed(scratch)
     } else {
         // Keep whole-string Unicode lowercasing, including final sigma.
-        Cow::Owned(scratch.to_lowercase())
+        Cow::Owned(fold(scratch))
     }
 }
 
-/// Russian names of the pages titled in English.
-fn page_words(page: &PageId) -> &'static str {
-    match page {
-        PageId::Configurations => {
-            "config desktop визуальный агент профиль файл default умолчанию привязка переключение"
+fn search_pages(snapshot: Option<&ConfigBuilderSnapshot>, finder: &mut Finder) {
+    for (group, pages) in builtin_page_groups(snapshot) {
+        let group_query = finder.exact(&fold(group));
+        for page in pages {
+            let about = page_description(snapshot, &page);
+            let slot = match &page {
+                PageId::Slot(slot) => slot.as_str(),
+                _ => "",
+            };
+            finder.add_named(
+                Hit::new(page_title(snapshot, &page), group, page.clone()),
+                names::page(&page),
+                &[&about, slot, if group_query { group } else { "" }],
+            );
         }
-        PageId::Providers => "подключение провайдер авторизация ключ API",
-        PageId::Models => "модель effort reasoning набор имя preset субагент наследование",
-        PageId::Modes => {
-            "режим поведения инструкции разрешения tools hooks policy политика права наследование"
-        }
-        PageId::Slot(slot) if slot == crate::settings::catalog::SESSION_STORAGE_SLOT => {
-            "session_storage session storage история чатов хранилище jsonl sqlite"
-        }
-        PageId::Slot(slot) if slot == "workflow" => "слот рабочий цикл",
-        PageId::Slot(slot) if slot == "context" => "слот контекст",
-        PageId::Tools => "инструменты",
-        PageId::Hooks => "обработчики хуки",
-        PageId::Modules => "модули компоненты плагины",
-        PageId::Mcp => "серверы",
-        PageId::Skills => "навыки",
-        PageId::Packages => "пакеты плагины",
-        _ => "",
     }
 }
 
@@ -186,23 +245,12 @@ impl SettingsView {
             return Vec::new();
         }
         let snapshot = self.snapshot();
-        for page in self.builtin_page_list() {
-            let about = page_description(snapshot, &page);
-            finder.add(
-                Hit::new(nav_title(snapshot, &page), "Раздел", page.clone()),
-                &[&about, page_words(&page)],
-            );
-        }
+        search_pages(snapshot, &mut finder);
         for entry in self.extension_page_entries(cx) {
-            let hit = Hit::from_extension(entry);
-            let words = page_words(&hit.target.page);
-            finder.add(hit, &[entry.manifest.description.as_str(), words]);
-        }
-        if let Some(snapshot) = snapshot {
-            self.search_profile(snapshot, &mut finder);
-        }
-        if let Some(addons) = self.addons() {
-            self.search_addons(addons, &mut finder);
+            finder.add(
+                Hit::from_extension(entry),
+                &[entry.id(), &entry.manifest.description],
+            );
         }
         search_client_rows(&mut finder);
         let place = page_title(None, &PageId::Shortcuts);
@@ -210,8 +258,12 @@ impl SettingsView {
             finder.add(
                 Hit::new(command.title(), place.clone(), PageId::Shortcuts)
                     .spot(spot::row(command.title())),
-                &["сочетание клавиш"],
+                &[command.id(), "сочетание клавиш"],
             );
+        }
+        if let Some(snapshot) = snapshot {
+            self.search_profile(snapshot, &mut finder);
+            search_addons(&self.draft, self.addons(), &mut finder);
         }
         finder.finish()
     }
@@ -227,24 +279,34 @@ impl SettingsView {
                 )
                 .open(vec![key.clone()])
                 .spot(key),
-                &[name, mode.instructions.as_deref().unwrap_or("")],
+                &[name],
             );
         }
-        let model_targets = std::iter::once((None, "", ModelTarget::Root.configured(&self.draft)))
-            .chain(snapshot.model_roles.iter().map(|role| {
-                (
-                    Some(role.name.as_str()),
-                    role.description.as_str(),
-                    self.draft.model_for_role(role),
-                )
-            }));
-        for (role, description, model) in model_targets {
-            let key = spot::model(role);
-            let title = role.unwrap_or("Основной агент");
-            let place = format!("Модели · {title}");
-            let hit = |title: &str| {
-                let hit = Hit::new(title, place.clone(), PageId::Models).spot(key.clone());
-                if role.is_none() {
+        let model_targets = std::iter::once((
+            ModelTarget::Root,
+            "",
+            ModelTarget::Root.configured(&self.draft),
+        ))
+        .chain(snapshot.model_roles.iter().map(|role| {
+            (
+                ModelTarget::Role(role.name.clone()),
+                role.description.as_str(),
+                self.draft.model_for_role(role),
+            )
+        }));
+        let models = page_title(None, &PageId::Models);
+        for (target, description, model) in model_targets {
+            let key = spot::model_target(&target);
+            let title = match &target {
+                ModelTarget::Root => "Основной агент",
+                ModelTarget::Role(name) => name,
+            };
+            let first = finder.hits.len();
+            let place = format!("{models} · {title}");
+            let hit = |label: &str| {
+                let place = if label == title { &models } else { &place };
+                let hit = Hit::new(label, place, PageId::Models).spot(key.clone());
+                if target == ModelTarget::Root {
                     hit
                 } else {
                     hit.open(vec![key.clone()])
@@ -254,27 +316,61 @@ impl SettingsView {
                 hit(title),
                 &[description, model.map_or("", |model| &model.model)],
             );
-            finder.add(
-                hit("Подключение"),
-                &[title, model.map_or("", |model| &model.provider)],
-            );
-            if let Some(model) = model {
-                for field in ModelText::ALL {
-                    finder.add(hit(field.title()), &[title, &model.model]);
-                }
-                for field in ["Потоковый ответ", "Сводка рассуждений"]
-                {
-                    finder.add(hit(field), &[title, &model.model]);
-                }
+            let writable = target.choice_writable(snapshot);
+            let provider = model.map_or("", |model| model.provider.as_str());
+            if writable && !snapshot.models_writable {
+                finder.add_named(hit("Модель профиля"), &["модель", "ID модели"], &[provider]);
+            } else if writable || model.is_some() {
+                finder.add_named(hit("Провайдер"), &["подключение"], &[provider]);
             }
+            if let Some(model) = model {
+                let row = |title: &str, advanced: bool| {
+                    let mut entry = hit(title).spot(spot::model_row(&target, title));
+                    if advanced {
+                        entry.target.open.push(spot::model_advanced(&target));
+                    }
+                    entry
+                };
+                for field in ModelText::ALL {
+                    if field == ModelText::Model && writable && !snapshot.models_writable {
+                        continue;
+                    }
+                    let names: &[&str] = match field {
+                        ModelText::Model => &["model", "ID модели"],
+                        ModelText::Effort => &["reasoning.effort", "effort", "уровень рассуждений"],
+                        ModelText::Budget => &["reasoning.budget_tokens", "бюджет рассуждения"],
+                        ModelText::Efforts => &["reasoning_efforts", "доступные уровни effort"],
+                    };
+                    finder.add_named(
+                        row(
+                            field.title(),
+                            matches!(field, ModelText::Budget | ModelText::Efforts),
+                        ),
+                        names,
+                        &[&model.model],
+                    );
+                }
+                finder.add_named(
+                    row("Потоковый ответ", true),
+                    &["stream", "стриминг"],
+                    &[&model.model],
+                );
+                finder.add_named(
+                    row("Сводка рассуждений", false),
+                    &["reasoning.summary", "краткие рассуждения"],
+                    &[&model.model],
+                );
+            }
+            finder.keep_best(first);
         }
+        let providers = page_title(None, &PageId::Providers);
         for module in &snapshot.model_modules {
             finder.add(
-                Hit::new(&module.id, "Провайдеры · подключение", PageId::Providers)
+                Hit::new(&module.id, &providers, PageId::Providers)
                     .spot(spot::module(MODEL_SLOT, &module.id)),
                 &[module.description.as_deref().unwrap_or("")],
             );
-            let place = format!("Провайдеры · {}", module.id);
+            let place = format!("{providers} · {}", module.id);
             self.search_params(
                 snapshot,
                 finder,
@@ -292,6 +388,18 @@ impl SettingsView {
                 _ => continue,
             };
             let name = page_title(Some(snapshot), &page);
+            if slot == SESSION_STORAGE_SLOT {
+                // This page displays just the active backend and a profile link.
+                if find_slot(snapshot, slot).is_some()
+                    && let Some(id) = selected_module(snapshot, &self.draft, slot)
+                {
+                    finder.add(
+                        Hit::new(id, name, page.clone()).spot(spot::module(slot, id)),
+                        &[],
+                    );
+                }
+                continue;
+            }
             let open = super::slots::implementation_disclosures(slot);
             for module in find_slot(snapshot, slot)
                 .map(|info| info.modules.as_slice())
@@ -338,26 +446,25 @@ impl SettingsView {
             }
         }
         search_tools(snapshot, &self.draft, finder);
+        let hooks = page_title(None, &PageId::Hooks);
         for module in &snapshot.hook_modules {
             finder.add(
-                Hit::new(&module.id, "Hooks", PageId::Hooks).spot(spot::hook(&module.id)),
+                Hit::new(&module.id, &hooks, PageId::Hooks).spot(spot::hook(&module.id)),
                 &[module.description.as_deref().unwrap_or_default()],
             );
             let page = PageId::Hooks;
-            let place = format!("{} · {}", page_title(None, &page), module.id);
+            let place = format!("{hooks} · {}", module.id);
             let open = [format!("params:{HOOK_SLOT}:{}", module.id)];
             self.search_params(
                 snapshot, finder, HOOK_SLOT, &module.id, &page, &place, &open,
             );
         }
+        let modules = page_title(None, &PageId::Modules);
+        let tools = page_title(None, &PageId::Tools);
         for plugin in &snapshot.plugins {
             finder.add(
-                Hit::new(&plugin.id, "Modules · модуль", PageId::Modules)
-                    .spot(spot::component(&plugin.id)),
-                &[
-                    plugin.description.as_deref().unwrap_or_default(),
-                    &plugin.command,
-                ],
+                Hit::new(&plugin.id, &modules, PageId::Modules).spot(spot::component(&plugin.id)),
+                &[plugin.description.as_deref().unwrap_or_default()],
             );
             for pack in &plugin.tool_packs {
                 let key = pack_key(&plugin.id, &pack.id);
@@ -370,13 +477,13 @@ impl SettingsView {
                 finder.add(
                     Hit::new(
                         &pack.id,
-                        format!("Modules · {} · пакет инструментов", plugin.id),
+                        format!("{modules} · {} · пакет инструментов", plugin.id),
                         PageId::Modules,
                     )
                     .spot(key.clone()),
                     &[about],
                 );
-                let place = format!("Tools · {}", pack.id);
+                let place = format!("{tools} · {}", pack.id);
                 let open = [format!("params:{TOOL_SLOT}:{}", pack.id)];
                 self.search_params(
                     snapshot,
@@ -412,87 +519,125 @@ impl SettingsView {
         let first = finder.hits.len();
         scope.fields(finder, &schema.fields, None, place, &mut open.to_vec());
         if finder.hits.len() > first && self.is_json(slot, module) {
-            let anchor = spot::params_json(slot, module);
-            for (_, hit) in &mut finder.hits[first..] {
-                hit.place.push_str(" · JSON");
-                open.clone_into(&mut hit.target.open);
-                hit.target.spot = Some(anchor.clone());
-            }
-        }
-    }
-
-    fn search_addons(&self, addons: &AppAddonsSnapshot, finder: &mut Finder) {
-        let skills = page_title(None, &PageId::Skills);
-        for (provider, skill) in addons::skills(addons) {
-            finder.add(
-                Hit::new(&skill.id, skills.clone(), PageId::Skills).spot(spot::skill(&skill.id)),
-                &[&skill.name, &skill.description, provider],
-            );
-        }
-        let mcp = page_title(None, &PageId::Mcp);
-        for server in addons::mcp_servers(&self.draft, Some(addons)) {
-            let command = server
-                .configured
-                .map(|(_, server)| server.command.as_str())
-                .unwrap_or_default();
-            finder.add(
-                Hit::new(server.name, mcp.clone(), PageId::Mcp)
-                    .open(vec![mcp_key(server.name)])
-                    .spot(spot::mcp(server.name)),
-                &[command, server.package.unwrap_or_default()],
-            );
-        }
-        let packages = page_title(None, &PageId::Packages);
-        for package in &self.draft.addons.addons.plugins {
-            let state = addons::package_state(addons, &package.path);
-            let path = package.path.to_string_lossy();
-            let title = state
-                .and_then(|state| state.name.clone())
-                .unwrap_or_else(|| path.to_string());
-            let about = state.and_then(|state| state.description.as_deref());
-            finder.add(
-                Hit::new(title, packages.clone(), PageId::Packages)
-                    .spot(spot::package(&package.path)),
-                &[about.unwrap_or_default(), &path],
-            );
+            finder.keep_best(first);
+            let hit = &mut finder.hits[first].1;
+            hit.place.push_str(" · JSON");
+            open.clone_into(&mut hit.target.open);
+            hit.target.spot = Some(spot::params_json(slot, module));
         }
     }
 }
 
+// Like the MCP and package pages, profile entries are available even while
+// discovery is pending. Index names and field metadata, never field values.
+fn search_addons(draft: &Draft, addons: Option<&AppAddonsSnapshot>, finder: &mut Finder) {
+    let skills = page_title(None, &PageId::Skills);
+    for (provider, skill) in addons.into_iter().flat_map(addons::skills) {
+        finder.add(
+            Hit::new(&skill.id, &skills, PageId::Skills).spot(spot::skill(&skill.id)),
+            &[&skill.name, &skill.description, provider],
+        );
+    }
+    let mcp = page_title(None, &PageId::Mcp);
+    for server in addons::mcp_servers(draft, addons) {
+        finder.add(
+            Hit::new(server.name, &mcp, PageId::Mcp)
+                .open(vec![mcp_key(server.name)])
+                .spot(spot::mcp(server.name)),
+            &[server.package.unwrap_or_default()],
+        );
+        if server.configured.is_some() {
+            search_mcp_fields(finder, server.name, &format!("{mcp} · {}", server.name));
+        }
+    }
+    let packages = page_title(None, &PageId::Packages);
+    for package in &draft.addons.addons.plugins {
+        let state = addons.and_then(|addons| addons::package_state(addons, &package.path));
+        let title = state
+            .and_then(|state| state.name.as_deref())
+            .or_else(|| package.path.file_name()?.to_str())
+            .unwrap_or("Пакет");
+        let about = state.and_then(|state| state.description.as_deref());
+        finder.add(
+            Hit::new(title, &packages, PageId::Packages).spot(spot::package(&package.path)),
+            &[about.unwrap_or_default()],
+        );
+    }
+}
+
+fn search_mcp_fields(finder: &mut Finder, server: &str, place: &str) {
+    let full_key = finder
+        .terms
+        .iter()
+        .any(|word| word.starts_with("tools.mcp_servers."));
+    let mut add = |(title, key): (&str, &str), advanced: bool| {
+        let hit = Hit::new(title, place, PageId::Mcp);
+        let alias = if key == "timeout_ms" {
+            "таймаут"
+        } else {
+            ""
+        };
+        let path = full_key.then(|| format!("tools.mcp_servers.{key}"));
+        if let Some(target) =
+            finder.add_named(hit, &[key, alias, path.as_deref().unwrap_or_default()], &[])
+        {
+            target.spot = Some(mcp_form::field_spot(server, key));
+            target.open.push(mcp_key(server));
+            if advanced {
+                target.open.push(mcp_advanced_key(server));
+            }
+        }
+    };
+    for field in McpText::ALL {
+        let (title, _, key) = mcp_form::describe_field(field);
+        add((title, key), mcp_form::ADVANCED.contains(&field));
+    }
+    add(mcp_form::SAFETY, false);
+    add(mcp_form::PARALLEL, true);
+}
+
 fn search_client_rows(finder: &mut Finder) {
     for (page, section, rows) in [
-        (PageId::Appearance, "", APPEARANCE_ROWS.as_slice()),
         (PageId::Chat, "", CHAT_ROWS.as_slice()),
         (PageId::Chat, TURN_INFO_SECTION, TURN_INFO_ROWS.as_slice()),
+        (PageId::Appearance, "", APPEARANCE_ROWS.as_slice()),
     ] {
         let mut place = page_title(None, &page);
         if !section.is_empty() {
             place.push_str(" · ");
             place.push_str(section);
         }
+        let aliases = if section == TURN_INFO_SECTION {
+            "подписи ответов подписи сообщений сведения об ответе footer"
+        } else {
+            ""
+        };
         for row in rows {
-            finder.add(
-                Hit::new(row.title, place.clone(), page.clone()).spot(spot::row(row.title)),
-                &[row.about.unwrap_or_default(), section],
+            finder.add_named(
+                Hit::new(row.title, &place, page.clone()).spot(spot::row(row.title)),
+                names::preference(row.field),
+                &[row.about.unwrap_or_default(), section, aliases],
             );
         }
     }
 }
 
 /// All editable tool rows, including stale enabled names, share Tools.
-fn search_tools(
-    snapshot: &ConfigBuilderSnapshot,
-    draft: &crate::settings::Draft,
-    finder: &mut Finder,
-) {
+fn search_tools(snapshot: &ConfigBuilderSnapshot, draft: &Draft, finder: &mut Finder) {
+    let tools = page_title(None, &PageId::Tools);
     for tool in &snapshot.tools {
-        let mut hit = Hit::new(&tool.name, "Tools · инструмент", PageId::Tools);
+        let mut hit = Hit::new(&tool.name, &tools, PageId::Tools);
         hit.target = super::tools::tool_target(&tool.name);
         finder.add(hit, &[&tool.description, &tool.source]);
     }
     for name in missing_tools(snapshot, draft) {
         finder.add(
-            Hit::new(name, "Tools · недоступный инструмент", PageId::Tools).spot(spot::tool(name)),
+            Hit::new(
+                name,
+                format!("{tools} · недоступный инструмент"),
+                PageId::Tools,
+            )
+            .spot(spot::tool(name)),
             &["недоступный не найден"],
         );
     }
@@ -522,11 +667,17 @@ impl Scope<'_> {
             parent.map_or(&[], |path| path.keys.as_slice()),
         );
         let parent_depth = way.len();
+        let prefix = parent
+            .filter(|_| finder.terms.iter().any(|word| word.contains('.')))
+            .map(FieldPath::dotted);
         for field in fields.iter().filter(|field| editable_field(field)) {
+            let dotted = prefix
+                .as_ref()
+                .map(|prefix| format!("{prefix}.{}", field.key));
             let target = finder.add(
                 Hit::new(&field.title, place, self.page.clone()),
                 &[
-                    &field.key,
+                    dotted.as_deref().unwrap_or(&field.key),
                     &field.description,
                     field
                         .section
@@ -550,10 +701,14 @@ impl Scope<'_> {
                 Some(parent) => parent.child(&field.key),
             };
             if field.advanced {
-                way.push(format!(
-                    "advanced:{}",
-                    crate::settings::section_scope(&scope, field)
-                ));
+                if parent.is_none() && self.page == &PageId::Providers {
+                    way.push(super::providers::advanced_key(self.module));
+                } else {
+                    way.push(format!(
+                        "advanced:{}",
+                        crate::settings::section_scope(&scope, field)
+                    ));
+                }
             }
             if let Some(target) = target {
                 target.open.clone_from(way);
@@ -573,185 +728,4 @@ impl Scope<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use proteus_contracts::app_protocol::config_builder::{
-        ConfigBuilderPlugin, ConfigBuilderTool, ConfigBuilderToolPack,
-    };
-    use proteus_contracts::contracts::ProcessToolOwner;
-
-    #[::core::prelude::v1::test]
-    fn assistant_turn_footer_settings_are_searchable_by_section_and_row() {
-        let mut finder = Finder::new(TURN_INFO_SECTION);
-        search_client_rows(&mut finder);
-        let hits = finder.finish();
-        assert_eq!(hits.len(), TURN_INFO_ROWS.len());
-        for (hit, row) in hits.iter().zip(TURN_INFO_ROWS) {
-            assert_eq!(hit.title, row.title);
-            assert_eq!(hit.target.page, PageId::Chat);
-            assert_eq!(hit.target.spot, Some(spot::row(row.title)));
-        }
-
-        let mut finder = Finder::new("TPS");
-        search_client_rows(&mut finder);
-        let hits = finder.finish();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(
-            hits[0].target.spot,
-            Some(spot::row("Средняя скорость (TPS)"))
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn exact_title_remains_visible_among_many_prefix_matches() {
-        let mut finder = Finder::new("  ШРИФТ   ЧАТА  ");
-        for i in 0..LIMIT * 4 {
-            finder.add(Hit::new(format!("Шрифт чата {i}"), "", PageId::Chat), &[]);
-        }
-        finder.add(
-            Hit::new("Параметр", "", PageId::Chat),
-            &["Шрифт чата в описании"],
-        );
-        finder.add(Hit::new("Шрифт чата", "", PageId::Chat), &[]);
-        assert_eq!(finder.hits.len(), LIMIT + 1);
-        let hits = finder.finish();
-        assert_eq!(hits.len(), LIMIT);
-        assert_eq!(hits[0].title, "Шрифт чата");
-        assert_eq!(hits[1].title, "Шрифт чата 0");
-        assert_eq!(
-            hits.last().unwrap().title,
-            format!("Шрифт чата {}", LIMIT - 2)
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn multi_term_search_preserves_title_rank_and_fallback_highlights() {
-        let mut finder = Finder::new("  ШРИФТ   чата ");
-        for (title, fields, id) in [
-            ("Режим", &["ШРИФТ темы", "Шрифт ЧАТА"][..], "description"),
-            ("Шрифт", &["Ответы чата"][..], "one field"),
-            ("Тема", &["Шрифт темы", "ЧАТА"][..], "split fields"),
-            ("Размер чата: шрифт", &["Не влияет"][..], "title"),
-            ("Шрифт чата", &[][..], "exact"),
-            ("Шрифт интерфейса", &["Шрифт темы"][..], "miss"),
-        ] {
-            finder.add(
-                Hit::new(title, id, PageId::Chat).spot(format!("field:{id}")),
-                fields,
-            );
-        }
-        let hits = finder.finish();
-        assert_eq!(
-            hits.iter()
-                .map(|hit| hit.place.as_str())
-                .collect::<Vec<_>>(),
-            ["exact", "title", "description", "one field", "split fields"]
-        );
-        for hit in hits {
-            assert_eq!(hit.target.spot, Some(format!("field:{}", hit.place)));
-        }
-    }
-
-    #[::core::prelude::v1::test]
-    fn section_search_opens_the_correct_advanced_group_without_changing_field_path() {
-        let field = ConfigField::new("timeout", "Таймаут", "", ConfigValueSchema::integer(1))
-            .advanced()
-            .section("network", "Сеть", "Параметры транспорта");
-        let sibling = ConfigField::new(
-            "retry",
-            "Повтор",
-            "Параметры транспорта",
-            ConfigValueSchema::integer(1),
-        );
-        let mut finder = Finder::new("транспорта");
-        Scope {
-            slot: "model",
-            module: "example",
-            page: &PageId::Providers,
-        }
-        .fields(
-            &mut finder,
-            &[field, sibling],
-            None,
-            "Провайдеры",
-            &mut Vec::new(),
-        );
-        let hits = finder.finish();
-        assert_eq!(hits.len(), 2);
-        assert!(hits[1].target.open.is_empty());
-        assert_eq!(
-            hits[0].target.open,
-            ["advanced:model:example:section:network"]
-        );
-        assert_eq!(
-            hits[0].target.spot,
-            Some(spot::field(&FieldPath::new("model", "example", "timeout")))
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn tool_search_targets_exact_rows_and_indexes_stale_names() {
-        let snapshot = ConfigBuilderSnapshot {
-            plugins: vec![ConfigBuilderPlugin {
-                id: "process".into(),
-                command: "host".into(),
-                description: None,
-                icon: None,
-                exports: Vec::new(),
-                tool_packs: vec![ConfigBuilderToolPack {
-                    id: "planner".into(),
-                    tools: vec!["update_plan".into(), "stale_owner".into()],
-                }],
-            }],
-            tools: vec![
-                ConfigBuilderTool {
-                    name: "update_plan".into(),
-                    source: "process".into(),
-                    owner: Some(ProcessToolOwner {
-                        component_id: "process".into(),
-                        module_id: "planner".into(),
-                    }),
-                    safety: "ReadOnly".into(),
-                    description: "Edit plan".into(),
-                    enabled: true,
-                    runtime_managed: false,
-                    registered: true,
-                },
-                ConfigBuilderTool {
-                    name: "stale_owner".into(),
-                    source: "process".into(),
-                    owner: Some(ProcessToolOwner {
-                        component_id: "gone".into(),
-                        module_id: "planner".into(),
-                    }),
-                    safety: "ReadOnly".into(),
-                    description: String::new(),
-                    enabled: true,
-                    runtime_managed: false,
-                    registered: true,
-                },
-            ],
-            ..ConfigBuilderSnapshot::default()
-        };
-        let mut draft = crate::settings::Draft::default();
-        draft.set_tool("missing_tool", true);
-        let mut finder = Finder::new("plan");
-        search_tools(&snapshot, &draft, &mut finder);
-        let hits = finder.finish();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(
-            hits[0].target,
-            spot::Destination::new(PageId::Tools).spot(spot::tool("update_plan"))
-        );
-        for name in ["stale_owner", "missing_tool"] {
-            let mut finder = Finder::new(name);
-            search_tools(&snapshot, &draft, &mut finder);
-            let hits = finder.finish();
-            assert_eq!(hits.len(), 1);
-            assert_eq!(
-                hits[0].target,
-                spot::Destination::new(PageId::Tools).spot(spot::tool(name))
-            );
-        }
-    }
-}
+mod tests;

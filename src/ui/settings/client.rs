@@ -162,19 +162,17 @@ const INTERFACE_TEXT: RowText = text(
     "Размер шрифта интерфейса",
     Some("Базовый размер текста при масштабе 100%. Кнопки и поля подстраиваются под шрифт."),
 );
-const CHAT_FONT: RowText = text(
+pub(super) const CHAT_FONT: RowText = text(
     Preference::ChatFont,
-    "Ответы агента",
+    "Шрифт ответов",
     Some(
-        "Сообщения и поле ввода. Очистите выбор, чтобы наследовать шрифт интерфейса. Код сохраняет моноширинный шрифт.",
+        "Ответы агента по умолчанию используют шрифт интерфейса. Для кода сохраняется моноширинный шрифт.",
     ),
 );
-const USER_CHAT_FONT: RowText = text(
+pub(super) const USER_CHAT_FONT: RowText = text(
     Preference::UserChatFont,
-    "Ваши сообщения",
-    Some(
-        "Отдельный шрифт отправленных сообщений и поля ввода. По умолчанию — как у ответов агента.",
-    ),
+    "Шрифт сообщений и ввода",
+    Some("Ваши сообщения и поле ввода по умолчанию используют шрифт ответов агента."),
 );
 const CHAT_WIDTH: RowText = text(
     Preference::ChatWidth,
@@ -305,8 +303,9 @@ impl SettingsView {
                 | Preference::InterfaceText
                 | Preference::ChatText
                 | Preference::HintDelay
-                | Preference::ChatWidth => 120.,
-                Preference::InterfaceFont | Preference::ChatFont => 64.,
+                | Preference::ChatWidth
+                | Preference::SettingsWidth => 120.,
+                Preference::InterfaceFont | Preference::ChatFont | Preference::UserChatFont => 64.,
                 _ => 36.,
             }),
             cx,

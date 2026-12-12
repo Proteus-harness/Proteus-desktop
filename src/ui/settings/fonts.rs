@@ -56,8 +56,8 @@ impl Target {
     fn label(self) -> &'static str {
         match self {
             Self::Interface => "Шрифт интерфейса",
-            Self::Chat => "Ответы агента",
-            Self::UserChat => "Ваши сообщения",
+            Self::Chat => super::client::CHAT_FONT.title,
+            Self::UserChat => super::client::USER_CHAT_FONT.title,
         }
     }
 }

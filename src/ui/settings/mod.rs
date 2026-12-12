@@ -87,6 +87,7 @@ struct Feedback {
 
 pub struct SettingsView {
     context: SettingsContext,
+    chat_models: models::ChatModels,
     state: LoadState,
     /// One profile read is running; an already shown page stays in place.
     reloading: bool,
@@ -202,6 +203,7 @@ impl SettingsView {
         let page = context.initial_page();
         let mut view = Self {
             context,
+            chat_models: models::ChatModels::default(),
             state: LoadState::Loading,
             reloading: false,
             addons: addons::AddonsState::Loading {

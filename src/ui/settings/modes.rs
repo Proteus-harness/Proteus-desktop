@@ -365,8 +365,8 @@ impl SettingsView {
         let mut rows = vec![
             row(
                 match kind {
-                    ModeList::Tools => "Tools",
-                    ModeList::Hooks => "Hooks",
+                    ModeList::Tools => "Инструменты",
+                    ModeList::Hooks => "Хуки",
                 },
                 None,
                 choice,
@@ -381,7 +381,7 @@ impl SettingsView {
                     note(
                         match kind {
                             ModeList::Tools => "Инструменты отключены.",
-                            ModeList::Hooks => "Hooks отключены.",
+                            ModeList::Hooks => "Хуки отключены.",
                         },
                         cx,
                     )

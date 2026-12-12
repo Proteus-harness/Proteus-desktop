@@ -209,7 +209,7 @@ impl SettingsView {
                     .justify_end()
                     .child(
                         kit::button(hashed_id("provider-create-submit", &index))
-                            .label("Добавить подключение")
+                            .label("Добавить в профиль")
                             .small()
                             .disabled(
                                 problem.is_some()

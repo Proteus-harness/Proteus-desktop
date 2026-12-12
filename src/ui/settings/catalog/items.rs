@@ -110,10 +110,10 @@ pub(super) fn version_label(version: &str) -> String {
 pub(super) fn kind_filter(kind: Kind) -> &'static str {
     match kind {
         Kind::ProcessModule => "Модули",
-        Kind::ClientExtension => "Extensions",
-        Kind::AgentPlugin => "Agent Plugins",
-        Kind::Skill => "Skills",
-        Kind::McpServer => "MCP",
+        Kind::ClientExtension => "Расширения",
+        Kind::AgentPlugin => "Пакеты",
+        Kind::Skill => "Навыки",
+        Kind::McpServer => "MCP-серверы",
     }
 }
 

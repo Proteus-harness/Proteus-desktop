@@ -89,6 +89,14 @@ pub(super) fn model_target(target: &ModelTarget) -> String {
     })
 }
 
+pub(super) fn model_advanced(target: &ModelTarget) -> String {
+    format!("advanced:{}", model_target(target))
+}
+
+pub(super) fn model_row(target: &ModelTarget, field: &str) -> String {
+    format!("model-setting:{field}:{}", model_target(target))
+}
+
 pub(super) fn module(slot: &str, id: &str) -> String {
     format!("module:{slot}:{id}")
 }

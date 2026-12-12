@@ -172,8 +172,10 @@ impl SettingsView {
 
     pub(super) fn provider_auth_action(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let entry = self.provider_auth.entries.get(id)?;
-        let changed =
-            self.draft.module_config("model", id) != self.baseline.module_config("model", id);
+        let changed = self.draft.module_config("model", id)
+            != self.baseline.module_config("model", id)
+            || self.editors.form_error("model", id)
+            || self.json_error("model", id);
         let id = id.to_owned();
         let label = if entry.busy {
             "Отменить вход"
@@ -186,7 +188,7 @@ impl SettingsView {
             .faded_label(label)
             .settings_control(cx)
             .xsmall()
-            .disabled(changed)
+            .disabled(changed && !entry.busy)
             .on_click(cx.listener(move |this, _, _, cx| this.sign_in_provider(&id, cx)));
         Some(
             h_flex()
@@ -194,14 +196,18 @@ impl SettingsView {
                 .flex_wrap()
                 .gap_2()
                 .items_center()
-                .when(entry.authenticated && !entry.busy, |line| {
+                .when((entry.authenticated || changed) && !entry.busy, |line| {
                     line.child(
                         div()
                             .flex_none()
                             .whitespace_nowrap()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Вход выполнен"),
+                            .child(if changed {
+                                "Сохраните изменения перед входом"
+                            } else {
+                                "Вход выполнен"
+                            }),
                     )
                 })
                 .child(action)

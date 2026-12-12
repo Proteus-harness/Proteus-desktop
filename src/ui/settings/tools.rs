@@ -15,6 +15,7 @@ use super::SettingsView;
 use super::mcp::mcp_key;
 use super::spot::Destination;
 use super::widgets::{Tone, card, changed_dot, chip, hashed_id, item_row, named, note, section};
+use crate::settings::Draft;
 use crate::settings::addons::{ToolOrigin, package_state, tool_origin};
 use crate::settings::catalog::{PageId, find_tool, missing_tools, tool_pack};
 use crate::ui::kit;
@@ -23,6 +24,24 @@ use crate::ui::prefs;
 
 pub(super) fn pack_key(component: &str, module: &str) -> String {
     format!("pack:{component}:{module}")
+}
+
+/// A draft switch changes the next profile. Registration describes the
+/// running profile, and is meaningful only for an unchanged, enabled tool.
+pub(super) struct ToolState {
+    pub(super) on: bool,
+    pub(super) changed: bool,
+    pub(super) unavailable: bool,
+}
+
+pub(super) fn tool_state(tool: &ConfigBuilderTool, draft: &Draft, baseline: &Draft) -> ToolState {
+    let on = tool.runtime_managed || draft.tools.contains(&tool.name);
+    let changed = !tool.runtime_managed && on != baseline.tools.contains(&tool.name);
+    ToolState {
+        on,
+        changed,
+        unavailable: on && !changed && !tool.registered,
+    }
 }
 
 impl SettingsView {
@@ -240,9 +259,11 @@ impl SettingsView {
     }
 
     pub(super) fn tool_row(&self, tool: &ConfigBuilderTool, cx: &Context<Self>) -> AnyElement {
-        let on = tool.runtime_managed || self.draft.tools.contains(&tool.name);
-        let changed = !tool.runtime_managed
-            && self.draft.tools.contains(&tool.name) != self.baseline.tools.contains(&tool.name);
+        let ToolState {
+            on,
+            changed,
+            unavailable,
+        } = tool_state(tool, &self.draft, &self.baseline);
         let mut chips = vec![chip(
             match tool.safety.as_str() {
                 "ReadOnly" => "Чтение",
@@ -260,7 +281,7 @@ impl SettingsView {
             },
             cx,
         )];
-        if on && !changed && !tool.registered {
+        if unavailable {
             chips.push(chip("Недоступен", Tone::Warning, cx));
         }
         let name = tool.name.clone();

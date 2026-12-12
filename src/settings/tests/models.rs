@@ -287,3 +287,64 @@ fn connection_choice_prefers_explicit_then_root_then_named_before_new_preset() {
     assert_eq!(new.provider, "other");
     assert!(new.stream && new.model.is_empty());
 }
+
+#[test]
+fn picking_a_model_preserves_previous_ids_and_shared_role_settings_across_saves() {
+    use super::super::models::ModelTarget;
+    let mut snapshot = snapshot();
+    let secondary = snapshot.models.get_mut("cheap").unwrap();
+    secondary.model = "other".into();
+    secondary.reasoning.effort = Some("low".into());
+    let second = secondary.clone();
+    let root = ModelTarget::Root;
+    let saved = Draft::from_snapshot(&snapshot);
+    let first = root.configured(&saved).unwrap().clone();
+    let mut draft = saved.clone();
+    assert!(root.select_model(&mut draft, &saved, &snapshot, Some(second.clone())));
+    assert_eq!(root.alias(&draft), Some("cheap"));
+    assert_eq!(draft.models, saved.models);
+    assert!(draft.changes(&saved).models.is_none());
+
+    let mut custom = second.clone();
+    custom.reasoning.effort = Some("high".into());
+    assert!(root.set_model(&mut draft, &saved, &snapshot, Some(custom.clone())));
+    assert_eq!(draft.models["cheap"], second);
+    assert_eq!(draft.models["main"], first);
+    assert_eq!(
+        draft.model_for_role(&snapshot.model_roles[1]),
+        Some(&second)
+    );
+    assert_eq!(draft.models.len(), 3);
+    assert!(root.select_model(&mut draft, &saved, &snapshot, Some(first.clone())));
+    assert_eq!(draft, saved);
+
+    assert!(root.select_model(&mut draft, &saved, &snapshot, Some(preset("discovered"))));
+    assert_eq!(draft.models["main"], first);
+    snapshot.models = draft.models.clone();
+    snapshot.model = draft.model.clone();
+    let reloaded = Draft::from_snapshot(&snapshot);
+    assert_eq!(root.configured(&reloaded).unwrap().model, "discovered");
+    assert!(root.select_model(&mut draft, &reloaded, &snapshot, Some(first)));
+    assert_eq!(root.alias(&draft), Some("main"));
+    assert_eq!(draft.models, reloaded.models);
+}
+
+#[test]
+fn picker_cannot_edit_read_only_models_or_remove_another_roles_temporary_binding() {
+    use super::super::models::ModelTarget;
+    let mut snapshot = snapshot();
+    let saved = Draft::from_snapshot(&snapshot);
+    let mut draft = saved.clone();
+    let root = ModelTarget::Root;
+    let role = ModelTarget::Role("explore".into());
+    let custom = preset("custom");
+    assert!(root.select_model(&mut draft, &saved, &snapshot, Some(custom.clone())));
+    assert!(role.select_model(&mut draft, &saved, &snapshot, Some(custom.clone())));
+    assert_eq!(root.alias(&draft), role.alias(&draft));
+    assert!(root.select_model(&mut draft, &saved, &snapshot, None));
+    assert_eq!(role.configured(&draft), Some(&custom));
+    snapshot.models_writable = false;
+    let before = draft.clone();
+    assert!(!role.select_model(&mut draft, &saved, &snapshot, None));
+    assert_eq!(draft, before);
+}

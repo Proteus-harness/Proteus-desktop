@@ -43,7 +43,7 @@ impl SettingsView {
         let rows: Vec<AnyElement> = if servers.is_empty() {
             vec![
                 note(
-                    "Серверов нет. Добавьте свой сервер или подключите пакет со страницы Packages.",
+                    "Серверов нет. Добавьте свой сервер или подключите пакет в разделе «Пакеты».",
                     cx,
                 )
                 .into_any_element(),

@@ -46,7 +46,7 @@ impl SettingsView {
             section(
                 if packages.len() > 1 {format!("Пакеты · {enabled} из {}", packages.len())} else {"Пакеты".into()},
                 Some(
-                    "Пакет не запускает процессных модулей: он даёт skills и описания MCP-серверов."
+                    "Пакет добавляет навыки и описания MCP-серверов. Процессные модули он не запускает."
                         .into(),
                 ),
                 Some(h_flex().flex_wrap().gap_2().child(add).child(
@@ -111,7 +111,7 @@ impl SettingsView {
             if skills > 0 {
                 chips.push(self.page_link(
                     ("package-skills", name),
-                    plural(skills, "skill", "skills", "skills"),
+                    plural(skills, "навык", "навыка", "навыков"),
                     PageId::Skills,
                     cx,
                 ));

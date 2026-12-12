@@ -30,7 +30,7 @@ const MAIN: [McpText; 5] = [
     McpText::Cwd,
     McpText::Env,
 ];
-const ADVANCED: [McpText; 4] = [
+pub(super) const ADVANCED: [McpText; 4] = [
     McpText::EnvAllowlist,
     McpText::TimeoutMs,
     McpText::MaxResponseBytes,
@@ -38,7 +38,7 @@ const ADVANCED: [McpText; 4] = [
 ];
 
 /// Title, tooltip and profile key of a text field.
-fn describe_field(field: McpText) -> (&'static str, &'static str, &'static str) {
+pub(super) fn describe_field(field: McpText) -> (&'static str, &'static str, &'static str) {
     match field {
         McpText::Name => (
             "Имя",
@@ -86,6 +86,13 @@ fn describe_field(field: McpText) -> (&'static str, &'static str, &'static str) 
             "protocol_version",
         ),
     }
+}
+
+pub(super) const SAFETY: (&str, &str) = ("Безопасность", "safety");
+pub(super) const PARALLEL: (&str, &str) = ("Параллельные вызовы", "supports_parallel_tool_calls");
+
+pub(super) fn field_spot(server: &str, key: &str) -> String {
+    format!("mcp-field:{server:?}:{key}")
 }
 
 fn is_short(field: McpText) -> bool {
@@ -254,7 +261,11 @@ impl SettingsView {
             changed,
             cx,
         );
-        field_row(title, control, fit).into_any_element()
+        self.spotted(
+            &field_spot(&server.name, key),
+            field_row(title, control, fit),
+            cx,
+        )
     }
 
     fn mcp_safety_row(
@@ -287,13 +298,17 @@ impl SettingsView {
         );
         let title = row_title(
             hashed_id("mcp-field", &(ix, "safety")),
-            "Безопасность",
+            SAFETY.0,
             "Класс действий инструментов сервера для политики подтверждений. Для MCP «Только чтение» и «Пишет файлы» считаются как «Запускает команды».",
-            "safety",
+            SAFETY.1,
             saved.is_some_and(|saved| saved.safety != server.safety),
             cx,
         );
-        field_row(title, menu, Fit::Fixed).into_any_element()
+        self.spotted(
+            &field_spot(&server.name, SAFETY.1),
+            field_row(title, menu, Fit::Fixed),
+            cx,
+        )
     }
 
     fn mcp_parallel_row(
@@ -314,12 +329,16 @@ impl SettingsView {
             }));
         let title = row_title(
             hashed_id("mcp-field", &(ix, "parallel")),
-            "Параллельные вызовы",
+            PARALLEL.0,
             "Модель может вызывать инструменты сервера одновременно. Инструменты с пометкой readOnlyHint параллельны и без этого.",
-            "supports_parallel_tool_calls",
+            PARALLEL.1,
             saved.is_some_and(|saved| saved.supports_parallel_tool_calls != parallel),
             cx,
         );
-        field_row(title, switch, Fit::Fixed).into_any_element()
+        self.spotted(
+            &field_spot(&server.name, PARALLEL.1),
+            field_row(title, switch, Fit::Fixed),
+            cx,
+        )
     }
 }

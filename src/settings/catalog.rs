@@ -81,11 +81,11 @@ pub fn slot_text(slot: &str) -> Option<(&'static str, &'static str)> {
         ),
         "context" => (
             "Context",
-            "Собирает сведения, которые получает модель, в том числе от поставщиков контекста: skills, поиска и памяти.",
+            "Определяет, какие сведения из навыков, поиска и памяти получает модель.",
         ),
         CONTEXT_PROVIDER_SLOT => (
             "Context Providers",
-            "Поставляют skills, поиск и память. Автоматическое чтение задаётся в настройках контекста.",
+            "Предоставляют навыки, поиск и память. Автоматическое чтение задаётся в настройках контекста.",
         ),
         POLICY_SLOT => (
             "Policy",
@@ -94,7 +94,7 @@ pub fn slot_text(slot: &str) -> Option<(&'static str, &'static str)> {
         TOOL_SLOT => ("Tools", "Инструменты, которые профиль разрешает агенту."),
         HOOK_SLOT => (
             "Hooks",
-            "Hooks дополняют шаги агента: готовят историю и сжимают её, отбирают видимые модели инструменты, проверяют вызовы и завершение. Вызываются по порядку списка.",
+            "Хуки готовят и сжимают историю, отбирают инструменты для модели, проверяют вызовы и завершение работы. Выполняются по порядку списка.",
         ),
         SESSION_STORAGE_SLOT => (
             "Session Storage",
@@ -111,8 +111,8 @@ pub fn slot_title(snapshot: &ConfigBuilderSnapshot, slot: &str) -> String {
         .unwrap_or_else(|| slot.to_string())
 }
 
-/// Core slots shown in the Proteus group. Model has its own pages with the
-/// connections. An unrecognized Core slot gets its own page.
+/// Core slots with dedicated settings pages. Search must still visit the
+/// policy implementation even though its page belongs to the profile group.
 pub fn slot_pages(snapshot: Option<&ConfigBuilderSnapshot>) -> Vec<PageId> {
     let mut pages = [
         "workflow",
@@ -137,49 +137,69 @@ pub fn slot_pages(snapshot: Option<&ConfigBuilderSnapshot>) -> Vec<PageId> {
     pages
 }
 
-pub const CONNECTION_PAGES: [PageId; 8] = [
-    PageId::Providers,
-    PageId::Models,
-    PageId::Modules,
-    PageId::Tools,
-    PageId::Mcp,
-    PageId::Skills,
-    PageId::Packages,
-    PageId::Catalog,
-];
-
-pub const PROFILE_PAGES: [PageId; 1] = [PageId::Configurations];
-
-pub const CLIENT_PAGES: [PageId; 4] = [
-    PageId::Appearance,
-    PageId::Chat,
-    PageId::Shortcuts,
-    PageId::Extensions,
-];
+/// Shared display order for the sidebar, keyboard navigation and search.
+/// Installed extensions follow the manager in the last group.
+pub fn builtin_page_groups(
+    snapshot: Option<&ConfigBuilderSnapshot>,
+) -> [(&'static str, Vec<PageId>); 5] {
+    let mut agent = vec![PageId::Modules];
+    agent.extend(
+        slot_pages(snapshot)
+            .into_iter()
+            .filter(|page| *page != PageId::Modes),
+    );
+    [
+        (
+            "Клиент",
+            vec![PageId::Chat, PageId::Appearance, PageId::Shortcuts],
+        ),
+        (
+            "Профиль",
+            vec![
+                PageId::Providers,
+                PageId::Models,
+                PageId::Modes,
+                PageId::Configurations,
+            ],
+        ),
+        (
+            "Инструменты и навыки",
+            vec![
+                PageId::Tools,
+                PageId::Mcp,
+                PageId::Skills,
+                PageId::Packages,
+                PageId::Catalog,
+            ],
+        ),
+        ("Работа агента", agent),
+        ("Расширения", vec![PageId::Extensions]),
+    ]
+}
 
 pub fn page_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
     match page {
         PageId::Providers => "Провайдеры".into(),
         PageId::Models => "Модели".into(),
         PageId::Modes => "Режимы и разрешения".into(),
-        PageId::Slot(slot) => match snapshot {
-            Some(snapshot) => slot_title(snapshot, slot),
-            None => slot_text(slot)
-                .map(|(title, _)| title.to_string())
-                .unwrap_or_else(|| slot.clone()),
+        PageId::Slot(slot) => match slot.as_str() {
+            "workflow" => "Шаги агента".into(),
+            CONTEXT_SLOT => "Контекст".into(),
+            SESSION_STORAGE_SLOT => "Хранилище чатов".into(),
+            _ => snapshot.map_or_else(|| slot.clone(), |snapshot| slot_title(snapshot, slot)),
         },
-        PageId::Tools => "Tools".into(),
-        PageId::Hooks => "Hooks".into(),
-        PageId::Modules => "Modules".into(),
+        PageId::Tools => "Инструменты".into(),
+        PageId::Hooks => "Хуки".into(),
+        PageId::Modules => "Модули".into(),
         PageId::Catalog => "Каталог".into(),
-        PageId::Mcp => "MCP".into(),
-        PageId::Skills => "Skills".into(),
-        PageId::Packages => "Packages".into(),
+        PageId::Mcp => "MCP-серверы".into(),
+        PageId::Skills => "Навыки".into(),
+        PageId::Packages => "Пакеты".into(),
         PageId::Configurations => "Конфигурации".into(),
         PageId::Appearance => "Внешний вид".into(),
         PageId::Chat => "Чат".into(),
         PageId::Shortcuts => "Сочетания клавиш".into(),
-        PageId::Extensions => "Extensions".into(),
+        PageId::Extensions => "Управление расширениями".into(),
         // The client names extension pages after their manifests.
         PageId::Extension(id) => id.clone(),
     }
@@ -188,12 +208,12 @@ pub fn page_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> St
 pub fn page_description(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
     let text = match page {
         PageId::Modes => {
-            "Правила инструментов и доступ по умолчанию. Именованные режимы могут задавать свои инструкции, инструменты, hooks и разрешения для чата."
+            "Права по умолчанию и правила для инструментов. Для каждого режима можно задать свои инструкции, инструменты, хуки и разрешения."
         }
         PageId::Providers => {
-            "Подключения и авторизация. Одно подключение может использоваться несколькими именованными моделями."
+            "Подключения и авторизация. Несколько моделей могут использовать одно подключение."
         }
-        PageId::Models => "",
+        PageId::Models => "Выбор и параметры моделей основного агента и субагентов.",
         PageId::Slot(slot) => {
             return slot_text(slot)
                 .map(|(_, text)| text.to_string())
@@ -206,26 +226,26 @@ pub fn page_description(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId)
         }
         PageId::Tools => slot_text(TOOL_SLOT).map(|(_, text)| text).unwrap_or(""),
         PageId::Hooks => slot_text(HOOK_SLOT).map(|(_, text)| text).unwrap_or(""),
-        PageId::Modules => {
-            "Процессные модули профиля. Один модуль может давать пакеты инструментов, hooks и реализации слотов."
-        }
+        PageId::Modules => "Подключённые модули профиля, их инструменты, хуки и реализации слотов.",
         PageId::Catalog => "Пакеты из подключённых репозиториев.",
         PageId::Mcp => {
-            "MCP-серверы профиля и пакетов. Серверы профиля добавляются и правятся здесь, серверы пакетов только включаются. Инструменты сервера доступны агенту, пока сервер включён."
+            "Здесь можно добавлять и менять серверы профиля. Серверы из пакетов можно только включать и выключать."
         }
         PageId::Skills => {
-            "Skills, которые нашли поставщики контекста. Выключенный skill не виден модели и не загружается."
+            "Навыки, которые нашли поставщики контекста. Выключенные навыки не загружаются и не видны модели."
         }
         PageId::Packages => {
-            "Пакеты Agent Plugins приносят skills и MCP-серверы. Выключение пакета выключает всё, что он даёт."
+            "Пакеты добавляют навыки и MCP-серверы. При отключении пакета его навыки и серверы тоже отключаются."
         }
         PageId::Configurations => {
-            "Выбор файлов агента и оформления Desktop, default и привязки для этого окна."
+            "Выбор файлов агента и оформления, настроек по умолчанию и привязок для этого окна."
         }
         PageId::Appearance => "Тема, шрифты, размеры, анимации и подсказки интерфейса.",
         PageId::Chat => "Вид сообщений и поведение чата.",
         PageId::Shortcuts => "Сочетания клавиш команд приложения.",
-        PageId::Extensions => "Виджеты, визуализации, панели, вкладки и их параметры.",
+        PageId::Extensions => {
+            "Установка, включение и порядок виджетов, визуализаций, панелей и вкладок."
+        }
         PageId::Extension(_) => "",
     };
     text.to_string()
@@ -265,17 +285,7 @@ pub fn area_page(area: &Area) -> PageId {
 pub fn area_labels(snapshot: &ConfigBuilderSnapshot, areas: &[Area]) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
     for area in areas {
-        let label = match area {
-            Area::Models => "Модели".to_string(),
-            Area::Modes => "Режимы".to_string(),
-            Area::Mode => "permission_mode".to_string(),
-            Area::Tools => "Tools".to_string(),
-            Area::Hooks => "Hooks".to_string(),
-            Area::Mcp => "MCP".to_string(),
-            Area::Skills => "Skills".to_string(),
-            Area::Packages => "Packages".to_string(),
-            Area::Slot(slot) => slot_title(snapshot, slot),
-        };
+        let label = page_title(Some(snapshot), &area_page(area));
         if !labels.contains(&label) {
             labels.push(label);
         }

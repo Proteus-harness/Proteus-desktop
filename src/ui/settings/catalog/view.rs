@@ -103,7 +103,7 @@ impl SettingsView {
         let body = if sources.is_empty() {
             self.catalog_empty(
                 "Источников пока нет",
-                "Подключите открытые каталоги skills или свой git-репозиторий.",
+                "Подключите открытые каталоги навыков или свой git-репозиторий.",
                 true,
                 cx,
             )

@@ -177,7 +177,7 @@ impl SettingsView {
         trailing.push(
             self.settings_link(
                 hashed_id("pack-settings", &key),
-                "Открыть Tools",
+                page_title(None, &PageId::Tools),
                 Destination::new(PageId::Tools)
                     .open(vec![format!("params:{TOOL_SLOT}:{}", pack.id)])
                     .spot(key.clone()),
@@ -223,7 +223,7 @@ impl SettingsView {
         };
         let link = self.settings_link(
             hashed_id("hook-settings", &export.id),
-            "Открыть Hooks",
+            page_title(None, &PageId::Hooks),
             Destination::new(PageId::Hooks)
                 .open(vec![format!("params:{HOOK_SLOT}:{}", export.id)])
                 .spot(spot::hook(&export.id)),
@@ -267,7 +267,7 @@ impl SettingsView {
             .spot(key);
         trailing.push(self.settings_link(
             hashed_id("open-slot", &(&export.slot, &export.id)),
-            format!("Открыть {}", page_title(Some(snapshot), &page)),
+            page_title(Some(snapshot), &page),
             destination,
             cx,
         ));

@@ -85,9 +85,12 @@ impl SettingsView {
         let enabled = extensions::is_enabled(entry.id(), cx);
         let mut parts = Vec::new();
         if !enabled {
-            parts.push(
-                card([note("Расширение выключено.", cx).into_any_element()], cx).into_any_element(),
-            );
+            let text = if entry.manifest.surfaces.badge.is_some() {
+                "Расширение выключено. Можно заранее настроить расположение и закрепление виджета."
+            } else {
+                "Расширение выключено."
+            };
+            parts.push(card([note(text, cx).into_any_element()], cx).into_any_element());
         }
         if entry.manifest.tags().next().is_some() {
             parts.push(
@@ -105,7 +108,7 @@ impl SettingsView {
         {
             details.push(page.view.clone().into_any_element());
         }
-        details.extend(self.surface_rows(entry, enabled, cx));
+        details.extend(self.surface_rows(entry, cx));
         if !details.is_empty() {
             parts.push(card(details, cx));
         }
@@ -116,12 +119,8 @@ impl SettingsView {
                     .and_then(|snapshot| crate::settings::catalog::find_tool(snapshot, name));
                 let (status, has_settings_row) = match tool {
                     Some(tool) => {
-                        let status = if tool.runtime_managed || self.draft.tools.contains(name) {
-                            ("Доступен", Tone::Muted)
-                        } else {
-                            ("Выключен", Tone::Warning)
-                        };
-                        (status, true)
+                        let state = super::tools::tool_state(tool, &self.draft, &self.baseline);
+                        (dependency_status(state), true)
                     }
                     None if snapshot.is_none() => (("Статус неизвестен", Tone::Muted), false),
                     // Draft entries unknown to the profile appear in the
@@ -195,7 +194,7 @@ impl SettingsView {
         parts
     }
 
-    fn surface_rows(&self, entry: &'static Installed, enabled: bool, cx: &App) -> Vec<AnyElement> {
+    fn surface_rows(&self, entry: &'static Installed, cx: &App) -> Vec<AnyElement> {
         let id = entry.id();
         let mut rows = Vec::new();
         if entry.manifest.surfaces.activity.is_some() {
@@ -296,11 +295,7 @@ impl SettingsView {
                     } else {
                         "Виджет можно перетащить мышью между полосами чата и окна.".into()
                     }),
-                    if enabled {
-                        badge_select(entry, cx)
-                    } else {
-                        div().into_any_element()
-                    },
+                    badge_select(entry, cx),
                     false,
                     place_reset,
                     cx,
@@ -313,7 +308,6 @@ impl SettingsView {
                     Some("Запрещает перенос мышью. Не меняет условия появления виджета.".into()),
                     kit::switch("extension-page-pinned")
                         .checked(prefs::visual(cx).extensions.is_pinned(id))
-                        .disabled(!enabled)
                         .on_click(move |checked: &bool, _, cx| {
                             let checked = *checked;
                             prefs::update_visual(cx, |prefs| {
@@ -415,6 +409,16 @@ impl SettingsView {
     }
 }
 
+fn dependency_status(state: super::tools::ToolState) -> (&'static str, Tone) {
+    match (state.on, state.changed) {
+        (true, true) => ("Включён в черновике", Tone::Accent),
+        (false, true) => ("Выключен в черновике", Tone::Warning),
+        (false, false) => ("Выключен", Tone::Warning),
+        (true, false) if state.unavailable => ("Недоступен", Tone::Warning),
+        (true, false) => ("Доступен", Tone::Muted),
+    }
+}
+
 /// Where the extension widget lives; it can also be dragged or hidden from
 /// its context menu.
 fn badge_select(entry: &'static Installed, cx: &App) -> AnyElement {
@@ -441,4 +445,34 @@ fn badge_select(entry: &'static Installed, cx: &App) -> AnyElement {
             prefs::update_visual(cx, |prefs| prefs.extensions.set_badge_place(id, place))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dependency_status;
+    use crate::settings::Draft;
+    use crate::ui::settings::tools::tool_state;
+    use proteus_contracts::app_protocol::config_builder::ConfigBuilderTool;
+
+    #[test]
+    fn extension_dependency_distinguishes_registration_from_pending_switch_changes() {
+        let mut tool = ConfigBuilderTool {
+            name: "fixture".into(),
+            ..Default::default()
+        };
+        let mut enabled = Draft::default();
+        enabled.set_tool("fixture", true);
+        let off = Draft::default();
+        let label = |tool: &ConfigBuilderTool, draft, baseline| {
+            dependency_status(tool_state(tool, draft, baseline)).0
+        };
+        assert_eq!(label(&tool, &enabled, &enabled), "Недоступен");
+        assert_eq!(label(&tool, &enabled, &off), "Включён в черновике");
+        assert_eq!(label(&tool, &off, &enabled), "Выключен в черновике");
+        assert_eq!(label(&tool, &off, &off), "Выключен");
+        tool.runtime_managed = true;
+        assert_eq!(label(&tool, &off, &off), "Недоступен");
+        tool.registered = true;
+        assert_eq!(label(&tool, &off, &off), "Доступен");
+    }
 }

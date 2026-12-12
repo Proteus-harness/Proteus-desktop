@@ -20,6 +20,27 @@ fn adds_context(section: &str, field: &str) -> bool {
     !section.is_empty() && section != field.trim()
 }
 
+pub(super) fn section_heading(metadata: &ConfigSection, cx: &App) -> AnyElement {
+    v_flex()
+        .px_4()
+        .pt_4()
+        .pb_2()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .child(metadata.title.clone()),
+        )
+        .children((!metadata.description.is_empty()).then(|| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(metadata.description.clone())
+        }))
+        .into_any_element()
+}
+
 impl SettingsView {
     /// Rows of `fields` living in `object`: ordinary fields, advanced ones
     /// folded, then a note on keys the schema does not describe.
@@ -40,26 +61,7 @@ impl SettingsView {
                         if adds_context(&metadata.title, &field.title)
                             || adds_context(&metadata.description, &field.description)))
             {
-                rows.push(
-                    v_flex()
-                        .px_4()
-                        .pt_4()
-                        .pb_2()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .child(metadata.title.clone()),
-                        )
-                        .children((!metadata.description.is_empty()).then(|| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(metadata.description.clone())
-                        }))
-                        .into_any_element(),
-                );
+                rows.push(section_heading(metadata, cx));
             }
             rows.extend(self.section_rows(
                 &section.fields,
@@ -191,7 +193,8 @@ impl SettingsView {
         let changed = value != self.baseline.value(path);
         // Invalid input leaves the parsed draft unchanged, but reset_field
         // already clears the editors of this whole group.
-        let reset = (changed || self.editors.group_error(path)).then(|| {
+        let invalid = self.editors.group_error(path);
+        let reset = (changed || invalid).then(|| {
             let (view, path) = (cx.weak_entity(), path.clone());
             reset_mark(
                 hashed_id("group-reset", &path),
@@ -223,6 +226,13 @@ impl SettingsView {
             cx,
         ))
         .children(reset)
+        .when(invalid && !open, |header| {
+            header.child(super::widgets::chip(
+                "Ошибка",
+                super::widgets::Tone::Danger,
+                cx,
+            ))
+        })
         .children(self.required_field_hint(path, field, value, cx))
         .when(changed, |title| title.child(changed_dot(cx)))
         .on_click(move |_, _, cx| {

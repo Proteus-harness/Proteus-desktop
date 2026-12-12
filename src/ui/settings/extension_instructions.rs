@@ -10,7 +10,7 @@ use super::spot::{self, Destination};
 use super::widgets::{Tone, card, chip, hashed_id, item_row, mono, note, section, settings_action};
 use crate::declarative::manifest::AgentInstruction;
 use crate::declarative::manifest::Installed;
-use crate::settings::catalog::PageId;
+use crate::settings::catalog::{PageId, page_title};
 use crate::ui::extensions::content::FormattedText;
 use crate::ui::motion::{self, Spinner};
 
@@ -44,10 +44,10 @@ enum Availability {
 impl Availability {
     fn label(self) -> &'static str {
         match self {
-            Self::Found => "Найден в Skills",
-            Self::Disabled => "Выключен в Skills",
-            Self::Missing => "Не найден в Skills",
-            Self::Unknown => "Статус Skills неизвестен",
+            Self::Found => "Найден",
+            Self::Disabled => "Выключен",
+            Self::Missing => "Не найден",
+            Self::Unknown => "Статус неизвестен",
         }
     }
 
@@ -176,7 +176,7 @@ impl SettingsView {
                         chip(status.label(), Tone::Muted, cx).into_any_element(),
                         self.settings_link(
                             hashed_id("extension-instructions-skill", &instruction.skill),
-                            "Skills",
+                            page_title(None, &PageId::Skills),
                             destination(&instruction.skill, status),
                             cx,
                         ),
@@ -187,8 +187,8 @@ impl SettingsView {
                 .into_any_element()
         });
         section(
-            "Skill для агента",
-            Some("Установка расширения не подключает skill к агенту.".into()),
+            "Навык для агента",
+            Some("Установка расширения не подключает навык к агенту.".into()),
             None,
             card(rows, cx),
             cx,

@@ -19,7 +19,7 @@ impl SettingsView {
             return Vec::new();
         };
         let enabled = match self.draft.hooks.as_slice() {
-            [] => card([note("Hooks не включены.", cx).into_any_element()], cx),
+            [] => card([note("Нет включённых хуков.", cx).into_any_element()], cx),
             [id] => card([self.hook_row(0, id, cx).into_any_element()], cx),
             hooks => {
                 let enabled: Vec<reorder::Row> = hooks
@@ -74,7 +74,7 @@ impl SettingsView {
                     ),
                     [kit::switch(hashed_id("hook-switch", &module.id))
                         .checked(false)
-                        .hint("Включить hook", cx)
+                        .hint("Включить хук", cx)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             let checked = *checked;
                             this.update_draft(cx, |draft| draft.set_hook(&id, checked))
@@ -96,9 +96,9 @@ impl SettingsView {
             .collect();
         let available = if available.is_empty() {
             let text = if snapshot.hook_modules.is_empty() {
-                "В профиле нет модулей hooks."
+                "В профиле нет модулей с хуками."
             } else {
-                "Все hooks включены."
+                "Все хуки включены."
             };
             card([note(text, cx).into_any_element()], cx)
         } else {
@@ -143,7 +143,7 @@ impl SettingsView {
             [reorder::controls(
                 kit::switch(hashed_id("hook-switch", &id))
                     .checked(true)
-                    .hint("Отключить hook", cx)
+                    .hint("Отключить хук", cx)
                     .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                         let checked = *checked;
                         this.update_draft(cx, |draft| draft.set_hook(&target, checked))

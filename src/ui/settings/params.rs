@@ -73,7 +73,12 @@ impl SettingsView {
     }
 
     /// Opening the profile file and switching between the form and JSON.
-    fn mode_switch(&self, slot: &str, module: &str, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn mode_switch(
+        &self,
+        slot: &str,
+        module: &str,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let snapshot = self.snapshot()?;
         let file = snapshot.target_path.clone().map(|path| {
             kit::button(hashed_id("params-file", &(slot, module)))
@@ -159,7 +164,7 @@ impl SettingsView {
         })
     }
 
-    fn params_body(
+    pub(super) fn params_body(
         &self,
         slot: &str,
         module: &str,

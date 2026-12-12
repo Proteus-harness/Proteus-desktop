@@ -1,6 +1,5 @@
 // Адаптировано из Zed: crates/settings_ui/src/settings_ui.rs (render_nav).
-//! Settings navigation groups: Core slots, connections, profile, client,
-//! then the pages of enabled extensions.
+//! Settings navigation follows the catalog, then the user's extension order.
 
 use crate::ui::kit::ButtonLabel as _;
 use std::collections::HashSet;
@@ -16,8 +15,8 @@ use super::SettingsView;
 use super::widgets::changed_dot;
 use crate::declarative::manifest::Installed;
 use crate::settings::catalog::{
-    CLIENT_PAGES, CONNECTION_PAGES, PROFILE_PAGES, PageId, SESSION_STORAGE_SLOT, area_page,
-    page_description, page_title, slot_page, slot_pages,
+    PageId, SESSION_STORAGE_SLOT, area_page, builtin_page_groups, page_description, page_title,
+    slot_page,
 };
 use crate::ui::extensions;
 use crate::ui::fade::faded;
@@ -62,7 +61,6 @@ fn page_icon_name(page: &PageId) -> Lucide {
 /// Title of a page in the navigation; extensions are named by their manifests.
 pub(super) fn nav_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
     match page {
-        PageId::Modes => "Policy".into(),
         PageId::Extension(id) => extensions::find(id).map_or_else(
             || id.clone(),
             |entry| entry.manifest.title.as_str().to_string(),
@@ -109,24 +107,20 @@ impl SettingsView {
         })
     }
 
-    fn extension_page_list(&self, cx: &App) -> Vec<PageId> {
-        self.extension_page_entries(cx)
-            .map(|entry| PageId::Extension(entry.id().to_owned()))
-            .collect()
-    }
-
     pub(super) fn builtin_page_list(&self) -> Vec<PageId> {
-        let mut pages = slot_pages(self.snapshot());
-        pages.extend(CONNECTION_PAGES.iter().cloned());
-        pages.extend(PROFILE_PAGES.iter().cloned());
-        pages.extend(CLIENT_PAGES.iter().cloned());
-        pages
+        builtin_page_groups(self.snapshot())
+            .into_iter()
+            .flat_map(|(_, pages)| pages)
+            .collect()
     }
 
     /// Every page of the navigation in its order.
     pub(super) fn page_list(&self, cx: &App) -> Vec<PageId> {
         let mut pages = self.builtin_page_list();
-        pages.extend(self.extension_page_list(cx));
+        pages.extend(
+            self.extension_page_entries(cx)
+                .map(|entry| PageId::Extension(entry.id().to_owned())),
+        );
         pages
     }
 
@@ -265,8 +259,6 @@ impl SettingsView {
                     ),
             )
             .child(if self.query.is_empty() {
-                let slots = slot_pages(snapshot);
-                let mut installed = self.extension_page_entries(cx).peekable();
                 let changed: HashSet<PageId> = self
                     .draft
                     .areas(&self.baseline)
@@ -275,27 +267,24 @@ impl SettingsView {
                     .chain(self.editors.invalid_parameter_slots().map(slot_page))
                     .collect();
                 let builtin = |page| item(NavSource::Builtin(page), &changed);
-                self.nav_keys(v_flex().id("settings-pages"))
+                let mut list = self
+                    .nav_keys(v_flex().id("settings-pages"))
                     .flex_1()
                     .min_h_0()
                     .px_2()
                     .pb_3()
-                    .gap(kit::compact_row_gap())
-                    .child(heading("Proteus"))
-                    .children(slots.into_iter().map(&builtin))
-                    .child(heading("Подключения"))
-                    .children(CONNECTION_PAGES.iter().cloned().map(&builtin))
-                    .child(heading("Профиль"))
-                    .children(PROFILE_PAGES.iter().cloned().map(&builtin))
-                    .child(heading("Клиент"))
-                    .children(CLIENT_PAGES.iter().cloned().map(&builtin))
-                    .when(installed.peek().is_some(), |list| {
-                        list.child(heading("Extensions")).children(
-                            installed.map(|entry| item(NavSource::Extension(entry), &changed)),
-                        )
-                    })
-                    .overflow_y_scrollbar()
-                    .vertical_gutter(rems(0.5), rems(1.))
+                    .gap(kit::compact_row_gap());
+                for (title, pages) in builtin_page_groups(snapshot) {
+                    list = list
+                        .child(heading(title))
+                        .children(pages.into_iter().map(&builtin));
+                }
+                list.children(
+                    self.extension_page_entries(cx)
+                        .map(|entry| item(NavSource::Extension(entry), &changed)),
+                )
+                .overflow_y_scrollbar()
+                .vertical_gutter(rems(0.5), rems(1.))
             } else {
                 self.render_hits(cx)
                     .overflow_y_scrollbar()
@@ -370,13 +359,27 @@ impl SettingsView {
             }))
             .when(empty, |list| {
                 list.child(
-                    div()
+                    v_flex()
                         .px_2()
                         .py_2()
+                        .gap_1()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Ничего не найдено"),
+                        .child("Ничего не найдено")
+                        .child(div().text_xs().child("Esc очищает поиск")),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn builtin_navigation_uses_the_page_headings_and_hints() {
+    for (_, pages) in builtin_page_groups(None) {
+        for page in pages {
+            let (page, label, hint, _) = NavSource::Builtin(page).parts(None);
+            assert_eq!(label, page_title(None, &page));
+            assert!(!hint.trim().is_empty(), "missing hint for {page:?}");
+        }
     }
 }

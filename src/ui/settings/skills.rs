@@ -55,18 +55,18 @@ impl SettingsView {
             .collect();
         if rows.is_empty() {
             let text = if skill_catalogs_reported(addons) {
-                "Поставщики контекста не нашли skills."
+                "Поставщики контекста не нашли навыков."
             } else {
-                "Нет полного списка skills."
+                "Полный список навыков недоступен."
             };
             rows.push(note(text, cx).into_any_element());
         }
         parts.push(
             section(
                 if skills.len() > 1 {
-                    format!("Skills · {enabled} из {}", skills.len())
+                    format!("Навыки · {enabled} из {}", skills.len())
                 } else {
-                    "Skills".into()
+                    "Навыки".into()
                 },
                 None,
                 None,

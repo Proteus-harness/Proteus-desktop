@@ -8,7 +8,7 @@ use crate::settings::models::{ModelTarget, ModelText, edit_model_text, model_tex
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderModelPreset;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct ModelInput {
     pub state: Entity<InputState>,
@@ -20,6 +20,8 @@ pub(super) struct ModelInput {
 #[derive(Default)]
 pub(super) struct ModelEditors {
     pub fields: HashMap<(ModelTarget, ModelText), ModelInput>,
+    /// A manual ID is a presentation choice, never a synthetic provider ID.
+    pub manual: HashSet<(ModelTarget, ModelText)>,
 }
 
 impl ModelEditors {
@@ -98,6 +100,24 @@ impl SettingsView {
         }
     }
 
+    pub(super) fn select_target_model(
+        &mut self,
+        target: &ModelTarget,
+        model: Option<ConfigBuilderModelPreset>,
+        cx: &mut Context<Self>,
+    ) {
+        if let LoadState::Ready(snapshot) = &self.state
+            && target.select_model(&mut self.draft, &self.baseline, snapshot, model)
+        {
+            self.editors.models.manual.retain(|(key, _)| key != target);
+            self.editors
+                .models
+                .fields
+                .retain(|(key, _), _| key != target);
+            self.draft_changed(cx);
+        }
+    }
+
     pub(super) fn set_target_model(
         &mut self,
         target: &ModelTarget,
@@ -115,6 +135,7 @@ impl SettingsView {
             .is_some_and(|(previous, next)| previous.provider != next.provider);
         let changed = target.set_model(&mut self.draft, &self.baseline, snapshot, model);
         if (changed && switching_provider) || target.configured(&self.draft).is_none() {
+            self.editors.models.manual.retain(|(key, _)| key != target);
             self.editors
                 .models
                 .fields
@@ -138,7 +159,22 @@ impl SettingsView {
             input.error = result.as_ref().err().cloned().map(Into::into);
             input.revision.edited(self.edit_revision.wrapping_add(1));
         }
-        if result.is_ok() {
+        if result.is_ok()
+            && field == ModelText::Model
+            && self
+                .editors
+                .models
+                .manual
+                .contains(&(target.clone(), field))
+            && let Some(old) = target.alias(&self.draft)
+            && self.baseline.models.contains_key(old)
+            && let LoadState::Ready(snapshot) = &self.state
+        {
+            // The first character of a new custom ID detaches the old
+            // saved entry. Keep the focused input throughout the edit.
+            target.select_model(&mut self.draft, &self.baseline, snapshot, Some(model));
+            self.draft_changed(cx);
+        } else if result.is_ok() {
             self.set_target_model(target, Some(model), cx);
         } else {
             self.draft_changed(cx);

@@ -20,9 +20,16 @@ impl Workspace {
             return;
         }
         self.creating_chat = None;
+        let owner = chat.as_ref().and_then(|key| self.chats.get(&key.tab_id()));
         let context = SettingsContext::for_chat(chat, || self.api());
         let workspace = cx.weak_entity();
-        let view = cx.new(|cx| SettingsView::new(workspace, context, window, cx));
+        let view = cx.new(|cx| {
+            let mut view = SettingsView::new(workspace, context, window, cx);
+            if let Some(owner) = owner {
+                view.follow_chat_models(&owner.view, cx);
+            }
+            view
+        });
         self.settings_subscription = Some(cx.subscribe_in(
             &view,
             window,

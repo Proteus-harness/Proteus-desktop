@@ -10,9 +10,9 @@ use serde_json::json;
 
 use super::addons::{mcp_servers, package_contents, package_state, skills, tool_server};
 use super::catalog::{
-    CLIENT_PAGES, CONNECTION_PAGES, CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT,
-    PROFILE_PAGES, PackState, PageId, TOOL_SLOT, area_page, missing_tools, module_info,
-    pack_summary, page_title, plural, slot_page, slot_pages, tool_pack,
+    CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PackState, PageId, TOOL_SLOT,
+    area_labels, area_page, builtin_page_groups, missing_tools, module_info, pack_summary,
+    page_title, plural, slot_page, slot_pages, slot_title, tool_pack,
 };
 use super::draft::Area;
 use super::{Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text};
@@ -222,17 +222,11 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
             PageId::Slot("later".into()),
         ]
     );
-    for page in [
-        PageId::Providers,
-        PageId::Models,
-        PageId::Tools,
-        PageId::Catalog,
-    ] {
-        assert!(CONNECTION_PAGES.contains(&page));
-    }
-    assert!(CONNECTION_PAGES.iter().all(|page| !pages.contains(page)));
-    assert!(PROFILE_PAGES.contains(&PageId::Configurations));
-    assert!(CLIENT_PAGES.contains(&PageId::Appearance));
+    let mut expected = builtin_page_groups(None);
+    expected[3]
+        .1
+        .extend([slot_page("earlier"), slot_page("later")]);
+    assert_eq!(builtin_page_groups(Some(&snapshot)), expected);
     assert_eq!(slot_page(POLICY_SLOT), PageId::Modes);
     assert_eq!(area_page(&Area::Mode), PageId::Modes);
     assert!(!PageId::Configurations.is_agent());
@@ -247,8 +241,9 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
     );
     assert_eq!(
         page_title(Some(&snapshot), &slot_page("session_storage")),
-        "Session Storage"
+        "Хранилище чатов"
     );
+    assert_eq!(slot_title(&snapshot, "session_storage"), "Session Storage");
     let during_load = slot_pages(None);
     assert!(during_load.contains(&slot_page("session_storage")));
     assert!(pages.starts_with(&during_load));
@@ -256,6 +251,72 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
         module_info(&snapshot, "workflow", "codex")
             .and_then(|info| info.schema)
             .is_some()
+    );
+}
+
+#[test]
+fn navigation_starts_with_client_and_profile_and_ends_with_extension_manager() {
+    let groups = builtin_page_groups(None);
+    assert_eq!(
+        groups.each_ref().map(|(title, _)| *title),
+        [
+            "Клиент",
+            "Профиль",
+            "Инструменты и навыки",
+            "Работа агента",
+            "Расширения"
+        ]
+    );
+    let pages: Vec<_> = groups.into_iter().flat_map(|(_, pages)| pages).collect();
+    assert_eq!(
+        pages,
+        [
+            PageId::Chat,
+            PageId::Appearance,
+            PageId::Shortcuts,
+            PageId::Providers,
+            PageId::Models,
+            PageId::Modes,
+            PageId::Configurations,
+            PageId::Tools,
+            PageId::Mcp,
+            PageId::Skills,
+            PageId::Packages,
+            PageId::Catalog,
+            PageId::Modules,
+            slot_page("workflow"),
+            slot_page("context"),
+            PageId::Hooks,
+            slot_page("session_storage"),
+            PageId::Extensions,
+        ]
+    );
+}
+
+#[test]
+fn unsaved_changes_use_the_visible_page_names_once_per_page() {
+    let areas = [
+        Area::Mode,
+        Area::Modes,
+        Area::Slot(POLICY_SLOT.into()),
+        Area::Slot(MODEL_SLOT.into()),
+        Area::Models,
+        Area::Tools,
+        Area::Slot(TOOL_SLOT.into()),
+        Area::Hooks,
+        Area::Slot(HOOK_SLOT.into()),
+        Area::Slot(CONTEXT_PROVIDER_SLOT.into()),
+    ];
+    assert_eq!(
+        area_labels(&ConfigBuilderSnapshot::default(), &areas),
+        [
+            "Режимы и разрешения",
+            "Провайдеры",
+            "Модели",
+            "Инструменты",
+            "Хуки",
+            "Контекст"
+        ]
     );
 }
 

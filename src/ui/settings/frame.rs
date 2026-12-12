@@ -162,12 +162,26 @@ impl SettingsView {
                 h_flex()
                     .gap_4()
                     .items_start()
-                    .child(div().flex_1().min_w_0().text_xl().font_semibold().child(
-                        caption("settings-page-title", title).description(
-                            (!description.trim().is_empty()).then(|| description.into()),
-                        ),
-                    ))
-                    .children(switch.map(|switch| div().flex_none().pt_1().child(switch))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(self.page == PageId::Providers, |title| {
+                                title.flex_basis(prefs::scaled(160.))
+                            })
+                            .text_xl()
+                            .font_semibold()
+                            .child(caption("settings-page-title", title).description(
+                                (!description.trim().is_empty()).then(|| description.into()),
+                            )),
+                    )
+                    .children(switch.map(|switch| div().flex_none().pt_1().child(switch)))
+                    .when(self.page == PageId::Providers, |header| {
+                        header
+                            .flex_wrap()
+                            .gap_y_2()
+                            .child(self.provider_actions(cx))
+                    }),
             )
             .children(
                 matches!(self.page, PageId::Providers | PageId::Models)
@@ -301,7 +315,8 @@ impl SettingsView {
         } else {
             ("Изменений нет".to_string(), theme.muted_foreground)
         };
-        let target_unavailable = snapshot.is_none_or(|snapshot| snapshot.target_path.is_none());
+        let target = snapshot.and_then(|snapshot| snapshot.target_path.as_deref());
+        let profile = profile_label(target, snapshot.is_some_and(|snapshot| snapshot.writable));
         let actions = h_flex()
             .flex_none()
             .flex_wrap()
@@ -325,14 +340,17 @@ impl SettingsView {
                         })),
                 )
             })
-            .child(
-                kit::button("settings-discard")
-                    .faded_label("Сбросить")
-                    .quiet(cx)
-                    .small()
-                    .disabled(!dirty || self.saving)
-                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
-            )
+            .when(dirty, |bar| {
+                bar.child(
+                    kit::button("settings-discard")
+                        .faded_label("Сбросить")
+                        .quiet(cx)
+                        .small()
+                        .disabled(self.saving)
+                        .hint("Отменить все несохранённые изменения профиля", cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                )
+            })
             .child(
                 kit::button("settings-save")
                     .faded_label("Сохранить")
@@ -370,16 +388,32 @@ impl SettingsView {
                             .when(dirty && !self.saving, |line| line.child(changed_dot(cx)))
                             .child(div().min_w_0().child(faded(status))),
                     )
-                    .when(target_unavailable, |bar| {
-                        bar.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Файл профиля недоступен"),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                caption("settings-profile", profile)
+                                    .description(target.map(|path| path.to_owned().into())),
+                            ),
+                    ),
             )
             .child(actions)
+    }
+}
+
+fn profile_label(target: Option<&str>, writable: bool) -> String {
+    let Some(name) = target
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .and_then(|name| name.to_str())
+    else {
+        return "Файл профиля недоступен".into();
+    };
+    if writable {
+        format!("Профиль · {name}")
+    } else {
+        format!("Только чтение · {name}")
     }
 }
 

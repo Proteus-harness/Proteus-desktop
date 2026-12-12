@@ -83,6 +83,50 @@ impl ModelTarget {
             }
     }
 
+    /// A picker changes the binding. Editing a private preset in place here
+    /// would delete the old ID from the list on the next profile reload.
+    pub fn select_model(
+        &self,
+        draft: &mut Draft,
+        baseline: &Draft,
+        snapshot: &ConfigBuilderSnapshot,
+        next: Option<ConfigBuilderModelPreset>,
+    ) -> bool {
+        if !snapshot.models_writable || !self.choice_writable(snapshot) {
+            return false;
+        }
+        let Some(next) = next else {
+            return self.set_model(draft, baseline, snapshot, None);
+        };
+        if self.configured(draft) == Some(&next) {
+            return false;
+        }
+        let alias = self
+            .alias(baseline)
+            .filter(|key| draft.models.get(*key) == Some(&next))
+            .or_else(|| {
+                Self::Root
+                    .alias(draft)
+                    .filter(|key| draft.models.get(*key) == Some(&next))
+            })
+            .or_else(|| {
+                draft
+                    .models
+                    .iter()
+                    .find_map(|(key, preset)| (preset == &next).then_some(key.as_str()))
+            })
+            .map(str::to_owned);
+        // Discard an uncommitted scratch preset, but retain saved definitions
+        // and anything pinned by another role.
+        self.set_model(draft, baseline, snapshot, None);
+        if let Some(alias) = alias {
+            self.set_choice(draft, Some(alias));
+        } else {
+            self.set_model(draft, baseline, snapshot, Some(next));
+        }
+        true
+    }
+
     fn generated_alias_prefix(&self) -> String {
         match self {
             Self::Root => "model-main".into(),
@@ -179,10 +223,10 @@ impl ModelText {
     pub const ALL: [Self; 4] = [Self::Model, Self::Effort, Self::Budget, Self::Efforts];
     pub fn title(self) -> &'static str {
         match self {
-            Self::Model => "ID модели",
-            Self::Effort => "Effort",
-            Self::Budget => "Бюджет рассуждения",
-            Self::Efforts => "Доступные уровни effort",
+            Self::Model => "Модель",
+            Self::Effort => "Глубина рассуждений",
+            Self::Budget => "Лимит токенов на рассуждения",
+            Self::Efforts => "Доступные уровни",
         }
     }
     pub fn placeholder(self) -> &'static str {
@@ -190,7 +234,7 @@ impl ModelText {
             Self::Model => "Точный ID модели",
             Self::Effort => "По умолчанию",
             Self::Budget => "Не задано",
-            Self::Efforts => "Например: low, medium, high",
+            Self::Efforts => "low, medium, high",
         }
     }
 }
