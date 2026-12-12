@@ -234,16 +234,36 @@ struct Fold<'a> {
 }
 
 impl Fold<'_> {
-    /// `block` built from `text`; a long one is cut short unless shown in
-    /// full, with a button switching between the two. `part` tells the
-    /// blocks of a row apart.
-    fn block(&self, part: BlockPart, text: &str, build: impl Fn(String) -> Div, cx: &App) -> Div {
-        let build = |text| clipped_surface(build(text), self.clip, cx);
+    /// A single surface owns both the disclosure and the text. In particular,
+    /// the animated preview never paints an extra pair of rounded corners at
+    /// the join or inserts a control above the first line when expanded.
+    fn block(&self, part: BlockPart, id: ElementId, text: &str, failed: bool, cx: &App) -> Div {
         let full = self.full.is_some_and(|parts| parts.contains(&part));
         let long = text.len() > PEEK_CHARS || text.lines().nth(PEEK_LINES).is_some();
+        let frame = |surface: Div| {
+            clipped_surface(
+                surface.when(failed, |block| {
+                    block
+                        .border_1()
+                        .border_color(cx.theme().danger.opacity(0.5))
+                }),
+                self.clip,
+                cx,
+            )
+        };
         if !long {
-            return build(text.trim_end().to_owned());
+            return frame(code_block(id, text.trim_end().to_owned(), cx));
         }
+        let build = |text: String| {
+            div()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .pt_2()
+                .pb_1()
+                .whitespace_normal()
+                .child(SelectableText::new(id.clone(), text))
+        };
         let peek = || format::peek_block(text, PEEK_LINES, PEEK_CHARS);
         let preview = (!full).then(peek);
         let theme = cx.theme();
@@ -255,10 +275,7 @@ impl Fold<'_> {
         let label = if full {
             "Свернуть".to_owned()
         } else if let Some(preview) = preview.as_ref().filter(|_| text.len() <= FULL_CHARS) {
-            match text.lines().count().saturating_sub(preview.lines().count()) {
-                0 => "Показать больше".to_owned(),
-                hidden => format!("Показать больше · ещё строк: {hidden}"),
-            }
+            more_label(text.lines().count().saturating_sub(preview.lines().count()))
         } else {
             "Показать больше".to_owned()
         };
@@ -272,12 +289,14 @@ impl Fold<'_> {
                         .gap_1()
                         .text_xs()
                         .chat_disclosure(cx)
-                        .child(chevron(
-                            part.id("more-chevron", key),
-                            full,
-                            theme.chat_secondary_foreground,
-                            cx,
-                        ))
+                        .child(
+                            Icon::new(if full {
+                                Lucide::ChevronUp
+                            } else {
+                                Lucide::ChevronDown
+                            })
+                            .xsmall(),
+                        )
                         .child(faded(label))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
@@ -300,47 +319,43 @@ impl Fold<'_> {
                         .flatten()
                 },
             ));
-        let body = div()
-            .relative()
-            .w_full()
-            .min_w_0()
-            .child(preview_reveal(
-                full_reveal_key(self.chat.entity_id(), key, &part),
-                full,
-                cx,
-                || {
-                    let preview = preview.unwrap_or_else(peek);
-                    div()
-                        .relative()
-                        .overflow_hidden()
-                        .child(build(preview))
-                        .child(bottom_fade(theme.muted))
-                },
-                || build(format::clip_block(text, FULL_LINES, FULL_CHARS)),
-            ))
-            // Reveal clips the full-size child to a rectangular
-            // mask. Cover the CURRENT viewport's corners, rather
-            // than the full child's corners, on every moving frame.
-            .child(
-                RoundedFrameCover::uniform(theme.radius_lg)
-                    .backdrop(theme.background)
-                    .clip_bottom_to_content_mask(self.clip),
-            );
-        // The preview ends at the action, not halfway through its label.
-        // When expanded, keep collapse near the start of potentially huge
-        // output, so the shortened block stays in reach when it closes.
-        if full {
-            v_flex().gap_1().child(controls).child(body)
-        } else {
-            v_flex()
-                .w_full()
+        let body = preview_reveal(
+            full_reveal_key(self.chat.entity_id(), key, &part),
+            full,
+            cx,
+            || {
+                div()
+                    .relative()
+                    .overflow_hidden()
+                    .child(build(preview.unwrap_or_else(peek)))
+                    .child(bottom_fade(theme.muted))
+            },
+            || build(format::clip_block(text, FULL_LINES, FULL_CHARS)),
+        );
+        frame(
+            kit::code_surface(cx)
+                .px_0()
+                .py_0()
                 .min_w_0()
-                .bg(theme.muted)
-                .rounded(theme.radius_lg)
+                .flex()
+                .flex_col()
                 .child(body)
-                .child(controls.px_2().pt_1().pb_1())
-        }
+                .child(controls.w_full().px_3().pb_1()),
+        )
     }
+}
+
+fn more_label(hidden: usize) -> String {
+    if hidden == 0 {
+        return "Показать больше".into();
+    }
+    let noun = match (hidden % 100, hidden % 10) {
+        (11..=14, _) => "строк",
+        (_, 1) => "строку",
+        (_, 2..=4) => "строки",
+        _ => "строк",
+    };
+    format!("Показать ещё {hidden} {noun}")
 }
 
 pub(super) fn full_reveal_key(chat: EntityId, key: u64, part: &BlockPart) -> SharedString {
@@ -429,14 +444,9 @@ fn tool_details(
         .map(|result| {
             fold.block(
                 BlockPart::Result,
+                row_id("tool-result", key),
                 result,
-                |text| {
-                    code_block(row_id("tool-result", key), text, cx).when(failed, |block| {
-                        block
-                            .border_1()
-                            .border_color(cx.theme().danger.opacity(0.5))
-                    })
-                },
+                failed,
                 cx,
             )
         });
@@ -484,8 +494,9 @@ fn argument_details<'a>(
         .map(|text| {
             let block = fold.block(
                 BlockPart::Subject,
+                row_id("tool-subject", key),
                 text,
-                |text| code_block(row_id("tool-subject", key), text, cx),
+                false,
                 cx,
             );
             if tool.name == tool_display::CODE_MODE {
@@ -508,12 +519,7 @@ fn argument_details<'a>(
         let value_id = part.id("argument", key);
         match value {
             ArgumentValue::Block(text) => {
-                let block = fold.block(
-                    part,
-                    text,
-                    |text| code_block(value_id.clone(), text, cx),
-                    cx,
-                );
+                let block = fold.block(part, value_id, text, false, cx);
                 detail_section(name, block, cx).into_any_element()
             }
             ArgumentValue::Inline(value) => h_flex()
@@ -576,7 +582,23 @@ pub(super) fn code_block(id: ElementId, text: String, cx: &App) -> Div {
 
 #[cfg(test)]
 mod status_tests {
-    use super::display_status;
+    use super::{display_status, more_label};
+
+    #[test]
+    fn footer_counts_actual_missing_lines_and_handles_a_single_clipped_line() {
+        assert_eq!(more_label(0), "Показать больше");
+        for (n, noun) in [
+            (1, "строку"),
+            (2, "строки"),
+            (12, "строк"),
+            (21, "строку"),
+            (24, "строки"),
+            (58, "строк"),
+            (111, "строк"),
+        ] {
+            assert_eq!(more_label(n), format!("Показать ещё {n} {noun}"));
+        }
+    }
 
     #[test]
     fn disconnected_pending_calls_are_unknown_and_reconnect_restores_their_status() {
