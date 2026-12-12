@@ -259,7 +259,13 @@ impl CodexService {
             self.router.lock().unwrap().seed_turn(id, current);
         }
         // Legacy threads can still be paginated through items/list. Never request full turns.
-        let history = handle.history(cursor.as_deref())?;
+        handle.ensure_connected()?;
+        let history = ThreadHandle::load_history(
+            &self.client,
+            id,
+            cursor.as_deref(),
+            proteus_contracts::app_protocol::HISTORY_PAGE_ROWS,
+        )?;
         Ok(Opened {
             handle,
             events,
@@ -391,8 +397,15 @@ impl ThreadHandle {
         self.0.client.respond(id, result)
     }
     pub fn history(&self, cursor: Option<&str>) -> Result<Page<Item>, Error> {
+        // Reload the same 50-item tail when looking for the live anchor.
+        // Only subsequent opaque cursors describe archived history.
+        let limit = if cursor.is_some() {
+            proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS
+        } else {
+            proteus_contracts::app_protocol::HISTORY_PAGE_ROWS
+        };
         self.ensure_connected()?;
-        Self::load_history(&self.0.client, self.thread_id(), cursor)
+        Self::load_history(&self.0.client, self.thread_id(), cursor, limit)
     }
     fn ensure_connected(&self) -> Result<(), Error> {
         if self.is_connected() {
@@ -407,10 +420,11 @@ impl ThreadHandle {
         client: &Client,
         thread_id: &str,
         cursor: Option<&str>,
+        limit: usize,
     ) -> Result<Page<Item>, Error> {
         let response = client.request(
             "thread/items/list",
-            json!({"threadId":thread_id,"cursor":cursor,"limit":50,"sortDirection":"desc"}),
+            json!({"threadId":thread_id,"cursor":cursor,"limit":limit,"sortDirection":"desc"}),
         )?;
         let Value::Object(mut response) = response else {
             return Err(Error::Protocol("Codex omitted data array".into()));

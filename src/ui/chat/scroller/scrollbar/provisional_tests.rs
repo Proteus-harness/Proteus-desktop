@@ -209,7 +209,7 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
     });
     paint(cx);
     let mut wheel = super::super::wheel::WheelScroll::default();
-    wheel.layout_ready.set(true);
+    wheel.layout.set(super::super::wheel::Layout::Ready);
     wheel.push(px(607.));
     bar.list.splice(0..0, 50);
     bar.set_range(
@@ -228,7 +228,7 @@ fn pending_native_rows_measure_a_prepended_page_before_queued_wheel_up_consumes_
     assert_eq!(bar.list.logical_scroll_top().item_ix, 50);
     for _ in 0..8 {
         paint(cx);
-        wheel.layout_ready.set(true);
+        wheel.layout.set(super::super::wheel::Layout::Ready);
         if !wheel.step(&bar.list, px(400.), px(0.), None) {
             break;
         }

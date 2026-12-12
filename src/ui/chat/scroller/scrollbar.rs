@@ -548,9 +548,16 @@ impl HistoryScrollbar {
         #[cfg(debug_assertions)]
         scroll_trace::record(|| {
             let top = self.list.logical_scroll_top();
+            // A remounted row can match its cached height without emitting
+            // a height delta. Record the native anchor's own current size.
+            let row_height = self
+                .list
+                .bounds_for_item(top.item_ix)
+                .map(|bounds| f32::from(bounds.size.height));
             let geometry = self.geometry.borrow();
             serde_json::json!({"phase":"layout", "range":[range.start,range.rows,range.total],
                 "row":range.start+top.item_ix,"row_offset":f32::from(top.offset_in_item),
+                "row_height":row_height,
                 "native_y":f32::from(self.list.scroll_px_offset_for_scrollbar().y),
                 "unit":self.state.get().unit.map(f32::from),"max":f32::from(self.max_offset()),
                 "track":f32::from(geometry.position(top)),"map":geometry.diagnostic_mapping(),

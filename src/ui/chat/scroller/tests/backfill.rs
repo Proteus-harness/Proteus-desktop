@@ -86,7 +86,7 @@ fn cross(
     // heights when the wheel moves, as it does before a body emits LayoutChanged.
     heights.borrow_mut()[entering].copy_from_slice(ready);
     let mut wheel = WheelScroll::default();
-    wheel.layout_ready.set(true);
+    wheel.layout.set(super::super::wheel::Layout::Ready);
     wheel.push(px(140.));
     assert!(!wheel.step(&list, px(400.), px(400.), None));
     before_layout(&list, &mut heights.borrow_mut());

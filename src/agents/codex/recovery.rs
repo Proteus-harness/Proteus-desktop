@@ -27,7 +27,12 @@ impl CodexService {
             } else {
                 None
             };
-            let history = ThreadHandle::load_history(&self.client, id, cursor.as_deref())?;
+            let history = ThreadHandle::load_history(
+                &self.client,
+                id,
+                cursor.as_deref(),
+                proteus_contracts::app_protocol::HISTORY_PAGE_ROWS,
+            )?;
             Ok::<_, Error>((current_turn, history.data))
         })();
         match snapshot {

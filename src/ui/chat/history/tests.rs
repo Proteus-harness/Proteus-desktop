@@ -1064,3 +1064,188 @@ fn ordinary_page_is_reusable_only_at_the_queued_seek_endpoint() {
     assert!(!history.requests_seek_endpoint(&edge));
     assert!(history.requests_seek_endpoint(&history.seek_cursor().unwrap()));
 }
+
+#[test]
+fn ordinary_browsing_reads_one_hundred_adjacent_rows_in_both_directions() {
+    let (mut history, live) = fixture();
+    let mut requests = vec![];
+    for (direction, expected) in [
+        (Direction::Older, 850..950),
+        (Direction::Older, 750..850),
+        (Direction::Older, 650..750),
+        (Direction::Newer, 850..950),
+    ] {
+        let legacy = history.request(direction, &live).unwrap();
+        let start =
+            (direction == Direction::Newer).then(|| history.archive.as_ref().unwrap().end());
+        let (cursor, result) = super::folded::browse(legacy, start, 950, None, |c, n| {
+            requests.push((c.before, n));
+            Ok(page(c.before.saturating_sub(n), c.before))
+        });
+        let result = result.unwrap();
+        assert_eq!(result.start..cursor.before, expected);
+        let visible = if direction == Direction::Older {
+            0..1
+        } else {
+            199..200
+        };
+        history
+            .accept_page(&live, direction, &cursor, result, visible)
+            .unwrap();
+        let window = history.archive.as_ref().unwrap();
+        assert!(window.transcript.entries().len() <= 200);
+        for (i, entry) in window.transcript.entries().iter().enumerate() {
+            assert_eq!(&*entry.text, format!("row {}", window.start + i));
+        }
+        assert_eq!(live.entries().len(), 50);
+    }
+    assert_eq!(requests, [(950, 100), (850, 100), (750, 100), (950, 100)]);
+}
+
+#[test]
+fn short_gap_next_to_the_live_tail_and_legacy_servers_cannot_skip_rows() {
+    for (start, legacy_before) in [(800, 850), (891, 941), (945, 995)] {
+        for old in [false, true] {
+            let mut requests = Vec::new();
+            let (end, result) = super::folded::browse(
+                cursor("first", legacy_before),
+                Some(start),
+                950,
+                None,
+                |c, limit| {
+                    requests.push((c.before, limit));
+                    Ok(page(
+                        c.before.saturating_sub(if old { 50 } else { limit }),
+                        c.before,
+                    ))
+                },
+            );
+            let p = result.unwrap();
+            assert_eq!(p.start, start);
+            assert_eq!(p.start + p.messages.len(), end.before);
+            assert_eq!(requests.len(), if old { 2 } else { 1 });
+            assert_eq!(
+                end.before,
+                if old {
+                    legacy_before
+                } else {
+                    (start + 100).min(950)
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn folded_history_stitches_only_adjacent_pages_and_preserves_the_cursor() {
+    use super::folded::{Limit, browse};
+    for newer in [None, Some(500)] {
+        let mut requests = Vec::new();
+        let (end, result) = browse(
+            cursor("first", if newer.is_some() { 550 } else { 600 }),
+            newer,
+            950,
+            Some(Limit::new(&[], false)),
+            |c, n| {
+                requests.push((c.before, n));
+                let mut p = page(c.before - n, c.before);
+                for r in &mut p.messages {
+                    r.role = "reasoning".into();
+                }
+                Ok(p)
+            },
+        );
+        let window = result.unwrap();
+        let before = if newer.is_none() { 600 } else { 700 };
+        assert_eq!(end.before, before);
+        assert_eq!(window.start, before - 200);
+        assert_eq!(window.messages.len(), 200);
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|item| item.1 == 100));
+        for (offset, row) in window.messages.iter().enumerate() {
+            assert_eq!(row.text, format!("row {}", window.start + offset));
+        }
+    }
+}
+
+#[test]
+fn folded_history_keeps_the_first_page_if_lookahead_is_unavailable_or_stale() {
+    use super::folded::{Limit, browse};
+    for invalid in ["offline", "revision", "total", "offset", "size", "bytes"] {
+        let mut p = page(350, 450);
+        for r in &mut p.messages {
+            r.role = "reasoning".into();
+        }
+        let mut calls = 0;
+        let (_, result) = browse(
+            cursor("first", 450),
+            None,
+            950,
+            Some(Limit::new(&[], false)),
+            |c, n| {
+                calls += 1;
+                if c.before == 450 {
+                    return Ok(p.clone());
+                }
+                let mut next = page(c.before - n, c.before);
+                match invalid {
+                    "offline" => anyhow::bail!("offline"),
+                    "revision" => next.revision = "different".into(),
+                    "total" => next.total += 1,
+                    "offset" => next.start += 1,
+                    "size" => {
+                        next.messages.pop();
+                    }
+                    "bytes" => next.messages[0].text = "x".repeat(super::CACHE_BYTES),
+                    _ => unreachable!(),
+                }
+                Ok(next)
+            },
+        );
+        let retained = result.unwrap();
+        assert_eq!(retained.start, p.start);
+        assert_eq!(retained.revision, p.revision);
+        assert_eq!(
+            serde_json::to_value(&retained.messages).unwrap(),
+            serde_json::to_value(&p.messages).unwrap()
+        );
+        assert_eq!(calls, 2);
+    }
+}
+
+#[test]
+fn only_a_moving_folded_tool_run_can_fill_a_viewport_wider_than_the_row_budget() {
+    use super::folded::{Limit, browse};
+    let (_, live) = fixture();
+    for (at_edge, tool, expected) in [(false, true, 100), (true, false, 100), (true, true, 200)] {
+        let (_, result) = browse(
+            cursor("first", 450),
+            None,
+            950,
+            Some(Limit::new(live.entries(), at_edge)),
+            |c, n| {
+                let mut p = page(c.before - n, c.before);
+                for r in &mut p.messages {
+                    r.role = "reasoning".into();
+                }
+                if tool {
+                    let r = &mut p.messages[0];
+                    r.role = "system".into();
+                    r.tool = Some(proteus_contracts::app_protocol::AppTranscriptTool {
+                        parent_call_id: None,
+                        terminal: None,
+                        call_id: "fixture".into(),
+                        name: "read_file".into(),
+                        args: serde_json::Value::Null,
+                        effective_args: None,
+                        status: "done".into(),
+                        result: None,
+                        metadata: serde_json::Value::Null,
+                    });
+                }
+                Ok(p)
+            },
+        );
+        assert_eq!(result.unwrap().messages.len(), expected);
+    }
+}

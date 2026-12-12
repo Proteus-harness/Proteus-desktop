@@ -1,0 +1,395 @@
+use super::super::{ChatList, ChatScroller, Direction, HistoryRange, OVERDRAW, wheel::Layout};
+use ::gpui::{MouseButton, MouseMoveEvent, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ListOffset, Render, Styled, Window};
+use gpui_kit::{div, point, px, size};
+use std::time::{Duration, Instant};
+
+struct Rows(Entity<ChatScroller>, fn(usize) -> f32);
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let height = self.1;
+        ChatList::new("motion-test", self.0.clone(), move |row, _, _| {
+            div().w_full().h(px(height(row))).into_any_element()
+        })
+    }
+}
+
+fn fixture(
+    cx: &mut VisualTestContext,
+    range: HistoryRange,
+    top: ListOffset,
+    height: fn(usize) -> f32,
+) -> (Entity<ChatScroller>, Entity<Rows>) {
+    let state = cx.update(|_, cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+        cx.new(|_| {
+            let mut state = ChatScroller::new(false);
+            state.archived = true;
+            state.following = false;
+            state.list.splice(0..0, range.rows);
+            state.scrollbar.set_range(Some(range), false);
+            state.list.scroll_to(top);
+            state
+        })
+    });
+    let view = cx.update(|_, cx| cx.new(|_| Rows(state.clone(), height)));
+    draw(cx, &view);
+    draw(cx, &view);
+    (state, view)
+}
+
+fn draw(cx: &mut VisualTestContext, view: &Entity<Rows>) {
+    cx.draw(point(px(0.), px(0.)), size(px(400.), px(600.)), |_, _| {
+        view.clone().into_any_element()
+    });
+}
+
+#[test]
+fn a_long_upward_burst_keeps_every_pixel_across_unknown_tall_and_folded_rows() {
+    // The first four measured rows add up to *exactly* one overdraw.
+    // Everything above them initially contributes zero to the native offset.
+    let height = |row: usize| {
+        if row >= 180 {
+            100.
+        } else {
+            [1800., 24., 0., 0., 51.][row % 5]
+        }
+    };
+    let position =
+        |top: ListOffset| px((0..top.item_ix).map(height).sum::<f32>()) + top.offset_in_item;
+    let start = ListOffset {
+        item_ix: 184,
+        offset_in_item: px(0.),
+    };
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 0,
+            rows: 200,
+            total: 200,
+        },
+        start,
+        height,
+    );
+    let distance = px(58_500.);
+    cx.update(|_, cx| {
+        state.update(cx, |state, _| {
+            assert_eq!(state.scroll_offset(), OVERDRAW);
+            state.user_scroll(point(px(0.), distance));
+        });
+    });
+    let mut previous = position(start);
+    let target = previous - distance;
+    for _ in 0..160 {
+        draw(cx, &view);
+        let done = cx.update(|_, cx| {
+            let state = state.read(cx);
+            let top = state.list.logical_scroll_top();
+            let current = position(top);
+            assert!(top.offset_in_item <= px(height(top.item_ix)));
+            assert!(current < previous && previous - current <= OVERDRAW);
+            assert_eq!(current - previous, state.wheel.last_step);
+            assert_eq!(target - current, state.wheel.pending());
+            previous = current;
+            current == target
+        });
+        if done {
+            return;
+        }
+    }
+    panic!("the long burst still needed more than 160 layouts");
+}
+
+#[test]
+fn folded_pages_prefetch_while_the_last_step_still_has_room() {
+    for older in [true, false] {
+        let mut app = TestAppContext::single();
+        let cx = app.add_empty_window();
+        let (state, _view) = fixture(
+            cx,
+            HistoryRange {
+                start: 100,
+                rows: 150,
+                total: 400,
+            },
+            ListOffset {
+                item_ix: if older { 62 } else { 82 },
+                offset_in_item: px(40.),
+            },
+            |row| match row {
+                0 | 149 => 60.,
+                60..=89 => 100.,
+                _ => 0.,
+            },
+        );
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| {
+                assert_eq!(state.page_edges(), (false, false));
+                state.user_scroll(point(px(0.), px(if older { 140. } else { -140. })));
+                state.step(Instant::now(), false);
+                assert_eq!(state.wheel.pending(), px(0.));
+                assert!(state.visible_rows().start >= 50 && state.visible_rows().end <= 100);
+                assert!(state.wheel.last_room.unwrap() > px(140.));
+                assert_eq!(state.page_edges(), (older, !older));
+            });
+        });
+    }
+}
+
+#[test]
+fn an_edge_run_can_request_context_before_entering_the_measured_strip() {
+    for older in [true, false] {
+        let mut app = TestAppContext::single();
+        let cx = app.add_empty_window();
+        let (state, _view) = fixture(
+            cx,
+            HistoryRange {
+                start: 100,
+                rows: 150,
+                total: 400,
+            },
+            ListOffset {
+                item_ix: if older { 70 } else { 74 },
+                offset_in_item: px(50.),
+            },
+            |row| match row {
+                0 | 86 => 35.,
+                64..=85 => 100.,
+                _ => 0.,
+            },
+        );
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| {
+                state.clipped_run_excess = (63, 63);
+                state.scroll_direction = Some(if older {
+                    Direction::Older
+                } else {
+                    Direction::Newer
+                });
+                assert_eq!(state.page_edges(), (false, false), "idle");
+                state.user_scroll(point(px(0.), px(if older { 40. } else { -40. })));
+                state.step(Instant::now(), false);
+                assert_eq!(state.page_edges(), (older, !older));
+                state.clipped_run_excess = (0, 0);
+                assert_eq!(
+                    state.page_edges(),
+                    (false, false),
+                    "no raw or pixel edge yet"
+                );
+            });
+        });
+    }
+}
+
+#[test]
+fn replacing_a_partial_header_does_not_spend_its_offset_twice() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 50,
+            rows: 50,
+            total: 100,
+        },
+        ListOffset {
+            item_ix: 0,
+            offset_in_item: px(25.),
+        },
+        // The former header at 0 becomes hidden at 50 after the prepend.
+        |row| match row {
+            0 => 35.,
+            1..=4 | 50..=54 => 0.,
+            _ => 100.,
+        },
+    );
+    cx.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.user_scroll(point(px(0.), px(225.)));
+            state.splice(0..0, 50, cx);
+            state.remeasure_splice_rows(50..55);
+            state.set_history_range(
+                Some(HistoryRange {
+                    start: 0,
+                    rows: 100,
+                    total: 100,
+                }),
+                false,
+                false,
+                cx,
+            );
+        });
+    });
+    draw(cx, &view);
+    cx.update(|_, cx| {
+        let state = state.read(cx);
+        assert_eq!(state.wheel.pending(), px(-200.));
+        assert_eq!(state.list.logical_scroll_top().offset_in_item, px(0.));
+    });
+    draw(cx, &view);
+    cx.update(|_, cx| {
+        let state = state.read(cx);
+        assert_eq!(state.wheel.pending(), px(0.));
+        assert_eq!(state.list.logical_scroll_top().item_ix, 48);
+        assert_eq!(state.list.logical_scroll_top().offset_in_item, px(0.));
+    });
+}
+
+#[test]
+fn held_up_at_the_old_head_measures_the_prepend_in_the_first_layout_only() {
+    for (short, released) in [(false, false), (true, false), (false, true)] {
+        let mut app = TestAppContext::single();
+        let cx = app.add_empty_window();
+        let height: fn(usize) -> f32 = if short {
+            |row| match row {
+                0 | 50 => 31.,
+                1..=49 => 0.,
+                _ => 100.,
+            }
+        } else {
+            |row| match row {
+                45 => 600.,
+                46..=48 => 0.,
+                49 => 31.,
+                _ => 100.,
+            }
+        };
+        let (state, view) = fixture(
+            cx,
+            HistoryRange {
+                start: 50,
+                rows: 50,
+                total: 100,
+            },
+            ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            },
+            height,
+        );
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.begin_middle(point(px(50.), px(300.)), window, cx);
+                state.move_middle(
+                    &MouseMoveEvent {
+                        position: point(px(50.), px(0.)),
+                        pressed_button: Some(MouseButton::Middle),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                state.wheel.layout.set(Layout::Ready);
+                state.splice(0..0, 50, cx);
+                state.remeasure_splice_rows(50..100);
+                state.set_history_range(
+                    Some(HistoryRange {
+                        start: 0,
+                        rows: 100,
+                        total: 100,
+                    }),
+                    false,
+                    false,
+                    cx,
+                );
+                assert_eq!(state.scroll_offset(), px(0.));
+                let now = Instant::now() + Duration::from_millis(50);
+                assert!(state.step_middle(now, true, cx));
+                if released {
+                    assert!(state.stop_middle(cx));
+                }
+                state.step(now, false);
+                assert_eq!(state.wheel.pending(), px(0.));
+                assert_eq!(state.wheel.last_step < px(0.), !released);
+                // A second callback before the actual list layout cannot
+                // spend another step or replace the stored backward anchor.
+                state.step(now, false);
+                assert_eq!(state.wheel.last_step, px(0.));
+                state.stop_middle(cx);
+            });
+        });
+        let expected = if released {
+            0.
+        } else if short {
+            31.
+        } else {
+            300.
+        };
+        for _ in 0..2 {
+            draw(cx, &view);
+            cx.update(|_, cx| {
+                let list = &state.read(cx).list;
+                let shifted =
+                    list.bounds_for_item(50).unwrap().top() - list.viewport_bounds().top();
+                assert!(
+                    (shifted - px(expected)).abs() < px(0.02),
+                    "{shifted:?} vs {expected}"
+                );
+                if !released && !short {
+                    let top = list.logical_scroll_top();
+                    assert_eq!(top.item_ix, 45);
+                    assert!((top.offset_in_item - px(331.)).abs() < px(0.02));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn a_page_between_held_samples_keeps_the_next_full_step_in_retained_rows() {
+    for older in [true, false] {
+        let mut app = TestAppContext::single();
+        let cx = app.add_empty_window();
+        let (state, _view) = fixture(
+            cx,
+            HistoryRange {
+                start: 100,
+                rows: 50,
+                total: 300,
+            },
+            ListOffset {
+                item_ix: 25,
+                offset_in_item: px(50.),
+            },
+            |_| 100.,
+        );
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.begin_middle(point(px(50.), px(300.)), window, cx);
+                state.move_middle(
+                    &MouseMoveEvent {
+                        position: point(px(50.), px(if older { 0. } else { 600. })),
+                        pressed_button: Some(MouseButton::Middle),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                state.wheel.layout.set(Layout::Ready);
+                assert_eq!(state.wheel.pending(), px(0.));
+                let at = if older { 0 } else { 50 };
+                state.splice(at..at, 50, cx);
+                state.set_history_range(
+                    Some(HistoryRange {
+                        start: if older { 50 } else { 100 },
+                        rows: 100,
+                        total: 300,
+                    }),
+                    false,
+                    false,
+                    cx,
+                );
+                let now = Instant::now() + Duration::from_millis(50);
+                assert!(state.step_middle(now, true, cx));
+                state.step(now, false);
+                assert_eq!(state.wheel.pending(), px(0.));
+                assert!((state.wheel.last_step.abs() - px(300.)).abs() < px(0.01));
+                let top = state.list.logical_scroll_top();
+                assert_eq!(top.item_ix, if older { 72 } else { 28 });
+                assert!((top.offset_in_item - px(50.)).abs() < px(0.01));
+            });
+        });
+    }
+}

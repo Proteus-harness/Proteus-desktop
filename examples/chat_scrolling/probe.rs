@@ -99,17 +99,21 @@ async fn verify_burst(
     let mut previous = offset(&before);
     let mut largest_step: f64 = 0.;
     let mut largest_backstep: f64 = 0.;
+    let mut moving_layouts = 0;
     for frame in &frames {
         let step = offset(frame) - previous;
         largest_step = largest_step.max(step.abs());
         largest_backstep = largest_backstep.max(-step * requested.signum());
+        if step.abs() > 0.5 {
+            moving_layouts += 1;
+        }
         previous = offset(frame);
     }
-    let max_step = if delta < 0. { 400. } else { 200. };
+    let max_step = 400.;
     let min_frames = (requested.abs() / max_step).ceil() as usize;
     samples.push(serde_json::json!({"stage":"burst-wheel-real-layouts",
         "requested_pixels":requested, "largest_physical_step":largest_step,
-        "largest_backstep":largest_backstep, "frames":frames}));
+        "largest_backstep":largest_backstep, "moving_layouts":moving_layouts, "frames":frames}));
     anyhow::ensure!(
         largest_backstep <= 0.5,
         "one-way burst moved backwards by {largest_backstep} physical pixels"
@@ -122,6 +126,12 @@ async fn verify_burst(
         largest_step <= max_step + 0.5,
         "wheel crossed unmeasured rows in one layout: {largest_step} physical pixels"
     );
+    if delta > 0. && before["viewport_height"].as_f64().unwrap_or_default() >= 416. {
+        anyhow::ensure!(
+            moving_layouts < (requested.abs() / 200.).ceil() as usize,
+            "upward burst still took {moving_layouts} moving layouts at the old 200px limit"
+        );
+    }
 
     Ok(())
 }

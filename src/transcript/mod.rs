@@ -903,6 +903,7 @@ mod text_run;
 
 pub(crate) use text_run::{TextRun, TextRunOutcome};
 
+pub(crate) use cache::incoming_bytes;
 pub use cache::window_changes;
 
 pub(crate) use chains::{ToolGroup, tool_chain_key, tool_group, tool_run};

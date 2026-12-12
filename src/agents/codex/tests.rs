@@ -39,7 +39,7 @@ for line in sys.stdin:
         assert p['itemsView']=='notLoaded' and p['limit']==1
         result={'data':[{'id':'active:turn','status':'inProgress','items':[]}],'nextCursor':None}
     elif method=='thread/items/list':
-        assert p['limit']==50 and p['sortDirection']=='desc'
+        assert p['limit']==(100 if p['cursor']=='older:items' else 50) and p['sortDirection']=='desc'
         result={'data':[{'turnId':'old:turn','item':{'id':'assistant:2','type':'agentMessage','text':'answer'}},{'turnId':'old:turn','item':{'id':'user:1','type':'userMessage','content':[{'type':'text','text':'question'}]}}],'nextCursor':'older:items'}
     elif method=='turn/start':
         assert p['input'][0]['text']=='synthetic hello'
@@ -388,6 +388,15 @@ fn cloned_handle_does_not_unregister_original_route() {
             .is_err()
     );
     assert_eq!(opened.handle.history(None).unwrap().data.len(), 2);
+    assert_eq!(
+        opened
+            .handle
+            .history(Some("older:items"))
+            .unwrap()
+            .data
+            .len(),
+        2
+    );
     drop(opened);
     let reopened = service.resume("opaque:stored").unwrap();
     assert_eq!(reopened.metadata.id, "opaque:stored");

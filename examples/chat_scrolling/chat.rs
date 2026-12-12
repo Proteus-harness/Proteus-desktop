@@ -47,6 +47,10 @@ mod row_layout {
         pub(super) fn is_complete(&self, _: usize) -> bool {
             true
         }
+
+        pub(super) fn clipped_run_excess(&self) -> (usize, usize) {
+            (0, 0)
+        }
     }
 }
 

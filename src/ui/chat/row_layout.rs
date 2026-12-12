@@ -25,6 +25,15 @@ impl RowContext {
     pub(super) fn is_complete(&self, row: usize) -> bool {
         self.missing(row).is_none()
     }
+
+    /// A clipped tool run may occupy just its header. Count it as one row
+    /// when deciding when to ask for context, never when moving the list.
+    pub(super) fn clipped_run_excess(&self) -> (usize, usize) {
+        (
+            self.leading.len().saturating_sub(1),
+            self.trailing.len().saturating_sub(1),
+        )
+    }
 }
 
 /// A page can clip a whole semantic group, including members which are not
@@ -190,6 +199,8 @@ mod tests {
         assert_eq!(complete, [3, 4, 9]);
         assert_eq!(context.missing(1), Some(Direction::Older));
         assert_eq!(context.missing(5), Some(Direction::Newer));
+        assert_eq!(context.clipped_run_excess(), (2, 1));
+        assert_eq!(RowContext::default().clipped_run_excess(), (0, 0));
         assert_eq!(context.missing(7), Some(Direction::Newer));
     }
 }

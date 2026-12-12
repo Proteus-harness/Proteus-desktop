@@ -114,12 +114,26 @@ impl Api {
         session_dir: &Path,
         cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
     ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
+        self.history_page_with_limit(
+            session_dir,
+            cursor,
+            proteus_contracts::app_protocol::HISTORY_PAGE_ROWS,
+        )
+    }
+
+    pub(crate) fn history_page_with_limit(
+        &self,
+        session_dir: &Path,
+        cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
+        limit: usize,
+    ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
         self.get_with(
             "/history/page",
             Some(session_dir),
             &[
                 ("before", &cursor.before.to_string()),
                 ("revision", &cursor.revision),
+                ("limit", &limit.to_string()),
             ],
         )
     }
@@ -759,8 +773,9 @@ mod saved_history_tests {
     use std::io::Write as _;
     use std::net::TcpListener;
 
-    #[test]
-    fn initial_saved_history_is_a_readonly_get_without_resume_or_cursor() {
+    fn page_request(
+        fetch: impl FnOnce(&Api) -> anyhow::Result<proteus_contracts::app_protocol::AppTranscriptPage>,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -781,9 +796,33 @@ mod saved_history_tests {
         });
         let mut api = Api::new(&origin, "synthetic");
         api.agent = ureq::Agent::config_builder().proxy(None).build().into();
-        let page = api.initial_history_page(Path::new("/saved/child")).unwrap();
+        let page = fetch(&api).unwrap();
         assert_eq!(page.revision, "saved");
-        let request = server.join().unwrap();
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn browsing_history_sends_one_bounded_request_for_a_hundred_rows() {
+        let request = page_request(|api| {
+            api.history_page_with_limit(
+                Path::new("/saved/child"),
+                &proteus_contracts::app_protocol::AppTranscriptCursor {
+                    before: 370,
+                    revision: "saved".into(),
+                    base: None,
+                },
+                proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS,
+            )
+        });
+        assert!(request.starts_with("GET /history/page?"), "{request}");
+        assert!(request.contains("before=370") && request.contains("revision=saved"));
+        assert!(request.contains("limit=100"));
+    }
+
+    #[test]
+    fn initial_saved_history_is_a_readonly_get_without_resume_or_cursor() {
+        let request = page_request(|api| api.initial_history_page(Path::new("/saved/child")));
+        assert!(!request.contains("limit="));
         assert!(request.starts_with("GET /history/page?"), "{request}");
         assert!(request.contains("session_dir="));
         assert!(!request.contains("before=") && !request.contains("revision="));

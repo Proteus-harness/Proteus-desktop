@@ -430,7 +430,7 @@ fn measuring_a_long_earlier_reply_refines_extent_without_moving_native_content()
 
 #[::core::prelude::v1::test]
 fn observing_thumb_during_queued_wheel_input_keeps_it_stable_across_pages() {
-    use crate::ui::chat::scroller::wheel::WheelScroll;
+    use crate::ui::chat::scroller::wheel::{Layout, WheelScroll};
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();
     let mut range = HistoryRange {
@@ -447,7 +447,7 @@ fn observing_thumb_during_queued_wheel_input_keeps_it_stable_across_pages() {
         bar.list.scroll_to_end();
         draw(cx, &bar, range);
         let wheel = WheelScroll::default();
-        wheel.layout_ready.set(true);
+        wheel.layout.set(Layout::Ready);
         let _ = bar.offset();
         (bar, wheel)
     };
@@ -466,8 +466,8 @@ fn observing_thumb_during_queued_wheel_input_keeps_it_stable_across_pages() {
             observed_wheel.step(&observed.list, px(400.), px(0.), None);
             draw(cx, &control, range);
             draw(cx, &observed, range);
-            control_wheel.layout_ready.set(true);
-            observed_wheel.layout_ready.set(true);
+            control_wheel.layout.set(Layout::Ready);
+            observed_wheel.layout.set(Layout::Ready);
             assert_eq!(
                 control.list.logical_scroll_top(),
                 observed.list.logical_scroll_top()
@@ -489,7 +489,7 @@ fn observing_thumb_during_queued_wheel_input_keeps_it_stable_across_pages() {
                     bar.set_range(Some(range), false);
                     wheel.invalidate();
                     draw(cx, bar, range);
-                    wheel.layout_ready.set(true);
+                    wheel.layout.set(Layout::Ready);
                 }
                 pages += 1;
                 largest_difference =

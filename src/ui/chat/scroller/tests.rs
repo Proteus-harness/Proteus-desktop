@@ -9,6 +9,9 @@ use super::jump::JumpStatus;
 #[path = "tests/backfill.rs"]
 mod backfill;
 
+#[path = "tests/motion.rs"]
+mod motion;
+
 #[test]
 fn jump_uses_the_side_margin_only_when_the_scaled_button_fits() {
     for scale in [0.75, 1., 1.5, 2.] {
@@ -1119,7 +1122,7 @@ fn archived_wheel_movement_stays_paused_and_an_explicit_jump_still_works() {
                 offset_in_item: px(4.),
             };
             state.list.scroll_to(anchor);
-            state.wheel.layout_ready.set(true);
+            state.wheel.layout.set(super::wheel::Layout::Ready);
             state.user_scroll(point(px(0.), px(-6.)));
             let now = Instant::now();
             assert_eq!(state.step(now, false), super::FrameStep::Scroll);

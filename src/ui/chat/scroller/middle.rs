@@ -26,6 +26,32 @@ struct Gesture {
     last_frame: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Arrow {
+    Up,
+    Both,
+    Down,
+}
+
+impl Gesture {
+    /// The marker and the scroll speed must use exactly the same neutral zone.
+    fn travel(&self) -> Pixels {
+        let offset = self.pointer_y - self.origin.y;
+        offset - offset.clamp(-self.deadzone, self.deadzone)
+    }
+
+    fn arrow(&self) -> Arrow {
+        let travel = self.travel();
+        if travel < px(0.) {
+            Arrow::Up
+        } else if travel > px(0.) {
+            Arrow::Down
+        } else {
+            Arrow::Both
+        }
+    }
+}
+
 impl MiddleScroll {
     fn begin(&mut self, origin: Point<Pixels>, deadzone: Pixels, now: Instant) {
         self.gesture = Some(Gesture {
@@ -38,6 +64,10 @@ impl MiddleScroll {
 
     pub(super) fn origin(&self) -> Option<Point<Pixels>> {
         self.gesture.as_ref().map(|gesture| gesture.origin)
+    }
+
+    pub(super) fn marker(&self) -> Option<(Point<Pixels>, Arrow)> {
+        self.gesture.as_ref().map(|g| (g.origin, g.arrow()))
     }
 
     fn moved(&mut self, pointer_y: Pixels, button: Option<MouseButton>) -> bool {
@@ -67,8 +97,8 @@ impl MiddleScroll {
             .as_secs_f32()
             .min(MAX_FRAME_SECONDS);
         gesture.last_frame = now;
-        let offset = gesture.pointer_y - gesture.origin.y;
-        let distance = f32::from((offset.abs() - gesture.deadzone).max(px(0.)));
+        let offset = gesture.travel();
+        let distance = f32::from(offset.abs());
         let speed = (distance * 14. + distance * distance * 0.18).min(MAX_SPEED);
         Some(px(f32::from(offset).signum() * speed * dt))
     }
@@ -144,6 +174,10 @@ impl ChatScroller {
             cx.notify();
             return false;
         };
+        // Held scrolling asks for a velocity, not a queue of wheel notches.
+        // A late page must not replay time spent waiting for it, especially
+        // after crossing the origin or returning to the neutral zone.
+        self.wheel.discard_pending();
         if distance != px(0.)
             && let Some(true) = self.user_scroll(point(px(0.), -distance))
         {
@@ -154,7 +188,7 @@ impl ChatScroller {
 }
 
 pub(super) fn indicator(
-    origin: Point<Pixels>,
+    (origin, arrow): (Point<Pixels>, Arrow),
     viewport: Point<Pixels>,
     window: &Window,
     cx: &App,
@@ -174,8 +208,14 @@ pub(super) fn indicator(
         .border_color(cx.theme().transparent)
         .bg(cx.theme().popover)
         .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(IconName::ChevronUp).xsmall())
-        .child(Icon::new(IconName::ChevronDown).xsmall())
+        .children(match arrow {
+            Arrow::Both => vec![
+                Icon::new(IconName::ChevronUp).xsmall(),
+                Icon::new(IconName::ChevronDown).xsmall(),
+            ],
+            Arrow::Up => vec![Icon::new(IconName::ChevronUp).small()],
+            Arrow::Down => vec![Icon::new(IconName::ChevronDown).small()],
+        })
 }
 
 /// Global capture during an active hold, including release outside the list.
@@ -230,9 +270,34 @@ pub(super) fn next_frame(state: Entity<ChatScroller>, window: &mut Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::MiddleScroll;
+    use super::{Arrow, MiddleScroll};
     use gpui_kit::{MouseButton, point, px};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn marker_tracks_velocity_and_keeps_its_original_position() {
+        let mut middle = MiddleScroll::default();
+        let mut now = Instant::now();
+        let origin = point(px(80.), px(200.));
+        middle.begin(origin, px(15.), now);
+        for (y, arrow) in [
+            (200., Arrow::Both),
+            (184., Arrow::Up),
+            (185., Arrow::Both),
+            (215., Arrow::Both),
+            (260., Arrow::Down),
+            (200., Arrow::Both),
+        ] {
+            middle.moved(px(y), Some(MouseButton::Middle));
+            assert_eq!(middle.marker(), Some((origin, arrow)));
+            now += Duration::from_millis(16);
+            let step = middle.step(now, true).unwrap();
+            assert_eq!(step < px(0.), arrow == Arrow::Up);
+            assert_eq!(step > px(0.), arrow == Arrow::Down);
+        }
+        middle.stop();
+        assert!(middle.marker().is_none());
+    }
 
     #[test]
     fn a_click_or_small_pointer_wobble_does_not_scroll_or_latch() {

@@ -18,6 +18,16 @@ impl Entry {
     }
 }
 
+pub(crate) fn incoming_bytes(row: &AppTranscriptMessage) -> usize {
+    retained_bytes(
+        row.text.len(),
+        &row.images,
+        row.tool.as_ref(),
+        row.subagent.as_ref(),
+        row.turn_metrics.as_deref(),
+    )
+}
+
 impl Transcript {
     /// Speculative startup pages must fit together with the already visible tail.
     pub(crate) fn prepend_within_bytes(
@@ -25,15 +35,7 @@ impl Transcript {
         messages: Vec<AppTranscriptMessage>,
         budget: usize,
     ) -> Option<Change> {
-        let incoming = messages.iter().map(|row| {
-            retained_bytes(
-                row.text.len(),
-                &row.images,
-                row.tool.as_ref(),
-                row.subagent.as_ref(),
-                row.turn_metrics.as_deref(),
-            )
-        });
+        let incoming = messages.iter().map(incoming_bytes);
         let fits = incoming
             .chain(self.entries.iter().map(Entry::retained_bytes))
             .try_fold(budget, |left, charge| left.checked_sub(charge))

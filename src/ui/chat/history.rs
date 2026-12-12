@@ -10,10 +10,12 @@ use proteus_contracts::app_protocol::{
 };
 
 mod context;
+mod folded;
 use context::ContextSeek;
 mod height_key;
 
-pub(super) const PAGE_ROWS: usize = 50;
+pub(super) use proteus_contracts::app_protocol::HISTORY_PAGE_ROWS as PAGE_ROWS;
+use proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS as BROWSE_ROWS;
 const CACHE_ROWS: usize = 200;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -647,7 +649,7 @@ fn read_history_page(
     cursor: AppTranscriptCursor,
 ) -> Task<(AppTranscriptCursor, anyhow::Result<AppTranscriptPage>)> {
     executor.spawn(async move {
-        let page = api.history_page(&dir, &cursor);
+        let page = api.history_page_with_limit(&dir, &cursor, BROWSE_ROWS);
         (cursor, page)
     })
 }
@@ -1006,9 +1008,41 @@ impl Chat {
         let connection = api.connection_id();
         let request = self.begin_history_request(false)?;
         let dir = self.session.dir.clone();
+        let browsing = !startup && self.history.context_seek.is_none();
+        let newer = (browsing && direction == Direction::Newer)
+            .then(|| self.history.archive.as_ref().map(HistoryWindow::end))
+            .flatten();
+        let live_start = self.history.live_start();
+        let compact = browsing
+            && self.open_chains.is_empty()
+            && crate::ui::prefs::visual(cx).view.compact_tools;
+        let limit = compact.then(|| {
+            let scroller = self.scroller.read(cx);
+            let visible = scroller.visible_rows();
+            let entries = self.display_transcript().entries();
+            let protected = match direction {
+                Direction::Older => &entries[..visible.end.min(entries.len())],
+                Direction::Newer => &entries[visible.start.min(entries.len())..],
+            };
+            let touching = match direction {
+                Direction::Older => visible.start == 0,
+                Direction::Newer => visible.end >= entries.len(),
+            };
+            folded::Limit::new(protected, touching && scroller.moving_toward(direction))
+        });
         cx.spawn(async move |this, cx| {
-            let (cursor, page) =
-                read_history_page(cx.background_executor(), api, dir, cursor).await;
+            let (cursor, page) = cx
+                .background_executor()
+                .spawn(async move {
+                    if !browsing {
+                        let page = api.history_page(&dir, &cursor);
+                        return (cursor, page);
+                    }
+                    folded::browse(cursor, newer, live_start, limit, |at, rows| {
+                        api.history_page_with_limit(&dir, at, rows)
+                    })
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if !this.finish_history_page(request, page.as_ref().ok(), cx) {
                     return;

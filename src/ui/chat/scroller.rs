@@ -92,6 +92,8 @@ pub(super) struct ChatScroller {
     wheel: WheelScroll,
     middle: MiddleScroll,
     history_edges: (bool, bool),
+    /// Extra raw rows in clipped tool runs at either edge. Prefetch only.
+    clipped_run_excess: (usize, usize),
     startup_fill: StartupFill,
     archived: bool,
     unseen_live_edit: bool,
@@ -222,6 +224,7 @@ impl ChatScroller {
             wheel: WheelScroll::default(),
             middle: MiddleScroll::default(),
             history_edges: (false, false),
+            clipped_run_excess: (0, 0),
             startup_fill: StartupFill::Waiting,
             archived: false,
             unseen_live_edit: false,
@@ -403,9 +406,13 @@ impl ChatScroller {
             self.scrollbar.invalidate(0..total);
         }
         let edge = range.start == 0 || range.end == total;
+        let prepend = range.end == 0 && count > 0;
+        let trim_tail = range.end == total && count == 0;
+        let start = range.start;
         self.list.splice(range, count);
         self.turn_revision = self.turn_revision.wrapping_add(1);
         self.history_edges = (false, false);
+        self.clipped_run_excess = (0, 0);
         self.last_offset = None;
         if whole && self.following {
             self.list.scroll_to_end();
@@ -413,26 +420,22 @@ impl ChatScroller {
         }
         if whole {
             self.wheel.clear();
-        } else if !edge || !self.can_step_after_splice() {
+        } else if !edge {
             self.wheel.invalidate();
+        } else if self.wheel.layout_ready() {
+            // A held button supplies its next delta on the frame callback,
+            // so an empty queue here does not imply the reader has stopped.
+            let layout = match self.wheel.layout.get() {
+                // The same page update can evict the far end immediately.
+                wheel::Layout::Prepended(anchor) if trim_tail && anchor < start => {
+                    wheel::Layout::Prepended(anchor)
+                }
+                _ if prepend => wheel::Layout::Prepended(self.list.logical_scroll_top().item_ix),
+                _ => wheel::Layout::Spliced,
+            };
+            self.wheel.layout.set(layout);
         }
         self.changed(cx);
-    }
-
-    // A prefetched page changes indices, but the old viewport is still
-    // measured. Reuse its one step only if it fits in the retained rows.
-    // New, unmeasured rows contribute no room at the loaded edge.
-    fn can_step_after_splice(&self) -> bool {
-        let pending = self.wheel.pending();
-        if pending == px(0.) || !self.wheel.layout_ready.get() {
-            return false;
-        }
-        let room = if pending < px(0.) {
-            self.scroll_offset()
-        } else {
-            self.gap(None)
-        };
-        room >= pending.abs().min(OVERDRAW / 2.)
     }
 
     /// After a splice the retained native rows already have their new
@@ -494,6 +497,19 @@ impl ChatScroller {
             })
     }
 
+    pub(super) fn moving_toward(&self, direction: Direction) -> bool {
+        if let Some((_, arrow)) = self.middle.marker() {
+            return matches!(
+                (direction, arrow),
+                (Direction::Older, middle::Arrow::Up) | (Direction::Newer, middle::Arrow::Down)
+            );
+        }
+        match direction {
+            Direction::Older => self.wheel.pending() < px(0.),
+            Direction::Newer => self.wheel.pending() > px(0.),
+        }
+    }
+
     fn page_edges(&self) -> (bool, bool) {
         const PREFETCH_ROWS: usize = 8;
         // Folded rows can put both document edges in one viewport. Only
@@ -525,20 +541,30 @@ impl ChatScroller {
         } else {
             PREFETCH_ROWS
         };
-        // A folded run can leave the logical anchor many rows from the
-        // loaded edge even when it has no more pixels in this direction.
-        let at_head = pending < px(0.) && self.scroll_offset() <= px(0.);
-        let at_tail = pending > px(0.) && check_newer && self.gap(None) <= px(0.);
+        // A folded run can hide a whole page inside one overdraw. Use room
+        // measured *before* movement: the provisional offset after a full
+        // step can already read zero while older rows remain unmeasured.
+        let near_edge = more && self.wheel.last_room.is_some_and(|room| room < OVERDRAW);
+        let at_head = near_edge && (pending < px(0.) || self.wheel.last_step < px(0.));
+        let at_tail = near_edge && (pending > px(0.) || self.wheel.last_step > px(0.));
+        // A single header can span more than a page of raw rows. Ask for
+        // context before entering it, while the reader is still moving.
+        let (leading, trailing) = if more && (step > px(0.) || pending != px(0.)) {
+            self.clipped_run_excess
+        } else {
+            (0, 0)
+        };
         let count = self.row_count();
         self.list
             .with_item_bounds(|start, viewport, bounds_for_row| {
                 let start = start.min(count);
                 let older = !self.following
                     && (!document || self.scroll_direction == Some(Direction::Older))
-                    && (start < prefetch || at_head);
-                let threshold = count.saturating_sub(prefetch);
+                    && (start.saturating_sub(leading) < prefetch || at_head);
+                let threshold = count.saturating_sub(trailing).saturating_sub(prefetch);
+                // An unmeasured suffix has only an estimated gap.
                 let newer = check_newer
-                    && (at_tail || {
+                    && ((at_tail && bounds_for_row(count).is_some()) || {
                         let bottom = viewport.bottom();
                         newer_edge(start, threshold, |row| {
                             bounds_for_row(row).is_some_and(|bounds| bounds.top() < bottom)
@@ -897,15 +923,28 @@ impl ChatScroller {
 
     fn wheel_boundary(&self) -> Option<wheel::Boundary> {
         let pending = self.wheel.pending();
-        if pending == px(0.)
-            || !self.wheel.layout_ready.get()
-            || !self.scrollbar.has_document_range()
-        {
+        if pending == px(0.) || !self.wheel.layout_ready() {
+            return None;
+        }
+        if self.wheel.layout.get().spliced() {
+            return Some(wheel::Boundary {
+                room: if pending < px(0.) {
+                    self.scroll_offset().max(px(0.))
+                } else {
+                    self.gap(None)
+                },
+                has_more: true,
+            });
+        }
+        if !self.scrollbar.has_document_range() {
             return None;
         }
         if pending < px(0.) {
-            return Some(wheel::Boundary {
-                room: self.scroll_offset().max(px(0.)),
+            // A full leading overdraw may be followed by unknown rows with
+            // zero estimated height. Only a shorter strip proves the edge.
+            let room = self.scroll_offset().max(px(0.));
+            return (room < OVERDRAW).then(|| wheel::Boundary {
+                room,
                 has_more: self.scrollbar.document_start() > 0,
             });
         }
@@ -998,7 +1037,7 @@ impl ChatScroller {
                 }
             });
         };
-        if in_notch_frame && self.wheel.layout_ready.get() {
+        if in_notch_frame && self.wheel.layout_ready() {
             // The window already delivered this frame's callback batch. Let
             // nested input and selection finish, then use the measured wheel
             // credit before its draw instead of waiting one more frame.
@@ -1065,15 +1104,18 @@ impl ChatScroller {
             // The thumb can be held for a frame before it first moves.
             self.wheel.clear();
         }
-        let forward_room = if self.dirty || positioning {
-            px(0.)
-        } else {
-            self.list.viewport_bounds().size.height - EDGE * 2.
-        };
         let boundary = self.wheel_boundary();
-        let wheeling = self
-            .wheel
-            .step(&self.list, OVERDRAW, forward_room, boundary);
+        let wheeling = if self.middle.origin().is_some() {
+            self.wheel.step_held(&self.list, OVERDRAW, boundary)
+        } else {
+            let viewport_room = if self.dirty || positioning {
+                px(0.)
+            } else {
+                self.list.viewport_bounds().size.height - EDGE * 2.
+            };
+            self.wheel
+                .step(&self.list, OVERDRAW, viewport_room, boundary)
+        };
         let offset = self.scroll_offset();
         let may_resume =
             self.autoscroll && !self.archived && self.scroll_direction != Some(Direction::Older);
@@ -1334,6 +1376,7 @@ impl RenderOnce for ChatList {
         let copy_source = self.copy_source;
         let (running, middle_active) = self.state.update(cx, |state, cx| {
             state.selection_owner = Some(drag_owner.clone());
+            state.clipped_run_excess = self.row_context.clipped_run_excess();
             let gap_changed = state.set_reading_gap(reading_gap);
             if state.update_footer(footer_state) || gap_changed {
                 cx.notify();
@@ -1359,15 +1402,15 @@ impl RenderOnce for ChatList {
         if middle_active {
             middle::next_frame(self.state.clone(), window);
         }
-        let (list_state, scrollbar, scrolled_up, tail_row, layout_ready, middle_origin) = {
+        let (list_state, scrollbar, scrolled_up, tail_row, layout_ready, middle_marker) = {
             let state = self.state.read(cx);
             (
                 state.list.clone(),
                 state.scrollbar.clone(),
                 state.show_jump,
                 state.row_count(),
-                state.wheel.layout_ready.clone(),
-                state.middle.origin(),
+                state.wheel.layout.clone(),
+                state.middle.marker(),
             )
         };
         let mut render_row = self.render_row;
@@ -1510,7 +1553,7 @@ impl RenderOnce for ChatList {
                     .child(
                         canvas(
                             move |_, window, cx| {
-                                layout_ready.set(true);
+                                layout_ready.set(wheel::Layout::Ready);
                                 let settle_seek = laid_out_scrollbar.did_layout();
                                 // Read row bounds after layout so the list owner can
                                 // reuse its rows for scroll-only frames.
@@ -1553,8 +1596,8 @@ impl RenderOnce for ChatList {
                     )
                     .when(self.scrollbar, |view| view.vertical_scrollbar(&scrollbar)),
             )
-            .when_some(middle_origin, |this, origin| {
-                this.child(middle::indicator(origin, viewport_origin, window, cx))
+            .when_some(middle_marker, |this, marker| {
+                this.child(middle::indicator(marker, viewport_origin, window, cx))
             })
             .when(scrolled_up, |this| {
                 this.child(footer::edge_fade(cx.theme().background))
