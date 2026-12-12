@@ -27,7 +27,7 @@ pub(super) fn implementation_disclosures(slot: &str) -> Vec<String> {
     }
 }
 
-fn storage_title(id: &str) -> &str {
+pub(super) fn storage_title(id: &str) -> &str {
     match id {
         "jsonl" => "JSONL",
         "sqlite" => "SQLite",
@@ -89,30 +89,47 @@ impl SettingsView {
         let selected = selected_module(snapshot, &self.draft, SESSION_STORAGE_SLOT);
         let title = selected.map_or("Только в памяти", storage_title);
         let file = snapshot
-            .target_path
+            .config_path
             .clone()
-            .or_else(|| snapshot.config_path.clone());
+            .or_else(|| snapshot.target_path.clone());
         let action = file.map(|path| {
             kit::button("storage-profile")
                 .faded_label("Файл профиля")
                 .quiet(cx)
                 .xsmall()
-                .on_click(move |_, _, cx| cx.open_with_system(Path::new(&path)))
+                .on_click(move |_, _, cx| {
+                    let file = path
+                        .split_once("#agent=")
+                        .map_or(path.as_str(), |(file, _)| file);
+                    cx.open_with_system(Path::new(file))
+                })
                 .into_any_element()
         });
-        let row = item_row(mono(title, cx), action).into_any_element();
+        let row = item_row(
+            h_flex()
+                .gap_2()
+                .child("Хранилище профиля")
+                .child(mono(title, cx)),
+            action,
+        )
+        .into_any_element();
         let row = match selected {
             Some(id) => self.spotted(&spot::module(SESSION_STORAGE_SLOT, id), row, cx),
             None => row,
         };
-        vec![
-            card([row], cx),
-            note(
-                "Выбор хранилища в файле профиля применяется при следующем запуске агента.",
-                cx,
-            )
-            .into_any_element(),
-        ]
+        let mut parts = vec![card([row], cx)];
+        if let Some(id) = selected.filter(|id| super::storage::supported(snapshot, id)) {
+            parts.push(self.storage_format(id, cx));
+        } else {
+            parts.push(
+                note(
+                    "Выбор хранилища в файле профиля применяется при следующем запуске агента.",
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        parts
     }
 
     pub(super) fn mode_section(&self, cx: &Context<Self>) -> AnyElement {

@@ -394,14 +394,22 @@ impl SettingsView {
             };
             let name = page_title(Some(snapshot), &page);
             if slot == SESSION_STORAGE_SLOT {
-                // This page displays just the active backend and a profile link.
+                // Only the active export can expose the separate startup control.
                 if find_slot(snapshot, slot).is_some()
                     && let Some(id) = selected_module(snapshot, &self.draft, slot)
                 {
                     finder.add(
-                        Hit::new(id, name, page.clone()).spot(spot::module(slot, id)),
+                        Hit::new(id, &name, page.clone()).spot(spot::module(slot, id)),
                         &[],
                     );
+                    if super::storage::supported(snapshot, id) {
+                        finder.add_named(
+                            Hit::new("Формат новых чатов", name, page.clone())
+                                .spot(super::storage::SPOT.into()),
+                            &["new_conversations", "conversation"],
+                            &["следующий запуск агента", "формат хранения"],
+                        );
+                    }
                 }
                 continue;
             }

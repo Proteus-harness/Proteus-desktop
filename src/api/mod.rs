@@ -12,7 +12,7 @@ use proteus_contracts::app_protocol::http::{
     ApprovalRequest, CancelRequest, DeleteQueuedMessageRequest, DeleteSessionRequest,
     NewSessionRequest, ResendRetainedMessageRequest, ResumeSessionRequest, ResumeUpdate,
     SendRequest, SessionOpened, SetConfigBuilderRequest, SetSessionSettingRequest,
-    UserInputRequest,
+    SetStorageLaunchRequest, StorageLaunchSnapshot, UserInputRequest,
 };
 use proteus_contracts::app_protocol::settings::SessionSettingUpdate;
 use proteus_contracts::app_protocol::{
@@ -372,6 +372,34 @@ impl Api {
 
     pub fn config_builder(&self, session_dir: &Path) -> Result<ConfigBuilderSnapshot> {
         self.get("/config/builder", Some(session_dir))
+    }
+
+    pub fn storage_launch(&self, session_dir: &Path) -> Result<StorageLaunchSnapshot> {
+        self.get("/config/storage-launch", Some(session_dir))
+    }
+
+    /// A conflict requires a fresh read and a new user choice. Never replay
+    /// an old button's intent against the new revision.
+    pub fn save_storage_launch(
+        &self,
+        session_dir: &Path,
+        request: &SetStorageLaunchRequest,
+    ) -> Result<Option<StorageLaunchSnapshot>> {
+        let response = self
+            .agent
+            .post(format!("{}/config/storage-launch", self.origin))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .query("session_dir", session_dir.to_string_lossy())
+            .send_json(request)?;
+        let status = response.status();
+        if status.as_u16() == 409 {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            bail!("storage launch request failed with {status}");
+        }
+        let text = response.into_body().into_with_config().read_to_string()?;
+        Ok(Some(serde_json::from_str(&text)?))
     }
 
     /// Skill catalogs, MCP discovery and package diagnostics of the assembly.

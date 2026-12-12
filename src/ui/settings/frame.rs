@@ -313,6 +313,9 @@ impl SettingsView {
                 feedback.text.to_string(),
                 crate::ui::theme::success_text(theme),
             )
+        } else if matches!(&self.page, PageId::Slot(slot) if slot == crate::settings::catalog::SESSION_STORAGE_SLOT)
+        {
+            ("Профиль без изменений".to_string(), theme.muted_foreground)
         } else {
             ("Изменений нет".to_string(), theme.muted_foreground)
         };
