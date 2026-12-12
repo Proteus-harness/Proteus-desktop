@@ -7,7 +7,7 @@ mod paging;
 /// Timers only poll progress. A sample requires four real render/layout frames
 /// and unchanged geometry in two consecutive frames, including fractional seek
 /// settlement. This also works when a compositor renders slower than 30 ms.
-async fn settled(this: &WeakEntity<Fixture>, cx: &mut AsyncApp) -> serde_json::Value {
+pub(super) async fn settled(this: &WeakEntity<Fixture>, cx: &mut AsyncApp) -> serde_json::Value {
     let initial = this
         .update(cx, |this, cx| {
             this.probe_frames = true;
@@ -47,6 +47,39 @@ async fn settled(this: &WeakEntity<Fixture>, cx: &mut AsyncApp) -> serde_json::V
         }
     }
     panic!("native scrollbar geometry did not settle after render {initial}");
+}
+
+/// A prepend cannot move the visible message. The leading overdraw may
+/// replace some of the new page's 100px estimates with actual heights,
+/// shifting both the document extent and the scroll coordinate equally.
+pub(super) fn check_prepend(
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    mixed: bool,
+) -> f64 {
+    let start = before["start"].as_u64().unwrap() as usize;
+    let mut leading = before["pixel_offset"].as_f64().unwrap();
+    let mut correction = 0.;
+    for row in (start - PAGE..start).rev() {
+        if leading >= f64::from(f32::from(OVERDRAW)) {
+            break;
+        }
+        let height = f64::from(row_height(row, mixed));
+        leading += height;
+        correction += height - 100.;
+    }
+    assert_eq!(after["start"], start - PAGE);
+    assert_eq!(before["global_anchor"], after["global_anchor"]);
+    assert_eq!(before["row_offset"], after["row_offset"]);
+    assert!((after["pixel_offset"].as_f64().unwrap() - leading).abs() < 0.1);
+    for field in ["content_height", "offset"] {
+        let change = after[field].as_f64().unwrap() - before[field].as_f64().unwrap();
+        assert!(
+            (change - correction).abs() < 0.1,
+            "{field} changed by {change}, expected {correction}"
+        );
+    }
+    correction
 }
 
 fn steps(samples: &[serde_json::Value], field: &str) -> Vec<f64> {

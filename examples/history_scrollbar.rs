@@ -43,6 +43,7 @@ mod probe;
 
 const TOTAL: usize = 5000;
 const PAGE: usize = 50;
+const OVERDRAW: Pixels = px(400.);
 const CACHE: usize = 200;
 
 struct Fixture {
@@ -59,7 +60,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(PAGE + 1, ListAlignment::Top, px(400.));
+        let list = ListState::new(PAGE + 1, ListAlignment::Top, OVERDRAW);
         let scrollbar = HistoryScrollbar::new(list.clone(), px(0.));
         let wheel = scrollbar.clone();
         let weak = cx.weak_entity();
@@ -281,29 +282,26 @@ fn main() {
             if let Some(report) = report {
                 cx.spawn(async move |this, cx| {
                     let mut samples = Vec::new();
-                    for _ in 0..100 {
-                        cx.background_executor().timer(Duration::from_millis(100)).await;
-                        if this.read_with(cx, |this, _| this.list.viewport_bounds().size.height > px(0.)).unwrap() { break }
-                    }
-                    this.read_with(cx, |this, _| fixture_scroll::begin_browsing(&this.scrollbar)).unwrap();
+                    probe::settled(&this, cx).await;
+                    let mixed = this.read_with(cx, |this, _| {
+                        fixture_scroll::begin_browsing(&this.scrollbar);
+                        this.mixed_heights
+                    }).unwrap();
                     for _ in 0..7 {
                         this.update(cx, |this, cx| {
                             this.list.scroll_to(ListOffset { item_ix: 3, offset_in_item: px(0.) });
                             cx.notify();
                         }).unwrap();
-                        cx.background_executor().timer(Duration::from_millis(200)).await;
-                        let before = this.update(cx, |this, cx| {
-                            let before = this.verify();
+                        let before = probe::settled(&this, cx).await;
+                        this.update(cx, |this, cx| {
                             this.older();
                             cx.notify();
-                            before
                         }).unwrap();
-                        cx.background_executor().timer(Duration::from_millis(200)).await;
-                        let after = this.read_with(cx, |this, _| this.verify()).unwrap();
-                        assert_eq!(before["content_height"], after["content_height"]);
-                        assert_eq!(before["global_anchor"], after["global_anchor"]);
-                        assert!((before["offset"].as_f64().unwrap()-after["offset"].as_f64().unwrap()).abs() < 0.1);
-                        samples.push(serde_json::json!({"before":before,"after":after}));
+                        let after = probe::settled(&this, cx).await;
+                        let correction = probe::check_prepend(&before, &after, mixed);
+                        samples.push(serde_json::json!({
+                            "before":before, "after":after, "estimated_height_change":correction,
+                        }));
                     }
                     for share in [0.5, 0., 1., 0.5] {
                         this.update(cx, |this, cx| {
@@ -311,8 +309,7 @@ fn main() {
                             this.scrollbar.set_offset(point(px(0.), -max*share));
                             cx.notify();
                         }).unwrap();
-                        cx.background_executor().timer(Duration::from_millis(300)).await;
-                        let sample = this.read_with(cx, |this, _| this.verify()).unwrap();
+                        let sample = probe::settled(&this, cx).await;
                         assert_eq!(sample["resident_rows"], PAGE);
                         if share == 0. { assert_eq!(sample["global_anchor"], 0); }
                         if share == 1. {
