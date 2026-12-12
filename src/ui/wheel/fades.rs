@@ -2,6 +2,7 @@
 //! layout. A gradient is one GPU quad, without a hitbox, timer or retained
 //! visibility state. Do not put it in the scroll-translated content layer.
 
+#[path = "fades/geometry.rs"]
 mod geometry;
 
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
@@ -191,4 +192,5 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "fades/viewport_tests.rs"]
 mod viewport_tests;
