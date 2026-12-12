@@ -299,6 +299,12 @@ impl Chat {
                             self.fresh_requests.mark(key);
                         }
                     }
+                    self.answers_in_flight.retain(|id| {
+                        snapshot
+                            .user_inputs
+                            .iter()
+                            .any(|request| &request.request_id == id)
+                    });
                     self.approvals_in_flight.retain(|id| {
                         snapshot
                             .approvals
@@ -330,6 +336,8 @@ impl Chat {
             }
             AppServerEvent::Shutdown => {
                 session.stream_shutdown();
+                self.approvals_in_flight.clear();
+                self.answers_in_flight.clear();
                 self.user_input = Default::default();
                 Change::None
             }

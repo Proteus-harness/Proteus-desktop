@@ -104,6 +104,19 @@ impl Attachments {
     }
 }
 
+/// The picker returns None only for a normal cancellation. Platform failures
+/// and a dropped response channel both leave the draft untouched.
+fn image_selection<E>(
+    result: Result<anyhow::Result<Option<Vec<PathBuf>>>, E>,
+) -> Result<Option<Vec<PathBuf>>, &'static str> {
+    match result {
+        Ok(Ok(selection)) => Ok(selection),
+        Ok(Err(_)) | Err(_) => Err(
+            "Не удалось выбрать изображения. Перетащите файлы в чат или вставьте их из буфера обмена.",
+        ),
+    }
+}
+
 impl Chat {
     pub(super) fn can_pick_images(&self) -> bool {
         self.supports_core() && self.session.connected && !self.attachments_loading
@@ -189,15 +202,16 @@ impl Chat {
             prompt: Some("Прикрепить".into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let selection = image_selection(paths.await).transpose();
+            let Some(selection) = selection else {
                 return;
             };
-            this.update(cx, |this, cx| {
-                if this.attachment_generation == generation {
-                    this.attach_files(paths, cx);
-                } else {
-                    this.show_notice("Черновик изменился; прикрепите изображения ещё раз", cx);
+            this.update(cx, |this, cx| match selection {
+                Ok(paths) if this.attachment_generation == generation => {
+                    this.attach_files(paths, cx)
                 }
+                Ok(_) => this.show_notice("Черновик изменился; прикрепите изображения ещё раз", cx),
+                Err(message) => this.show_notice(message, cx),
             })
             .ok();
         })
@@ -315,6 +329,20 @@ mod tests {
     use gpui_kit::SharedString;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    #[test]
+    fn image_picker_cancellation_is_silent_but_failures_are_reported_without_paths() {
+        use super::image_selection;
+        assert_eq!(image_selection::<()>(Ok(Ok(None))), Ok(None));
+        let paths = vec![std::path::PathBuf::from("photo.png")];
+        assert_eq!(
+            image_selection::<()>(Ok(Ok(Some(paths.clone())))),
+            Ok(Some(paths))
+        );
+        let error = image_selection::<()>(Ok(Err(anyhow::anyhow!("private-path")))).unwrap_err();
+        assert!(!error.contains("private-path"));
+        assert_eq!(image_selection(Err(())), Err(error));
+    }
 
     fn png(size: usize) -> Vec<u8> {
         let mut bytes = PNG.to_vec();

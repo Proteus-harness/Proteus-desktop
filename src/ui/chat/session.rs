@@ -109,6 +109,16 @@ impl Session {
         self.pending = None;
     }
 
+    pub(super) fn input_unavailable(&self) -> Option<&'static str> {
+        if self.connected {
+            None
+        } else if self.stream_closed {
+            Some("Сессия закрыта")
+        } else {
+            self.link_error.as_ref().map(|_| "Нет связи с агентом")
+        }
+    }
+
     /// A baseline can confirm settlement of a run this chat actually observed.
     /// Keep generation identity across reconnect, but never infer a completion
     /// from another server generation or an unrelated historical last run.

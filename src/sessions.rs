@@ -208,17 +208,27 @@ impl SessionMarks {
                 .collect()
         };
         let mut archived_count = 0;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Inclusion {
+            Hidden,
+            Ancestor,
+            Direct,
+        }
         let mut included: Vec<_> = sessions
             .iter()
             .zip(&marks)
             .map(|(summary, mark)| {
                 let matches = !searching || title_holds(summary, mark, &search);
                 archived_count += usize::from(matches && mark.archived);
-                matches && (!mark.archived || view.archived || searching)
+                if matches && (!mark.archived || view.archived || searching) {
+                    Inclusion::Direct
+                } else {
+                    Inclusion::Hidden
+                }
             })
             .collect();
         // A search with no rows has neither visible ancestry nor an archive count.
-        if searching && !included.contains(&true) {
+        if searching && !included.contains(&Inclusion::Direct) {
             return Listing::default();
         }
         // A flat catalog never consults parent IDs or child adjacency.
@@ -249,15 +259,15 @@ impl SessionMarks {
         // or including unrelated siblings.
         if searching {
             for i in 0..sessions.len() {
-                if !included[i] {
+                if included[i] == Inclusion::Hidden {
                     continue;
                 }
                 let mut parent = parent_at(i);
                 while let Some(i) = parent {
-                    if included[i] {
+                    if included[i] != Inclusion::Hidden {
                         break;
                     }
-                    included[i] = true;
+                    included[i] = Inclusion::Ancestor;
                     parent = parent_at(i);
                 }
             }
@@ -265,10 +275,10 @@ impl SessionMarks {
         let mut children = vec![Vec::new(); parents.len()];
         let mut roots = Vec::new();
         for i in 0..sessions.len() {
-            if !included[i] {
+            if included[i] == Inclusion::Hidden {
                 continue;
             }
-            match parent_at(i).filter(|parent| included[*parent]) {
+            match parent_at(i).filter(|parent| included[*parent] != Inclusion::Hidden) {
                 Some(parent) => children[parent].push(i),
                 None => roots.push(i),
             }
@@ -278,7 +288,8 @@ impl SessionMarks {
             .zip(marks)
             .enumerate()
             .map(|(index, (summary, mark))| {
-                included[index].then(|| Row {
+                (included[index] != Inclusion::Hidden).then(|| Row {
+                    direct_match: included[index] == Inclusion::Direct,
                     index,
                     summary,
                     mark,
@@ -403,6 +414,8 @@ pub struct Row<'a> {
     pub index: usize,
     pub summary: &'a ConversationSummary,
     pub mark: &'a SessionMark,
+    /// False only for ancestors included to give a search result context.
+    pub direct_match: bool,
     /// This visible row is selected or contains the selected row.
     pub on_active_path: bool,
     pub children: Vec<Row<'a>>,
@@ -862,6 +875,9 @@ mod tests {
         assert!(roots[0].contains(&key("/s/3")));
         let listing = marks.arrange(&sessions, &view(false, "needle"));
         let root = &listing.projects[0].rows[0];
+        assert!(!root.direct_match);
+        assert!(!root.children[0].direct_match);
+        assert!(root.children[0].children[0].direct_match);
         assert_eq!(dirs(&root.children), [key("/s/2")]);
         assert_eq!(dirs(&root.children[0].children), [key("/s/3")]);
     }

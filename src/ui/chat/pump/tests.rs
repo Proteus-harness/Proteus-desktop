@@ -82,6 +82,7 @@ fn session_shutdown_only_emits_session_state_and_preserves_shared_api_identity()
         assert!(chat.apply(PumpItem::Event(Box::new(AppServerEvent::Shutdown)), cx));
         assert_eq!(chat.api.as_ref().unwrap().connection_id(), connection);
         assert_eq!(chat.session.state(), ChatState::Trouble("Сессия закрыта"));
+        assert_eq!(chat.session.input_unavailable(), Some("Сессия закрыта"));
         assert!(!chat.session.connected);
         assert!(!chat.session.thinking());
         assert!(chat.session.pending.is_none());
@@ -342,4 +343,112 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
         assert_eq!(&*entries[59].text, "start… новый ответ");
     });
     assert_eq!(&*events.borrow(), &[Change::Updated(59); 4]);
+}
+
+#[::core::prelude::v1::test]
+fn question_submission_keeps_draft_on_error_and_blocks_repeats_until_snapshot() {
+    use crate::ui::chat::actions::AnswerAction;
+    use proteus_contracts::contracts::{UserInputQuestion, UserInputRequest};
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = Api::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "fixture",
+    );
+    let server = std::thread::spawn(move || {
+        for ok in [false, true] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut size = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    size = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; size.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            let command: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(command["request_id"], "request");
+            assert_eq!(command["response"]["answers"].get("q").is_some(), ok);
+            let reply = serde_json::json!({
+                "type": "response", "id": command["id"], "ok": ok,
+                "error": (!ok).then_some("try again"), "output": null,
+            })
+            .to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+    });
+
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    let mut pending = AppPendingRequests::new(uuid::Uuid::from_u128(1), "stream".into());
+    pending.user_inputs.push(UserInputRequest::new(
+        "request",
+        "/synthetic".into(),
+        vec![UserInputQuestion::new("q", "", "Choose", vec![])],
+    ));
+    let chat = cx.update(|window, cx| {
+        let mut session = Session::new("/synthetic".into());
+        session.stream_connected();
+        session.pending = Some(pending.clone().into());
+        cx.new(|cx| {
+            Chat::base(
+                Some(api),
+                WeakEntity::new_invalid(),
+                session,
+                Rc::new(|_, _, _| None),
+                window,
+                cx,
+            )
+        })
+    });
+
+    chat.update(cx, |chat, cx| {
+        chat.user_input.toggle("request", "q", "choice", false);
+        chat.submit_user_input("request", AnswerAction::Skip("q"), cx);
+        chat.submit_user_input("request", AnswerAction::Dismiss, cx);
+        assert!(chat.user_input_request("request").is_none());
+    });
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        assert!(chat.user_input_request("request").is_some());
+        assert!(chat.user_input.is_selected("request", "q", "choice"));
+        chat.submit_user_input("request", AnswerAction::Send, cx);
+    });
+    cx.run_until_parked();
+    server.join().unwrap();
+    chat.update(cx, |chat, cx| {
+        assert!(chat.answers_in_flight.contains("request"));
+        chat.submit_user_input("request", AnswerAction::Dismiss, cx);
+        for seq in [1, 2] {
+            pending.seq = seq;
+            if seq == 2 {
+                pending.user_inputs.clear();
+            }
+            chat.apply(
+                PumpItem::Event(Box::new(AppServerEvent::PendingRequestsUpdated {
+                    snapshot: Box::new(pending.clone()),
+                })),
+                cx,
+            );
+            assert_eq!(chat.answers_in_flight.contains("request"), seq == 1);
+            assert_eq!(
+                chat.user_input.is_selected("request", "q", "choice"),
+                seq == 1
+            );
+        }
+    });
 }

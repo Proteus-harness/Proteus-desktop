@@ -43,6 +43,22 @@ impl Chat {
             .approvals
             .iter()
             .find(|item| &item.approval_id == id)?;
+        let preview = preview_visible.then(|| render_approval_preview(request, window, cx));
+        if self.approvals_in_flight.contains(id) || !self.session.connected {
+            let actions = if self.approvals_in_flight.contains(id) {
+                sending("Передаю решение…", cx)
+            } else {
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .justify_end()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Решение можно отправить после подключения")
+                    .into_any_element()
+            };
+            return Some((preview, actions));
+        }
         let identical = pending
             .approvals
             .iter()
@@ -53,8 +69,11 @@ impl Chat {
             })
             .map(|other| other.approval_id.clone())
             .collect();
-        let actions = render_approval_actions(request, identical, expanded, cx);
-        let preview = preview_visible.then(|| render_approval_preview(request, window, cx));
+        let show_shortcut = expanded
+            && self.composer_blank
+            && self.attachments.is_empty()
+            && !self.attachments_loading;
+        let actions = render_approval_actions(request, identical, expanded, show_shortcut, cx);
         Some((preview, actions))
     }
 
@@ -71,8 +90,24 @@ impl Chat {
             .user_inputs
             .iter()
             .find(|request| request.request_id == id)?;
+        if self.answers_in_flight.contains(id) {
+            return Some(sending("Отправляю ответ…", cx));
+        }
         Some(self.user_input.render_user_input(request, window, cx))
     }
+}
+
+fn sending(text: &'static str, cx: &App) -> AnyElement {
+    h_flex()
+        .px_3()
+        .py_2()
+        .gap_2()
+        .justify_end()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(crate::ui::motion::Spinner::new().small())
+        .child(text)
+        .into_any_element()
 }
 
 pub(super) fn request_fresh(activity: &ActivityId, chat: &Chat) -> bool {
@@ -269,6 +304,7 @@ fn render_approval_actions(
     request: &AppApprovalRequest,
     identical: Vec<String>,
     expanded: bool,
+    show_shortcut: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let shortcut = if cx.platform_info().is_mac() {
@@ -280,7 +316,7 @@ fn render_approval_actions(
     let (approve_id, deny_id) = (id.clone(), id.clone());
     let allow = kit::button(SharedString::from(format!("approve-{id}")))
         .faded_label("Разрешить один раз")
-        .children(expanded.then(|| key_hint(shortcut)))
+        .children(show_shortcut.then(|| key_hint(shortcut)))
         .primary()
         .small()
         .on_click(cx.listener(move |this, _, window, cx| {

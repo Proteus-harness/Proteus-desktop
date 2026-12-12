@@ -1,6 +1,6 @@
 //! Search and keyboard control of the session list: the filter narrows it
 //! by title, arrows move the cursor, Enter opens the session under it and
-//! F2 renames it. Esc clears the filter, then gives the keys back to the chat.
+//! F2 renames it. Esc clears the filter, then returns focus to the active tab.
 
 use proteus_tabs::ChatKey;
 use std::borrow::Borrow;
@@ -85,11 +85,15 @@ pub(in crate::ui) struct SessionList {
     pub cursor: Option<ChatKey>,
     /// All visible navigation targets, including those outside the viewport.
     shown: Vec<(Rc<ChatKey>, usize)>,
+    /// Index in `shown` of the first direct hit, skipping context-only ancestors.
+    first_match: Option<usize>,
     slots: Vec<LayoutSlot>,
     pub(super) scroll: ListState,
     pub focus: FocusHandle,
     /// Project folders folded shut.
     pub collapsed: HashSet<PathBuf>,
+    /// Search starts expanded. Folding a result must not edit the unfiltered list.
+    search_collapsed: HashSet<PathBuf>,
     /// Project folders showing all their chats, not only the latest.
     pub expanded: HashSet<PathBuf>,
     /// Parent sessions whose child-session branch is open.
@@ -104,7 +108,8 @@ impl SessionList {
             window,
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.session_list.search = kit::trimmed_input(state.read(cx));
+                    this.session_list
+                        .set_search(kit::trimmed_input(state.read(cx)));
                     this.continue_codex_catalogs(cx);
                     cx.notify();
                 }
@@ -118,12 +123,45 @@ impl SessionList {
             search: String::new(),
             cursor: None,
             shown: Vec::new(),
+            first_match: None,
             slots: Vec::new(),
             scroll: ListState::new(0, ListAlignment::Top, OVERDRAW),
             focus: cx.focus_handle(),
             collapsed: HashSet::new(),
+            search_collapsed: HashSet::new(),
             expanded: HashSet::new(),
             branches: HashSet::new(),
+        }
+    }
+
+    fn set_search(&mut self, query: String) {
+        if self.search != query {
+            self.search = query;
+            self.search_collapsed.clear();
+            // Never select a previous query's result before the next layout.
+            self.first_match = None;
+        }
+    }
+
+    pub(super) fn project_open(&self, path: &Path) -> bool {
+        if self.search.is_empty() {
+            !self.collapsed.contains(path)
+        } else {
+            !self.search_collapsed.contains(path)
+        }
+    }
+
+    pub(super) fn toggle_project(&mut self, path: &Path) -> bool {
+        let collapsed = if self.search.is_empty() {
+            &mut self.collapsed
+        } else {
+            &mut self.search_collapsed
+        };
+        if collapsed.remove(path) {
+            true
+        } else {
+            collapsed.insert(path.to_path_buf());
+            false
         }
     }
 
@@ -136,6 +174,7 @@ impl SessionList {
         &mut self,
         slots: Vec<LayoutSlot>,
         shown: Vec<(Rc<ChatKey>, usize)>,
+        first_match: Option<usize>,
         window: &Window,
     ) {
         let prefix = self
@@ -176,6 +215,8 @@ impl SessionList {
             self.scroll.remeasure_items(index..index + 1);
         }
         self.shown = shown;
+        // A closing fold can discard its entire body after rows were counted.
+        self.first_match = first_match.filter(|&index| index < self.shown.len());
     }
 
     fn cursor_position<K: Borrow<ChatKey>>(
@@ -254,11 +295,11 @@ impl Workspace {
     fn dismiss_session_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.session_list.filter.clone();
         if filter.read(cx).text().len() == 0 {
-            self.focus_active_chat(window, cx);
+            self.focus_active(window, cx);
             return;
         }
         filter.update(cx, |filter, cx| filter.set_value("", window, cx));
-        self.session_list.search.clear();
+        self.session_list.set_search(String::new());
         cx.notify();
     }
 
@@ -286,18 +327,23 @@ impl Workspace {
             _ => self.session_cursor_position(),
         };
         let next = cursor_index(shown.len(), current, offset);
-        let (dir, child) = &shown[next];
-        self.session_list.reveal_slot(*child);
+        self.move_session_cursor(next, cx);
+    }
+
+    fn move_session_cursor(&mut self, index: usize, cx: &mut Context<Self>) {
+        let (dir, slot) = &self.session_list.shown[index];
+        self.session_list.reveal_slot(*slot);
         self.session_list.cursor = Some(dir.as_ref().clone());
         cx.notify();
     }
 
-    /// Enter in the filter hands the keyboard over to the list, on its
-    /// first row.
+    /// Enter selects the first hit. Keep typing in the filter if there are none.
     fn enter_session_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = self.session_list.first_match else {
+            return;
+        };
         self.session_list.focus.focus(window, cx);
-        self.session_list.cursor = None;
-        self.step_session(isize::MIN, cx);
+        self.move_session_cursor(first, cx);
     }
 }
 
@@ -316,8 +362,108 @@ fn cursor_index(len: usize, current: Option<usize>, offset: isize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::cursor_index;
-    #[test]
+    use super::{Workspace, cursor_index};
+    use crate::conversations::ConversationSummary;
+    use crate::ui::{operations, prefs};
+    use gpui_kit::*;
+    use proteus_tabs::ChatKey;
+
+    #[::core::prelude::v1::test]
+    fn folding_filtered_projects_never_changes_the_normal_list() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        cx.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, _| {
+                let list = &mut workspace.session_list;
+                let normal = std::path::Path::new("/normal");
+                let folded = std::path::Path::new("/folded");
+                assert!(!list.toggle_project(folded));
+                list.set_search("first".into());
+                assert!(list.project_open(folded));
+                assert!(!list.toggle_project(normal));
+                assert!(!list.project_open(normal));
+                list.set_search("second".into());
+                assert!(list.project_open(normal));
+                list.set_search(String::new());
+                assert!(!list.project_open(folded));
+                assert!(list.project_open(normal));
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn filter_enter_selects_the_first_hit_and_keeps_focus_without_hits() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        cx.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| {
+                let key = |name: &str| ChatKey::Codex(name.to_owned());
+                workspace.sessions = [
+                    ("main", None),
+                    ("worker", Some("main")),
+                    ("needle", Some("worker")),
+                ]
+                .into_iter()
+                .map(|(name, parent)| ConversationSummary {
+                    key: key(name),
+                    proteus_session_id: None,
+                    parent: parent.map(key),
+                    workspace_path: "/synthetic/project".into(),
+                    message_count: 1,
+                    updated_at_ms: None,
+                    preview: Some(name.into()),
+                    activity: None,
+                })
+                .collect();
+                let filter = workspace.session_list.filter.focus_handle(cx);
+                filter.focus(window, cx);
+                workspace.session_list.search = "needle".into();
+                let _ = workspace.render_sessions(window, cx);
+                workspace.enter_session_list(window, cx);
+                assert!(workspace.session_list.focus.is_focused(window));
+                assert_eq!(workspace.session_action_target().unwrap().0, key("needle"));
+                workspace.step_session(-1, cx);
+                assert_eq!(workspace.session_action_target().unwrap().0, key("worker"));
+
+                filter.focus(window, cx);
+                workspace.session_list.search = "missing".into();
+                let _ = workspace.render_sessions(window, cx);
+                workspace.enter_session_list(window, cx);
+                assert!(filter.is_focused(window));
+                assert!(workspace.session_action_target().is_none());
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn dismiss_returns_to_the_focused_document_without_a_chat() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        cx.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_operations(window, cx);
+                let document = workspace.documents[operations::TAB].focus.clone();
+                workspace.session_list.focus.focus(window, cx);
+                assert!(!document.is_focused(window));
+                workspace.dismiss_session_list(window, cx);
+                assert!(document.is_focused(window));
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn list_ends_do_not_reverse_when_active_chat_is_filtered_out() {
         for current in [None, Some(1)] {
             assert_eq!(cursor_index(3, current, isize::MIN), 0);

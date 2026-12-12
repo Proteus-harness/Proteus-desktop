@@ -73,13 +73,12 @@ impl Chat {
     }
 
     fn render_connection_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.session.connected || self.session.link_error.is_none() {
-            return None;
-        }
+        let reason = self.session.input_unavailable()?;
         let theme = cx.theme();
         let warning = crate::ui::theme::tone_surface(IconTone::Warning, 0.12, theme);
         let can_restart = self.core_connection().filter(|_| {
-            self.backend_stopped
+            self.session.link_error.is_some()
+                && self.backend_stopped
                 && self
                     .workspace
                     .upgrade()
@@ -102,7 +101,7 @@ impl Chat {
                 .child(if self.restarting_backend {
                     "Запускаю агента…"
                 } else {
-                    "Нет связи с агентом"
+                    reason
                 })
                 .children(can_restart.map(|connection| {
                     kit::button("restart-agent")
@@ -326,12 +325,7 @@ impl Render for SendButton {
 
 /// Local drafts and retained queue entries use the same row. Their
 /// actions stay separate because their text and lifetime have different owners.
-fn unsent_row(
-    caption: impl Into<SharedString>,
-    image_count: usize,
-    retained: bool,
-    cx: &App,
-) -> Div {
+fn unsent_row(caption: impl IntoElement, image_count: usize, retained: bool, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .gap_2()
@@ -353,20 +347,23 @@ fn unsent_row(
                     .child("Черновик"),
             )
         })
-        .child(div().flex_1().min_w_0().child(faded(caption)))
+        .child(div().flex_1().min_w_0().child(caption))
         .when(image_count > 0, |row| {
-            row.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("+{image_count} img")),
-            )
+            row.child(div().text_color(theme.muted_foreground).child(
+                crate::settings::catalog::plural(
+                    image_count,
+                    "изображение",
+                    "изображения",
+                    "изображений",
+                ),
+            ))
         })
 }
 
 fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl IntoElement {
     let restore_id = draft.id.clone();
     let copy = Rc::clone(draft.text());
-    unsent_row(draft.caption(), draft.attachments.len(), true, cx)
+    unsent_row(faded(draft.caption()), draft.attachments.len(), true, cx)
         .child(
             kit::copy_button(
                 SharedString::from(format!("copy-draft-{}", draft.id)),
@@ -388,42 +385,89 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
         )
 }
 
+/// Plain text only. Bound the work before looking for line breaks or
+/// trimming whitespace, even when a pasted document is one very long line.
+fn queued_caption(text: &str) -> (&str, Option<SharedString>) {
+    let prefix = &text[..text.floor_char_boundary(2048)];
+    let visible = prefix.trim_start();
+    if visible.is_empty() && prefix.len() < text.len() {
+        return ("…", None);
+    }
+    let title = format::clip_slice(visible, 200);
+    let rest = visible[title.len()..].trim();
+    let mut detail = format::peek_block(rest, 5, 600);
+    if prefix.len() < text.len() || !detail.lines().eq(rest.lines()) {
+        detail.push('…');
+    }
+    (title, (!detail.is_empty()).then(|| detail.into()))
+}
+
 fn render_queued(
     message: &AppQueuedUserMessage,
     can_resend: bool,
     cx: &Context<Chat>,
 ) -> impl IntoElement {
     let message_id = message.message_id;
-    unsent_row(
-        format::clip_slice(&message.text, 200),
-        message.image_count,
-        message.retained,
-        cx,
+    let (title, detail) = queued_caption(&message.text);
+    let caption = crate::ui::fade::caption(
+        SharedString::from(format!("queued-caption-{message_id}")),
+        title,
     )
-    .when(message.retained, |row| {
-        row.child(
-            kit::button(SharedString::from(format!("resend-queued-{message_id}")))
-                .icon(IconName::ArrowUp)
-                .hint("Отправить черновик", cx)
+    .description(detail);
+    unsent_row(caption, message.image_count, message.retained, cx)
+        .when(message.retained, |row| {
+            row.child(
+                kit::button(SharedString::from(format!("resend-queued-{message_id}")))
+                    .icon(IconName::ArrowUp)
+                    .hint("Отправить черновик", cx)
+                    .quiet(cx)
+                    .xsmall()
+                    .disabled(!can_resend)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.resend_queued(message_id, cx)),
+                    ),
+            )
+        })
+        .child(
+            kit::button(SharedString::from(format!("unqueue-{message_id}")))
+                .icon(IconName::Close)
+                .hint(
+                    if message.retained {
+                        "Удалить черновик"
+                    } else {
+                        "Убрать из очереди"
+                    },
+                    cx,
+                )
                 .quiet(cx)
                 .xsmall()
-                .disabled(!can_resend)
-                .on_click(cx.listener(move |this, _, _, cx| this.resend_queued(message_id, cx))),
+                .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(message_id, cx))),
         )
-    })
-    .child(
-        kit::button(SharedString::from(format!("unqueue-{message_id}")))
-            .icon(IconName::Close)
-            .hint(
-                if message.retained {
-                    "Удалить черновик"
-                } else {
-                    "Убрать из очереди"
-                },
-                cx,
-            )
-            .quiet(cx)
-            .xsmall()
-            .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(message_id, cx))),
-    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queued_caption;
+
+    #[test]
+    fn queued_caption_reveals_only_a_bounded_plain_text_continuation() {
+        assert_eq!(queued_caption("  Заголовок  \n  "), ("Заголовок", None));
+        for text in ["Вариант А", "**Вариант Б**"] {
+            let message = format!("Заголовок\n{text}");
+            let (title, detail) = queued_caption(&message);
+            assert_eq!(title, "Заголовок");
+            assert_eq!(detail.as_deref(), Some(text));
+        }
+        let (_, detail) = queued_caption("title\r\na\r\nb");
+        assert_eq!(detail.as_deref(), Some("a\nb"));
+        assert_eq!(queued_caption(&" ".repeat(4096)), ("…", None));
+        let long = "🦀".repeat(500_000);
+        let (title, detail) = queued_caption(&long);
+        assert_eq!(title.chars().count(), 200);
+        let detail = detail.unwrap();
+        assert!(detail.len() <= 600 + '…'.len_utf8());
+        assert!(detail.ends_with('…'));
+        let (_, detail) = queued_caption("start\n1\n2\n3\n4\n5\n6");
+        assert_eq!(detail.as_deref(), Some("1\n2\n3\n4\n5…"));
+    }
 }

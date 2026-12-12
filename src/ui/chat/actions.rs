@@ -14,6 +14,12 @@ use super::context_usage::ContextUsage;
 use super::draft::SavedDraft;
 use super::{Chat, ChatEvent};
 
+pub(super) enum AnswerAction<'a> {
+    Send,
+    Skip(&'a str),
+    Dismiss,
+}
+
 impl Chat {
     pub fn load_config(&mut self, cx: &mut Context<Self>) {
         if !self.supports_core() {
@@ -322,6 +328,7 @@ impl Chat {
         if live.is_empty() {
             return;
         }
+        cx.notify();
         let dir = self.session.dir.clone();
         let connection = self.core_connection();
         self.call_result(
@@ -440,31 +447,52 @@ impl Chat {
         );
     }
 
-    /// Sends the answers given so far; `dismiss` sends none at all.
+    /// Keep the editable draft until the server removes the request.
     pub(super) fn submit_user_input(
         &mut self,
         request_id: &str,
-        dismiss: bool,
+        action: AnswerAction<'_>,
         cx: &mut Context<Self>,
     ) {
         let Some(request) = self.user_input_request(request_id) else {
             return;
         };
-        let response = if dismiss {
-            UserInputResponse::empty()
-        } else {
-            self.user_input.response(request, cx)
+        let response = match action {
+            AnswerAction::Dismiss => UserInputResponse::empty(),
+            AnswerAction::Send => self.user_input.response(request, cx),
+            AnswerAction::Skip(question) => {
+                let mut response = self.user_input.response(request, cx);
+                response.answers.remove(question);
+                response
+            }
         };
-        let (dir, request_id) = (self.session.dir.clone(), request_id.to_owned());
+        let dir = self.session.dir.clone();
+        let connection = self.core_connection();
+        let id = request_id.to_owned();
+        self.answers_in_flight.insert(id.clone());
         self.clear_notice(cx);
-        self.call(
+        cx.notify();
+        let sent_id = id.clone();
+        self.call_result(
             cx,
-            move |api| api.answer_user_input(&dir, &request_id, response),
-            |_, _, _| {},
+            move |api| api.answer_user_input(&dir, &sent_id, response),
+            move |chat, result, cx| {
+                // An ACK is not a new snapshot. Keep the guard until the
+                // request disappears, even if another input arrives first.
+                if let Err(error) = result
+                    && chat.core_connection() == connection
+                    && chat.answers_in_flight.remove(&id)
+                {
+                    chat.show_notice(format!("Не удалось отправить ответ: {error:#}"), cx);
+                }
+            },
         );
     }
 
     pub(super) fn user_input_request(&self, request_id: &str) -> Option<&UserInputRequest> {
+        if !self.supports_core() || self.answers_in_flight.contains(request_id) {
+            return None;
+        }
         self.session
             .pending
             .as_ref()?

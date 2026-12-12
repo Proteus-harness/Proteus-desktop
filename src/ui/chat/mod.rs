@@ -221,6 +221,7 @@ pub(super) struct Chat {
     /// Approval and question cards that just arrived, for enter motion.
     fresh_requests: Recent,
     approvals_in_flight: HashSet<String>,
+    answers_in_flight: HashSet<String>,
     user_input: UserInputDrafts,
     /// Retained selection of the common strip above the input.
     activity_dock: activity_dock::DockState,
@@ -343,6 +344,7 @@ impl Chat {
         self.backend_stopped = true;
         self.session.pending = None;
         self.approvals_in_flight.clear();
+        self.answers_in_flight.clear();
         cx.emit(ChatEvent::state_changed());
         cx.notify();
     }
@@ -478,6 +480,7 @@ impl Chat {
             turn_copy: Default::default(),
             fresh_requests: Recent::with_window(std::time::Duration::from_millis(500)),
             approvals_in_flight: HashSet::new(),
+            answers_in_flight: HashSet::new(),
             user_input: UserInputDrafts::default(),
             activity_dock: activity_dock::DockState::default(),
             extension_activities: HashMap::new(),
@@ -596,6 +599,15 @@ impl Chat {
                     if this.composer_blank != blank {
                         this.composer_blank = blank;
                         this.update_send_button(cx);
+                        // Only a pending approval also displays the composer's shortcut.
+                        if this
+                            .session
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| !p.approvals.is_empty())
+                        {
+                            cx.notify();
+                        }
                     }
                     return;
                 }

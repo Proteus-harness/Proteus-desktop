@@ -192,6 +192,7 @@ struct SessionLayout<'a> {
     at: Instant,
     limit: usize,
     ordinal: usize,
+    first_match: Option<usize>,
 }
 
 impl SessionLayout<'_> {
@@ -239,6 +240,9 @@ impl SessionLayout<'_> {
             has_children: !row.children.is_empty(),
             order_group: order_group.cloned(),
         });
+        if self.first_match.is_none() && row.direct_match {
+            self.first_match = Some(self.ordinal);
+        }
         self.ordinal += 1;
         if let Some(key) = fold {
             let mut body = Vec::new();
@@ -293,6 +297,7 @@ impl Workspace {
             at,
             limit: self.session_list.fold_limit(window),
             ordinal: 0,
+            first_match: None,
         };
         // A closing archive keeps its rows until the reveal ends.
         let archive_moving = layout.moving(ARCHIVE, self.show_archived, cx);
@@ -321,7 +326,7 @@ impl Workspace {
         }
         for (index, project) in listing.projects.iter().enumerate() {
             let path: Rc<Path> = project.path.into();
-            let open = layout.searching || !self.session_list.collapsed.contains(project.path);
+            let open = self.session_list.project_open(project.path);
             let all = layout.searching || self.session_list.expanded.contains(project.path);
             let animate = !all || project.rows.len() <= layout.limit;
             let has_more = self
@@ -437,7 +442,9 @@ impl Workspace {
         {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
-        self.session_list.set_layout(slots, shown, window);
+        let first_match = layout.first_match;
+        self.session_list
+            .set_layout(slots, shown, first_match, window);
         // Highlight the same visible target as the keyboard actions, not a
         // row remembered from before the list was filtered or folded.
         if self.session_list.focus.is_focused(window)
@@ -685,11 +692,7 @@ impl Workspace {
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                let collapsed = &mut this.session_list.collapsed;
-                let open = collapsed.remove(path.as_ref());
-                if !open {
-                    collapsed.insert(path.to_path_buf());
-                }
+                let open = this.session_list.toggle_project(&path);
                 if animate {
                     motion::toggled(fold_key(&path), open, cx);
                 }

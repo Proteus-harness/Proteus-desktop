@@ -9,6 +9,7 @@ use gpui_kit::*;
 use proteus_contracts::contracts::UserInputRequest;
 
 use super::Chat;
+use super::actions::AnswerAction;
 use super::activity_dock::ActivityId;
 use super::requests::panel_card;
 use super::user_input::UserInputDrafts;
@@ -99,7 +100,7 @@ impl UserInputDrafts {
                     .quiet(cx)
                     .xsmall()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.submit_user_input(&close_id, true, cx);
+                        this.submit_user_input(&close_id, AnswerAction::Dismiss, cx);
                         this.focus(window, cx);
                     })),
             );
@@ -265,6 +266,9 @@ impl Chat {
         let Some(ActivityId::Question(rid)) = self.activity_dock.selected() else {
             return false;
         };
+        if self.answers_in_flight.contains(rid) {
+            return false;
+        }
         let Some(request) = pending
             .user_inputs
             .iter()
@@ -314,10 +318,13 @@ impl Chat {
             return;
         };
         let qid = question.id.clone();
-        self.user_input.clear(rid, &qid, window, cx);
-        self.advance(rid, page, count, cx);
         if page + 1 >= count {
+            // Omit the last answer from the payload without erasing it on failure.
+            self.submit_user_input(rid, AnswerAction::Skip(&qid), cx);
             self.focus(window, cx);
+        } else {
+            self.user_input.clear(rid, &qid, window, cx);
+            self.advance(rid, page, count, cx);
         }
     }
 
@@ -326,7 +333,7 @@ impl Chat {
             self.user_input.set_page(rid, page + 1);
             cx.notify();
         } else {
-            self.submit_user_input(rid, false, cx);
+            self.submit_user_input(rid, AnswerAction::Send, cx);
         }
     }
 }
