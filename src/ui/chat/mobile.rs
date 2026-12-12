@@ -1,6 +1,8 @@
 //! Mobile views use the same Core as this group of desktop windows. Only
 //! sessions advertised by that server and drafts created here can be addressed.
 //! Connection strings, arbitrary paths, config and model credentials have no RPC.
+mod files;
+mod options;
 mod projection;
 
 use crate::api::Api;
@@ -20,7 +22,8 @@ pub(in crate::ui) struct Chats {
     api: Api,
     project: PathBuf,
     catalog: Mutex<Catalog>,
-    refresh: async_channel::Sender<()>,
+    refresh: async_channel::Sender<Option<PathBuf>>,
+    local_files: bool,
 }
 
 #[derive(Default)]
@@ -70,13 +73,15 @@ impl Chats {
     pub(in crate::ui) fn new(
         api: Api,
         project: PathBuf,
-        refresh: async_channel::Sender<()>,
+        refresh: async_channel::Sender<Option<PathBuf>>,
+        local_files: bool,
     ) -> Self {
         Self {
             api,
             project,
             catalog: Mutex::default(),
             refresh,
+            local_files,
         }
     }
 
@@ -93,7 +98,7 @@ impl Chats {
 
     fn notify(&self) {
         // One pending refresh is enough. This never changes the desktop's focus.
-        let _ = self.refresh.try_send(());
+        let _ = self.refresh.try_send(None);
     }
 }
 
@@ -114,6 +119,10 @@ fn folder(dir: &Path) -> String {
 }
 
 impl Backend for Chats {
+    fn options(&self, chat: &str) -> Result<Vec<proteus_remote::Setting>, Error> {
+        self.read_options(chat)
+    }
+
     fn list(&self) -> Result<Vec<Chat>, Error> {
         let rows = self.api.sessions().map_err(|_| Error::Unavailable)?;
         let mut items = self.catalog.lock().unwrap();
@@ -220,14 +229,24 @@ impl Backend for Chats {
                     chat: entry.id.clone(),
                 });
             }
-            Action::Send { chat, text } => {
-                let (dir, _) = self.resolve(&chat)?;
+            Action::SetOption {
+                chat,
+                setting,
+                value,
+            } => {
+                self.set_option(permit, chat, setting, value)?;
+            }
+            Action::Send { chat, text, files } => {
+                let (dir, item) = self.resolve(&chat)?;
+                permit.check()?;
+                let (text, images) =
+                    files::prepare(&item.workspace, self.local_files, text, files)?;
                 permit.check()?;
                 let request = SendRequest {
                     id: Some(format!("phone-{id}")),
                     text,
                     session_dir: dir.clone(),
-                    images: Vec::new(),
+                    images,
                     options: Default::default(),
                 };
                 self.api.send(&request).map_err(|_| Error::Unavailable)?;

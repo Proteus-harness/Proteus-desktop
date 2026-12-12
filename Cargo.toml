@@ -62,6 +62,7 @@ base64 = "0.22"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
+rustix = { version = "1.1", features = ["fs", "process"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -76,6 +77,7 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+tempfile = "3"
 gpui = { package = "gpui-fast", version = "=0.1.22", default-features = false, features = ["test-support"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 

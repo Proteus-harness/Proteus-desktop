@@ -1,5 +1,6 @@
 //! The allowlist of phone operations is independent of the Core HTTP API.
 //! Session directories, profile JSON and transport credentials never cross it.
+use crate::upload::{Attachment, FileHeader};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -16,6 +17,21 @@ pub(crate) enum Request {
         name: String,
     },
     List {},
+    Options {
+        chat: String,
+    },
+    SetOption {
+        id: Uuid,
+        chat: String,
+        setting: String,
+        value: String,
+    },
+    SendFiles {
+        id: Uuid,
+        chat: String,
+        text: String,
+        files: Vec<FileHeader>,
+    },
     Watch {
         chat: String,
     },
@@ -55,6 +71,12 @@ pub enum Action {
     Send {
         chat: String,
         text: String,
+        files: Vec<Attachment>,
+    },
+    SetOption {
+        chat: String,
+        setting: String,
+        value: String,
     },
     Cancel {
         chat: String,
@@ -77,7 +99,7 @@ pub(crate) fn valid_id(s: &str) -> bool {
 }
 
 impl Request {
-    pub(crate) fn action(self) -> Result<(Uuid, Action), Error> {
+    pub(crate) fn action(self, payload: Vec<Attachment>) -> Result<(Uuid, Action), Error> {
         let pair = match self {
             Self::New { id, project } if project.is_none_or(|id| !id.is_nil()) => {
                 (id, Action::New { project })
@@ -86,7 +108,52 @@ impl Request {
                 if text.len() > MAX_TEXT {
                     return Err(Error::TooLarge);
                 }
-                (id, Action::Send { chat, text })
+                (
+                    id,
+                    Action::Send {
+                        chat,
+                        text,
+                        files: vec![],
+                    },
+                )
+            }
+            Self::SetOption {
+                id,
+                chat,
+                setting,
+                value,
+            } if valid_id(&chat)
+                && matches!(setting.as_str(), "model" | "reasoning_effort")
+                && !value.is_empty()
+                && value.len() <= 4096
+                && !value.chars().any(char::is_control) =>
+            {
+                (
+                    id,
+                    Action::SetOption {
+                        chat,
+                        setting,
+                        value,
+                    },
+                )
+            }
+            Self::SendFiles {
+                id,
+                chat,
+                text,
+                files,
+            } if valid_id(&chat) && !payload.is_empty() && payload.len() == files.len() => {
+                if text.len() > MAX_TEXT {
+                    return Err(Error::TooLarge);
+                }
+                (
+                    id,
+                    Action::Send {
+                        chat,
+                        text,
+                        files: payload,
+                    },
+                )
             }
             Self::Cancel { id, chat, run_id } if valid_id(&chat) && valid_id(&run_id) => {
                 (id, Action::Cancel { chat, run_id })
@@ -136,6 +203,21 @@ impl Request {
         }
         Ok(pair)
     }
+}
+
+#[derive(Serialize)]
+pub struct Setting {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub options: Vec<SettingChoice>,
+}
+
+#[derive(Serialize)]
+pub struct SettingChoice {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -225,6 +307,7 @@ pub enum Error {
     Unavailable,
     Unsupported,
     TooLarge,
+    Attachment,
 }
 
 impl Error {
@@ -238,6 +321,7 @@ impl Error {
             Self::Stale => "Состояние чата изменилось. Проверьте последние сообщения.",
             Self::Unavailable => "Нет связи с ядром Proteus.",
             Self::Unsupported => "Завершите действие на компьютере.",
+            Self::Attachment => "Не удалось сохранить файл в папке проекта.",
             Self::TooLarge => "Превышен размер сообщения.",
         }
     }
@@ -253,11 +337,22 @@ pub enum Ack {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Reply<'a> {
-    Paired { name: &'static str },
-    Chats { chats: Vec<Chat> },
+    Paired {
+        name: &'static str,
+    },
+    Chats {
+        chats: Vec<Chat>,
+    },
+    Options {
+        chat: String,
+        settings: Vec<Setting>,
+    },
     State(&'a State),
     Ping,
-    Error { code: Error, message: &'static str },
+    Error {
+        code: Error,
+        message: &'static str,
+    },
 }
 
 impl Error {

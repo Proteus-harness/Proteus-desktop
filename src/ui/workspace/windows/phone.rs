@@ -161,12 +161,17 @@ impl WindowGroup {
                     Ok(Startup::Dormant) => {}
                     Err(message) => group.phone.error = Some(message),
                     Ok(Startup::Start(registry)) => {
-                        let (notify, changes) = async_channel::bounded(1);
-                        let backend = crate::ui::chat::mobile::Chats::new(api, project, notify);
+                        let (notify, changes) = async_channel::bounded(8);
+                        let backend = crate::ui::chat::mobile::Chats::new(
+                            api,
+                            project,
+                            notify,
+                            group.owner.is_some(),
+                        );
                         match Service::with_registry(Arc::new(backend), registry) {
                             Ok(service) => {
                                 group.phone.service = Some(Rc::new(service));
-                                windows.watch_phone_changes(changes, cx);
+                                windows.watch_phone_changes(connection, changes, cx);
                             }
                             Err(_) => group.phone.error = Some("Не удалось запустить подключение."),
                         }
@@ -178,13 +183,21 @@ impl WindowGroup {
         Ok(())
     }
 
-    fn watch_phone_changes(&self, changes: async_channel::Receiver<()>, cx: &mut App) {
+    fn watch_phone_changes(
+        &self,
+        connection: u64,
+        changes: async_channel::Receiver<Option<PathBuf>>,
+        cx: &mut App,
+    ) {
         let weak = Rc::downgrade(&self.0);
         cx.spawn(async move |cx| {
-            while changes.recv().await.is_ok() {
+            while let Ok(change) = changes.recv().await {
                 let Some(group) = weak.upgrade() else {
                     break;
                 };
+                if !group.borrow().core.has(connection) {
+                    break;
+                }
                 let windows: Vec<_> = group
                     .borrow()
                     .windows
@@ -192,7 +205,19 @@ impl WindowGroup {
                     .map(|(view, _)| view.clone())
                     .collect();
                 for window in windows {
-                    let _ = window.update(cx, |workspace, cx| workspace.refresh_sessions(cx));
+                    let _ = window.update(cx, |workspace, cx| {
+                        if let Some(dir) = &change {
+                            for open in workspace.chats.values() {
+                                if open.view.read(cx).session.dir == *dir
+                                    && open.view.read(cx).core_connection() == Some(connection)
+                                {
+                                    open.view.update(cx, |chat, cx| chat.load_config(cx));
+                                }
+                            }
+                        } else {
+                            workspace.refresh_sessions(cx);
+                        }
+                    });
                 }
             }
         })

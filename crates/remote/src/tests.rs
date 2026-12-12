@@ -17,6 +17,8 @@ const CHAT: &str = "synthetic";
 
 #[derive(Clone, Copy, Default)]
 struct Turn {
+    other_model: bool,
+    file_seen: bool,
     sent: bool,
     approved: bool,
     answered: bool,
@@ -112,6 +114,30 @@ impl Backend for Fixture {
         }])
     }
 
+    fn options(&self, chat: &str) -> Result<Vec<Setting>, Error> {
+        if chat != CHAT {
+            return Err(Error::NotFound);
+        }
+        Ok(vec![Setting {
+            id: "model".into(),
+            name: "Модель".into(),
+            value: if self.turn.borrow().other_model {
+                "Orion"
+            } else {
+                "Atlas"
+            }
+            .into(),
+            options: ["Atlas", "Orion"]
+                .into_iter()
+                .map(|name| SettingChoice {
+                    value: name.into(),
+                    name: name.into(),
+                    description: None,
+                })
+                .collect(),
+        }])
+    }
+
     fn watch(&self, chat: String, updates: Updates) -> Result<(), Error> {
         if chat != CHAT {
             return Err(Error::NotFound);
@@ -136,7 +162,32 @@ impl Backend for Fixture {
         let mut turn = *self.turn.borrow();
         match action {
             Action::New { .. } => return Ok(Ack::Created { chat: CHAT.into() }),
-            Action::Send { chat, text } if chat == CHAT && text == "Проба" => turn.sent = true,
+            Action::SetOption {
+                chat,
+                setting,
+                value,
+            } if chat == CHAT && setting == "model" && value == "Orion" => {
+                turn.other_model = true;
+            }
+            Action::Send { chat, text, files } if chat == CHAT && text == "Проба" => {
+                turn.file_seen = match files.as_slice() {
+                    [] => false,
+                    [file]
+                        if file.name == "test.bin"
+                            && file.kind == AttachmentKind::File
+                            && file.bytes.len() == 137_123
+                            && file
+                                .bytes
+                                .iter()
+                                .enumerate()
+                                .all(|(i, byte)| *byte == i as u8) =>
+                    {
+                        true
+                    }
+                    _ => return Err(Error::Invalid),
+                };
+                turn.sent = true
+            }
             Action::Cancel { chat, run_id } if chat == CHAT && run_id == "turn" => {
                 turn.stopped = true
             }
@@ -322,6 +373,61 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
 }
 
 #[tokio::test]
+async fn settings_and_uploads_respect_limits_and_deduplicate_the_entire_body() {
+    async fn upload(peer: &Connection, header: &Value, bytes: &[u8]) -> Value {
+        timeout(Duration::from_secs(10), async {
+            let (mut send, mut recv) = peer.open_bi().await.unwrap();
+            send.write_all(&serde_json::to_vec(header).unwrap())
+                .await
+                .unwrap();
+            send.write_all(b"\n").await.unwrap();
+            for bytes in bytes.chunks(4_001) {
+                send.write_all(bytes).await.unwrap();
+            }
+            send.finish().unwrap();
+            serde_json::from_slice(&recv.read_to_end(8192).await.unwrap()).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+    let server = local().await;
+    let client = local().await;
+    let fixture = Arc::new(Fixture::default());
+    let service = start(&server, fixture.clone(), true).await;
+    let peer = client.connect(server.addr(), ALPN).await.unwrap();
+    let options = json!({"op":"options","chat":CHAT});
+    let mut change = json!({"op":"set_option","chat":CHAT,"setting":"server","value":"Orion","id":Uuid::from_u128(1)});
+    let header = json!({"op":"send_files","chat":CHAT,"text":"Проба","id":Uuid::from_u128(2),
+        "files":[{"name":"test.bin","kind":"file","size":137_123}]});
+    assert_eq!(rpc(&peer, options.clone()).await["code"], "unauthorized");
+    assert_eq!(upload(&peer, &header, &[]).await["code"], "unauthorized");
+    assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
+    assert_eq!(
+        rpc(&peer, options.clone()).await["settings"][0]["value"],
+        "Atlas"
+    );
+    assert_eq!(rpc(&peer, change.clone()).await["code"], "invalid");
+    change["setting"] = "model".into();
+    assert_eq!(rpc(&peer, change).await["settings"][0]["value"], "Orion");
+    assert_eq!(rpc(&peer, options).await["settings"][0]["value"], "Orion");
+    let mut body: Vec<_> = (0..137_124).map(|i| i as u8).collect();
+    assert_eq!(
+        upload(&peer, &header, &body[..100]).await["code"],
+        "invalid"
+    );
+    assert_eq!(upload(&peer, &header, &body).await["code"], "invalid");
+    body.pop();
+    assert_eq!(upload(&peer, &header, &body).await["type"], "ok");
+    assert_eq!(upload(&peer, &header, &body).await["type"], "ok");
+    body[130_000] ^= 1;
+    assert_eq!(upload(&peer, &header, &body).await["code"], "invalid");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
+    assert!(fixture.turn.borrow().file_seen);
+    drop(service);
+    tokio::join!(client.close(), server.close());
+}
+
+#[tokio::test]
 async fn cancel_invitation_and_forget_are_immediate() {
     let server = local().await;
     let client = local().await;
@@ -438,7 +544,8 @@ async fn android_interop() {
     done.expect("Android peer did not finish");
     let turn = *fixture.turn.borrow();
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 4);
+    assert!(turn.other_model && turn.file_seen);
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 5);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

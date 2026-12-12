@@ -5,7 +5,7 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream},
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use tokio::{
     sync::{Semaphore, watch},
     task,
@@ -13,9 +13,9 @@ use tokio::{
 };
 
 use crate::{
-    ALPN, Ack, Backend, Error, Permit, Phase, Updates,
+    ALPN, Ack, Action, Backend, Error, Permit, Phase, Updates,
     access::Shared,
-    protocol::{MAX_FRAME, MAX_REQUEST, Reply, Request, valid_id},
+    protocol::{MAX_FRAME, Reply, Request, valid_id},
 };
 
 const HANDSHAKE: Duration = Duration::from_secs(12);
@@ -55,6 +55,7 @@ struct Host {
     access: Shared,
     backend: Arc<dyn Backend>,
     watchers: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
     requests: Arc<Semaphore>,
 }
 
@@ -70,6 +71,7 @@ pub(super) async fn accept(
         access,
         backend,
         watchers: Arc::new(Semaphore::new(WATCHERS)),
+        uploads: Arc::new(Semaphore::new(2)),
         requests: Arc::new(Semaphore::new(REQUESTS)),
     };
     let mut interval = time::interval(Duration::from_secs(1));
@@ -148,13 +150,11 @@ impl Host {
         send: &mut SendStream,
         recv: &mut RecvStream,
     ) -> Result<(), Error> {
-        let raw = timeout(IO_TIMEOUT, recv.read_to_end(MAX_REQUEST))
+        let mut header = timeout(IO_TIMEOUT, crate::upload::header(recv))
             .await
-            .map_err(|_| Error::Invalid)?
-            .map_err(|_| Error::TooLarge)?;
-        let request: Request = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
+            .map_err(|_| Error::Invalid)??;
         let peer = conn.remote_id();
-        if let Request::Pair { code, name } = request {
+        if let Request::Pair { code, name } = header.request {
             {
                 let mut access = self.access.lock().unwrap();
                 access.pair(peer, &code, &name)?;
@@ -163,9 +163,26 @@ impl Host {
             return send_frame(send, &Reply::Paired { name: "Proteus" }).await;
         }
 
-        let permit = self.access.lock().unwrap().authorize(conn)?;
+        let mut permit = self.access.lock().unwrap().authorize(conn)?;
         let backend = self.backend.clone();
-        match request {
+        let mut upload_slot = None;
+        let files = if matches!(&header.request, Request::SendFiles { .. }) {
+            upload_slot = Some(
+                self.uploads
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Busy)?,
+            );
+            tokio::select! {
+                biased;
+                _=permit.revoked()=>return Err(Error::Unauthorized),
+                payload=timeout(Duration::from_secs(120),header.attachments(recv)) => payload.map_err(|_|Error::Unavailable)??,
+            }
+        } else {
+            Vec::new()
+        };
+        match header.request {
+            Request::Options { chat } if valid_id(&chat) => self.options(chat, send, &permit).await,
             Request::Watch { chat } if valid_id(&chat) => self.watch(chat, send, permit).await,
             Request::Forget {} => {
                 let access = self.access.clone();
@@ -192,13 +209,17 @@ impl Host {
                 send_frame(send, &Reply::Chats { chats }).await
             }
             action => {
-                let (id, action) = action.action()?;
+                let (id, action) = action.action(files)?;
+                let refresh = match &action {
+                    Action::SetOption { chat, .. } => Some(chat.clone()),
+                    _ => None,
+                };
                 let slot = self
                     .requests
                     .clone()
                     .try_acquire_owned()
                     .map_err(|_| Error::Busy)?;
-                let digest = Sha256::digest(&raw).into();
+                let digest = header.digest.finalize().into();
                 let known = self.access.lock().unwrap().begin(peer, id, digest)?;
                 let ack = if let Some(ack) = known {
                     ack
@@ -210,6 +231,7 @@ impl Host {
                     // memoize it independently of ACK delivery.
                     task::spawn_blocking(move || {
                         let _slot = slot;
+                        let _upload = upload_slot;
                         token.check()?;
                         let result = backend.execute(&token, id, action);
                         let mut access = access.lock().unwrap();
@@ -221,9 +243,38 @@ impl Host {
                     .map_err(|_| Error::Unavailable)??
                 };
                 permit.check()?;
-                send_frame(send, &ack).await
+                if let Some(chat) = refresh {
+                    self.options(chat, send, &permit).await
+                } else {
+                    send_frame(send, &ack).await
+                }
             }
         }
+    }
+
+    async fn options(
+        &self,
+        chat: String,
+        send: &mut SendStream,
+        permit: &Permit,
+    ) -> Result<(), Error> {
+        let slot = self
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let backend = self.backend.clone();
+        let token = permit.clone();
+        let reply = task::spawn_blocking(move || {
+            let _slot = slot;
+            token.check()?;
+            let settings = backend.options(&chat)?;
+            Ok::<_, Error>(Reply::Options { chat, settings })
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??;
+        permit.check()?;
+        send_frame(send, &reply).await
     }
 
     async fn watch(

@@ -5,6 +5,7 @@ mod dns;
 mod protocol;
 mod remember;
 mod transport;
+mod upload;
 
 use std::{
     future::Future,
@@ -20,7 +21,9 @@ pub use access::{Device, Invitation, Permit, Phase, Route, Status};
 pub use protocol::{
     Ack, Action, Chat, Choice, Error, MAX_TEXT, Message, Prompt, Question, Role, State,
 };
+pub use protocol::{Setting, SettingChoice};
 pub use remember::TrustedDevices;
+pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;
 
 pub const ALPN: &[u8] = b"proteus/remote/1";
@@ -29,6 +32,9 @@ pub const ALPN: &[u8] = b"proteus/remote/1";
 /// supply only the narrow chat operations and recheck the permit before writes.
 pub trait Backend: Send + Sync + 'static {
     fn list(&self) -> Result<Vec<Chat>, Error>;
+    fn options(&self, _chat: &str) -> Result<Vec<Setting>, Error> {
+        Err(Error::Unsupported)
+    }
     fn watch(&self, chat: String, updates: Updates) -> Result<(), Error>;
     fn execute(&self, permit: &Permit, id: Uuid, action: Action) -> Result<Ack, Error>;
 }

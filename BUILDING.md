@@ -1,6 +1,6 @@
 # Выборочная сборка Desktop
 
-Android собирается [отдельно с помощью Gradle и NDK](android/README.md).
+Android собирается [отдельно с помощью Gradle и NDK](https://github.com/Proteus-harness/Proteus-android#readme).
 Для сборки Linux Desktop и portable Android SDK не нужен. Локальные тесты
 `proteus-remote` используют синтетический чат. Для проверки публичного
 ретранслятора запустите из корня Desktop команду
