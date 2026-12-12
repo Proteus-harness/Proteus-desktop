@@ -1,15 +1,15 @@
 //! Per-session bookmark persistence and position validation.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::Icon;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptCursor;
 use proteus_tabs::ChatKey;
 
 use crate::sessions::TurnBookmark;
 use crate::transcript::{Entry, Role};
-use crate::ui::{context::menu_button, format, kit, kit::ButtonLabel as _, prefs, tip::Tip as _};
+use crate::ui::{format, prefs};
 
 use super::{Chat, document_range, jump, loaded_user_row};
 
@@ -224,26 +224,35 @@ fn set_bookmarked(
     timeline.update(cx, |_, cx| cx.notify());
 }
 
-pub(super) fn bookmark_menu(chat: &WeakEntity<Chat>, cx: &App) -> crate::ui::context::ContextMenu {
+pub(super) fn bookmark_menu(
+    menu: PopupMenu,
+    chat: &WeakEntity<Chat>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(owner) = chat.upgrade() else {
+        return menu;
+    };
+    let key = owner.read(cx).session.key.clone();
+    if prefs::current(cx)
+        .sessions
+        .bookmarks(&key)
+        .is_none_or(|saved| saved.is_empty())
+    {
+        return menu;
+    }
     let chat = chat.clone();
-    menu_button(
-        "chat-turn-bookmarks",
-        kit::button("chat-bookmarks")
-            .icon(IconName::Bookmark)
-            .quiet(cx)
-            .xsmall()
-            .tip_text("Закладки"),
-        false,
+    menu.submenu(
+        "Закладки чата",
+        window,
+        cx,
         move |menu, _, cx| {
-            let Some(chat) = chat.upgrade() else {
-                return menu;
-            };
-            let key = &chat.read(cx).session.key;
-            let Some(bookmarks) = prefs::current(cx).sessions.bookmarks(key) else {
+            let Some(bookmarks) = prefs::current(cx).sessions.bookmarks(&key) else {
                 return menu;
             };
             bookmarks.iter().fold(menu, |menu, (&row, bookmark)| {
-                let chat = chat.downgrade();
+                let chat = chat.clone();
+                let key = key.clone();
                 let bookmark = bookmark.clone();
                 let title = if bookmark.title.is_empty() {
                     "Сообщение пользователя".into()
@@ -251,7 +260,11 @@ pub(super) fn bookmark_menu(chat: &WeakEntity<Chat>, cx: &App) -> crate::ui::con
                     bookmark.title.clone()
                 };
                 menu.item(PopupMenuItem::new(title).on_click(move |_, _, cx| {
-                    let _ = chat.update(cx, |chat, cx| jump_to_bookmark(chat, row, &bookmark, cx));
+                    let _ = chat.update(cx, |chat, cx| {
+                        if chat.session.key == key {
+                            jump_to_bookmark(chat, row, &bookmark, cx);
+                        }
+                    });
                 }))
             })
         },

@@ -158,6 +158,12 @@ fn newer_edge(start: usize, threshold: usize, mut row_visible: impl FnMut(usize)
     row_visible(last) && (start..last).all(row_visible)
 }
 
+/// Leave a gap between the 32px button, the reading column and the scrollbar.
+fn jump_fits_beside_text(viewport: Pixels, column: Pixels, rem: Pixels) -> bool {
+    let gutter = crate::ui::prefs::scaled(4. + 32. + 20.).to_pixels(rem);
+    viewport >= column + gutter * 2.
+}
+
 fn measured_timeline_rows(
     rows: Range<usize>,
     viewport: Bounds<Pixels>,
@@ -1536,13 +1542,19 @@ impl RenderOnce for ChatList {
             })
             .children(self.timeline.map(super::timeline::Timeline::gutter))
             .when_some(jump, |this, jump| {
+                let beside = jump_fits_beside_text(
+                    list_state.viewport_bounds().size.width,
+                    crate::ui::prefs::chat_width(cx),
+                    window.rem_size(),
+                );
                 this.child(
                     h_flex()
                         .absolute()
                         .left_0()
                         .right_0()
                         .bottom_3()
-                        .justify_center()
+                        .when(beside, |row| row.justify_end().pr_5())
+                        .when(!beside, |row| row.justify_center())
                         .child(motion::rise_in(
                             div().child(jump),
                             (self.id, "jump-enter"),

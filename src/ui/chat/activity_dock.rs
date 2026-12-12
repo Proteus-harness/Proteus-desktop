@@ -326,6 +326,7 @@ impl Chat {
                         .flex_wrap()
                         .max_h(prefs::scaled(96.))
                         .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
                         .gap_1()
                         .px_2()
                         .py_1()
@@ -340,7 +341,7 @@ impl Chat {
                                 .text_color(muted_foreground)
                                 .child(fade::faded(summary))
                         }))
-                        .child(h_flex().ml_auto().gap_1().children(end)),
+                        .children(end),
                 )
                 .into_any_element(),
         )

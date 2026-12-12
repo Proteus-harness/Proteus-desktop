@@ -7,6 +7,17 @@ use std::time::{Duration, Instant};
 use super::jump::JumpStatus;
 
 #[test]
+fn jump_uses_the_side_margin_only_when_the_scaled_button_fits() {
+    for scale in [0.75, 1., 1.5, 2.] {
+        let column = px(820. * scale);
+        let rem = px(16. * scale);
+        assert!(super::jump_fits_beside_text(px(942. * scale), column, rem));
+        assert!(!super::jump_fits_beside_text(px(910. * scale), column, rem));
+        assert!(!super::jump_fits_beside_text(px(420. * scale), column, rem));
+    }
+}
+
+#[test]
 fn timeline_counts_only_measured_rows_that_intersect_the_padded_viewport() {
     let bounds =
         |top, height| gpui_kit::Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));

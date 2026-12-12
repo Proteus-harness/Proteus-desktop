@@ -112,7 +112,7 @@ impl Workspace {
         let tag = slot_name(place);
         let generation = frame.generation;
         let vertical = place.is_rail();
-        let controls = place.is_composer_controls();
+        let composer = place.is_composer();
         // While an icon is dragged every gap among the others is there; the
         // open one eases to the icon's length and holds the icon itself, so
         // the icons around it slide apart and its old place closes up.
@@ -176,8 +176,11 @@ impl Workspace {
         let strip = strip
             .id(SharedString::from(format!("badge-strip-{tag}")))
             .relative()
-            .when(!controls, |strip| strip.flex_none())
-            .when(controls, |strip| {
+            .when(!composer, |strip| strip.flex_none())
+            // Each group wraps as a unit alongside the pending actions. Only
+            // a group wider than its own line needs a scrollable viewport.
+            .when(place == BadgePlace::ComposerEnd, |strip| strip.ml_auto())
+            .when(composer, |strip| {
                 strip.flex_shrink_1().min_w_0().max_w_full()
             })
             .items_center()
@@ -195,7 +198,7 @@ impl Workspace {
             .children(zone);
         // Scroll only the widget items. The shared drop surface and its reach
         // extend beyond the row and must stay outside the viewport's mask.
-        let strip = if controls {
+        let strip = if composer {
             strip.child(
                 h_flex()
                     .id("widget-strip-scroll")
@@ -203,6 +206,11 @@ impl Workspace {
                     .min_w_0()
                     .items_center()
                     .overflow_x_scroll()
+                    // The dock can itself scroll vertically to more requests.
+                    // Reserve this axis for horizontal gestures / Shift+wheel.
+                    .when(!place.is_composer_controls(), |row| {
+                        row.restrict_scroll_to_axis()
+                    })
                     .children(row),
             )
         } else {
@@ -365,6 +373,113 @@ mod tests {
         assert!(painted.siblings(place, Some("b")).eq(["a", "c"]));
         assert!(painted.siblings(place, Some("other")).eq(["a", "b", "c"]));
         assert!(make(&["a"]).siblings(place, Some("a")).next().is_none());
+    }
+
+    struct WideBadge(Rc<std::cell::Cell<Bounds<Pixels>>>);
+
+    impl Render for WideBadge {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bounds = self.0.clone();
+            div()
+                .w(px(120.))
+                .h(px(24.))
+                .on_prepaint(move |rect, _, _| bounds.set(rect))
+        }
+    }
+
+    struct NarrowDock {
+        workspace: Entity<Workspace>,
+        place: BadgePlace,
+        vertical: ScrollHandle,
+    }
+
+    impl Render for NarrowDock {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            h_flex()
+                .id("test-activity-strip")
+                .w(px(180.))
+                .h(px(44.))
+                .flex_wrap()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&self.vertical)
+                .children(self.workspace.read(cx).render_badge_strip(self.place, cx))
+                // A pending action must wrap independently of the badges.
+                .child(div().flex_none().w(px(160.)).h(px(28.)))
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn narrow_composer_groups_scroll_independently_of_vertical_requests() {
+        for place in [BadgePlace::ComposerStart, BadgePlace::ComposerEnd] {
+            let mut app = ::gpui::TestAppContext::single();
+            app.update(|cx| {
+                gpui_kit::init(cx);
+                crate::ui::theme::init(cx);
+                prefs::init_in_memory(cx);
+            });
+            let cx = app.add_empty_window();
+            let vertical = ScrollHandle::new();
+            let last = Rc::new(std::cell::Cell::new(Bounds::default()));
+            let fixture = cx.update(|window, cx| {
+                let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace.sync_visible_badges(
+                        vec![(place, "a"), (place, "b"), (place, "c")],
+                        cx,
+                        |id, cx| {
+                            let bounds = if id == "c" {
+                                last.clone()
+                            } else {
+                                Rc::default()
+                            };
+                            cx.new(|_| WideBadge(bounds)).into()
+                        },
+                    );
+                });
+                cx.new(|_| NarrowDock {
+                    workspace,
+                    place,
+                    vertical: vertical.clone(),
+                })
+            });
+            let draw = |cx: &mut ::gpui::VisualTestContext| {
+                cx.draw(point(px(0.), px(0.)), size(px(300.), px(120.)), |_, _| {
+                    fixture.clone().into_any_element()
+                });
+            };
+            draw(cx);
+            let before = last.get();
+            assert!(before.left() >= px(180.), "{place:?} needs an overflow");
+            assert!(
+                vertical.max_offset().y > px(0.),
+                "pending action should wrap"
+            );
+            let wheel = |cx: &mut ::gpui::VisualTestContext, x, y| {
+                cx.simulate_event(ScrollEvent {
+                    position: point(px(40.), px(10.)),
+                    delta: ScrollDelta::Lines(point(x, y)),
+                    ..Default::default()
+                });
+                draw(cx);
+            };
+            wheel(cx, -40., 0.);
+            let revealed = last.get();
+            assert!(
+                revealed.left() >= px(0.) && revealed.right() <= px(180.),
+                "{place:?}: {revealed:?}"
+            );
+            assert_eq!(vertical.offset().y, px(0.));
+            wheel(cx, 0., -2.);
+            assert!(vertical.offset().y < px(0.));
+            wheel(cx, 0., 2.);
+            assert_eq!(
+                last.get().left(),
+                revealed.left(),
+                "wheel must not become horizontal motion"
+            );
+            assert_eq!(vertical.offset().y, px(0.));
+        }
     }
 
     struct FixtureBadge;

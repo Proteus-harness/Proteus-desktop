@@ -32,7 +32,6 @@ use bookmarks::{bookmark_menu, marker_bookmark_item, next_bookmark_request};
 const MARK_HEIGHT: f32 = 9.;
 const TOP_INSET: f32 = 16.;
 const MAX_MARKS: usize = 64;
-const BOOKMARK_HEIGHT: f32 = 20.;
 
 pub(super) struct Timeline {
     chat: WeakEntity<Chat>,
@@ -153,7 +152,12 @@ impl Timeline {
     }
 
     fn paint_strokes(&self, window: &mut Window, cx: &App) {
-        let active = self.active.borrow();
+        // Keep tracking the real viewport while the pointer owns the
+        // highlight. Leaving a mark restores the current range immediately.
+        let active = self
+            .hovered_turn()
+            .map(|turn| turn..turn + 1)
+            .unwrap_or_else(|| self.active.borrow().clone());
         let theme = cx.theme();
         let bright = if theme.mode.is_dark() {
             white()
@@ -161,13 +165,9 @@ impl Timeline {
             theme.foreground
         };
         let muted = theme.muted_foreground.opacity(0.6);
-        let marks = self.marks();
         for (slot, bounds) in self.strokes.bounds.iter().enumerate() {
             let turn = self.strokes.first + slot;
-            let lit = active.contains(&turn)
-                || self
-                    .hovered
-                    .is_some_and(|row| turn < marks.len() && marks.at(turn) == row);
+            let lit = active.contains(&turn);
             window.paint_quad(fill(bounds.get(), if lit { bright } else { muted }));
         }
         #[cfg(test)]
@@ -405,6 +405,13 @@ impl Timeline {
         }
     }
 
+    fn hovered_turn(&self) -> Option<usize> {
+        let row = self.hovered?;
+        let marks = self.marks();
+        let turn = marks.partition_point(|&position| position < row);
+        (turn < marks.len() && marks.at(turn) == row).then_some(turn)
+    }
+
     fn marks(&self) -> TurnRows<'_> {
         TurnRows {
             saved: self
@@ -425,22 +432,17 @@ impl Render for Timeline {
         // Layout synchronizes the discrete turn range so a pixel scroll
         // within those turns can retain the marker subtree.
         let room = prefs::unscaled(self.height.unwrap_or(window.viewport_size().height), window)
-            - TOP_INSET * 2.
-            - BOOKMARK_HEIGHT;
+            - TOP_INSET * 2.;
         let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
         let marks = self.marks();
         let saved = prefs::current(cx).sessions.bookmarks(session);
-        let has_bookmarks = saved.is_some_and(|marks| !marks.is_empty());
-        if capacity.min(marks.len()) == 0 && !has_bookmarks {
+        if capacity.min(marks.len()) == 0 {
             return Empty.into_any_element();
         }
         let center = self
             .held_center
             .unwrap_or_else(|| active_center(&self.active.borrow()));
-        let hovered = self.hovered.and_then(|row| {
-            let turn = marks.partition_point(|&position| position < row);
-            (turn < marks.len() && marks.at(turn) == row).then_some(turn)
-        });
+        let hovered = self.hovered_turn();
 
         let shown = display_marks(marks.len(), capacity, center);
         let strokes = Strokes {
@@ -463,31 +465,19 @@ impl Render for Timeline {
                     cx.notify();
                 }
             }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .justify_center()
-                    .children(shown.map(|turn| {
-                        let row = marks.at(turn);
-                        marker(
-                            &self.chat,
-                            row,
-                            turn,
-                            (strokes.bounds.clone(), turn - strokes.first),
-                            hovered.map(|hovered| hovered.abs_diff(turn)),
-                            saved.is_some_and(|saved| saved.contains_key(&row)),
-                            cx,
-                        )
-                    })),
-            )
-            .child(
-                div()
-                    .h(prefs::scaled(BOOKMARK_HEIGHT))
-                    .flex_none()
-                    .when(has_bookmarks, |slot| {
-                        slot.child(bookmark_menu(&self.chat, cx))
-                    }),
-            )
+            .justify_center()
+            .children(shown.map(|turn| {
+                let row = marks.at(turn);
+                marker(
+                    &self.chat,
+                    row,
+                    turn,
+                    (strokes.bounds.clone(), turn - strokes.first),
+                    hovered.map(|hovered| hovered.abs_diff(turn)),
+                    saved.is_some_and(|saved| saved.contains_key(&row)),
+                    cx,
+                )
+            }))
             .into_any_element();
         self.strokes = strokes;
         body
@@ -655,11 +645,11 @@ fn marker(
                 jump(chat, row, cx);
             });
         })
-        .right_click_menu(move |menu, _, cx| {
-            match marker_bookmark_item(&bookmark_chat, row, ordinal, cx) {
-                Some(item) => menu.item(item),
-                None => menu,
-            }
+        .right_click_menu(move |menu, window, cx| {
+            let Some(item) = marker_bookmark_item(&bookmark_chat, row, ordinal, cx) else {
+                return menu;
+            };
+            bookmark_menu(menu.item(item), &bookmark_chat, window, cx)
         })
         .trigger_style(
             StyleRefinement::default()
@@ -895,6 +885,16 @@ mod tests {
             visual.update(|_, cx| timeline.read(cx).hovered),
             Some(target)
         );
+        visual.update(|_, cx| {
+            let state = timeline.read(cx);
+            assert_eq!(*state.rendered_active.borrow(), target..target + 1);
+            assert!(!state.active.borrow().contains(&target));
+        });
+        visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
+        tick(visual);
+        assert!(!displayed(visual).contains(&target));
+        visual.simulate_mouse_move(hit, None, Default::default());
+        tick(visual);
         visual.simulate_click(hit, Default::default());
         tick(visual);
         visual.update(|_, cx| {

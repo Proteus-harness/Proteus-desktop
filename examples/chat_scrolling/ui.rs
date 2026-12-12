@@ -20,6 +20,10 @@ mod extensions {
 }
 
 mod prefs {
+    pub fn chat_width(_: &gpui_kit::App) -> gpui_kit::Pixels {
+        gpui_kit::px(820.)
+    }
+
     pub fn scaled(value: f32) -> gpui_kit::Rems {
         gpui_kit::rems(value / 16.)
     }

@@ -2,6 +2,7 @@
 // (send readiness, retained queued drafts and focus after sending).
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -300,10 +301,10 @@ impl Render for SendButton {
         let state = self
             .state
             .expect("composer sets send state before rendering");
-        let text = if state.queues {
-            "В очередь"
+        let (icon, text) = if state.queues {
+            (Lucide::ListPlus, "Добавить в очередь")
         } else {
-            "Отправить"
+            (Lucide::ArrowUp, "Отправить")
         };
         let keys = if state.enter_sends {
             "Enter"
@@ -312,7 +313,7 @@ impl Render for SendButton {
         };
         let chat = self.chat.clone();
         kit::icon_button("send")
-            .icon(IconName::ArrowUp)
+            .icon(icon)
             .hint_keys(text, Some(keys), cx)
             .primary()
             .small()
