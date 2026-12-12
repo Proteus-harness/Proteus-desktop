@@ -91,7 +91,8 @@ pub(super) fn operation_status(
                             .into_any_element()
                         }))
                         .child(div().flex_1().min_w_0().child(text))
-                })),
+                }))
+                .map(|view| crate::ui::wheel::fades::plain(id, view, theme.background)),
         )
 }
 

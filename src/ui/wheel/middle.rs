@@ -6,6 +6,7 @@ use std::time::Instant;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use super::fades;
 use crate::ui::prefs;
 
 const MAX_SPEED: f32 = 9000.;
@@ -277,18 +278,28 @@ impl Target {
 /// Use the same handle as the standard scrollable wrapper. Its scrollbar,
 /// gutter, wheel and keyboard navigation retain their ordinary behavior.
 #[derive(IntoElement)]
-struct Column<E: InteractiveElement + Styled + ParentElement + Element + 'static> {
+pub(in crate::ui) struct Column<E: InteractiveElement + Styled + ParentElement + Element + 'static>
+{
     id: ElementId,
     content: Scrollable<E>,
+    background: Option<Hsla>,
 }
 
 pub(in crate::ui) fn column<E: InteractiveElement + Styled + ParentElement + Element + 'static>(
     id: impl Into<ElementId>,
     content: Scrollable<E>,
-) -> impl IntoElement {
+) -> Column<E> {
     Column {
         id: id.into(),
         content,
+        background: None,
+    }
+}
+
+impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> Column<E> {
+    pub(in crate::ui) fn fade_on(mut self, color: Hsla) -> Self {
+        self.background = Some(color);
+        self
     }
 }
 
@@ -303,6 +314,7 @@ impl<E: InteractiveElement + Styled + ParentElement + Element + 'static> RenderO
             self.content.id(self.id).with_scroll_handle(&handle),
             Target::Area(handle),
         )
+        .fade_on(self.background.unwrap_or_else(|| cx.theme().background))
     }
 }
 
@@ -313,6 +325,8 @@ pub(in crate::ui) struct Area<E: InteractiveElement + ParentElement + IntoElemen
     id: ElementId,
     element: E,
     target: Target,
+    background: Option<Hsla>,
+    scrollbar: bool,
 }
 
 pub(in crate::ui) fn area<E: InteractiveElement + ParentElement + IntoElement + 'static>(
@@ -324,11 +338,40 @@ pub(in crate::ui) fn area<E: InteractiveElement + ParentElement + IntoElement + 
         id: id.into(),
         element,
         target,
+        background: None,
+        scrollbar: true,
     }
 }
 
 impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce for Area<E> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let background = self.background.unwrap_or_else(|| cx.theme().background);
+        let scrollbar = self.scrollbar;
+        let target = self.target.clone();
+        let element = self.with_hold(window, cx);
+        match target {
+            Target::List(handle) => fades::tracked(element, handle, background, scrollbar),
+            Target::Rows(handle) => fades::tracked(element, handle, background, scrollbar),
+            Target::Area(handle) => fades::tracked(element, handle, background, scrollbar),
+            // Editor paints inside its own scrollbar presentation. Its synthetic
+            // blank tail is not a row and must not cause a bottom fade.
+            Target::Editor(_) => element.into_any_element(),
+        }
+    }
+}
+
+impl<E: InteractiveElement + ParentElement + IntoElement + 'static> Area<E> {
+    pub(in crate::ui) fn fade_on(mut self, color: Hsla) -> Self {
+        self.background = Some(color);
+        self
+    }
+
+    pub(in crate::ui) fn without_scrollbar(mut self) -> Self {
+        self.scrollbar = false;
+        self
+    }
+
+    fn with_hold(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state((self.id, "middle-hold"), cx, |_, _| Hold::default());
         let press = state.downgrade();
         let element = self

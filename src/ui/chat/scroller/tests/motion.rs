@@ -47,6 +47,77 @@ fn draw(cx: &mut VisualTestContext, view: &Entity<Rows>) {
 }
 
 #[test]
+fn scroll_fades_include_unloaded_history_but_exclude_the_reading_gap() {
+    use crate::ui::wheel::fades::Edges;
+
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 0,
+            rows: 20,
+            total: 20,
+        },
+        ListOffset::default(),
+        |_| 100.,
+    );
+    let edges = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).scroll_fades());
+    assert_eq!(
+        edges(cx),
+        Edges {
+            top: false,
+            bottom: true
+        }
+    );
+    cx.update(|_, cx| state.read(cx).list.scroll_by(px(150.)));
+    draw(cx, &view);
+    assert_eq!(
+        edges(cx),
+        Edges {
+            top: true,
+            bottom: true
+        }
+    );
+    cx.update(|_, cx| {
+        state.update(cx, |state, _| {
+            state.set_reading_gap(px(120.));
+            state.list.scroll_to_end();
+        });
+    });
+    draw(cx, &view);
+    draw(cx, &view);
+    assert_eq!(
+        edges(cx),
+        Edges {
+            top: true,
+            bottom: false
+        }
+    );
+    cx.update(|_, cx| {
+        state.update(cx, |state, _| {
+            state.scrollbar.set_range(
+                Some(HistoryRange {
+                    start: 20,
+                    rows: 20,
+                    total: 80,
+                }),
+                false,
+            );
+            state.list.scroll_to(ListOffset::default());
+        });
+    });
+    draw(cx, &view);
+    assert_eq!(
+        edges(cx),
+        Edges {
+            top: true,
+            bottom: true
+        }
+    );
+}
+
+#[test]
 fn a_long_upward_burst_keeps_every_pixel_across_unknown_tall_and_folded_rows() {
     // The first four measured rows add up to *exactly* one overdraw.
     // Everything above them initially contributes zero to the native offset.

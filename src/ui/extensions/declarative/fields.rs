@@ -656,6 +656,7 @@ impl DeclarativeView {
                     }
                     _ => {
                         let owner = embedded.then(|| cx.weak_entity());
+                        let document = self.is_document();
                         let editor = cx.new(|cx| {
                             let mut editor = EditorState::new(window, cx)
                                 .language(language.clone())
@@ -680,6 +681,13 @@ impl DeclarativeView {
                                         owner,
                                         id.clone(),
                                         cx.entity_id(),
+                                    ),
+                                ));
+                            } else {
+                                editor.set_scrollbar_renderer(Some(
+                                    super::code_geometry::standalone_editor_scrollbar(
+                                        cx.weak_entity(),
+                                        document,
                                     ),
                                 ));
                             }

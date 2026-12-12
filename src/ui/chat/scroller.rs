@@ -24,6 +24,7 @@ use super::row_layout::RowContext;
 use crate::ui::floor::TailFloor;
 use crate::ui::kit::SelectionCopyMenu as _;
 use crate::ui::motion;
+use crate::ui::wheel::fades;
 
 #[path = "scroller/footer.rs"]
 mod footer;
@@ -1482,6 +1483,7 @@ impl RenderOnce for ChatList {
         let selection = self.state.clone();
         let laid_out_scrollbar = scrollbar.clone();
         let laid_out_scroller = self.state.downgrade();
+        let background = cx.theme().background;
         let viewport_origin = list_state.viewport_bounds().origin;
         let drag_list = list_state.clone();
         let jump = self.state.update(cx, |state, cx| {
@@ -1578,11 +1580,13 @@ impl RenderOnce for ChatList {
                                 let settle_seek = laid_out_scrollbar.did_layout();
                                 // Read row bounds after layout so the list owner can
                                 // reuse its rows for scroll-only frames.
-                                let (jump_visibility, startup_fill) = laid_out_scroller
+                                let (edges, jump_visibility, startup_fill) = laid_out_scroller
                                     .read_with(cx, |state, _| {
-                                        let visible = state.scrolled_up();
+                                        let edges = state.scroll_fades();
                                         (
-                                            (visible != state.show_jump).then_some(visible),
+                                            edges,
+                                            (edges.bottom != state.show_jump)
+                                                .then_some(edges.bottom),
                                             matches!(state.startup_fill, StartupFill::Measure(_)),
                                         )
                                     })
@@ -1607,8 +1611,11 @@ impl RenderOnce for ChatList {
                                         });
                                     });
                                 }
+                                edges
                             },
-                            |_, _, _, _| {},
+                            move |bounds, edges, window, _| {
+                                fades::paint(bounds, edges, background, fades::CHAT, window);
+                            },
                         )
                         .absolute()
                         .top_0()
@@ -1619,9 +1626,6 @@ impl RenderOnce for ChatList {
             )
             .when_some(middle_marker, |this, marker| {
                 this.child(middle::indicator(marker, viewport_origin, window, cx))
-            })
-            .when(scrolled_up, |this| {
-                this.child(footer::edge_fade(cx.theme().background))
             })
             .children(self.timeline.map(super::timeline::Timeline::gutter))
             .when_some(jump, |this, jump| {

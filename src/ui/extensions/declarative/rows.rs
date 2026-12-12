@@ -241,6 +241,8 @@ impl<K: Kind> Render for Rows<K> {
             self.kind.frame(frame, cx),
             crate::ui::wheel::middle::Target::Rows(self.scroll.clone()),
         )
+        .fade_on(super::view::list_background(&self.view, cx))
+        .without_scrollbar()
     }
 }
 

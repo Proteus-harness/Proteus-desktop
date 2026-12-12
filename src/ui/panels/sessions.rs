@@ -373,7 +373,8 @@ impl Workspace {
             "session-list",
             list,
             crate::ui::wheel::middle::Target::List(scroll),
-        );
+        )
+        .fade_on(cx.theme().sidebar);
         v_flex().size_full().children(catalog_notice).child(list)
     }
 

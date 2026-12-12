@@ -289,6 +289,7 @@ impl SettingsView {
                     .overflow_y_scrollbar()
                     .vertical_gutter(rems(0.5), rems(1.)),
                 )
+                .fade_on(theme.sidebar)
             } else {
                 crate::ui::wheel::middle::column(
                     "settings-search-hits",
@@ -296,6 +297,7 @@ impl SettingsView {
                         .overflow_y_scrollbar()
                         .vertical_gutter(rems(0.5), rems(1.)),
                 )
+                .fade_on(theme.sidebar)
             })
             .map(|nav| {
                 h_flex()

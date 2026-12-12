@@ -26,6 +26,12 @@ pub(super) struct WillResize;
 
 impl EventEmitter<WillResize> for DeclarativeView {}
 
+pub(super) fn list_background(view: &WeakEntity<DeclarativeView>, cx: &App) -> Hsla {
+    view.upgrade()
+        .map(|view| view.read(cx).scroll_background(cx))
+        .unwrap_or_else(|| cx.theme().background)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Reset {
     Restart,
@@ -340,6 +346,14 @@ impl DeclarativeView {
 
     pub(super) fn is_document(&self) -> bool {
         self.surface == SurfaceKind::Document
+    }
+
+    pub(super) fn scroll_background(&self, cx: &App) -> Hsla {
+        match self.surface {
+            SurfaceKind::Panel => cx.theme().sidebar,
+            SurfaceKind::Popup => cx.theme().popover,
+            _ => cx.theme().background,
+        }
     }
 
     pub(super) fn is_embedded_content(&self) -> bool {
@@ -887,9 +901,21 @@ impl Render for DeclarativeView {
         } else {
             let id = ElementId::Name(format!("declarative-scroll-{}", self.view).into());
             if self.surface == SurfaceKind::Popup {
-                view.overflow_y_scrollbar().id(id).into_any_element()
+                let scroll = window
+                    .use_keyed_state((id.clone(), "popup-scroll"), cx, |_, _| ScrollHandle::new());
+                let scroll = scroll.read(cx).clone();
+                crate::ui::wheel::fades::tracked(
+                    view.overflow_y_scrollbar()
+                        .id(id)
+                        .with_scroll_handle(&scroll),
+                    scroll,
+                    self.scroll_background(cx),
+                    true,
+                )
             } else {
-                crate::ui::wheel::middle::column(id, view.overflow_y_scrollbar()).into_any_element()
+                crate::ui::wheel::middle::column(id, view.overflow_y_scrollbar())
+                    .fade_on(self.scroll_background(cx))
+                    .into_any_element()
             }
         }
     }

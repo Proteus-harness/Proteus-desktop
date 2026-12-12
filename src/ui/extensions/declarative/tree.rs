@@ -474,6 +474,8 @@ impl Render for Tree {
                 frame,
                 crate::ui::wheel::middle::Target::List(self.list.clone()),
             )
+            .fade_on(super::view::list_background(&self.view, cx))
+            .without_scrollbar()
             .into_any_element()
         }
     }

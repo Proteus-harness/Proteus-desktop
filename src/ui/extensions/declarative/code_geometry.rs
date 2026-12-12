@@ -335,6 +335,56 @@ fn editor_scrollbar(context: EditorScrollbarContext, _: &mut Window, cx: &mut Ap
         .into_any_element()
 }
 
+/// The editor owns its scroll position, including extra blank space after
+/// the last line. The text paints before this layer, so the current line
+/// height and wrap count are already cached even if the caret is offscreen.
+pub(super) fn standalone_editor_scrollbar(
+    editor: WeakEntity<EditorState>,
+    document: bool,
+) -> EditorScrollbarRenderer {
+    use crate::ui::wheel::fades;
+    std::rc::Rc::new(move |context, _, cx| {
+        let background = if document {
+            cx.theme().background
+        } else {
+            cx.theme().muted
+        };
+        let viewport = context.scroll_viewport_size().height;
+        let editor = editor.clone();
+        let scrollbar = Scrollbar::new(&context)
+            .axis(context.axis())
+            .viewport_from_layout();
+        div()
+            .relative()
+            .size_full()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let Some(editor) = editor.upgrade() else {
+                            return;
+                        };
+                        let state = editor.read(cx);
+                        let Some(line) = state.line_height() else {
+                            return;
+                        };
+                        let edges = fades::Edges::from_editor(
+                            viewport.into(),
+                            line.into(),
+                            state.display_map().wrap_row_count(),
+                            state.scroll_offset().y.into(),
+                        );
+                        fades::paint(bounds, edges, background, fades::PANEL, window);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(scrollbar)
+            .into_any_element()
+    })
+}
+
 /// The plain source uses a native ScrollHandle. Read it during prepaint,
 /// after layout, rather than introducing a one-frame overflow observer.
 pub(super) fn source_fades(handle: ScrollHandle, track: Pixels, cx: &App) -> impl IntoElement {

@@ -14,6 +14,76 @@ struct Fence {
     measured: Rc<Cell<Pixels>>,
 }
 
+struct Document(Entity<EditorState>);
+
+impl Render for Document {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(360.)).h(px(160.)).child(
+            code_block::readonly_editor(&self.0, cx)
+                .bg(cx.theme().background)
+                .h_full(),
+        )
+    }
+}
+
+#[::core::prelude::v1::test]
+fn scroll_fades_in_the_file_view_count_source_rows_and_ignore_the_editor_margin() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let (document, cx) = app.add_window_view(|window, cx| {
+        Document(cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .rows(1)
+                .line_number(true)
+                .soft_wrap(false)
+                .scroll_beyond_last_line(Some(20));
+            editor.set_readonly(true, cx);
+            editor
+                .set_scrollbar_renderer(Some(standalone_editor_scrollbar(cx.weak_entity(), true)));
+            editor.set_value("one line", window, cx);
+            editor
+        }))
+    });
+    let editor = document.read_with(cx, |document, _| document.0.clone());
+    let draw = |cx: &mut ::gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let color = cx.theme().background;
+            let clear = color.opacity(0.);
+            let has = |a: Hsla, b: Hsla| {
+                let gradient =
+                    linear_gradient(180., linear_color_stop(a, 0.), linear_color_stop(b, 1.));
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == gradient)
+            };
+            (has(color, clear), has(clear, color))
+        })
+    };
+    cx.run_until_parked();
+    assert_eq!(draw(cx), (false, false));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_value("sample\n".repeat(60), window, cx);
+            editor.set_scroll_offset(Point::default(), cx);
+        });
+    });
+    assert_eq!(draw(cx), (false, true));
+    for (position, bottom) in [(-100., true), (-20_000., false)] {
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_scroll_offset(point(px(0.), px(position)), cx)
+            });
+        });
+        assert_eq!(draw(cx), (true, bottom));
+    }
+}
+
 impl Render for Fence {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = Width::Editor(self.editor.clone(), true);

@@ -3,8 +3,8 @@
 
 use gpui_kit::*;
 
-use super::{ChatScroller, SETTLED};
-use crate::ui::prefs;
+use super::{ChatScroller, EDGE, SETTLED};
+use crate::ui::wheel::fades::Edges;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::ui::chat) struct FooterState {
@@ -21,6 +21,21 @@ impl FooterState {
 }
 
 impl ChatScroller {
+    /// Read the current anchor after list layout. Earlier pages count even
+    /// when the first resident item sits exactly at the viewport's top.
+    /// The lower edge shares the jump button's test: a retained floor or a
+    /// reading gap by itself must never cover the final line.
+    pub(super) fn scroll_fades(&self) -> Edges {
+        let anchor = self.list.logical_scroll_top();
+        Edges {
+            top: self.row_count() > 0
+                && (self.scrollbar.document_start() > 0
+                    || anchor.item_ix > 0
+                    || anchor.offset_in_item > EDGE + SETTLED),
+            bottom: self.scrolled_up(),
+        }
+    }
+
     pub(super) fn set_reading_gap(&mut self, gap: Pixels) -> bool {
         if self.reading_gap == gap {
             return false;
@@ -81,22 +96,4 @@ impl ChatScroller {
         self.dirty = true;
         true
     }
-}
-
-/// Only drawn when content continues below the viewport. At the natural end
-/// there is no mask over the final line, timestamp or thinking caption.
-/// The scroll viewport reaches the input. Reading space lives in its final
-/// row, so the full gradient remains at the input edge when browsing history.
-pub(super) fn edge_fade(background: Hsla) -> Div {
-    div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .h(prefs::scaled(32.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(background.opacity(0.), 0.),
-            linear_color_stop(background, 1.),
-        ))
 }

@@ -311,15 +311,21 @@ impl DeclarativeView {
                             | Node::Diff { .. }
                             | Node::Terminal { .. } => column.child(element),
                             // Ordinary content scrolls inside its own column.
-                            _ => column.child(
-                                v_flex()
-                                    .id(SharedString::from(format!("split-{path}")))
+                            _ => {
+                                let id = SharedString::from(format!("split-{path}"));
+                                let scroll = v_flex()
+                                    .id(id.clone())
                                     .size_full()
                                     .overflow_y_scroll()
                                     .p_3()
                                     .gap_3()
-                                    .child(element),
-                            ),
+                                    .child(element);
+                                column.child(crate::ui::wheel::fades::plain(
+                                    id,
+                                    scroll,
+                                    self.scroll_background(cx),
+                                ))
+                            }
                         }
                     }))
                     .into_any_element()

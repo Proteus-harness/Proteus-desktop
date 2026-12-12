@@ -567,7 +567,14 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                 }
                 body.child(header)
             })
-            .when(count > 0, |body| body.child(rows))
+            .when(count > 0, |body| {
+                body.child(crate::ui::wheel::fades::tracked(
+                    rows,
+                    self.scroll.clone(),
+                    cx.theme().popover,
+                    false,
+                ))
+            })
             .when(count == 0, |body| {
                 body.child(
                     div()
