@@ -6821,7 +6821,7 @@ dependencies = [
 [[package]]
 name = "proteus-content-types"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=244cb84ad741b26c08a3d220fcfa34550f187600#244cb84ad741b26c08a3d220fcfa34550f187600"
+source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=d4783815053a317a678614167eb8ad1d60f321eb#d4783815053a317a678614167eb8ad1d60f321eb"
 dependencies = [
  "proteus-kernel-contracts",
  "serde",
@@ -6831,7 +6831,7 @@ dependencies = [
 [[package]]
 name = "proteus-contracts"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=244cb84ad741b26c08a3d220fcfa34550f187600#244cb84ad741b26c08a3d220fcfa34550f187600"
+source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=d4783815053a317a678614167eb8ad1d60f321eb#d4783815053a317a678614167eb8ad1d60f321eb"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6862,7 +6862,7 @@ dependencies = [
 [[package]]
 name = "proteus-kernel"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=244cb84ad741b26c08a3d220fcfa34550f187600#244cb84ad741b26c08a3d220fcfa34550f187600"
+source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=d4783815053a317a678614167eb8ad1d60f321eb#d4783815053a317a678614167eb8ad1d60f321eb"
 dependencies = [
  "proteus-kernel-contracts",
  "tokio",
@@ -6871,7 +6871,7 @@ dependencies = [
 [[package]]
 name = "proteus-kernel-contracts"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=244cb84ad741b26c08a3d220fcfa34550f187600#244cb84ad741b26c08a3d220fcfa34550f187600"
+source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=d4783815053a317a678614167eb8ad1d60f321eb#d4783815053a317a678614167eb8ad1d60f321eb"
 dependencies = [
  "serde",
  "serde_json",
@@ -6881,7 +6881,7 @@ dependencies = [
 [[package]]
 name = "proteus-model-contracts"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=244cb84ad741b26c08a3d220fcfa34550f187600#244cb84ad741b26c08a3d220fcfa34550f187600"
+source = "git+https://github.com/Proteus-harness/Proteus-core.git?rev=d4783815053a317a678614167eb8ad1d60f321eb#d4783815053a317a678614167eb8ad1d60f321eb"
 dependencies = [
  "serde",
 ]
