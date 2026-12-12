@@ -24,6 +24,19 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def generation(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def verify_inputs(generations):
+    # Republishing a portable can replace its mapped files even with identical
+    # bytes. Check identity outside each measurement, not SHA-256 in the loop.
+    for path, expected in generations.items():
+        if generation(path) != expected:
+            raise RuntimeError(f'native-history input changed during benchmark: {path}')
+
+
 def require_single_journal(config, journal):
     sessions = config / 'sessions'
     if (sessions.resolve() != sessions or journal.resolve() != journal
@@ -428,13 +441,15 @@ def main():
     assert os.environ.get('WAYLAND_DISPLAY'), 'launch through background-gui exec/run'
     sys.path.insert(0, str(args.core_source / 'examples/performance/common'))
     args.output.mkdir(parents=True, exist_ok=False)
+    binaries = {name: getattr(args, name) for name in ('native', 'core', 'module', 'storage', 'seeder')}
+    sources = (Path(__file__).resolve(), args.core_source/'examples/performance/common/proc_sampler.py',
+               args.core_source/'examples/performance/history-scale/verify.py',
+               args.core_source/'examples/performance/history-scale/journal.py')
+    generations = {path: generation(path) for path in (*binaries.values(), *sources)}
+    digests = {path: sha(path) for path in generations}
     save(args.output / 'manifest.json', dict(
-        binaries={name: dict(path=str(getattr(args,name)), sha256=sha(getattr(args,name)))
-                  for name in ('native', 'core', 'module', 'storage', 'seeder')},
-        harness_sources={str(path):sha(path) for path in (
-            Path(__file__).resolve(), args.core_source/'examples/performance/common/proc_sampler.py',
-            args.core_source/'examples/performance/history-scale/verify.py',
-            args.core_source/'examples/performance/history-scale/journal.py')},
+        binaries={name: dict(path=str(path), sha256=digests[path]) for name, path in binaries.items()},
+        harness_sources={str(path): digests[path] for path in sources},
         parameters={k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},
         os_cache='warm/uncontrolled; no global cache dropping',
         clock='native stage elapsed from process.start; external observed readiness is polling upper bound',
@@ -460,6 +475,7 @@ def main():
                 seed_command.append(str(model_rows))
             if args.append_chunk_rows is not None:
                 seed_command.extend(('--append-chunk-rows', str(args.append_chunk_rows)))
+            verify_inputs(generations)
             seed = subprocess.run(seed_command, env=seed_env, capture_output=True, text=True, check=True)
             seed_info = json.loads(seed.stdout)
             save(case / 'seed.json', seed_info)
@@ -480,7 +496,9 @@ def main():
             expected.pop('ids')
             history_rows = expected['model_history_rows'] if model_rows is not None else None
             for restart in (False, True):
+                verify_inputs(generations)
                 target, result = run_case(args, case, workspace, config, restart, expected, journal)
+                verify_inputs(generations)
                 save_case_report(args.output, target, result, results, messages=count,
                                  repeat=repeat, model_history_rows=history_rows)
                 print(json.dumps(dict(messages=count, repeat=repeat, cache=result['cache'],

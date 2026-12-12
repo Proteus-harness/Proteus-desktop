@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::*;
+use proteus_contracts::app_protocol::http::SessionOpened;
 use proteus_contracts::app_protocol::{AppSessionSummary, AppTranscriptPage};
 
 use super::chat::{Chat, ChatEvent, ComposerExtras, ComposerSlot};
@@ -88,7 +89,6 @@ impl Workspace {
         let key = ChatKey::Proteus(dir.clone());
         self.select_chat_space(&key, cx);
         let id = self.insert_chat(dir, window, cx);
-        let pane = pane.filter(|pane| self.layout.pane(*pane).is_some());
         self.show_tab_in(&id, pane, window, cx);
     }
 
@@ -392,13 +392,26 @@ impl Workspace {
             cx,
             move |api| api.new_session(source.as_deref(), Some(&project)),
             move |this, opened, window, cx| {
-                this.session_projects
-                    .insert(opened.session_dir.clone(), opened.workspace_path);
-                if this.finish_chat_creation(&creation) {
-                    this.add_chat(opened.session_dir, pane, window, cx);
-                }
+                this.accept_created_chat(&creation, opened, pane, window, cx);
             },
         );
+    }
+
+    /// Even a superseded request creates a session. Remember its project,
+    /// but only switch tabs if this is still the requested destination.
+    pub(super) fn accept_created_chat(
+        &mut self,
+        creation: &CreationTicket,
+        opened: SessionOpened,
+        pane: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_projects
+            .insert(opened.session_dir.clone(), opened.workspace_path);
+        if self.finish_chat_creation(creation) {
+            self.add_chat(opened.session_dir, pane, window, cx);
+        }
     }
 
     pub(super) fn begin_chat_creation(&mut self) -> CreationTicket {

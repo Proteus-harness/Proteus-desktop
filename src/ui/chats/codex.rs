@@ -157,7 +157,6 @@ impl Workspace {
                     let key = ChatKey::Codex(opened.handle.thread_id().to_owned());
                     this.select_chat_space(&key, cx);
                     let id = this.insert_codex_chat(opened, true, window, cx);
-                    let pane = pane.filter(|pane| this.layout.pane(*pane).is_some());
                     this.show_tab_in(&id, pane, window, cx);
                 } else {
                     // Creation still succeeds, but a newer destination wins.

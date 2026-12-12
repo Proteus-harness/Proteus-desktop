@@ -8,7 +8,7 @@ import tomllib
 from unittest.mock import patch
 
 from run import (check_snapshot, process_group, canonical_files, validate_canonical, profile, storage_binary,
-                 idle_cpu, idle_medians, observe_readiness, save_case_report, traces)
+                 generation, verify_inputs, idle_cpu, idle_medians, observe_readiness, save_case_report, traces)
 
 
 class ProcessGroups(unittest.TestCase):
@@ -176,6 +176,18 @@ class SnapshotValidation(unittest.TestCase):
 
 
 class CaseReports(unittest.TestCase):
+    def test_republished_worker_invalidates_the_measured_generation_even_with_equal_bytes(self):
+        with TemporaryDirectory() as directory:
+            worker = Path(directory) / 'storage'
+            worker.write_bytes(b'fixture')
+            before = {worker: generation(worker)}
+            replacement = worker.with_name('next')
+            replacement.write_bytes(worker.read_bytes())
+            verify_inputs(before)
+            replacement.replace(worker)
+            with self.assertRaisesRegex(RuntimeError, 'input changed.*storage'):
+                verify_inputs(before)
+
     def test_standalone_case_and_aggregate_publish_the_same_result(self):
         for history_rows in (None, 7):
             with self.subTest(history_rows=history_rows), TemporaryDirectory() as directory:

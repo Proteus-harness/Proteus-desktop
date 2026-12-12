@@ -176,16 +176,11 @@ impl Workspace {
         if project == self.workspace_path {
             return self.start_chat(None, None, window, cx);
         }
-        let source = self
-            .sessions
-            .iter()
-            .filter(|summary| {
-                summary.workspace_path == project
-                    && summary.parent.is_none()
-                    && matches!(summary.key, ChatKey::Proteus(_))
-            })
-            .max_by_key(|summary| summary.updated_at_ms)
-            .and_then(|summary| summary.key.proteus_dir().map(Path::to_path_buf));
+        // Inherit from the same main chat folder navigation picks, including ties.
+        let source = match latest_main_session(&self.sessions, &project, AgentKind::Proteus) {
+            Some(ChatKey::Proteus(path)) => Some(path),
+            _ => None,
+        };
         self.start_chat(source, Some(project), window, cx)
     }
 
@@ -213,11 +208,7 @@ impl Workspace {
                 api.new_session(source.as_deref(), workspace.as_deref())
             },
             move |this, opened, window, cx| {
-                this.session_projects
-                    .insert(opened.session_dir.clone(), opened.workspace_path);
-                if this.finish_chat_creation(&creation) {
-                    this.add_chat(opened.session_dir, None, window, cx);
-                }
+                this.accept_created_chat(&creation, opened, None, window, cx);
             },
         );
     }

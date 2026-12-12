@@ -175,7 +175,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let can_split = self.can_split(window, cx);
+        let can_split = self.auto_split_for(id, cx);
         self.update_tabs(cx, |tabs| {
             if open.preview {
                 tabs.open_preview(id, can_split);
@@ -198,7 +198,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let can_split = self.can_split(window, cx);
+        let can_split = self.auto_split_for(id, cx);
         self.update_tabs(cx, |tabs| {
             match pane {
                 Some(pane) => tabs.open_in(id, pane, can_split),
@@ -209,13 +209,15 @@ impl Workspace {
         self.focus_tab(id, window, cx);
     }
 
-    /// Whether a pane is wide enough to split off a new one.
-    fn can_split(&self, _window: &Window, cx: &App) -> impl Fn(PaneId) -> bool + use<> {
-        let scale = prefs::scale(cx);
+    /// Only documents can trigger an automatic split. Opening a chat never
+    /// asks for the pane width, so it needs no second layout snapshot.
+    fn auto_split_for(&self, tab: &str, cx: &App) -> impl Fn(PaneId) -> bool + use<> {
         let rects = self
             .tab_area
             .get()
+            .filter(|_| !tabs::is_chat(tab))
             .map(|area| {
+                let scale = prefs::scale(cx);
                 self.tab_layout(cx).rects_spaced(
                     area.width.as_f32() / scale,
                     area.height.as_f32() / scale,
@@ -465,11 +467,13 @@ mod available_area_tests {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             workspace.update(cx, |workspace, cx| {
                 let pane = workspace.layout.focused;
-                assert!(!workspace.can_split(window, cx)(pane));
+                assert!(!workspace.auto_split_for("files:main.rs", cx)(pane));
                 workspace.tab_area.set(Some(size(px(660.), px(600.))));
-                assert!(!workspace.can_split(window, cx)(pane));
+                assert!(!workspace.auto_split_for("files:main.rs", cx)(pane));
                 workspace.tab_area.set(Some(size(px(900.), px(600.))));
-                assert!(workspace.can_split(window, cx)(pane));
+                assert!(workspace.auto_split_for("files:main.rs", cx)(pane));
+                assert!(!workspace.auto_split_for("chat:/session", cx)(pane));
+                assert!(!workspace.auto_split_for("codex:thread", cx)(pane));
             });
         });
     }

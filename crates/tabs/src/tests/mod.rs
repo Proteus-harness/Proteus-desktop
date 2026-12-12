@@ -134,8 +134,13 @@ fn retain_drops_gone_chats_and_documents() {
     let mut layout = with_chat();
     layout.open(B, |_| false);
     layout.open("files", |_| true);
+    let requested = layout.pane_of("files").unwrap();
     layout.retain(|id| id != B && id != "files");
     assert_eq!(shape(&layout), "0[a*]");
+
+    // The requested pane can disappear before chat creation finishes.
+    layout.open_in(B, requested, |_| false);
+    assert_eq!(shape(&layout), "0[a, b*]");
     layout.retain(|_| false);
     assert_eq!(shape(&layout), "0[]");
 }
