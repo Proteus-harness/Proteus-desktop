@@ -14,6 +14,7 @@ use crate::{
     Overflow, Pixels, Point, ScrollDelta, ScrollEvent, Size, Style, StyleRefinement, Styled,
     Window, point, px, size,
 };
+use gpui_util::collections::FxHashMap;
 use refineable::Refineable as _;
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 use sum_tree::{Bias, Cursor, SumTree};
@@ -238,7 +239,13 @@ struct LayoutItemsResponse {
     max_item_width: Pixels,
     scroll_top: ListOffset,
     item_layouts: VecDeque<ItemLayout>,
+    measured_overdraw: MeasuredOverdraw,
 }
+
+pub(crate) type MeasuredOverdraw = FxHashMap<usize, (Pixels, AnyElement)>;
+
+// Bound temporary element storage even when many tiny rows fit in the overdraw.
+const MAX_REUSABLE_OVERDRAW_ROWS: usize = 32;
 
 struct ItemLayout {
     index: usize,
@@ -1221,6 +1228,9 @@ impl StateInner {
         let old_items = self.items.clone();
         let mut measured_items = VecDeque::new();
         let mut item_layouts = VecDeque::new();
+        let mut measured_overdraw = MeasuredOverdraw::default();
+        let keep_overdraw = available_width.is_some()
+            && crate::fast::layers::lists::prepainting_list(window, &self.version);
         let mut rendered_height = padding.top;
         let mut max_item_width = px(0.);
         let mut scroll_top = self.logical_scroll_top();
@@ -1298,6 +1308,12 @@ impl StateInner {
                     if item.contains_focused(window, cx) {
                         rendered_focused_item = true;
                     }
+                } else if keep_overdraw
+                    && ready
+                    && element_size.height > Pixels::ZERO
+                    && measured_overdraw.len() < MAX_REUSABLE_OVERDRAW_ROWS
+                {
+                    measured_overdraw.insert(item_index, (element_size.height, element));
                 }
                 (element_size, ready)
             };
@@ -1406,21 +1422,30 @@ impl StateInner {
             while leading_overdraw < self.overdraw {
                 cursor.prev();
                 if let Some(item) = cursor.item() {
-                    let size = if let ListItem::Measured { size, .. } = item {
-                        *size
+                    let row = cursor.start().0;
+                    let (size, ready) = if let ListItem::Measured { size, .. } = item {
+                        (*size, self.is_item_ready(row, cx))
                     } else {
-                        let mut element = render_item(cursor.start().0, window, cx);
-                        crate::fast::layout_key::layout_as_list_item(
+                        let mut element = render_item(row, window, cx);
+                        let size = crate::fast::layout_key::layout_as_list_item(
                             &mut element,
-                            cursor.start().0,
+                            row,
                             available_item_space,
                             window,
                             cx,
-                        )
+                        );
+                        let ready = self.is_item_ready(row, cx);
+                        if keep_overdraw
+                            && ready
+                            && size.height > Pixels::ZERO
+                            && measured_overdraw.len() < MAX_REUSABLE_OVERDRAW_ROWS
+                        {
+                            measured_overdraw.insert(row, (size.height, element));
+                        }
+                        (size, ready)
                     };
 
                     leading_overdraw += size.height;
-                    let ready = self.is_item_ready(cursor.start().0, cx);
                     measured_items.push_front(item.with_measurement(size, ready));
                     if !ready {
                         break;
@@ -1457,6 +1482,8 @@ impl StateInner {
             while let Some(item) = cursor.item() {
                 if item.contains_focused(window, cx) {
                     let item_index = cursor.start().0;
+                    // The focused row must be laid out and prepainted as before.
+                    measured_overdraw.remove(&item_index);
                     let mut element = render_item(cursor.start().0, window, cx);
                     let size = crate::fast::layout_key::layout_as_list_item(
                         &mut element,
@@ -1480,6 +1507,7 @@ impl StateInner {
             max_item_width,
             scroll_top,
             item_layouts,
+            measured_overdraw,
         }
     }
 
@@ -1828,7 +1856,7 @@ impl Element for List {
             window,
             cx,
         );
-        let layout = loop {
+        let mut layout = loop {
             match state.prepaint_items(
                 bounds,
                 padding,
@@ -1851,6 +1879,7 @@ impl Element for List {
             &mut self.render_item,
             bounds,
             padding,
+            std::mem::take(&mut layout.measured_overdraw),
         );
 
         state.last_layout_bounds = Some(bounds);

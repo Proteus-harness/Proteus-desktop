@@ -6,6 +6,19 @@ top-aligned list uses native backfill to measure the incoming rows from
 the bottom up. Programmatic seeks replace the anchor, and splices keep it
 on the same surviving row. The regular `scroll_by` API is unchanged.
 
+# Reusing offscreen rows within a single prepaint
+
+The variable-height list can measure a new row just beyond the viewport
+and then ask its layer to paint that same row. It now keeps up to 32 of
+those elements until the layer finishes planning this frame. The layer
+can use an element only while it is still offscreen and its ready height
+agrees with the plan. Retrying layout discards the previous pass. Rows
+entering the viewport still get their fresh native measurements.
+
+`fast::tests::layers_lists::list::newly_measured_list_overdraw_rows_share_one_layout_per_frame`
+counts row construction in both directions and compares the resulting
+geometry with an ordinary list drawn without layers.
+
 # Fractional list positioning
 
 `ListState::scroll_to_fraction` resolves a pending proportional anchor on the

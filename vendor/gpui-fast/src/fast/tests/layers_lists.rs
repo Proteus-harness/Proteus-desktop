@@ -1166,6 +1166,54 @@ mod list {
         assert!(extended > 40, "frames kept the rows held ({extended})");
     }
 
+    #[crate::test]
+    fn newly_measured_list_overdraw_rows_share_one_layout_per_frame(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        // Promote the layer as new heights are learned below or above the viewport.
+        for (overdraw, start, delta) in [(50., 0, -20.), (150., 10, 47.)] {
+            let state = || {
+                let state = ListState::new(300, ListAlignment::Top, px(overdraw));
+                state.scroll_to(crate::ListOffset {
+                    item_ix: start,
+                    offset_in_item: px(0.),
+                });
+                state
+            };
+            let (with_layers, log) = page(cx, state());
+            let (without_layers, _) = page(cx, state());
+            let with_layers = with_layers.into();
+            let without_layers = without_layers.into();
+            with_window(cx, without_layers, |window, _| {
+                window.set_scroll_layers(false);
+            });
+            draw(cx, without_layers);
+
+            for frame in 0..2 {
+                log.borrow_mut().clear();
+                wheel(cx, with_layers, delta);
+                wheel(cx, without_layers, delta);
+                let seen = log.borrow();
+                let unique: BTreeSet<_> = seen.iter().copied().collect();
+                assert_eq!(
+                    seen.len(),
+                    unique.len(),
+                    "delta {delta}, frame {frame}: {seen:?}"
+                );
+                let expected = with_window(cx, without_layers, |window, _| {
+                    expanded_quads(&window.rendered_frame.scene)
+                });
+                let actual = with_window(cx, with_layers, |window, _| {
+                    expanded_quads(&window.rendered_frame.scene)
+                });
+                assert_eq!(actual, expected, "delta {delta}, frame {frame}");
+            }
+            assert_eq!(decision(cx, with_layers), Some(Decision::Repaint));
+            assert!(!held_rows(cx, with_layers).is_empty());
+        }
+    }
+
     /// Scrolls a list aligned by `alignment` with rows of 20, 30 and 40 px
     /// at a scale of 1.25, where a 30 px row is 37.5 device pixels, by
     /// fractional deltas, and checks it draws as it does without layers.

@@ -1971,6 +1971,21 @@ pub(crate) fn keeps_row(
     })
 }
 
+/// Whether this variable-height list is preparing rows for its own layer.
+pub(crate) fn prepainting_list(window: &Window, version: &StateVersion) -> bool {
+    if !LIST_LAYERS {
+        return false;
+    }
+    let Some(id) = window.fast_layers.painting.as_ref().map(|paint| &paint.id) else {
+        return false;
+    };
+    window.fast_layers.layers.get(id).is_some_and(|layer| {
+        layer.rows.frame.as_ref().is_some_and(|frame| {
+            frame.list == Some(version.id()) && frame.paint.is_none() && frame.open_row.is_none()
+        })
+    })
+}
+
 /// Moves `origin`, where a `list` of `state` scrolled to `scroll_top` is
 /// about to place its first row shown, up by how far it is scrolled into
 /// that row, as the list does, but so that the list's offset from its first
@@ -2134,6 +2149,7 @@ pub(crate) fn end_list(
     render_item: &mut crate::RenderItemFn,
     bounds: Bounds<Pixels>,
     padding: crate::Edges<Pixels>,
+    mut measured_overdraw: crate::MeasuredOverdraw,
 ) {
     if !LIST_LAYERS {
         return;
@@ -2442,7 +2458,18 @@ pub(crate) fn end_list(
     let mut extra = Vec::with_capacity(to_prepaint.len());
     let mut unplaced = Vec::new();
     for (row, top) in to_prepaint {
-        let mut element = match rendered.remove(&row) {
+        let (_, height) = tops[&row];
+        let hidden = top + height <= viewport.top() || top >= viewport.bottom();
+        // The list measured these at the same width during this prepaint.
+        // Consider them after planning so premeasurement does not extend the
+        // layer's overscan budget or override a revised height.
+        let prepared = rendered.remove(&row).or_else(|| {
+            measured_overdraw
+                .remove(&row)
+                .filter(|(measured, _)| hidden && *measured == height)
+                .map(|(_, element)| element)
+        });
+        let mut element = match prepared {
             Some(element) => element,
             None => {
                 let mut element = render_item(row, window, cx);
@@ -2453,8 +2480,6 @@ pub(crate) fn end_list(
                     window,
                     cx,
                 );
-                let (_, height) = tops[&row];
-                let hidden = top + height <= viewport.top() || top >= viewport.bottom();
                 if hidden && (size.height.0 - height.0).abs() * scale_factor >= 0.01 {
                     // The list's size for the row is out of date (it was
                     // measured at another scale, say), and the list corrects
