@@ -81,7 +81,7 @@ pub struct Workspace {
     api: Option<Api>,
     target: Target,
     pub(super) codex_catalog_loading: bool,
-    pub(super) codex_catalogs: HashMap<PathBuf, crate::agents::codex::CatalogCursor>,
+    pub(super) codex_catalogs: HashMap<PathBuf, super::chats::CodexCatalog>,
     pub(super) codex_models: Arc<[crate::agents::codex::Model]>,
     pub(super) layout: TabLayout,
     pub(super) spaces: ChatSpaces,

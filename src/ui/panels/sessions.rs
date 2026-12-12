@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -424,7 +423,8 @@ impl Workspace {
                 }
             }
         }
-        if layout.searching && items.is_empty() {
+        let catalog_notice = self.render_codex_catalog_notice(cx);
+        if layout.searching && items.is_empty() && catalog_notice.is_none() {
             items.push(Item::new(Content::Empty));
         }
         let mut shown = Vec::new();
@@ -443,6 +443,10 @@ impl Workspace {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
         let first_match = layout.first_match;
+        // Use the last completed layout. Splicing an animated block briefly
+        // estimates it as one normal row, before its real height is measured.
+        let scroll = self.session_list.scroll.clone();
+        let overflowing = scroll.max_offset_for_scrollbar().y > px(0.);
         self.session_list
             .set_layout(slots, shown, first_match, window);
         // Highlight the same visible target as the keyboard actions, not a
@@ -455,8 +459,6 @@ impl Workspace {
         let entering = self
             .sessions_arrived
             .is_some_and(|at| at.elapsed() < ENTRANCE);
-        let scroll = self.session_list.scroll.clone();
-        let overflowing = scroll.max_offset_for_scrollbar().y > px(0.);
         let padding = if overflowing { rems(1.) } else { rems(0.5) };
         let owner = cx.entity_id();
         let gutter_probe = canvas(
@@ -497,7 +499,7 @@ impl Workspace {
             .child(list)
             .child(gutter_probe)
             .vertical_scrollbar(&scroll);
-        v_flex().size_full().child(list)
+        v_flex().size_full().children(catalog_notice).child(list)
     }
 
     fn render_panel_item(
@@ -575,15 +577,12 @@ impl Workspace {
                 );
             }
             Content::Empty => div()
+                .debug_selector(|| "sessions-no-matches".into())
                 .px_2()
                 .py_2()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(if self.codex_catalog_loading {
-                    "Поиск продолжается…"
-                } else {
-                    "Ничего не найдено"
-                })
+                .child("Ничего не найдено")
                 .into_any_element(),
         };
         self.render_panel_fold(item, row, entering, at, cx)
@@ -657,11 +656,7 @@ impl Workspace {
                 } else {
                     Lucide::FolderOpen
                 })
-                .tone(if collapsed {
-                    IconTone::Muted
-                } else {
-                    IconTone::Custom(theme.sidebar_foreground)
-                })
+                .tone(IconTone::Custom(project_ink(&path, theme)))
                 .small()
                 .flex_none(),
             )
@@ -698,15 +693,8 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .right_click_menu(move |menu, _, _| {
-                let (workspace, project) = (workspace.clone(), project.clone());
-                menu.item(PopupMenuItem::new("Открыть последний чат").on_click(
-                    move |_, window, cx| {
-                        let _ = workspace.update(cx, |workspace, cx| {
-                            workspace.open_project(project.to_path_buf(), window, cx);
-                        });
-                    },
-                ))
+            .right_click_menu(move |menu, _, cx| {
+                super::session_menu::project(menu, &project, &workspace, cx)
             })
             .trigger_style(StyleRefinement::default().w_full());
         hover_card::row(ElementId::Path(Arc::from(card_path.as_ref())), row, cx)
@@ -791,6 +779,31 @@ impl Workspace {
     }
 }
 
+/// The whole path identifies a project even when several folders have the
+/// same name. A fixed FNV-1a hash keeps the hue across restarts and sorting.
+fn project_ink(path: &Path, theme: &Theme) -> Hsla {
+    let hash = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0x811c9dc5u32, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(0x01000193)
+        });
+    let hue = ((hash ^ (hash >> 16)) % 360) as f32 / 360.;
+    let (base, lightness) = if theme.is_dark() {
+        (gpui_kit::black(), 0.68)
+    } else {
+        (gpui_kit::white(), 0.40)
+    };
+    let sidebar = base.blend(theme.background).blend(theme.sidebar);
+    readable_on(
+        hsla(hue, 0.65, lightness, 1.),
+        &[sidebar, sidebar.blend(theme.list_hover)],
+        theme.sidebar_foreground,
+        4.5,
+    )
+}
+
 fn project_card(path: &Rc<Path>, count: ProjectCount, window: &Window, cx: &App) -> Stateful<Div> {
     let preferences = prefs::current(cx);
     let pinned = preferences.pinned_projects.contains(path.as_ref());
@@ -849,6 +862,32 @@ fn heading(label: &'static str, cx: &App) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn folder_ink_is_path_stable_and_readable_on_both_sidebar_states() {
+        let left = Path::new("/alpha/repo");
+        let right = Path::new("/beta/repo");
+        for (mode, panel, text) in [
+            (ThemeMode::Light, gpui_kit::white(), gpui_kit::black()),
+            (ThemeMode::Dark, gpui_kit::black(), gpui_kit::white()),
+        ] {
+            let mut theme = Theme::default();
+            theme.mode = mode;
+            theme.background = panel;
+            theme.sidebar = panel;
+            theme.list_hover = text.opacity(0.12);
+            theme.sidebar_foreground = text;
+            let ink = project_ink(left, &theme);
+            assert_ne!(ink, project_ink(right, &theme));
+            assert_eq!(ink, project_ink(left, &theme));
+            for path in [left, right, Path::new("/проект")] {
+                let ink = project_ink(path, &theme);
+                for surface in [panel, panel.blend(theme.list_hover)] {
+                    assert!(contrast_ratio(ink, surface) >= 4.5);
+                }
+            }
+        }
+    }
 
     fn chat(index: usize) -> Item {
         Item::new(Content::Session {

@@ -89,6 +89,7 @@ pub(in crate::ui) struct SessionList {
     first_match: Option<usize>,
     slots: Vec<LayoutSlot>,
     pub(super) scroll: ListState,
+    row_hint: Pixels,
     pub focus: FocusHandle,
     /// Project folders folded shut.
     pub collapsed: HashSet<PathBuf>,
@@ -117,6 +118,7 @@ impl SessionList {
                 _ => {}
             },
         );
+        let row_hint = row_height(window);
         Self {
             _filter_events: events,
             filter,
@@ -125,7 +127,9 @@ impl SessionList {
             shown: Vec::new(),
             first_match: None,
             slots: Vec::new(),
-            scroll: ListState::new(0, ListAlignment::Top, OVERDRAW),
+            scroll: ListState::new(0, ListAlignment::Top, OVERDRAW)
+                .with_uniform_item_height(row_hint),
+            row_hint,
             focus: cx.focus_handle(),
             collapsed: HashSet::new(),
             search_collapsed: HashSet::new(),
@@ -177,6 +181,13 @@ impl SessionList {
         first_match: Option<usize>,
         window: &Window,
     ) {
+        // GPUI Fast remembers the hint for future splices. Reapplying it
+        // on each toggle discards measurements of every unaffected row.
+        let hint = row_height(window);
+        if self.row_hint != hint {
+            self.row_hint = hint;
+            self.scroll.clone().with_uniform_item_height(hint);
+        }
         let prefix = self
             .slots
             .iter()
@@ -191,14 +202,24 @@ impl SessionList {
                 .take_while(|(a, b)| a == b)
                 .count();
             let replacement = &slots[prefix..slots.len() - suffix];
-            self.scroll.splice_focusable(
-                prefix..self.slots.len() - suffix,
-                replacement.iter().map(|slot| slot.focus.clone()),
-            );
-            if !replacement.is_empty() {
-                self.scroll
-                    .clone()
-                    .with_uniform_item_height(row_height(window));
+            let removed = prefix..self.slots.len() - suffix;
+            let top = self.scroll.logical_scroll_top();
+            // Simultaneous folds can bracket the top row. GPUI resets an
+            // anchor inside a splice to its start, even when the same row
+            // survives between the folds. Preserve that row and pixel offset.
+            let anchor = if removed.contains(&top.item_ix) {
+                let id = &self.slots[top.item_ix].id;
+                replacement.iter().position(|slot| &slot.id == id)
+            } else {
+                None
+            };
+            self.scroll
+                .splice_focusable(removed, replacement.iter().map(|slot| slot.focus.clone()));
+            if let Some(index) = anchor {
+                self.scroll.scroll_to(ListOffset {
+                    item_ix: prefix + index,
+                    offset_in_item: top.offset_in_item,
+                });
             }
         }
         // IDs compare by value, but the current items and keyboard targets already
@@ -369,6 +390,51 @@ mod tests {
     use proteus_tabs::ChatKey;
 
     #[::core::prelude::v1::test]
+    fn overlapping_project_folds_keep_the_top_row_and_its_pixel_offset() {
+        use super::{ItemId, LayoutSlot};
+        use std::path::Path;
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, _| {
+                let list = &mut workspace.session_list;
+                let folder = |path: &str, moving| LayoutSlot {
+                    id: ItemId::Project(Path::new(path).into()),
+                    moving,
+                    focus: None,
+                };
+                let layout = |settled: bool| {
+                    let mut slots = vec![folder("/first", !settled)];
+                    if settled {
+                        slots.push(LayoutSlot {
+                            id: ItemId::Session(ChatKey::Codex("child".into()).into()),
+                            moving: false,
+                            focus: None,
+                        });
+                    }
+                    slots.extend([folder("/visible", false), folder("/last", !settled)]);
+                    slots
+                };
+                let top = |item_ix| ListOffset {
+                    item_ix,
+                    offset_in_item: px(9.),
+                };
+                list.set_layout(layout(false), vec![], None, window);
+                list.scroll.scroll_to(top(1));
+                list.set_layout(layout(true), vec![], None, window);
+                assert_eq!(list.scroll.logical_scroll_top(), top(2));
+                list.set_layout(layout(false), vec![], None, window);
+                assert_eq!(list.scroll.logical_scroll_top(), top(1));
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn folding_filtered_projects_never_changes_the_normal_list() {
         let mut cx = ::gpui::TestAppContext::single();
         cx.update(|cx| {
@@ -460,6 +526,124 @@ mod tests {
                 workspace.dismiss_session_list(window, cx);
                 assert!(document.is_focused(window));
             });
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[::core::prelude::v1::test]
+    fn codex_search_retries_failed_pages_in_place_before_reporting_no_matches() {
+        use ::gpui::VisualTestContext;
+        use gpui_kit::component::{Root, v_flex};
+
+        // Only thread/list is allowed. Each page fails once and carries its
+        // own opaque cursor, so a retry of the wrong project or page fails.
+        const PEER: &str = r#"
+import json,sys
+pages=iter([(None,None),(None,'first'),('opaque:50',None),('opaque:50','second')])
+for line in sys.stdin:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    if msg['method']=='initialize': result={}
+    else:
+        assert msg['method']=='thread/list'
+        cursor,name=next(pages)
+        p=msg['params']
+        assert p['cwd']=='/synthetic/other' and p['cursor']==cursor
+        if name is None:
+            print(json.dumps({'id':msg['id'],'error':{'code':503,'message':'busy'}}),flush=True)
+            continue
+        result={'data':[{'id':name,'name':'needle '+name,'cwd':p['cwd']}],
+                'nextCursor':'opaque:50' if name=='first' else None}
+    print(json.dumps({'id':msg['id'],'result':result}),flush=True)
+"#;
+        let mut launch =
+            proteus_codex_client::Launch::codex("python3".into(), std::env::current_dir().unwrap());
+        launch.args = vec!["-u".into(), "-c".into(), PEER.into()];
+        launch.limits.request_timeout = std::time::Duration::from_secs(3);
+        let peer = crate::agents::codex::CodexService::launch(launch).unwrap();
+
+        struct Sidebar(Entity<Workspace>);
+        impl Render for Sidebar {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |workspace, cx| {
+                    v_flex()
+                        .w(px(248.))
+                        .h_full()
+                        .child(crate::ui::search::field(&workspace.session_list.filter))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(workspace.render_sessions(window, cx)),
+                        )
+                })
+            }
+        }
+        fn draw(cx: &mut VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        let retry = |cx: &mut VisualTestContext| {
+            assert!(
+                peer.is_connected(),
+                "unexpected request to the synthetic server"
+            );
+            let button = cx.debug_bounds("sessions-catalog-retry").unwrap();
+            cx.simulate_click(button.center(), Default::default());
+            draw(cx);
+        };
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let workspace = cx.update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            let panel = cx.new(|_| Sidebar(workspace.clone()));
+            window.replace_root(cx, |window, cx| Root::new(panel, window, cx));
+            workspace.update(cx, |ws, cx| {
+                *ws.windows.codex_slot().lock().unwrap() = Some(peer.clone());
+                ws.more_codex_sessions("/synthetic/other".into(), cx);
+            });
+            workspace
+        });
+        let filter = workspace.read_with(cx, |ws, _| ws.session_list.filter.clone());
+        let query = |cx: &mut VisualTestContext, text: &'static str| {
+            cx.update(|window, cx| {
+                filter.update(cx, |input, cx| input.replace_all(text, window, cx));
+            });
+            draw(cx);
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("sessions-catalog-retry").is_some());
+        query(cx, "needle");
+        assert!(cx.debug_bounds("sessions-no-matches").is_none());
+        workspace.read_with(cx, |ws, _| assert!(ws.sessions.is_empty()));
+        retry(cx);
+        assert!(cx.debug_bounds("sessions-catalog-retry").is_some());
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.session_list.search, "needle");
+            assert_eq!(ws.session_list.shown.len(), 1);
+            assert_eq!(ws.sessions[0].key, ChatKey::Codex("first".into()));
+        });
+        query(cx, "missing");
+        assert!(cx.debug_bounds("sessions-no-matches").is_none());
+        retry(cx);
+        assert!(cx.debug_bounds("sessions-catalog-retry").is_none());
+        assert!(cx.debug_bounds("sessions-no-matches").is_some());
+        cx.update(|window, cx| {
+            assert!(filter.focus_handle(cx).is_focused(window));
+            assert_eq!(filter.read(cx).text().to_string(), "missing");
+        });
+        query(cx, "needle");
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.session_list.shown.len(), 2);
+            assert!(ws.chats.is_empty() && ws.notice.is_none());
         });
     }
 

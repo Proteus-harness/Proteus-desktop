@@ -135,7 +135,7 @@ impl WindowGroup {
 
     /// One catalog consumer per server, independent of any open chat. Native
     /// deletion notifications also cover descendants and chats in other windows.
-    pub(super) fn watch_codex(&self, service: &CodexService, cx: &mut Context<Workspace>) {
+    pub(in crate::ui) fn watch_codex(&self, service: &CodexService, cx: &mut Context<Workspace>) {
         let Some(events) = service.take_catalog_events() else {
             return;
         };

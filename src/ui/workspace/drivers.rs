@@ -210,6 +210,19 @@ impl Workspace {
         }
     }
 
+    /// Only explicit actions may start a server. Concurrent callers share the
+    /// slot and recheck it under the lock before replacing a dead connection.
+    pub(in crate::ui) fn connect_codex(
+        slot: &Mutex<Option<CodexService>>,
+        launch: impl FnOnce() -> Result<CodexService, crate::agents::codex::Error>,
+    ) -> Result<CodexService, crate::agents::codex::Error> {
+        let mut slot = slot.lock().unwrap();
+        if slot.as_ref().is_none_or(|service| !service.is_connected()) {
+            *slot = Some(launch()?);
+        }
+        Ok(slot.as_ref().unwrap().clone())
+    }
+
     pub(in crate::ui) fn call_codex_in<R: Send + 'static>(
         &mut self,
         window: &mut Window,
@@ -223,13 +236,8 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let service = {
-                        let mut slot = slot.lock().unwrap();
-                        if slot.as_ref().is_none_or(|service| !service.is_connected()) {
-                            *slot = Some(CodexService::spawn_installed(cwd)?);
-                        }
-                        slot.as_ref().unwrap().clone()
-                    };
+                    let service =
+                        Self::connect_codex(&slot, || CodexService::spawn_installed(cwd))?;
                     let result = job(&service);
                     Ok::<_, anyhow::Error>((service, result))
                 })

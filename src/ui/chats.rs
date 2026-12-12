@@ -19,6 +19,7 @@ use crate::preferences::BadgePlace;
 use crate::tabs::{self, ChatKey, PaneId, TabLayout};
 mod codex;
 mod pending;
+pub(super) use codex::CodexCatalog;
 pub(super) use pending::CreationTicket;
 pub(in crate::ui) mod session_projection;
 mod subagent;

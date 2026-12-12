@@ -38,8 +38,59 @@ impl Workspace {
         }
     }
 
-    /// Open a project's latest main conversation without replacing the
-    /// shared backend or disturbing running chats in other projects.
+    /// The sidebar lists both drivers. A preferred driver is a choice for
+    /// creation, not a reason to miss an existing chat in this folder.
+    fn available_project_chats<'a>(
+        &'a self,
+        project: &'a Path,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a ConversationSummary> {
+        let marks = &prefs::current(cx).sessions;
+        project_roots(&self.sessions, project).filter(move |row| {
+            !self.deleting_sessions.contains(&row.key)
+                && !marks.get_ref(&row.key).is_some_and(|mark| mark.archived)
+        })
+    }
+
+    pub(super) fn last_project_chat(&self, project: &Path, cx: &App) -> Option<ChatKey> {
+        // Catalog refreshes can reorder equal timestamps. Keep the menu's
+        // destination stable across refreshes and manual sidebar sorting.
+        self.available_project_chats(project, cx)
+            .max_by_key(|row| (row.updated_at_ms, &row.key))
+            .map(|row| row.key.clone())
+    }
+
+    /// A retained menu may outlive a catalog update or an archive action.
+    /// Only open the chat named in the menu, never a replacement or a new one.
+    pub(super) fn open_project_chat(
+        &mut self,
+        project: &Path,
+        key: &ChatKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.begin_navigation(cx) {
+            return;
+        }
+        if !self
+            .available_project_chats(project, cx)
+            .any(|row| &row.key == key)
+        {
+            self.report(
+                "Чат больше недоступен. Откройте меню проекта ещё раз.".into(),
+                cx,
+            );
+            return;
+        }
+        if self.visit_project(project, cx).is_none() {
+            return;
+        }
+        self.session_list.collapsed.remove(project);
+        self.open_chat(key.clone(), project_open(), window, cx);
+    }
+
+    /// The folder chooser can also enter a project for the first time,
+    /// creating its first conversation for the selected driver.
     pub(super) fn open_project(
         &mut self,
         project: PathBuf,
@@ -148,8 +199,8 @@ impl Workspace {
         self.new_chat_in_for_agent(project, agent, window, cx);
     }
 
-    /// A chooser already selected its agent before waiting for the catalog.
-    fn new_chat_in_for_agent(
+    /// Keep the driver selected by the chooser or shown in the project menu.
+    pub(super) fn new_chat_in_for_agent(
         &mut self,
         project: PathBuf,
         agent: AgentKind,
@@ -262,6 +313,15 @@ fn merge_project_codex_rows(
     );
 }
 
+fn project_roots<'a>(
+    sessions: &'a [ConversationSummary],
+    project: &'a Path,
+) -> impl Iterator<Item = &'a ConversationSummary> {
+    sessions
+        .iter()
+        .filter(move |summary| summary.workspace_path == project && summary.parent.is_none())
+}
+
 /// Folder navigation chooses a main conversation belonging to the requested
 /// driver, never a newer implementation subagent or another driver's chat.
 fn latest_main_session(
@@ -269,13 +329,8 @@ fn latest_main_session(
     project: &Path,
     agent: AgentKind,
 ) -> Option<ChatKey> {
-    sessions
-        .iter()
-        .filter(|summary| {
-            summary.workspace_path == project
-                && summary.parent.is_none()
-                && AgentKind::for_key(&summary.key) == agent
-        })
+    project_roots(sessions, project)
+        .filter(|summary| AgentKind::for_key(&summary.key) == agent)
         .max_by_key(|summary| summary.updated_at_ms)
         .map(|summary| summary.key.clone())
 }
@@ -369,6 +424,53 @@ mod tests {
             latest_main_session(&sessions, Path::new("/missing"), AgentKind::Codex),
             None
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn project_menu_uses_available_roots_across_drivers_and_stable_ties() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let window = app.add_empty_window();
+        window.update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            let project = Path::new("/project");
+            let core = ChatKey::Proteus("/core".into());
+            let codex = ChatKey::Codex("opaque:main".into());
+            let archived = ChatKey::Codex("opaque:archived".into());
+            let deleting = ChatKey::Proteus("/deleting".into());
+            prefs::update(cx, |prefs| {
+                prefs.preferred_agent = AgentKind::Proteus;
+                prefs.sessions.set_pinned(&codex, true);
+                prefs.sessions.set_archived(&archived, true);
+            });
+            workspace.update(cx, |this, cx| {
+                this.sessions = vec![
+                    summary(core.clone(), "/project", 1, None),
+                    summary(codex.clone(), "/project", 2, None),
+                    summary(ChatKey::Codex("opaque:also".into()), "/project", 2, None),
+                    summary(archived.clone(), "/project", 3, None),
+                    summary(deleting.clone(), "/project", 4, None),
+                    summary(
+                        ChatKey::Codex("child".into()),
+                        "/project",
+                        5,
+                        Some(archived),
+                    ),
+                    summary(ChatKey::Proteus("/other".into()), "/other", 6, None),
+                ];
+                this.deleting_sessions.insert(deleting);
+                assert_eq!(this.last_project_chat(project, cx), Some(codex.clone()));
+                this.sessions.reverse();
+                assert_eq!(this.last_project_chat(project, cx), Some(codex));
+                this.sessions.retain(|row| row.updated_at_ms != Some(2));
+                assert_eq!(this.last_project_chat(project, cx), Some(core.clone()));
+                this.deleting_sessions.insert(core);
+                assert_eq!(this.last_project_chat(project, cx), None);
+            });
+        });
     }
 
     #[::core::prelude::v1::test]
