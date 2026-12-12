@@ -665,6 +665,7 @@ mod tests {
                 execution: Default::default(),
                 pending: None,
                 activity: None,
+                generation_metrics: None,
             }),
         };
         let manifest = parse(&value.to_string()).unwrap();

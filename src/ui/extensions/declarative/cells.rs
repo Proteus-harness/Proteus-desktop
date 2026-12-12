@@ -12,10 +12,15 @@ use crate::ui::tip::Tip as _;
 const CELL_SIZE: f32 = 14.;
 const CELL_GAP: f32 = 3.;
 
-pub(super) fn grid_width(columns: usize, segments: &[Segment]) -> f32 {
+pub(super) fn grid_width(
+    columns: usize,
+    segments: &[Segment],
+    length: impl Fn(f32) -> Pixels,
+) -> Pixels {
     let count = segments.iter().map(|segment| segment.cells).sum::<usize>();
     let columns = count.min(columns.max(1));
-    columns as f32 * CELL_SIZE + columns.saturating_sub(1) as f32 * CELL_GAP
+    // The native flex row snaps each cell and gap before adding them.
+    length(CELL_SIZE) * columns as f32 + length(CELL_GAP) * columns.saturating_sub(1) as f32
 }
 
 fn color(segment: &Segment, cx: &App) -> Hsla {
@@ -38,9 +43,9 @@ fn hint(segment: &Segment) -> Option<SharedString> {
     .flatten()
     .filter(|part| !part.trim().is_empty());
     let first = parts.next()?;
-    let bytes = parts
-        .clone()
-        .fold(first.len(), |bytes, part| bytes + SEPARATOR.len() + part.len());
+    let bytes = parts.clone().fold(first.len(), |bytes, part| {
+        bytes + SEPARATOR.len() + part.len()
+    });
     if bytes == first.len() {
         return Some(first.into());
     }
@@ -163,8 +168,22 @@ mod tests {
         .collect();
         assert_eq!(styles, [1, 1, 1, 2, 2]);
         assert_eq!(count, 2);
-        assert_eq!(grid_width(4, &segments), 65.);
-        assert_eq!(grid_width(16, &segments), 82.);
-        assert_eq!(grid_width(16, &[]), 0.);
+        assert_eq!(grid_width(4, &segments, px), px(65.));
+        assert_eq!(grid_width(16, &segments, px), px(82.));
+        assert_eq!(grid_width(16, &[], px), px(0.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn popup_grid_width_sums_individually_snapped_cells_and_gaps() {
+        let segments = [Segment {
+            cells: 96,
+            label: String::new(),
+            value: None,
+            detail: None,
+            color: None,
+            tone: Default::default(),
+        }];
+        let width = grid_width(16, &segments, |value| px(value * 1.1).round());
+        assert_eq!(width, px(285.));
     }
 }

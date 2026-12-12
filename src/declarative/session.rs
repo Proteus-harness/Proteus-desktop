@@ -17,6 +17,15 @@ pub struct Context {
     pub trigger: Option<u32>,
 }
 
+/// Live estimates are independent of the provider's final usage totals.
+#[derive(Clone, Debug, Serialize)]
+pub struct GenerationMetrics {
+    pub model: proteus_contracts::domain::ModelRef,
+    pub ttft_ms_sum: u64,
+    pub ttft_samples: u64,
+    pub live_tps: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct State {
     pub connected: bool,
@@ -28,6 +37,8 @@ pub struct State {
     #[serde(serialize_with = "serialize_shared")]
     pub pending: Option<Arc<AppPendingRequests>>,
     pub activity: Option<AppSessionActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_metrics: Option<GenerationMetrics>,
 }
 
 #[derive(Clone, Debug, Serialize)]

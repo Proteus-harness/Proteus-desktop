@@ -624,5 +624,6 @@ fn child_turn_started_cannot_hijack_a_snapshot_root_or_colliding_message() {
     assert_eq!(session.transcript.entries()[0].time, Some(11));
 }
 
+mod generation_metrics;
 mod layout;
 mod scheduling;

@@ -30,6 +30,7 @@ pub(in crate::ui) fn state(
         execution: session.execution.clone(),
         pending: session.pending.clone(),
         activity,
+        generation_metrics: session.generation_metrics(),
     }
 }
 

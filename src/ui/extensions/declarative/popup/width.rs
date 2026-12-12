@@ -19,6 +19,7 @@ struct Key {
     font: SharedString,
     mono: SharedString,
     rem: Pixels,
+    scale: f32,
     limit: Pixels,
 }
 
@@ -59,9 +60,20 @@ fn uses_declared_width(root: &Node) -> bool {
 fn needs_caption_slack(node: &Node) -> bool {
     match node {
         Node::Stack { children, .. } => children.iter().any(needs_caption_slack),
-        Node::Text { .. } | Node::Cells { legend: false, .. } => false,
+        Node::Text { .. }
+        | Node::Cells { legend: false, .. }
+        | Node::Progress { label: None, .. } => false,
+        Node::Button {
+            label, icon, menu, ..
+        } if label.is_empty() && icon.is_some() && menu.is_empty() => false,
         _ => true,
     }
+}
+
+// GPUI snaps the two p_1p5 insets separately. At 110%, each 6.6px inset
+// takes 7px. Rounding the sum instead can wrap the last word of a caption.
+fn padded_width(content: Pixels, rem: Pixels, snap: impl Fn(Pixels) -> Pixels) -> Pixels {
+    content + snap(rem * 0.375) * 2.
 }
 
 impl Width {
@@ -84,6 +96,7 @@ impl Width {
             font: theme.font_family.clone(),
             mono: theme.mono_font_family.clone(),
             rem: window.rem_size(),
+            scale: window.scale_factor(),
             limit,
         };
         if let Some((previous, width)) = &self.0
@@ -98,7 +111,7 @@ impl Width {
             } else {
                 px(0.)
             };
-            (content + key.rem * 0.75 + slack).min(limit)
+            padded_width(content + slack, key.rem, |width| window.pixel_snap(width)).min(limit)
         });
         self.0 = Some((key, width));
         width
@@ -144,13 +157,15 @@ impl Measure<'_> {
             if width >= self.key.limit || line.len() > 1024 {
                 return self.key.limit;
             }
-            width.max(
-                self.window
-                    .text_system()
-                    .shape_line(line.into(), font_size, &[style.to_run(line.len())], None)
-                    .width()
-                    .ceil(),
-            )
+            let measured = self
+                .window
+                .text_system()
+                .shape_line(line.into(), font_size, &[style.to_run(line.len())], None)
+                .width()
+                .ceil();
+            // Native text measures in whole logical pixels. Allow the whole
+            // result to fit even when its device width is fractional.
+            width.max((measured * self.key.scale).ceil() / self.key.scale)
         })
     }
 
@@ -175,7 +190,7 @@ impl Measure<'_> {
                     };
                 stack_width(
                     *direction,
-                    gap,
+                    self.window.pixel_snap(gap),
                     self.key.limit,
                     children.iter().map(|child| self.node(child)),
                 )?
@@ -224,7 +239,10 @@ impl Measure<'_> {
                 columns,
                 legend: false,
                 segments,
-            } => self.units(cells::grid_width(*columns, segments)),
+            } => cells::grid_width(*columns, segments, |length| {
+                self.window.pixel_snap(self.units(length))
+            }),
+            Node::Progress { label: None, .. } => self.units(104.),
             Node::Button {
                 label, icon, menu, ..
             } => {
@@ -289,6 +307,24 @@ mod tests {
         ));
         wire["children"][1] = json!({"type":"button", "label":"Refresh", "action":"refresh"});
         assert!(needs_caption_slack(&serde_json::from_value(wire).unwrap()));
+    }
+
+    #[::core::prelude::v1::test]
+    fn scaled_popup_keeps_both_insets_and_the_full_text_width() {
+        let rem = px(16. * 1.1);
+        let full = padded_width(px(181.), rem, |width| width.round());
+        assert_eq!(full, px(195.));
+        assert_eq!(full - px(7.) * 2., px(181.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_unlabelled_meter_and_refresh_icon_need_no_extra_caption_space() {
+        let wire = json!({"type":"stack", "children":[
+            {"type":"button","label":"","icon":"refresh-cw","action":"refresh"},
+            {"type":"text","text":"7 дн. · осталось 11% · сброс через 124 ч 10 мин"},
+            {"type":"progress","value":11,"max":100}
+        ]});
+        assert!(!needs_caption_slack(&serde_json::from_value(wire).unwrap()));
     }
 
     #[::core::prelude::v1::test]

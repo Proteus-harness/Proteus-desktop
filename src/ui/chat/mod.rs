@@ -14,6 +14,7 @@ mod context_requests;
 pub(super) mod context_usage;
 mod draft;
 mod feedback;
+mod generation_metrics;
 mod history;
 mod images;
 mod notice;

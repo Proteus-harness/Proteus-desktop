@@ -30,6 +30,7 @@ pub(in crate::ui) struct Session {
     stream_closed: bool,
     pub config: Option<Arc<ConfigSummary>>,
     pub context: Option<ContextUsage>,
+    pub(super) generation: super::generation_metrics::Meter,
     pub(super) root_thread: Option<ThreadId>,
     snapshot_identity: Option<(SessionId, String)>,
     pub(super) feedback: super::feedback::Feedback,
@@ -72,10 +73,19 @@ impl Session {
             stream_closed: false,
             config: None,
             context: None,
+            generation: Default::default(),
             root_thread: None,
             snapshot_identity: None,
             feedback: super::feedback::Feedback::default(),
         }
+    }
+
+    pub fn generation_metrics(&self) -> Option<crate::declarative::session::GenerationMetrics> {
+        self.generation.projection(
+            self.config
+                .as_ref()
+                .and_then(|config| config.model.as_ref()),
+        )
     }
 
     pub fn running(&self) -> bool {
@@ -85,6 +95,7 @@ impl Session {
     }
 
     pub(super) fn stream_connected(&mut self) {
+        self.generation.finish();
         self.cursor.begin_connection();
         self.pending_cursor.begin_connection();
         self.connected = true;
@@ -93,6 +104,7 @@ impl Session {
     }
 
     pub(super) fn stream_disconnected(&mut self, error: String) {
+        self.generation.finish();
         self.feedback.clear_activity();
         self.connected = false;
         self.link_error = Some(error.into());
@@ -102,6 +114,7 @@ impl Session {
     /// Shutdown belongs to one session stream, including deletion of an open
     /// session. It is not evidence that the shared backend process has died.
     pub(super) fn stream_shutdown(&mut self) {
+        self.generation.finish();
         self.feedback.clear_activity();
         self.connected = false;
         self.link_error = None;
@@ -166,6 +179,17 @@ impl Session {
                     .any(|entry| entry.message_id == Some(id))
             },
         );
+        if self.durable_id() != Some(snapshot.session_id) {
+            self.generation.reset_session();
+        } else if self.root_thread != snapshot.root_thread_id
+            || snapshot.execution.active.is_none()
+            || self
+                .snapshot_identity
+                .as_ref()
+                .is_some_and(|(_, stream)| *stream != snapshot.stream_id)
+        {
+            self.generation.finish();
+        }
         self.snapshot_identity = Some((snapshot.session_id, snapshot.stream_id));
         self.execution = snapshot.execution;
         self.root_thread = snapshot.root_thread_id;
@@ -196,6 +220,9 @@ impl Session {
     pub(super) fn runtime_feedback(&mut self, envelope: &EventEnvelope) -> bool {
         if self.root_thread.is_none() && matches!(envelope.event, Event::TurnStarted { .. }) {
             self.root_thread = Some(envelope.thread_id);
+        }
+        if self.root_thread == Some(envelope.thread_id) {
+            self.generation.observe(envelope);
         }
         self.root_thread
             .is_none_or(|root| root == envelope.thread_id)

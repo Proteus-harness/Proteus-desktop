@@ -114,7 +114,28 @@ impl Chat {
                 shown |= outcome.shown() && !deferred;
             }
         });
+        self.schedule_generation_metrics(cx);
         shown
+    }
+
+    // One timer per active session. A ReadyBatch never waits for the timer,
+    // and a stalled stream stops scheduling once its last rate expires.
+    fn schedule_generation_metrics(&mut self, cx: &mut Context<Self>) {
+        if !self.session.generation.schedule() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(super::generation_metrics::REFRESH)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session.generation.tick(std::time::Instant::now()) {
+                    cx.emit(ChatEvent::state_changed());
+                }
+                this.schedule_generation_metrics(cx);
+            });
+        })
+        .detach();
     }
 
     /// Folds one stream item in; true when the chat looks different.
@@ -212,6 +233,9 @@ impl Chat {
             AppServerEvent::ExecutionUpdated { execution } => {
                 let settled = session.running() && execution.active.is_none();
                 let error = settled_error(&session.execution, &execution);
+                if execution.active.is_none() {
+                    session.generation.finish();
+                }
                 session.feedback.execution(&execution);
                 session.execution = execution;
                 if settled {
@@ -322,13 +346,18 @@ impl Chat {
                 }
                 Change::None
             }
-            AppServerEvent::EventStreamLagged { .. }
-            | AppServerEvent::ModulesReloaded { .. }
+            AppServerEvent::EventStreamLagged { .. } => {
+                session.generation.finish();
+                self.load_config(cx);
+                Change::None
+            }
+            AppServerEvent::ModulesReloaded { .. }
             | AppServerEvent::ProfileReloadStatus { error: None } => {
                 self.load_config(cx);
                 Change::None
             }
             AppServerEvent::Error { message } => {
+                session.generation.finish();
                 session.feedback.fail_activity();
                 self.show_error(message, cx);
                 Change::None
