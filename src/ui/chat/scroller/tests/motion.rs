@@ -105,6 +105,93 @@ fn a_long_upward_burst_keeps_every_pixel_across_unknown_tall_and_folded_rows() {
 }
 
 #[test]
+fn short_wheel_reversals_at_the_live_tail_do_not_fetch_an_archive() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 49_950,
+            rows: 50,
+            total: 50_000,
+        },
+        ListOffset {
+            item_ix: 44,
+            offset_in_item: px(0.),
+        },
+        |_| 100.,
+    );
+    cx.update(|_, cx| state.update(cx, |state, _| state.archived = false));
+    for _ in 0..6 {
+        for delta in [200., 200., 200., -200., -200., -200.] {
+            cx.update(|_, cx| {
+                state.update(cx, |state, _| {
+                    state.user_scroll(point(px(0.), px(delta)));
+                });
+            });
+            draw(cx, &view);
+            cx.update(|_, cx| {
+                let state = state.read(cx);
+                assert_eq!(state.page_edges(), (false, false), "delta={delta}");
+            });
+        }
+    }
+    // A long queued gesture still requests the next page on the first step.
+    cx.update(|_, cx| {
+        state.update(cx, |state, _| {
+            state.user_scroll(point(px(0.), px(4_500.)));
+        });
+    });
+    draw(cx, &view);
+    cx.update(|_, cx| {
+        let state = state.read(cx);
+        assert!(state.wheel.pending() < -OVERDRAW);
+        assert_eq!(state.page_edges(), (true, false));
+    });
+}
+
+#[test]
+fn the_live_tail_keeps_early_paging_for_sustained_motion_and_folded_heads() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 450,
+            rows: 50,
+            total: 500,
+        },
+        ListOffset {
+            item_ix: 44,
+            offset_in_item: px(0.),
+        },
+        |_| 100.,
+    );
+    cx.update(|_, cx| state.update(cx, |state, _| state.archived = false));
+    for i in 1..=5 {
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| {
+                state.user_scroll(point(px(0.), px(200.)));
+            });
+        });
+        draw(cx, &view);
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| {
+                if i == 1 {
+                    assert_eq!(state.page_edges(), (false, false));
+                    state.clipped_run_excess = (2, 0);
+                    assert_eq!(state.page_edges(), (true, false));
+                    state.clipped_run_excess = (0, 0);
+                } else if i == 5 {
+                    assert!(state.list.logical_scroll_top().item_ix > 25);
+                    assert_eq!(state.page_edges(), (true, false));
+                }
+            });
+        });
+    }
+}
+
+#[test]
 fn folded_pages_prefetch_while_the_last_step_still_has_room() {
     for older in [true, false] {
         let mut app = TestAppContext::single();

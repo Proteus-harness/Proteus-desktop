@@ -558,9 +558,22 @@ impl ChatScroller {
         self.list
             .with_item_bounds(|start, viewport, bounds_for_row| {
                 let start = start.min(count);
+                // One fast wheel step used to prefetch the entire live page,
+                // then drop that archive as soon as the user reversed. Keep
+                // short trips within the measured tail local. A held gesture,
+                // a folded head or a longer queue still gets the full lead.
+                let short_trip = !self.archived
+                    && prefetch == PAGE_ROWS
+                    && start >= PAGE_ROWS / 2
+                    && leading == 0
+                    && self.middle.origin().is_none()
+                    && bounds_for_row(count).is_some_and(|tail| {
+                        tail.bottom() - viewport.bottom() + EDGE * 2. + pending.abs()
+                            <= OVERDRAW * 2.
+                    });
                 let older = !self.following
                     && (!document || self.scroll_direction == Some(Direction::Older))
-                    && (start.saturating_sub(leading) < prefetch || at_head);
+                    && (at_head || (!short_trip && start.saturating_sub(leading) < prefetch));
                 let threshold = count.saturating_sub(trailing).saturating_sub(prefetch);
                 // An unmeasured suffix has only an estimated gap.
                 let newer = check_newer
