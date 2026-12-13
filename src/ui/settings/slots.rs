@@ -27,14 +27,6 @@ pub(super) fn implementation_disclosures(slot: &str) -> Vec<String> {
     }
 }
 
-pub(super) fn storage_title(id: &str) -> &str {
-    match id {
-        "jsonl" => "JSONL",
-        "sqlite" => "SQLite",
-        other => other,
-    }
-}
-
 impl SettingsView {
     pub(super) fn slot_page(&self, slot: &str, cx: &Context<Self>) -> Vec<AnyElement> {
         if slot == SESSION_STORAGE_SLOT {
@@ -87,7 +79,11 @@ impl SettingsView {
             )];
         }
         let selected = selected_module(snapshot, &self.draft, SESSION_STORAGE_SLOT);
-        let title = selected.map_or("Только в памяти", storage_title);
+        let title = match selected {
+            None => "Только в памяти",
+            Some("conversation") => "Conversation",
+            Some(id) => id,
+        };
         let file = snapshot
             .config_path
             .clone()
@@ -117,19 +113,7 @@ impl SettingsView {
             Some(id) => self.spotted(&spot::module(SESSION_STORAGE_SLOT, id), row, cx),
             None => row,
         };
-        let mut parts = vec![card([row], cx)];
-        if let Some(id) = selected.filter(|id| super::storage::supported(snapshot, id)) {
-            parts.push(self.storage_format(id, cx));
-        } else {
-            parts.push(
-                note(
-                    "Выбор хранилища в файле профиля применяется при следующем запуске агента.",
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        parts
+        vec![card([row], cx)]
     }
 
     pub(super) fn mode_section(&self, cx: &Context<Self>) -> AnyElement {

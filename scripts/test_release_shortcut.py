@@ -102,7 +102,7 @@ class ShortcutTests(unittest.TestCase):
             launcher.write_bytes(source.read_bytes())
             bundled = base / "share/configs/fragments"
             bundled.mkdir(parents=True)
-            (bundled.parent / "config.toml").write_text('[modules]\nsession_storage = "jsonl"\n')
+            (bundled.parent / "config.toml").write_text('[modules]\nsession_storage = "conversation"\n')
             (bundled / "codex.toml").write_text('mode = "bundled"\n')
             (bundled / "new.toml").write_text('mode = "new"\n')
             config = base / "custom XDG/Proteus-harness"
@@ -127,7 +127,7 @@ class ShortcutTests(unittest.TestCase):
             self.assertEqual((existing / "new.toml").read_text(), 'mode = "new"\n')
             updated = tomllib.loads(default.read_text())
             self.assertEqual(updated["model"], "restored")
-            self.assertEqual(updated["modules"], {"context": "simple", "session_storage": "jsonl"})
+            self.assertEqual(updated["modules"], {"context": "simple", "session_storage": "conversation"})
 
             default.write_text('model = "restored again"\n')
             result = subprocess.run(["sh", str(launcher), "--choose-workspace"], env=env,
@@ -142,7 +142,7 @@ class ShortcutTests(unittest.TestCase):
 
             result = subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
             self.assertEqual(result.stdout.splitlines(), [str(config)])
-            self.assertEqual(tomllib.loads(default.read_text())["modules"]["session_storage"], "jsonl")
+            self.assertEqual(tomllib.loads(default.read_text())["modules"]["session_storage"], "conversation")
 
             default.write_text('[broken\n')
             result = subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)

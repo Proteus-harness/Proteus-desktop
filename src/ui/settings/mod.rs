@@ -41,7 +41,6 @@ mod sizes;
 mod skills;
 mod slots;
 mod spot;
-mod storage;
 mod tags;
 mod tools;
 mod widgets;
@@ -93,7 +92,6 @@ pub struct SettingsView {
     state: LoadState,
     /// One profile read is running; an already shown page stays in place.
     reloading: bool,
-    storage: storage::State,
     addons: addons::AddonsState,
     baseline: Draft,
     draft: Draft,
@@ -146,7 +144,7 @@ pub struct SettingsView {
     nav_focus: FocusHandle,
     /// The open page, holding focus between its controls.
     page_focus: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -166,11 +164,6 @@ impl SettingsView {
         let (catalogs, catalog_changes) = catalog::State::new(window, cx);
         let subscriptions = [
             catalog_changes,
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    this.refresh_storage(cx);
-                }
-            }),
             cx.observe_global_in::<crate::ui::prefs::WindowVisualPreferences>(
                 window,
                 |this, window, cx| {
@@ -215,7 +208,6 @@ impl SettingsView {
             chat_models: models::ChatModels::default(),
             state: LoadState::Loading,
             reloading: false,
-            storage: storage::State::default(),
             addons: addons::AddonsState::Loading {
                 previous: None,
                 _request: Task::ready(()),
@@ -312,7 +304,6 @@ impl SettingsView {
             ),
             Err(error) => self.state = LoadState::Failed(format!("{error:#}").into()),
         }
-        self.refresh_storage(cx);
         cx.notify();
     }
 
@@ -342,7 +333,7 @@ impl SettingsView {
     }
 
     pub(super) fn has_unsaved_changes(&self) -> bool {
-        self.dirty() || self.saving || self.catalogs.busy || self.storage.saving()
+        self.dirty() || self.saving || self.catalogs.busy
     }
 
     fn can_save(&self) -> bool {
@@ -445,7 +436,6 @@ impl SettingsView {
         }
         self.page = page;
         self.phone_refresh = (self.page == PageId::Phone).then(|| self.poll_phone(cx));
-        self.refresh_storage(cx);
         cx.emit(SettingsEvent::NavigationChanged);
         self.removing = None;
         self.spot = None;

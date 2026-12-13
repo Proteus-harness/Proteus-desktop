@@ -272,8 +272,8 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(str(self.target / '.config/Proteus-harness/configs/prompts/a.md'), target_profile.read_text())
         restored = tomllib.loads(target_profile.read_text())
-        self.assertEqual(restored['modules']['session_storage'], 'jsonl')
-        self.assertEqual(restored['components']['session-storage']['exports']['session_storage'], {'jsonl': {}})
+        self.assertEqual(restored['modules']['session_storage'], 'conversation')
+        self.assertEqual(restored['components']['session-storage']['exports']['session_storage'], {'conversation': {}})
         prefs = json.loads((self.target / '.config/dev.proteus.native/preferences.json').read_text())
         self.assertNotIn('sessions', prefs)
         self.assertNotIn('recent', prefs)
@@ -492,7 +492,7 @@ class SettingsMigrationTests(unittest.TestCase):
         inputs = [call.args[0] for call in parse.call_args_list]
         self.assertEqual(inputs.count(root), 1)
         self.assertIn(result.decode(), inputs)
-        self.assertIn(b'[modules] # keep formatting\nsession_storage = "jsonl"\n', result)
+        self.assertIn(b'[modules] # keep formatting\nsession_storage = "conversation"\n', result)
 
         child.write_text('[modules]\nsession_storage = "sqlite"\n')
         self.assertEqual(upgrade(self.profile, source, self.source), root.encode())
@@ -528,7 +528,7 @@ class SettingsMigrationTests(unittest.TestCase):
         result = subprocess.run(command, check=True, capture_output=True, text=True)
         self.assertIn('Updated 1', result.stdout)
         self.assertEqual(tomllib.loads(self.profile.read_text())['modules'],
-                         {'context': 'simple', 'session_storage': 'jsonl'})
+                         {'context': 'simple', 'session_storage': 'conversation'})
         self.assertEqual(modern.read_bytes(), before)
 
     def test_startup_migrates_only_the_stock_go_model_binding(self):

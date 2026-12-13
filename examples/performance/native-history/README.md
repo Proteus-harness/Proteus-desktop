@@ -1,5 +1,7 @@
 # Native: длинная история, запуск и память
 
+Этот стенд использует фиксированный корпус JSONL и тестовое хранилище. Передайте `--storage /path/to/proteus-journal-fixture` из пакета `proteus-reference-module`. Обычный чат Desktop использует Conversation.
+
 Постоянный Linux-стенд запускает настоящий release Desktop и его дочерний Core
 на синтетической canonical history. Для каждого размера и повтора создаётся
 отдельный config/cache: сначала открытие без прикладного read-cache, затем новый

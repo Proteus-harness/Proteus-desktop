@@ -27,7 +27,7 @@ STORAGE_COMPONENT = '''
 command = "proteus-session-storage-module"
 transport.max_frame_bytes = 134217728
 
-[components.session-storage.exports.session_storage.jsonl]
+[components.session-storage.exports.session_storage.conversation]
 '''
 
 
@@ -367,18 +367,18 @@ def with_session_storage(path, data_by_path, home):
     text = data.decode('utf-8')
     modules = expected.setdefault('modules', {})
     had_modules = bool(modules)
-    modules['session_storage'] = 'jsonl'
+    modules['session_storage'] = 'conversation'
     component = tomllib.loads(STORAGE_COMPONENT)['components']
     expected.setdefault('components', {}).update(component)
     header = re.search(r'(?m)^[ \t]*\[[ \t]*modules[ \t]*\][ \t]*(?:#[^\n]*)?$', text)
     inline = re.search(r'(?m)^[ \t]*modules[ \t]*=[ \t]*\{', text)
     if header:
-        text = text[:header.end()] + '\nsession_storage = "jsonl"' + text[header.end():]
+        text = text[:header.end()] + '\nsession_storage = "conversation"' + text[header.end():]
     elif inline:
-        field = 'session_storage = "jsonl", ' if had_modules else 'session_storage = "jsonl"'
+        field = 'session_storage = "conversation", ' if had_modules else 'session_storage = "conversation"'
         text = text[:inline.end()] + field + text[inline.end():]
     else:
-        text = text.rstrip() + '\n\n[modules]\nsession_storage = "jsonl"\n'
+        text = text.rstrip() + '\n\n[modules]\nsession_storage = "conversation"\n'
     text = text.rstrip() + '\n\n' + STORAGE_COMPONENT.lstrip()
     try:
         unchanged_settings = tomllib.loads(text) == expected

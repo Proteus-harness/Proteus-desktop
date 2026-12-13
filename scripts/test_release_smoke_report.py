@@ -181,34 +181,18 @@ class SmokeRequestsTests(unittest.TestCase):
 
 
 class SmokeJournalSnapshotTests(unittest.TestCase):
-    def test_exact_and_append_after_prefix_across_chunk_boundaries(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "journal.jsonl"
-            for length in (0, 1, 65535, 65536, 65537, 131074):
-                original = (bytes(range(256)) * (1 + length // 256))[:length]
-                cases = [original, original[:-1], original + b"x", original + b"x" * 70000]
-                for offset in (0, 65535, 65536, length - 1):
-                    if 0 <= offset < length:
-                        changed = bytearray(original)
-                        changed[offset] ^= 1
-                        cases.append(bytes(changed) + b"x")
-                for candidate in cases:
-                    path.write_bytes(candidate)
-                    for appended in (False, True):
-                        with self.subTest(length=length, size=len(candidate), appended=appended):
-                            expected = (candidate.startswith(original) and len(candidate) > length
-                                        if appended else candidate == original)
-                            self.assertEqual(smoke_portable.matches_journal(path, original, appended=appended),
-                                             expected)
+    def test_cold_read_and_append_preserve_every_committed_record(self):
+        original = [b"one", b"two"]
+        for rows in (original, original[:1], original + [b"three"], [b"changed", b"two", b"three"]):
+            with patch.object(smoke_portable, "conversation_records", return_value=rows):
+                for appended in (False, True):
+                    expected = rows == (original + [b"three"] if appended else original)
+                    self.assertEqual(smoke_portable.matches_journal(None, original, appended=appended), expected)
 
-    def test_unreadable_suffix_still_fails_when_growth_is_expected(self):
-        class Interrupted(io.BytesIO):
-            def read(self, size=-1):
-                if self.tell() >= 3:
-                    raise OSError("fixture interrupted suffix")
-                return super().read(size)
-
-        journal = Mock()
-        journal.open.return_value = Interrupted(b"abcde")
-        with self.assertRaisesRegex(OSError, "interrupted suffix"):
-            smoke_portable.matches_journal(journal, b"ab", appended=True)
+    def test_unreadable_database_is_not_an_empty_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = Path(folder)
+            (session / ".conversation").mkdir()
+            (session / ".conversation/conversation.sqlite").write_bytes(b"broken")
+            with self.assertRaises(smoke_portable.sqlite3.DatabaseError):
+                smoke_portable.conversation_records(session)

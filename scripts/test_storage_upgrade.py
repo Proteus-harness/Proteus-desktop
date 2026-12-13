@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""Exercise an installed storage upgrade and rollback using only synthetic sessions."""
+"""Check Conversation cold resume and rejection of old physical journals."""
 import argparse
 import base64
-from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
-import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
-import urllib.error
 import urllib.parse
 import uuid
 
@@ -143,7 +138,7 @@ class Lab:
 
     def cli(self, bundle, preference):
         config = self.root / "synthetic.json"
-        config.write_text(json.dumps(profile(self.root, bundle, self.backend, preference=preference, tools=self.tools)))
+        config.write_text(json.dumps(profile(self.root, bundle, self.backend if bundle == self.previous else "conversation", preference=preference, tools=self.tools)))
         return [bundle / "bin/proteus", "--config", config, "--cwd", self.cwd, "--new-session"]
 
     def run(self, bundle, args, *, reject=None):
@@ -170,15 +165,6 @@ class Lab:
     def server(self, bundle, *, preference=None):
         from smoke_portable import relocated_http
         return relocated_http(self.cli(bundle, preference), self.cwd, self.environment(bundle), self.root / "server.log")
-
-    def transfer(self, folder, session_id, *, rollback=False, wrong_id=False):
-        operation = "--rollback-conversation" if rollback else "--activate-conversation"
-        worker = self.current / "bin" / STORAGE
-        if wrong_id:
-            self.run(self.current, [worker, operation, folder, str(uuid.uuid4())], reject="uuid differs")
-            return None
-        return json.loads(self.run(self.current, [worker, operation, folder, session_id]))
-
 
 def resume(request, folder):
     response = request("/resume", {"session_dir": str(folder), "id": "resume"})
@@ -215,18 +201,6 @@ def read_history(request, folder, *, active):
     return messages
 
 
-def across_versions(previous, current):
-    # Some CLI releases predate the optional turn_metrics projection. Compare
-    # all common fields here. Returning to either CLI must reproduce *its* full
-    # rows, including any original metrics, as checked in verify().
-    for old, new in zip(previous, current, strict=True):
-        if ("turn_metrics" in old) != ("turn_metrics" in new):
-            old = {k: v for k, v in old.items() if k != "turn_metrics"}
-            new = {k: v for k, v in new.items() if k != "turn_metrics"}
-        assert old == new, (old, new)
-    return current
-
-
 def appended(request, folder, previous, text, expected, *, active, attachment=None):
     send(request, folder, text, expected, attachment)
     messages = read_history(request, folder, active=active)
@@ -236,167 +210,29 @@ def appended(request, folder, previous, text, expected, *, active, attachment=No
     return messages
 
 
-@contextmanager
-def disposable_copy(folder, root):
-    # The absolute path occurs in the journal. Park the real synthetic session
-    # outside the workspace and put the sacrificial copy in the same location.
-    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
-        saved = Path(tmp) / "saved"
-        folder.rename(saved)
-        try:
-            shutil.copytree(saved, folder)
-            yield
-        finally:
-            if folder.exists():
-                folder.rename(Path(tmp) / "discard")
-            saved.rename(folder)
-
-
-def previous_probe(lab, folder, history):
-    def snapshot():
-        # A rejected read/write may create a writer lock and SQLite's shared
-        # index. Include all database bytes and every nonempty WAL in the check.
-        return {
-            file.relative_to(folder): digest(file) for file in folder.rglob("*")
-            if file.is_file() and not file.name.endswith((".write.lock", ".sqlite-shm"))
-            and not (file.name.endswith(".sqlite-wal") and file.stat().st_size == 0)
-        }
-
-    with disposable_copy(folder, lab.root):
-        before = snapshot()
-        with lab.server(lab.previous) as request:
-            opened = request("/resume", {"id": "probe", "session_dir": str(folder)})
-            if not opened["ok"]:
-                assert "conversation" in opened["error"].lower(), opened
-                status = "resume_rejected"
-            else:
-                try:
-                    prior = read_history(request, folder, active=True)
-                except urllib.error.HTTPError as error:
-                    detail = json.load(error)["error"]
-                    assert error.code == 400 and "canonical part" in detail, detail
-                    denied = request("/send", {"id": "probe-write", "session_dir": str(folder),
-                                               "text": "Only in the disposable copy"})
-                    assert not denied["ok"] and "canonical part" in denied["error"], denied
-                    status = "history_and_write_rejected"
-                else:
-                    across_versions(history, prior)
-                    status = "active_history_readable"
-        after = snapshot()
-        modified = []
-        for key in before.keys() | after.keys():
-            if before.get(key) == after.get(key):
-                continue
-            # A compatible reader may regenerate display pages. Only accept
-            # verified cache files in the session root after a successful read.
-            if status == "active_history_readable" and re.fullmatch(r"\.storage-cache-[a-f0-9]{64}\.json", str(key)):
-                cache = json.loads((folder / key).read_text())
-                assert cache["source"]["session"]["session_id"] == json.loads((folder / "session.json").read_text())["session_id"]
-                continue
-            modified.append(str(key))
-        assert not modified, f"previous package modified the active session copy: {modified}"
-        with lab.server(lab.current) as request:
-            resume(request, folder)
-            assert read_history(request, folder, active=True) == history
-    return status
-
-
 def verify(lab):
-    current, previous = lab.current, lab.previous
-    folder = lab.create(previous, "Existing legacy transcript")
-    session_id = json.loads((folder / "session.json").read_text())["session_id"]
-    legacy = folder / f"journal.{lab.backend}"
-    receiver = folder / ".conversation"
-    with lab.server(previous) as request:
-        resume(request, folder)
-        first = read_history(request, folder, active=False)
-        assert len(first) == 2 and first[0]["text"] == "Existing legacy transcript"
-        original = appended(request, folder, first, "Before transfer", 1, active=False, attachment=0)
-    sibling = lab.create(previous, "Unmigrated sibling")
-    sibling_id = json.loads((sibling / "session.json").read_text())["session_id"]
-    before = digest(legacy)
-
-    lab.transfer(folder, session_id, wrong_id=True)
-    receipt = lab.transfer(folder, session_id)
-    assert receipt["session_seq"] > 0 and receipt["history_revision"] > 0
-    assert digest(legacy) == before
-    prepared = json.loads((receiver / "prepared-conversation.json").read_text())
-    assert prepared["source_revision"] == receipt
-    assert prepared["launch"]["binding"]["session_id"] == session_id
-    [database] = receiver.rglob("conversation.sqlite")
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-        assert db.execute("SELECT base_session_seq FROM conversation_canonical").fetchone() == (receipt["session_seq"],)
-
-    (folder / "images").rename(lab.root / "donor-offline")
-    with lab.server(current) as request:
-        listed = {entry["session_id"]: entry for entry in request("/sessions")}
-        assert Path(listed[session_id]["session_dir"]) == folder
-        assert Path(listed[sibling_id]["session_dir"]) == sibling
-        # Some versions initially list only identities until projections rebuild.
-        initial_previews = {"migrated": bool(listed[session_id].get("preview")),
-                            "sibling": bool(listed[sibling_id].get("preview"))}
-        resume(request, folder)
-        history = across_versions(original, read_history(request, folder, active=True))
-        metrics = {"previous": any("turn_metrics" in row for row in original),
-                   "current": any("turn_metrics" in row for row in history)}
-        refreshed = next(entry for entry in request("/sessions") if entry["session_id"] == session_id)
-        assert refreshed["message_count"] == len(history) and refreshed["preview"] == "Existing legacy transcript"
-        history = appended(request, folder, history, "First continued turn", 2, active=True, attachment=1)
-
-    # Force one cold rebuild after successfully reading through warm caches.
-    offline = lab.root / "caches-offline"
-    offline.mkdir()
-    for cache in folder.glob(".storage-cache-*.json"):
-        cache.rename(offline / cache.name)
-    with lab.server(current) as request:
-        resume(request, folder)
-        assert read_history(request, folder, active=True) == history
-        history = appended(request, folder, history, "Second continued turn", 2, active=True)
-        resume(request, sibling)
-        sibling_rows = read_history(request, sibling, active=False)
-        assert len(sibling_rows) == 2 and sibling_rows[0]["text"] == "Unmigrated sibling"
-        appended(request, sibling, sibling_rows, "Still using the previous journal", 0, active=False)
-    assert not (sibling / ".conversation").exists()
-    assert lab.transfer(folder, session_id) == receipt
-    assert digest(legacy) == before and not (folder / "images").exists()
-    probe = previous_probe(lab, folder, history)
-
-    returned = lab.transfer(folder, session_id, rollback=True)
-    assert returned["session_seq"] > receipt["session_seq"]
-    assert lab.transfer(folder, session_id, rollback=True) == returned
-    # The previous worker must be able to use both PNGs without any access
-    # to the receiver, and its new turn must survive the next activation.
-    receiver.rename(lab.root / "receiver-offline")
-    with lab.server(previous) as request:
-        resume(request, folder)
-        restored = across_versions(history, read_history(request, folder, active=False))
-        assert restored[:len(original)] == original
-        restored = appended(request, folder, restored, "After rollback", 2, active=False)
-    (lab.root / "receiver-offline").rename(receiver)
-    continued = digest(legacy)
-    again = lab.transfer(folder, session_id)
-    assert again["session_seq"] > returned["session_seq"]
-    (folder / "images").rename(lab.root / "second-donor-offline")
-    with lab.server(current) as request:
-        resume(request, folder)
-        final = across_versions(restored, read_history(request, folder, active=True))
-        assert final[:len(history)] == history
-        appended(request, folder, final, "After reactivation", 2, active=True)
-    assert digest(legacy) == continued
-
-    native = lab.create(current, "Native only", native=True)
-    # The packaged default must work without a profile override. Switching
-    # preferences only affects creation, never the owner of an existing chat.
-    lab.create(current, "Explicit legacy", preference=False)
-    with lab.server(current, preference=False) as request:
+    previous = lab.create(lab.previous, "Retired physical journal", preference=False)
+    journal = previous / f"journal.{lab.backend}"
+    before = digest(journal)
+    native = lab.create(lab.current, "New conversation", native=True)
+    with lab.server(lab.current) as request:
+        listed = {Path(item["session_dir"]) for item in request("/sessions")}
+        assert native in listed and previous not in listed
+        rejected = request("/resume", {"id": "old", "session_dir": str(previous)})
+        assert not rejected["ok"], rejected
         resume(request, native)
-        send(request, native, "Continue a native conversation", 0)
+        first = read_history(request, native, active=True)
+        assert first[0]["text"] == "New conversation"
+        history = appended(request, native, first, "First photo", 1, active=True, attachment=0)
+    for cache in native.glob(".storage-cache-*.json"):
+        cache.unlink()
+    with lab.server(lab.current) as request:
+        resume(request, native)
+        assert read_history(request, native, active=True) == history
+        appended(request, native, history, "Second photo", 2, active=True, attachment=1)
+    assert digest(journal) == before and not (previous / ".conversation").exists()
     assert not list(native.glob("journal.*"))
-    return {"previous_on_active_copy": probe, "active_copy_data_unchanged": True,
-            "initial_list_previews": initial_previews, "turn_metrics": metrics,
-            "history_rows_after_rollback_write": len(restored),
-            "session_seq": [x["session_seq"] for x in (receipt, returned, again)],
-            "verified_images": len(IMAGES), "cold_cache_rebuild": True, "native_new": True}
+    return {"retired_journal_rejected": True, "unchanged": True, "cold_resume": True, "verified_images": 2}
 
 
 def verify_tool(lab):
@@ -406,11 +242,7 @@ def verify_tool(lab):
   }), {tools: ["apply_patch"]})
 }
 ''')
-    folder = lab.create(lab.previous, "Before tool transfer")
-    session_id = json.loads((folder / "session.json").read_text())["session_id"]
-    journal = folder / f"journal.{lab.backend}"
-    before = digest(journal)
-    lab.transfer(folder, session_id)
+    folder = lab.create(lab.current, "Before tool call", native=True)
     with lab.server(lab.current) as request:
         resume(request, folder)
         result = request("/send", {"session_dir": str(folder), "id": "effect",
@@ -421,7 +253,7 @@ def verify_tool(lab):
         resume(request, folder)
         history = read_history(request, folder, active=True)
         assert "MIGRATED_HOOK_SUCCESS" in json.dumps(history)
-    assert digest(journal) == before
+    assert not list(folder.glob("journal.*"))
 
 
 def main():

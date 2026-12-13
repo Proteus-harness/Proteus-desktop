@@ -2,7 +2,7 @@
 """Relocate the actual release archive and exercise only synthetic local sessions."""
 import argparse
 from configparser import ConfigParser
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import selectors
 import stat
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -135,43 +136,35 @@ def check_release_version(output, expected):
     assert fields[-1:] == [expected], f"Expected release {expected!r}; --version reported {output!r}"
 
 
-def matches_journal(journal, snapshot, *, appended):
-    """Require the original bytes to be intact, with exactly the expected growth."""
-    chunk = 64 * 1024
-    with journal.open("rb") as stream:
-        start = 0
-        while start < len(snapshot):
-            piece = stream.read(min(chunk, len(snapshot) - start))
-            if not piece or not snapshot.startswith(piece, start):
-                return False
-            start += len(piece)
-        extra = bool(stream.read(1))
-        if extra and appended:
-            # A later read error must still fail the smoke, even in the new tail.
-            while stream.read(chunk):
-                pass
-        return extra == appended
+def conversation_records(session):
+    """Read committed rows including the WAL, without checkpointing the writer."""
+    [db_path] = (session / ".conversation").rglob("conversation.sqlite")
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+        return [blob for blob, in db.execute("SELECT payload FROM journal ORDER BY sequence")]
+
+
+def matches_journal(session, snapshot, *, appended):
+    rows = conversation_records(session)
+    return rows[:len(snapshot)] == snapshot and (len(rows) > len(snapshot)) == appended
 
 
 def check_journal_evidence(journal):
     instructions = script_result = False
     hooks = ("codex_compact", "release_script")
     invoked = set()
-    for line in journal.splitlines():
-        row = json.loads(line)
+    for blob in journal:
+        # Two big-endian revisions and a 32-byte digest precede the JSON.
+        row = json.loads(blob[48:])["entry"]
         if not (instructions and script_result):
             record = json.dumps(row)
             instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
             script_result = script_result or "RELOCATED_SCRIPT_HOOK" in record
         if len(invoked) < len(hooks) and isinstance(row, dict) and row.get("kind") == "hook_invoked":
-            payload = row["payload"]
-            if payload["storage"] == "inline":
-                trace = payload["value"]
-                # Both compact hook encodings wrap the same steps under "trace".
-                if trace.get("encoding") in ("shared_hook_messages_v1", "shared_hook_input_v2"):
-                    trace = trace["trace"]
-                invoked.update(step["module_id"] for step in trace["steps"]
-                               if step["module_id"] in hooks and step["outcome"]["status"] == "accepted")
+            trace = row["payload"]
+            if "trace" in trace:
+                trace = trace["trace"]
+            invoked.update(step["module_id"] for step in trace["steps"]
+                           if step["module_id"] in hooks and step["outcome"]["status"] == "accepted")
     assert instructions
     assert script_result
     for hook in hooks:
@@ -406,9 +399,6 @@ entry = ''' + json.dumps(str(hook)) + "\n")
             history_path = "/history?" + urllib.parse.urlencode({"session_dir": str(native_dir)})
             assert native_task in json.dumps(request(history_path))
         checks.append("default_conversation_cold_resume")
-        # Only the hook evidence check below needs raw legacy events.
-        with config.open("a") as output:
-            output.write("\n[module_config.session_storage.jsonl]\nnew_conversations = false\n")
         first_task = "apply_patch release portable"
         # The fixture asserts that both hooks were invoked, even when
         # the compactor has no work. The normal journal omits empty passes.
@@ -418,10 +408,9 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         finally:
             env.pop("PROTEUS_HOOK_TRACE")
         assert (workspace / "smoke.txt").read_text() == "smoke\n"
-        journals = list((work / "config").rglob("journal.jsonl"))
-        assert len(journals) == 1, journals
-        journal = journals[0]
-        before = journal.read_bytes()
+        [journal] = [p.parent for p in (work / "config").rglob("session.json") if p.parent != native_dir]
+        assert not list(journal.glob("journal.*"))
+        before = conversation_records(journal)
         check_journal_evidence(before)
         checks.append("restricted_workflow_context_policy_hooks_and_file_turn")
         with relocated_http(cli, workspace, env, work / "server.log") as request:
@@ -432,7 +421,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
                 assert error.code in (401, 403)
             else:
                 raise AssertionError("Unauthenticated sessions were accepted")
-            session = str(journal.parent)
+            session = str(journal)
             opened = request("/resume", {
                 "id": "synthetic-release-resume", "session_dir": session,
             })

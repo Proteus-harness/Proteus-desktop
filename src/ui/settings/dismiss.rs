@@ -69,9 +69,7 @@ impl SettingsView {
     /// Guard shared by explicit close and navigation that replaces this view.
     pub(in crate::ui) fn check_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.has_unsaved_changes() {
-            let text = if self.storage.saving() {
-                "Дождитесь сохранения формата новых чатов"
-            } else if self.saving {
+            let text = if self.saving {
                 "Профиль сохраняется: дождитесь завершения"
             } else if self.catalogs.busy {
                 "Операция с пакетом выполняется: дождитесь завершения"

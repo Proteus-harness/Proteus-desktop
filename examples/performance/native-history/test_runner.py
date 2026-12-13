@@ -16,7 +16,7 @@ class ProcessGroups(unittest.TestCase):
     def test_profile_selects_explicit_jsonl_storage_and_records_its_command(self):
         core = Path('/portable/bin/proteus')
         storage = storage_binary(core)
-        self.assertEqual(storage, Path('/portable/bin/proteus-session-storage-module'))
+        self.assertEqual(storage, Path('/portable/bin/proteus-journal-fixture'))
         custom = Path('/custom path/storage-module')
         self.assertEqual(storage_binary(core, custom), custom)
         config = tomllib.loads(profile(Path('/portable/bin/proteus-reference-module'), custom))
@@ -85,7 +85,7 @@ class ProcessGroups(unittest.TestCase):
         root = Path('/portable/share/extensions')
         core = Path('/portable/bin/proteus')
         module = Path('/portable/bin/proteus-reference-module')
-        storage = Path('/portable/bin/proteus-session-storage-module')
+        storage = Path('/portable/bin/proteus-journal-fixture')
 
         def group(row):
             return process_group(row, root, core=core, module=module, storage=storage)
@@ -112,7 +112,7 @@ class ProcessGroups(unittest.TestCase):
         for exe, expected in ((core, 'backend'), (module, 'modules'), (storage, 'modules')):
             self.assertEqual(group({'exe': str(exe), 'argv': ['/unrelated/proteus']}), expected)
         for unknown in ('/unrelated/proteus', '/unrelated/proteus-reference-module',
-                        '/unrelated/proteus-session-storage-module', str(core) + ' (deleted)',
+                        '/unrelated/proteus-journal-fixture', str(core) + ' (deleted)',
                         str(storage.name), '', None):
             self.assertEqual(group({'exe': unknown, 'argv': [str(core)], 'name': 'proteus'}), 'other')
         self.assertEqual(group({'name': 'node'}), 'extensions')

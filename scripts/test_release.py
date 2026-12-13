@@ -892,10 +892,15 @@ class SmokeJournalTests(unittest.TestCase):
         trace = {"steps": [{"module_id": hook, "outcome": {"status": status}}]}
         if encoding is not None:
             trace = {"encoding": encoding, "trace": trace}
-        return json.dumps({"kind": kind, "payload": {"storage": "inline", "value": trace}}).encode() + b"\n"
+        return json.dumps({"kind": kind, "payload": trace}).encode() + b"\n"
 
     markers = (br'{"instructions":"SYNTHETIC_RELEASE_INSTRUCTION\u0053"}' + b"\r\n"
                b'{"result":"RELOCATED_SCRIPT_HOOK"}\n')
+
+    def check_rows(self, rows):
+        smoke_portable.check_journal_evidence(
+            bytes(48) + b'{"entry":' + line + b'}' for line in rows.splitlines()
+        )
 
     def setUp(self):
         self.journal = self.markers + self.hook_row("codex_compact") + self.hook_row("release_script")
@@ -903,13 +908,13 @@ class SmokeJournalTests(unittest.TestCase):
     def test_evidence_accepts_markers_in_decoded_records(self):
         for encoding in (None, "shared_hook_messages_v1", "shared_hook_input_v2"):
             with self.subTest(encoding=encoding):
-                smoke_portable.check_journal_evidence(self.markers +
+                self.check_rows(self.markers +
                     self.hook_row("codex_compact", encoding=encoding) + self.hook_row("release_script"))
 
     def test_completed_text_evidence_does_not_reserialize_pending_hook_rows(self):
         journal = self.markers + b'{"ordinary":"row"}\n' * 32 + self.hook_row("release_script") + self.hook_row("codex_compact")
         with patch.object(json, "dumps", wraps=json.dumps) as rendered:
-            smoke_portable.check_journal_evidence(journal)
+            self.check_rows(journal)
         self.assertEqual(rendered.call_count, 2)
 
     def test_hook_names_must_be_in_invocation_records(self):
@@ -923,11 +928,11 @@ class SmokeJournalTests(unittest.TestCase):
         )
         for row in wrong:
             with self.subTest(row=row), self.assertRaises(AssertionError):
-                smoke_portable.check_journal_evidence(prefix + row)
+                self.check_rows(prefix + row)
 
     def test_malformed_tail_fails_after_all_markers_were_seen(self):
         with self.assertRaises(json.JSONDecodeError):
-            smoke_portable.check_journal_evidence(self.journal + b"not JSON\n")
+            self.check_rows(self.journal + b"not JSON\n")
 
 
 class ReleaseOptionTests(unittest.TestCase):

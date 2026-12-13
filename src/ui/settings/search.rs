@@ -402,14 +402,6 @@ impl SettingsView {
                         Hit::new(id, &name, page.clone()).spot(spot::module(slot, id)),
                         &[],
                     );
-                    if super::storage::supported(snapshot, id) {
-                        finder.add_named(
-                            Hit::new("Формат новых чатов", name, page.clone())
-                                .spot(super::storage::SPOT.into()),
-                            &["new_conversations", "conversation"],
-                            &["следующий запуск агента", "формат хранения"],
-                        );
-                    }
                 }
                 continue;
             }

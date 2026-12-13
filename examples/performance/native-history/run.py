@@ -123,7 +123,7 @@ def save_case_report(output, target, result, results, *, messages, repeat, model
 
 
 def storage_binary(core, storage=None):
-    return (storage or core.with_name('proteus-session-storage-module')).resolve()
+    return (storage or core.with_name('proteus-journal-fixture')).resolve()
 
 
 def profile(module, storage):
@@ -458,7 +458,7 @@ def main():
     for flag in ('native', 'core', 'module', 'seeder', 'extensions', 'core-source', 'output'):
         parser.add_argument('--'+flag, type=Path, required=True)
     parser.add_argument('--storage', type=Path,
-                        help='session storage module; defaults to proteus-session-storage-module beside --core')
+                        help='session storage module; defaults to proteus-journal-fixture beside --core')
     parser.add_argument('--messages', type=int, nargs='+', default=[5000, 50000])
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--text-repeats', type=int, default=4)

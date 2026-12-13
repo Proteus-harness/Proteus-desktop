@@ -385,26 +385,6 @@ fn profile_search_uses_visible_names_and_omits_hidden_values_and_backends() {
             Some(spot::module(SESSION_STORAGE_SLOT, "active-storage"))
         );
         assert!(view.search("new_conversations", cx).is_empty());
-        let mut available = view.snapshot().unwrap().clone();
-        let active = &mut available.slots[0].modules[0];
-        active.config_schema.as_mut().unwrap().fields.push(
-            ConfigField::new(
-                "new_conversations",
-                "Conversation",
-                "",
-                ConfigValueSchema::Boolean {},
-            )
-            .with_default(false),
-        );
-        view.accept(available);
-        for query in ["new_conversations", "Conversation", "Формат новых чатов"] {
-            assert!(
-                view.search(query, cx)
-                    .iter()
-                    .any(|hit| { hit.target.spot.as_deref() == Some(super::super::storage::SPOT) }),
-                "{query}"
-            );
-        }
         for query in [
             "private-instruction",
             "hidden-alias",
