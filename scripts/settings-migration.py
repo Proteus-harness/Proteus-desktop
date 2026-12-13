@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Export Proteus settings and restore them on another machine (Python 3.11+)."""
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
@@ -136,6 +137,19 @@ def _export_data(path, preferences_source):
     return data
 
 
+@contextmanager
+def staged_settings_file(destination, publish):
+    import tempfile
+
+    draft = tempfile.NamedTemporaryFile('wb', prefix='.settings-', dir=destination.parent, delete=False)
+    try:
+        with draft:
+            yield draft
+        publish(draft.name, destination)
+    finally:
+        Path(draft.name).unlink(missing_ok=True)
+
+
 def checked_archive_total(total, name, size):
     """Bound the bytes actually stored, including the manifest itself."""
     if size > MAX_FILE:
@@ -146,9 +160,9 @@ def checked_archive_total(total, name, size):
     return total
 
 
-def settings_tree(root, *, excluded=frozenset()):
-    # A successful backup must not omit part of an included directory. Keep
-    # inaccessible excluded subtrees optional and never follow directory links.
+def settings_tree(root, *, excluded=frozenset(), suffix=None):
+    # A partial scan must not produce an incomplete backup or a permanent
+    # policy marker. Only exports allow inaccessible excluded subtrees.
     def failed(error):
         if excluded and error.filename and excluded.intersection(Path(error.filename).relative_to(root).parts):
             return
@@ -157,14 +171,14 @@ def settings_tree(root, *, excluded=frozenset()):
     for directory, folders, files in os.walk(root, onerror=failed):
         parent = Path(directory)
         for name in (*folders, *files):
-            yield parent / name
+            if suffix is None or os.path.normcase(name).endswith(suffix):
+                yield parent / name
 
 
 def export_archive(args):
     import hashlib
     import io
     import tarfile
-    import tempfile
 
     home, locations = roots(args)
     files = {}
@@ -205,18 +219,14 @@ def export_archive(args):
     if destination.exists():
         raise ValueError(f'Archive already exists: {destination}')
     destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix='.settings-', dir=destination.parent)
-    os.close(descriptor)
-    try:
-        with tarfile.open(temporary, 'w:gz') as archive:
-            for name, data in [('manifest.json', manifest_data), *files.items()]:
-                entry = tarfile.TarInfo(name)
-                entry.mode = 0o600
-                entry.size = len(data)
-                archive.addfile(entry, io.BytesIO(data))
-        os.link(temporary, destination)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    # Keep exclusive publication, but write the archive through the original descriptor.
+    with (staged_settings_file(destination, os.link) as draft,
+          tarfile.open(draft.name, 'w:gz', fileobj=draft) as archive):
+        for name, data in [('manifest.json', manifest_data), *files.items()]:
+            entry = tarfile.TarInfo(name)
+            entry.mode = 0o600
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
     print(f'Exported {len(files)} settings files to {destination}')
 
 
@@ -538,22 +548,10 @@ STOCK_TOOL_POLICY_LINE = re.compile(
 )
 
 
-def bundled_policy_templates(bundled):
-    # A successful scan authorizes a permanent marker. rglob can silently
-    # skip unreadable subdirectories and permanently strand their profiles.
-    def failed(error):
-        raise error
-
-    for directory, folders, files in os.walk(bundled, onerror=failed):
-        for name in (*folders, *files):
-            if os.path.normcase(name).endswith('.toml'):
-                yield Path(directory) / name
-
-
 def stock_tool_policy_updates(installed, bundled, *, recover_partial=False):
     """Refresh only unedited copies of profiles from before tool discovery policies."""
     updates = {}
-    for source in bundled_policy_templates(bundled):
+    for source in settings_tree(bundled, suffix='.toml'):
         template = source.read_bytes()
         old = STOCK_TOOL_POLICY_LINE.sub(b'', template)
         if old == template:
@@ -633,24 +631,19 @@ def _changed_settings(data_by_path):
     buffer = None
     prepared = []
     for path, data in data_by_path.items():
-        if not path.exists():
-            prepared.append((path, data))
-            continue
-        with path.open('rb') as stream:
-            if buffer is None:
-                buffer = memoryview(bytearray(64 * 1024))
-            desired = memoryview(data)
-            length = 0
-            matches = True
-            while count := stream.readinto(buffer):
-                end = length + count
-                if matches and buffer[:count] != desired[length:end]:
-                    matches = False
-                length = end
-            # A mismatch does not stop the read before EOF: a later I/O
-            # failure must still prevent the whole batch from being written.
-        if not matches or length != len(data):
-            prepared.append((path, data))
+        if path.exists():
+            with path.open('rb') as stream:
+                if buffer is None:
+                    buffer = memoryview(bytearray(64 * 1024))
+                offset = 0
+                matches = True
+                # A late read error must abort the batch even after a mismatch.
+                while count := stream.readinto(buffer):
+                    matches = matches and data.startswith(buffer[:count], offset)
+                    offset += count
+            if matches and offset == len(data):
+                continue
+        prepared.append((path, data))
     return prepared
 
 
@@ -668,7 +661,6 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
 
     # The startup migration usually finds no files to write.
     import shutil
-    import tempfile
 
     backup = state_dir / 'Proteus-settings-backups' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     backup.mkdir(parents=True, mode=0o700)
@@ -682,13 +674,8 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
                 shutil.copy2(destination, saved)
                 saved.chmod(0o600)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(prefix='.settings-', dir=destination.parent)
-            try:
-                with os.fdopen(descriptor, 'wb') as output:
-                    output.write(data)
-                os.replace(temporary, destination)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            with staged_settings_file(destination, os.replace) as draft:
+                draft.write(data)
             written.append((destination, saved if existed else None))
         manifest = {str(saved): str(path) for path, saved in written if saved}
         manifest_draft.write_text(json.dumps(manifest, indent=2) + '\n')
@@ -712,13 +699,9 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
                     raise
                 # State and config may live on different mounts. Reserve a
                 # private sibling, then publish it on the destination mount.
-                descriptor, temporary = tempfile.mkstemp(prefix='.settings-', dir=destination.parent)
-                try:
-                    os.close(descriptor)
-                    shutil.copy2(saved, temporary)
-                    os.replace(temporary, destination)
-                finally:
-                    Path(temporary).unlink(missing_ok=True)
+                with staged_settings_file(destination, os.replace) as draft:
+                    draft.close()
+                    shutil.copy2(saved, draft.name)
                 # Keep the state-side backup available for manual recovery.
         raise
     print(f'{past} {len(prepared)} settings files')

@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{code_block, view::DeclarativeView};
-use crate::declarative::protocol::{Content, ContentSource, SurfaceKind};
+use crate::declarative::protocol::{Content, SurfaceKind};
 use crate::ui::extensions::Host;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
@@ -208,7 +208,7 @@ fn context_with_languages<'a>(
 fn updated_content(
     current: &Content,
     language: &str,
-    source: impl AsRef<str> + Into<ContentSource>,
+    source: impl AsRef<str> + Into<Arc<str>>,
     context: Cow<'_, serde_json::Value>,
 ) -> Option<Arc<Content>> {
     let context = if std::ptr::eq(current.context.as_ref(), context.as_ref()) {
@@ -224,11 +224,11 @@ fn updated_content(
 fn updated_with_context(
     current: &Content,
     language: &str,
-    source: impl AsRef<str> + Into<ContentSource>,
+    source: impl AsRef<str> + Into<Arc<str>>,
     context: &Arc<serde_json::Value>,
 ) -> Option<Arc<Content>> {
     if current.language == language
-        && current.source.as_str() == source.as_ref()
+        && current.source.as_ref() == source.as_ref()
         && current.context == *context
     {
         return None;
@@ -241,12 +241,6 @@ fn updated_with_context(
     }))
 }
 
-fn source_text(source: &ContentSource) -> &Arc<str> {
-    match source {
-        ContentSource::Owned(text) | ContentSource::Shared(text) => text,
-    }
-}
-
 // A raw frame already has its displayed text. A rendered one only needs
 // the immutable source, not the language or routing context of this frame.
 enum SourceCopy {
@@ -255,10 +249,10 @@ enum SourceCopy {
 }
 
 impl SourceCopy {
-    fn new(presented: Option<SharedString>, source: &ContentSource) -> Self {
+    fn new(presented: Option<SharedString>, source: &Arc<str>) -> Self {
         match presented {
             Some(source) => Self::Presented(source),
-            None => Self::Deferred(Arc::clone(source_text(source))),
+            None => Self::Deferred(Arc::clone(source)),
         }
     }
 
@@ -497,7 +491,7 @@ impl ContentView {
     pub(in crate::ui) fn set_source(
         &mut self,
         language: &str,
-        source: impl AsRef<str> + Into<ContentSource>,
+        source: impl AsRef<str> + Into<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
         let context = populate_context(&self.content.context, cx);
@@ -540,7 +534,7 @@ impl ContentView {
 
     pub(in crate::ui) fn refresh_source_context(&mut self, cx: &mut Context<Self>) {
         let content = self.content.clone();
-        self.set_source(&content.language, source_text(&content.source), cx);
+        self.set_source(&content.language, Arc::clone(&content.source), cx);
     }
 
     pub(in crate::ui) fn rehost(
@@ -600,7 +594,7 @@ impl Render for ContentView {
             .child(if waiting {
                 // The provisional layout must not shape the full source of a
                 // long reply on the UI thread while the renderer is working.
-                let source = self.content.source.as_str();
+                let source = self.content.source.as_ref();
                 let prefix = &source[..source.floor_char_boundary(PROVISIONAL_BODY_BYTES)];
                 div()
                     .relative()
@@ -620,7 +614,7 @@ impl Render for ContentView {
                     )
                     .into_any_element()
             } else if raw {
-                let source = SharedString::from(source_text(&self.content.source));
+                let source = SharedString::from(&self.content.source);
                 width = Some(super::code_geometry::Width::Source(source.clone()));
                 if self.body {
                     code_block::body_source(source).into_any_element()
@@ -726,7 +720,7 @@ impl Render for FormattedText {
             self.view = contributor.map(|id| {
                 let content = Content {
                     language: self.format.clone(),
-                    source: ContentSource::Owned(self.source.clone().into()),
+                    source: self.source.clone().into(),
                     context: populate_context(&serde_json::Value::Null, cx)
                         .into_owned()
                         .into(),

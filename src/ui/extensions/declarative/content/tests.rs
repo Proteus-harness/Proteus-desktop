@@ -16,17 +16,17 @@ fn current(revision: Option<u64>) -> Content {
 #[test]
 fn unchanged_borrowed_source_keeps_the_current_snapshot_and_revision() {
     let current = current(Some(7));
-    let source_pointer = current.source.as_str().as_ptr();
+    let source_pointer = current.source.as_ptr();
     assert!(
         updated_content(
             &current,
             &current.language,
-            current.source.as_str(),
+            current.source.as_ref(),
             Cow::Borrowed(&current.context),
         )
         .is_none()
     );
-    assert_eq!(current.source.as_str().as_ptr(), source_pointer);
+    assert_eq!(current.source.as_ptr(), source_pointer);
     assert_eq!(current.source_revision, Some(7));
 }
 
@@ -37,20 +37,17 @@ fn changed_source_is_owned_once_then_shared_without_a_payload_clone() {
     let next = updated_content(
         &current,
         "fixture",
-        &source,
+        source.as_str(),
         Cow::Borrowed(&current.context),
     )
     .unwrap();
     let runtime = std::sync::Arc::clone(&next);
     assert!(std::sync::Arc::ptr_eq(&next, &runtime));
-    assert_eq!(
-        next.source.as_str().as_ptr(),
-        runtime.source.as_str().as_ptr()
-    );
-    assert_eq!(next.source.as_str(), source);
+    assert!(std::sync::Arc::ptr_eq(&next.source, &runtime.source));
+    assert_eq!(next.source.as_ref(), source);
     assert_eq!(next.source_revision, Some(8));
     assert_eq!(next.context, current.context);
-    assert_eq!(current.source.as_str(), "original source\n");
+    assert_eq!(current.source.as_ref(), "original source\n");
     assert_eq!(
         serde_json::to_value(next.as_ref()).unwrap(),
         json!({
@@ -68,7 +65,7 @@ fn language_and_context_changes_still_advance_the_revision() {
     let language = updated_content(
         &current,
         "other",
-        current.source.as_str(),
+        current.source.as_ref(),
         Cow::Borrowed(&current.context),
     )
     .unwrap();
@@ -80,7 +77,7 @@ fn language_and_context_changes_still_advance_the_revision() {
     let next = updated_content(
         &current,
         "fixture",
-        current.source.as_str(),
+        current.source.as_ref(),
         Cow::Owned(context.clone()),
     )
     .unwrap();
@@ -96,7 +93,7 @@ fn absent_and_wrapping_revisions_keep_existing_semantics() {
         let next =
             updated_content(&current, "fixture", "", Cow::Borrowed(&current.context)).unwrap();
         assert_eq!(next.source_revision, after);
-        assert!(next.source.as_str().is_empty());
+        assert!(next.source.is_empty());
     }
 }
 
@@ -104,13 +101,18 @@ fn absent_and_wrapping_revisions_keep_existing_semantics() {
 fn reply_source_shares_text_across_themed_payload_clones() {
     let current = current(Some(4));
     let text: std::sync::Arc<str> = std::sync::Arc::from("shared reply 🦀");
-    let next =
-        updated_content(&current, "fixture", &text, Cow::Borrowed(&current.context)).unwrap();
+    let next = updated_content(
+        &current,
+        "fixture",
+        text.clone(),
+        Cow::Borrowed(&current.context),
+    )
+    .unwrap();
     let mut themed = next.as_ref().clone();
     std::sync::Arc::make_mut(&mut themed.context)["theme"] = json!({"dark": true});
-    assert_eq!(next.source.as_str().as_ptr(), text.as_ptr());
-    assert_eq!(themed.source.as_str().as_ptr(), text.as_ptr());
-    assert!(themed.source == super::ContentSource::from(text.as_ref()));
+    assert!(std::sync::Arc::ptr_eq(&next.source, &text));
+    assert!(std::sync::Arc::ptr_eq(&themed.source, &text));
+    assert_eq!(themed.source, std::sync::Arc::<str>::from(text.as_ref()));
     assert_eq!(
         serde_json::to_value(&themed).unwrap()["source"],
         text.as_ref()
@@ -118,11 +120,16 @@ fn reply_source_shares_text_across_themed_payload_clones() {
     assert_eq!(themed.source_revision, Some(5));
     let equal = std::sync::Arc::<str>::from(text.as_ref());
     assert!(!std::sync::Arc::ptr_eq(&text, &equal));
-    assert!(updated_content(&next, "fixture", &equal, Cow::Borrowed(&next.context)).is_none());
-    let contextual =
-        updated_content(&next, "fixture", &text, Cow::Owned(json!({"variant": 2}))).unwrap();
+    assert!(updated_content(&next, "fixture", equal, Cow::Borrowed(&next.context)).is_none());
+    let contextual = updated_content(
+        &next,
+        "fixture",
+        text.clone(),
+        Cow::Owned(json!({"variant": 2})),
+    )
+    .unwrap();
     assert_eq!(contextual.source_revision, Some(6));
-    assert_eq!(contextual.source.as_str().as_ptr(), text.as_ptr());
+    assert!(std::sync::Arc::ptr_eq(&contextual.source, &text));
 
     assert!(
         updated_content(
@@ -146,7 +153,7 @@ fn unchanged_routing_borrows_the_complete_context_until_source_changes() {
     .into_owned();
     let current = Content {
         language: "fixture".into(),
-        source: (&source).into(),
+        source: source.clone(),
         context: context.into(),
         source_revision: Some(7),
     };
@@ -155,21 +162,15 @@ fn unchanged_routing_borrows_the_complete_context_until_source_changes() {
     assert!(std::ptr::eq(context.as_ref(), current.context.as_ref()));
     assert_eq!(context["languages"], json!(["fixture", "fixture"]));
     assert_eq!(context["contributors"], json!({"fixture": "first"}));
-    assert!(updated_content(&current, "fixture", &source, context).is_none());
-    let super::ContentSource::Shared(retained) = &current.source else {
-        panic!("keep the immutable transcript allocation");
-    };
-    assert!(std::sync::Arc::ptr_eq(retained, &source));
+    assert!(updated_content(&current, "fixture", source.clone(), context).is_none());
+    assert!(std::sync::Arc::ptr_eq(&current.source, &source));
 
     let changed: std::sync::Arc<str> = "new shared source 界".into();
     let context = super::context_with_languages(&current.context, &routes);
-    let next = updated_content(&current, "fixture", &changed, context).unwrap();
+    let next = updated_content(&current, "fixture", changed.clone(), context).unwrap();
     assert!(std::sync::Arc::ptr_eq(&next.context, &current.context));
     assert_eq!(next.source_revision, Some(8));
-    let super::ContentSource::Shared(retained) = &next.source else {
-        panic!("the changed source must remain shared");
-    };
-    assert!(std::sync::Arc::ptr_eq(retained, &changed));
+    assert!(std::sync::Arc::ptr_eq(&next.source, &changed));
 }
 
 #[test]
@@ -190,7 +191,7 @@ fn routing_changes_advance_same_source_and_preserve_custom_context() {
     ] {
         let context = super::context_with_languages(&current.context, &changed_routes);
         assert!(matches!(context, Cow::Owned(_)));
-        let next = updated_content(&current, "fixture", current.source.as_str(), context)
+        let next = updated_content(&current, "fixture", current.source.as_ref(), context)
             .expect("configuration changes must reach the renderer");
         assert_eq!(next.source, current.source);
         assert_eq!(next.source_revision, Some(8));
@@ -288,7 +289,7 @@ fn borrowed_context_preserves_legacy_population_and_update_semantics() {
                 for language in ["fixture", "other"] {
                     for source in ["original source\n", "changed αβ\n🦀"] {
                         let expected = if current.language == language
-                            && current.source.as_str() == source
+                            && current.source.as_ref() == source
                             && *current.context == expected_context
                         {
                             None
@@ -464,14 +465,14 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
             }
             slot.set_inline_source("math", "α + β", &changed, cx);
             assert_eq!(slot.content.source_revision, Some(1));
-            assert_eq!(slot.content.source.as_str(), "α + β");
+            assert_eq!(slot.content.source.as_ref(), "α + β");
             assert!(Arc::ptr_eq(&slot.content.context, &changed));
             let routed = Arc::clone(&slot.content);
             slot.set_inline_source("math", "α + β", &changed, cx);
             assert!(Arc::ptr_eq(&slot.content, &routed));
             slot.set_inline_source("math", "α + γ", &changed, cx);
             assert_eq!(slot.content.source_revision, Some(2));
-            assert_eq!(slot.content.source.as_str(), "α + γ");
+            assert_eq!(slot.content.source.as_ref(), "α + γ");
             assert!(Arc::ptr_eq(&slot.content.context, &changed));
         });
     });
@@ -487,7 +488,7 @@ impl ContentView {
     }
 
     pub(in crate::ui) fn test_payload(&self) -> (&str, Option<u64>) {
-        (self.content.source.as_str(), self.content.source_revision)
+        (self.content.source.as_ref(), self.content.source_revision)
     }
 }
 

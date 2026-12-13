@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
 """Hold a ready Native in thinking/writing states for scroll/hover checks."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import secrets
 import signal
 import subprocess
-import sys
 import time
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, MESSAGE_ID, SESSION_ID, THREAD_ID, TURN_ID, message
-from run import digest, launched_executable, save, stop_native
+from run import digest, launched_executable, prepare_output, private_environment, run_cli, save, stop_native
 
-DIRECTORIES = ("control", "workspace", "session", "home", "runtime", "config",
-               "xdg-config", "xdg-data", "xdg-cache", "empty-extensions")
 ANSWER = "\n\n".join(
     f"FINISH DEMO · абзац {index + 1}.\n"
     "Агент пишет внизу; позиция читателя выше не должна изменяться при завершении."
@@ -115,23 +113,31 @@ def record(output, fixture, state):
     save(output / "state.json", state)
 
 
+@contextmanager
+def fixture_events(fixture):
+    client = build_opener(ProxyHandler({}))
+    request = Request(fixture.origin + "/events?" + urlencode({"session_dir": fixture.session}),
+                      headers={"Authorization": "Bearer " + fixture.token})
+    with client.open(request, timeout=3) as stream:
+        def read():
+            while True:
+                line = stream.readline()
+                if not line:
+                    raise RuntimeError("Fixture SSE closed early")
+                if line.startswith(b"data: "):
+                    return json.loads(line[6:])["event"]
+
+        yield read
+        delivered(fixture)
+        fixture.stopping.set()
+
+
 def check_fixture(output, *, completed_plan=False):
     """Permanent wire smoke; it deliberately makes no native GUI claim."""
     fixture = Fixture(output / "workspace", output / "session",
                       secrets.token_hex(24), transcript()).start()
     try:
-        client = build_opener(ProxyHandler({}))
-        request = Request(fixture.origin + "/events?" + urlencode({"session_dir": fixture.session}),
-                          headers={"Authorization": "Bearer " + fixture.token})
-        with client.open(request, timeout=3) as stream:
-            def read():
-                while True:
-                    line = stream.readline()
-                    if not line:
-                        raise RuntimeError("Fixture SSE closed early")
-                    if line.startswith(b"data: "):
-                        return json.loads(line[6:])["event"]
-
+        with fixture_events(fixture) as read:
             snapshot = read()
             assert len(snapshot["snapshot"]["transcript"]) == 21
             assert snapshot["snapshot"]["transcript"][-1]["role"] == "user"
@@ -146,8 +152,6 @@ def check_fixture(output, *, completed_plan=False):
             done = read()
             assert done["execution"]["active"] is None
             assert done["execution"]["last"]["status"] == "success"
-            delivered(fixture)
-            fixture.stopping.set()
         record(output, fixture, {"status": "fixture-smoke-passed", "rows": 21,
                                  "completed_plan": completed_plan,
                                  "native_verified": False})
@@ -156,19 +160,10 @@ def check_fixture(output, *, completed_plan=False):
         fixture.close()
 
 
-def run(args):
-    fixture = Fixture(args.output / "workspace", args.output / "session",
-                      secrets.token_hex(24), transcript(), allow_completion=True).start()
+def run_stages(args, fixture, state, started, *, initial_stage, advance, deadline, on_ready=None, renderer=None):
+    """Launch once; publish READY and each stage only after its last event reaches the wire."""
     process = None
-    started = time.monotonic()
     interrupted = False
-    state = {"status": "starting", "stage": "connecting", "rows": 21,
-             "origin": fixture.origin, "timeout_s": args.timeout,
-             "launcher": str(args.native), "launcher_sha256": digest(args.native),
-             "extensions": str(args.extensions) if args.extensions else None,
-             "completed_plan": args.completed_plan,
-             "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
-                               ("status_demo.py", "fixture_server.py", "run.py")}}
 
     def on_signal(_signum, _frame):
         nonlocal interrupted
@@ -177,11 +172,10 @@ def run(args):
     previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         env = os.environ.copy()
-        env.update({key: str(args.output / directory) for key, directory in (
-            ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-            ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-            ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "empty-extensions"))})
-        if args.extensions is not None:
+        env.update(private_environment(args.output))
+        if renderer is not None:
+            env["PROTEUS_EXTENSIONS_DIR"] = renderer["selected_extensions"]
+        elif args.extensions is not None:
             env["PROTEUS_EXTENSIONS_DIR"] = str(args.extensions)
         with (args.output / "native.log").open("w") as log:
             process = subprocess.Popen([str(args.native), str(args.output / "workspace"),
@@ -195,17 +189,18 @@ def run(args):
                 if process.poll() is not None:
                     raise RuntimeError(f"Native exited early ({process.returncode}); see native.log")
                 if time.monotonic() - started > args.timeout:
-                    raise TimeoutError("Status demo deadline reached")
+                    raise TimeoutError(deadline)
                 if (args.output / "control/stop").exists():
                     break
                 if fixture.connected.is_set() and state["status"] == "starting":
                     state.update(launched_executable(process.pid))
-                    begin(fixture, completed_plan=args.completed_plan)
+                    if on_ready is not None:
+                        on_ready()
                     delivered(fixture)
-                    state.update(status="running", stage="thinking")
+                    state.update(status="running", stage=initial_stage)
                     record(args.output, fixture, state)
                     print("READY " + json.dumps(state), flush=True)
-                stage = advance_control(fixture, args.output / "control", state["stage"])
+                stage = advance(fixture, args.output / "control", state["stage"])
                 if stage != state["stage"]:
                     delivered(fixture)
                     state["stage"] = stage
@@ -229,6 +224,23 @@ def run(args):
                 record(args.output, fixture, state)
                 for sig, handler in previous.items():
                     signal.signal(sig, handler)
+
+
+def run(args):
+    fixture = Fixture(args.output / "workspace", args.output / "session",
+                      secrets.token_hex(24), transcript(), allow_completion=True).start()
+    started = time.monotonic()
+    state = {"status": "starting", "stage": "connecting", "rows": 21,
+             "origin": fixture.origin, "timeout_s": args.timeout,
+             "launcher": str(args.native), "launcher_sha256": digest(args.native),
+             "extensions": str(args.extensions) if args.extensions else None,
+             "completed_plan": args.completed_plan,
+             "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
+                               ("status_demo.py", "fixture_server.py", "run.py")}}
+
+    run_stages(args, fixture, state, started, initial_stage="thinking", advance=advance_control,
+               deadline="Status demo deadline reached",
+               on_ready=lambda: begin(fixture, completed_plan=args.completed_plan))
 
 
 def main():
@@ -255,9 +267,7 @@ def main():
         if not args.extensions.is_dir():
             parser.error("--extensions must be an already prepared extension directory")
     args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for directory in DIRECTORIES:
-        (args.output / directory).mkdir(mode=0o700)
+    prepare_output(args.output)
     if args.check_fixture:
         check_fixture(args.output, completed_plan=args.completed_plan)
     else:
@@ -265,8 +275,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError, TimeoutError, AssertionError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+    run_cli(main, AssertionError)

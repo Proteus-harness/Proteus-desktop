@@ -14,7 +14,7 @@ use proteus_contracts::domain::ConfigField;
 use serde_json::Value;
 
 use super::mcp_editors::McpForm;
-use super::widgets::{disclosure, hashed_id};
+use super::widgets::{SHORT_INPUT_WIDTH, disclosure, hashed_id};
 use super::{LoadState, SettingsView};
 use crate::settings::catalog::{
     self, CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId,
@@ -26,7 +26,7 @@ use crate::settings::{
 use crate::ui::kit::Frame as _;
 use crate::ui::{
     format::{editor_needs_preview, editor_preview},
-    kit, motion,
+    kit, motion, prefs,
 };
 
 /// Auto-grow still measures actual wrapped display rows. This is only an
@@ -43,6 +43,51 @@ fn editor_key(input: &Entity<TextareaState>) -> String {
 pub(super) enum TextInput {
     Line(Entity<InputState>),
     Area(Entity<TextareaState>),
+}
+
+impl TextInput {
+    /// Only ordinary value editors share the change handler. Tag inputs
+    /// commit on Enter and keep their own pending text.
+    pub(super) fn bind(
+        text: String,
+        placeholder: String,
+        multiline: bool,
+        masked: bool,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+        changed: impl Fn(&mut SettingsView, &str, &mut Context<SettingsView>) + 'static,
+    ) -> (Self, Subscription) {
+        if multiline {
+            let state = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(2, editor_max_rows(&text))
+                    .placeholder(placeholder)
+                    .default_value(text)
+            });
+            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = state.read(cx).value();
+                    this.grow_editor(state, cx);
+                    changed(this, &text, cx);
+                }
+            });
+            (Self::Area(state), subscription)
+        } else {
+            let state = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .masked(masked)
+                    .default_value(text)
+            });
+            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = state.read(cx).value();
+                    changed(this, &text, cx);
+                }
+            });
+            (Self::Line(state), subscription)
+        }
+    }
 }
 
 /// Registration updates mounted backing. Refresh only untouched buffers in
@@ -185,6 +230,27 @@ pub(super) fn module_key(slot: &str, module: &str) -> ModuleKey {
 }
 
 impl SettingsView {
+    pub(super) fn text_control(
+        &self,
+        input: Option<&TextInput>,
+        short: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match input {
+            Some(TextInput::Line(state)) => {
+                let input = kit::input(state).small();
+                if short {
+                    input.w(prefs::scaled(SHORT_INPUT_WIDTH))
+                } else {
+                    input.w_full()
+                }
+                .into_any_element()
+            }
+            Some(TextInput::Area(state)) => self.text_area(state, cx),
+            None => div().into_any_element(),
+        }
+    }
+
     /// Short values remain directly editable. Long values have a bounded
     /// preview and the common animated disclosure; the same editor entity
     /// retains selection, invalid edits and focus across toggles.
@@ -222,7 +288,6 @@ impl SettingsView {
         } else {
             preview.into_any_element()
         };
-        let view = cx.weak_entity();
         kit::surface(
             v_flex()
                 .min_w_0()
@@ -237,9 +302,7 @@ impl SettingsView {
                         "Развернуть для редактирования"
                     },
                     false,
-                    move |cx| {
-                        let _ = view.update(cx, |this, cx| this.toggle_open(&key, cx));
-                    },
+                    Self::toggler(key, cx),
                     cx,
                 ))
                 .child(body),
@@ -417,38 +480,17 @@ impl SettingsView {
                 default_text
             };
             let edit_default = default.clone();
-            if format.is_multiline() {
-                let state = cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .auto_grow(2, editor_max_rows(&text))
-                        .placeholder(placeholder)
-                        .default_value(text)
-                });
-                let subscription =
-                    cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let text = state.read(cx).value();
-                            this.grow_editor(&state, cx);
-                            this.text_changed(&key, format, edit_default.as_deref(), &text, cx);
-                        }
-                    });
-                (TextInput::Area(state), subscription)
-            } else {
-                let state = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(placeholder)
-                        .masked(format == TextFormat::Secret)
-                        .default_value(text)
-                });
-                let subscription =
-                    cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let text = state.read(cx).value();
-                            this.text_changed(&key, format, edit_default.as_deref(), &text, cx);
-                        }
-                    });
-                (TextInput::Line(state), subscription)
-            }
+            TextInput::bind(
+                text,
+                placeholder,
+                format.is_multiline(),
+                format == TextFormat::Secret,
+                window,
+                cx,
+                move |this, text, cx| {
+                    this.text_changed(&key, format, edit_default.as_deref(), text, cx)
+                },
+            )
         };
         TextField {
             input,

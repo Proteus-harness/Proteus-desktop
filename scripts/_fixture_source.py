@@ -1,9 +1,48 @@
 """Cache code only, never module state, for immutable Python test sources."""
+from contextlib import nullcontext
 from functools import cache
 from importlib.machinery import SourceFileLoader
+import importlib.util
+import sys
+from types import ModuleType
+from unittest.mock import patch
 
 
 @cache
 def fixture_code(path):
     loader = SourceFileLoader("_fixture", str(path))
     return loader.get_code(loader.name)
+
+
+def load_file(name, path, *, register=False):
+    """Reuse only code. Register the fresh module during exec only when requested."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    value = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {name: value}) if register else nullcontext():
+        exec(fixture_code(path), vars(value))
+    return value
+
+
+def portable_fixture(load, prefix, forbidden, *, require_node, **extra_metadata):
+    """Scope the synthetic build boundary to portable.py, never to the surrounding tests."""
+    def module(name, **attributes):
+        value = ModuleType(name)
+        vars(value).update(attributes)
+        return value
+
+    state = load(prefix + "_state", "portable_state.py")
+    replacements = {
+        "sources": module("sources", source_resolver=forbidden, copy_tracked=forbidden, run_logged=forbidden),
+        "limits": module("limits", limit=forbidden),
+        "cargo_binary": module("cargo_binary", build_binary=forbidden),
+        "desktop_toolchain": module("desktop_toolchain", prepare_desktop=forbidden),
+        "portable_modules": module("portable_modules", assemble=forbidden, require_node=require_node),
+        "portable_state": state,
+        "release_metadata": module("release_metadata", **extra_metadata,
+            forge_build_environment=lambda _root: {},
+            install_component_notices=forbidden, source_record=forbidden,
+            version=forbidden, write_manifest=forbidden),
+    }
+    with patch.dict(sys.modules, replacements):
+        portable = load(prefix + "_portable", "portable.py")
+    return portable, state, replacements

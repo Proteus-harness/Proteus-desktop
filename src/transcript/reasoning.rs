@@ -1,5 +1,5 @@
 //! Readable reasoning uses its own append-only stream, never answer splice rules.
-use super::{Change, Entry, MessageId, Role, Transcript};
+use super::{Change, MessageId, Role, Transcript};
 
 impl Transcript {
     pub(super) fn reasoning_text(
@@ -67,27 +67,13 @@ impl Transcript {
         {
             return Change::None;
         }
-        self.stop_streaming();
         // A provider may disclose reasoning only in the authoritative response.
         // Its display order still precedes the answer sharing this item id.
         let index = answer.unwrap_or(self.entries.len());
         let tail = index == self.entries.len();
-        let key = self.allocate_key();
-        self.entries.insert(
-            index,
-            Entry {
-                key,
-                message_id: Some(message_id),
-                role: Role::Reasoning,
-                text: text.into(),
-                images: Vec::new(),
-                tool: None,
-                subagent: None,
-                turn_metrics: None,
-                streaming: offset.is_some(),
-                time: None,
-            },
-        );
+        let mut row = self.begin_live_row(Role::Reasoning, Some(message_id), text);
+        row.streaming = offset.is_some();
+        self.entries.insert(index, row);
         if tail {
             Change::Pushed
         } else {

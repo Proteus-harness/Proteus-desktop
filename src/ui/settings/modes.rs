@@ -128,8 +128,6 @@ impl SettingsView {
             .hint("Удалить режим", cx)
             .disabled(!editable)
             .on_click(cx.listener(move |this, _, _, cx| this.remove_behavior_mode(&target, cx)));
-        let view = cx.weak_entity();
-        let toggle = key.clone();
         let header = div().px_4().py_3().child(
             h_flex()
                 .gap_2()
@@ -139,9 +137,7 @@ impl SettingsView {
                     self.is_open(&key),
                     title,
                     false,
-                    move |cx| {
-                        let _ = view.update(cx, |this, cx| this.toggle_open(&toggle, cx));
-                    },
+                    Self::toggler(key.clone(), cx),
                     cx,
                 )))
                 .child(delete),

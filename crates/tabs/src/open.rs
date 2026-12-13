@@ -106,11 +106,4 @@ impl TabLayout {
         self.preview = Some(id.to_string());
         self.sync_chat_context();
     }
-
-    /// Turns the preview tab `id` into a regular one.
-    pub fn keep(&mut self, id: &str) {
-        if self.preview.as_deref() == Some(id) {
-            self.preview = None;
-        }
-    }
 }

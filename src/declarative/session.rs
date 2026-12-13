@@ -30,11 +30,9 @@ pub struct GenerationMetrics {
 pub struct State {
     pub connected: bool,
     // Session configuration is immutable after acceptance by a chat.
-    #[serde(serialize_with = "serialize_shared")]
     pub config: Option<Arc<ConfigSummary>>,
     pub context: Option<Context>,
     pub execution: AppExecutionState,
-    #[serde(serialize_with = "serialize_shared")]
     pub pending: Option<Arc<AppPendingRequests>>,
     pub activity: Option<AppSessionActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,9 +45,7 @@ pub struct Entry {
     // A session update captures the same immutable payload as the transcript.
     // Subscribers can clone it without recopying tool output or every child's
     // previous tool. Transcript mutations already detach these Arcs on write.
-    #[serde(serialize_with = "serialize_shared")]
     pub tool: Option<Arc<AppTranscriptTool>>,
-    #[serde(serialize_with = "serialize_shared")]
     pub subagent: Option<Arc<AppTranscriptSubagent>>,
 }
 
@@ -109,13 +105,6 @@ fn serialize_tool_input<S: Serializer>(
             effective_args: tool.effective_args.as_ref(),
         })
         .serialize(serializer)
-}
-
-pub(super) fn serialize_shared<T: Serialize, S: Serializer>(
-    value: &Option<Arc<T>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    value.as_deref().serialize(serializer)
 }
 
 #[derive(Debug, Serialize)]

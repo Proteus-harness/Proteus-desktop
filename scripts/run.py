@@ -30,33 +30,28 @@ def options(args):
 
 def check_backend_modules(backend, base, explicit, *, path):
     # Backend::launch prepends the selected executable's parent before spawn.
-    parent = str(backend.parent)
-    if os.pathsep in parent:
+    parent = backend.parent
+    if os.pathsep in str(parent):
         raise SystemExit(f"Cannot add backend directory to PATH: {parent}")
-    path = os.pathsep.join((parent, path))
-    if not explicit:
-        require_modules(base, path=path)
-        return
+    path = os.pathsep.join((str(parent), path))
+
     # An explicit alias of the base executable still selects the base runtime.
     try:
-        base_backend = (base / "bin/proteus").resolve()
+        bundled = not explicit or backend == (base / "bin/proteus").resolve()
     except (OSError, RuntimeError):
-        base_backend = None
-    if backend == base_backend:
-        require_modules(base, path=path)
-        return
-
-    # Match the Native module inventory's layout for an independent backend.
-    # A wrapper without adjacent metadata can select its own installation.
-    parent = backend.parent
-    root = parent.parent if parent.name == "bin" else parent
-    modules = root / "share/modules"
-    try:
-        modules.lstat()
-    except FileNotFoundError:
-        return
-    except OSError as error:
-        raise SystemExit(f"Cannot inspect module metadata in {modules}: {error}") from error
+        bundled = False
+    root = base
+    if not bundled:
+        # Independent wrappers may own their installation. A missing inventory
+        # is optional here, but an unreadable or malformed one must still fail.
+        root = parent.parent if parent.name == "bin" else parent
+        modules = root / "share/modules"
+        try:
+            modules.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise SystemExit(f"Cannot inspect module metadata in {modules}: {error}") from error
     require_modules(root, path=path)
 
 

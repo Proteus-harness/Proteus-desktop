@@ -8,13 +8,10 @@ mod catalog;
 pub(in crate::ui) use catalog::CodexCatalog;
 
 impl Workspace {
-    pub(in crate::ui) fn replace_codex_models(&mut self, models: Arc<[Model]>) {
-        self.codex_models = models;
-    }
-
     pub(in crate::ui) fn insert_codex_chat(
         &mut self,
         opened: Opened,
+        models: Arc<[Model]>,
         is_new: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -27,7 +24,6 @@ impl Workspace {
         }
         let extras = self.composer_extras(cx);
         let workspace = cx.weak_entity();
-        let models = self.codex_models.clone();
         let view =
             cx.new(|cx| Chat::new_codex(opened, models, is_new, workspace, extras, window, cx));
         self.bind_chat(&id, view, cx);
@@ -53,11 +49,10 @@ impl Workspace {
                 Ok((service.new_thread(&project)?, models))
             },
             move |this, (opened, models), window, cx| {
-                this.replace_codex_models(models);
                 if this.finish_chat_creation(&creation) {
                     let key = ChatKey::Codex(opened.handle.thread_id().to_owned());
                     this.select_chat_space(&key, cx);
-                    let id = this.insert_codex_chat(opened, true, window, cx);
+                    let id = this.insert_codex_chat(opened, models, true, window, cx);
                     this.show_tab_in(&id, pane, window, cx);
                 } else {
                     // Creation still succeeds, but a newer destination wins.
@@ -99,8 +94,7 @@ impl Workspace {
                         return this.fail_chat_resume(&id, format!("Codex: {error:#}"), cx);
                     }
                 };
-                this.replace_codex_models(models);
-                let id = this.insert_codex_chat(opened, false, window, cx);
+                let id = this.insert_codex_chat(opened, models, false, window, cx);
                 this.finish_chat_resume(&id, open, window, cx);
             },
         );

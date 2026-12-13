@@ -313,18 +313,15 @@ impl SettingsView {
     }
     pub(super) fn appearance_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let current = &prefs::settings(cx);
+        let row = |text: &RowText, control: AnyElement| self.text_row(current, text, control, cx);
         let themes = [
-            self.text_row(
-                current,
+            row(
                 &THEME,
                 choice("pref-theme", &THEMES, current.theme, |prefs, value| {
                     prefs.theme = value
                 }),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            ),
+            row(
                 &DARK_PALETTE,
                 theme_choice(
                     "pref-dark-theme",
@@ -333,11 +330,8 @@ impl SettingsView {
                     cx,
                     |prefs, name| prefs.themes.dark = name,
                 ),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            ),
+            row(
                 &LIGHT_PALETTE,
                 theme_choice(
                     "pref-light-theme",
@@ -346,65 +340,46 @@ impl SettingsView {
                     cx,
                     |prefs, name| prefs.themes.light = name,
                 ),
-                cx,
-            )
-            .into_any_element(),
+            ),
         ];
         let typography = [
-            self.text_row(current, &INTERFACE_FONT, self.fonts.interface.element(), cx)
-                .into_any_element(),
-            self.text_row(
-                current,
+            row(&INTERFACE_FONT, self.fonts.interface.element()),
+            row(
                 &INTERFACE_TEXT,
                 slider(&self.sizes.interface_text, "px", cx),
-                cx,
             ),
-            self.text_row(
-                current,
+            row(
                 &SCALE,
                 choice("pref-scale", &SCALES, current.view.scale, |prefs, value| {
                     prefs.view.scale = value
                 }),
-                cx,
-            )
-            .into_any_element(),
+            ),
         ];
         let interface = [
-            self.text_row(
-                current,
+            row(
                 &SETTINGS_WIDTH,
                 slider(&self.sizes.settings_width, "px", cx),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            ),
+            row(
                 &SURFACE_RADIUS,
                 slider(&self.sizes.surface_radius, "px", cx),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            ),
+            row(
                 &MOTION,
                 choice("pref-motion", &MOTIONS, current.motion, |prefs, value| {
                     prefs.motion = value
                 }),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            ),
+            row(
                 &FRAME_METER,
                 kit::switch("pref-frame-meter")
                     .checked(current.show_frame_meter)
                     .on_click(|checked, _, cx| {
                         prefs::update(cx, |prefs| prefs.show_frame_meter = *checked);
-                    }),
-                cx,
+                    })
+                    .into_any_element(),
             ),
-            self.text_row(
-                current,
+            row(
                 &TRUNCATION,
                 choice(
                     "pref-truncation",
@@ -412,20 +387,11 @@ impl SettingsView {
                     current.label_truncation,
                     |prefs, value| prefs.label_truncation = value,
                 ),
-                cx,
-            )
-            .into_any_element(),
+            ),
         ];
         let hints = [
-            self.text_row(
-                current,
-                &HINT_DELAY,
-                slider(&self.sizes.hint_delay, "мс", cx),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            row(&HINT_DELAY, slider(&self.sizes.hint_delay, "мс", cx)),
+            row(
                 &HINT_TITLE,
                 choice(
                     "pref-hint-title",
@@ -433,33 +399,23 @@ impl SettingsView {
                     current.hints.title,
                     |prefs, value| prefs.hints.title = value,
                 ),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            ),
+            row(
                 &HINT_DESCRIPTION,
-                kit::switch("pref-hint-description")
-                    .checked(current.hints.description)
-                    .on_click(|checked, _, cx| {
-                        let checked = *checked;
-                        prefs::update_settings(cx, move |prefs| prefs.hints.description = checked)
-                    }),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+                setting_switch(
+                    "pref-hint-description",
+                    current.hints.description,
+                    |prefs, checked| prefs.hints.description = checked,
+                ),
+            ),
+            row(
                 &HINT_SHORTCUT,
-                kit::switch("pref-hint-shortcut")
-                    .checked(current.hints.shortcut)
-                    .on_click(|checked, _, cx| {
-                        let checked = *checked;
-                        prefs::update_settings(cx, move |prefs| prefs.hints.shortcut = checked)
-                    }),
-                cx,
-            )
-            .into_any_element(),
+                setting_switch(
+                    "pref-hint-shortcut",
+                    current.hints.shortcut,
+                    |prefs, checked| prefs.hints.shortcut = checked,
+                ),
+            ),
         ];
         let mut parts = self.preferences_problem(cx);
         let theme_problems = cx.global::<ThemeProblems>();
@@ -490,63 +446,35 @@ impl SettingsView {
 
     pub(super) fn chat_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let current = &prefs::settings(cx);
-        let rows = [self
-            .text_row(
-                current,
-                &SEND,
-                choice("pref-send", &SEND_MODES, current.send, |prefs, value| {
-                    prefs.send = value
-                }),
-                cx,
-            )
-            .into_any_element()];
+        let row = |text: &RowText, control: AnyElement| self.text_row(current, text, control, cx);
+        let rows = [row(
+            &SEND,
+            choice("pref-send", &SEND_MODES, current.send, |prefs, value| {
+                prefs.send = value
+            }),
+        )];
         let sizes = [
-            self.text_row(current, &CHAT_FONT, self.fonts.chat.element(), cx)
-                .into_any_element(),
-            self.text_row(current, &USER_CHAT_FONT, self.fonts.user_chat.element(), cx)
-                .into_any_element(),
-            self.text_row(
-                current,
-                &TEXT_SIZE,
-                slider(&self.sizes.chat_text, "px", cx),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
-                &CHAT_WIDTH,
-                slider(&self.sizes.chat_width, "px", cx),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+            row(&CHAT_FONT, self.fonts.chat.element()),
+            row(&USER_CHAT_FONT, self.fonts.user_chat.element()),
+            row(&TEXT_SIZE, slider(&self.sizes.chat_text, "px", cx)),
+            row(&CHAT_WIDTH, slider(&self.sizes.chat_width, "px", cx)),
+            row(
                 &COMPACT_TOOLS,
-                kit::switch("pref-compact-tools")
-                    .checked(current.view.compact_tools)
-                    .on_click(|checked, _, cx| {
-                        let checked = *checked;
-                        prefs::update_settings(cx, move |prefs| prefs.view.compact_tools = checked)
-                    })
-                    .into_any_element(),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+                setting_switch(
+                    "pref-compact-tools",
+                    current.view.compact_tools,
+                    |prefs, checked| prefs.view.compact_tools = checked,
+                ),
+            ),
+            row(
                 &AUTOSCROLL,
-                kit::switch("pref-autoscroll")
-                    .checked(current.view.autoscroll)
-                    .on_click(|checked, _, cx| {
-                        let checked = *checked;
-                        prefs::update_settings(cx, move |prefs| prefs.view.autoscroll = checked)
-                    })
-                    .into_any_element(),
-                cx,
-            )
-            .into_any_element(),
-            self.text_row(
-                current,
+                setting_switch(
+                    "pref-autoscroll",
+                    current.view.autoscroll,
+                    |prefs, checked| prefs.view.autoscroll = checked,
+                ),
+            ),
+            row(
                 &NOTIFICATIONS_ROW,
                 choice(
                     "pref-notifications",
@@ -554,48 +482,38 @@ impl SettingsView {
                     current.notifications,
                     |prefs, value| prefs.notifications = value,
                 ),
-                cx,
-            )
-            .into_any_element(),
+            ),
         ];
         let turn_info = [
-            self.text_row(
-                current,
+            row(
                 &TURN_TIME,
                 setting_switch(
                     "pref-turn-time",
                     current.view.turn_time,
                     |prefs, checked| prefs.view.turn_time = checked,
                 ),
-                cx,
             ),
-            self.text_row(
-                current,
+            row(
                 &TURN_MODEL,
                 setting_switch(
                     "pref-turn-model",
                     current.view.turn_model,
                     |prefs, checked| prefs.view.turn_model = checked,
                 ),
-                cx,
             ),
-            self.text_row(
-                current,
+            row(
                 &TURN_TPS,
                 setting_switch("pref-turn-tps", current.view.turn_tps, |prefs, checked| {
                     prefs.view.turn_tps = checked
                 }),
-                cx,
             ),
-            self.text_row(
-                current,
+            row(
                 &TURN_INFO_ALWAYS,
                 setting_switch(
                     "pref-turn-info-always",
                     current.view.turn_info_always,
                     |prefs, checked| prefs.view.turn_info_always = checked,
                 ),
-                cx,
             ),
         ];
         let mut parts = self.preferences_problem(cx);
@@ -630,13 +548,14 @@ impl SettingsView {
 fn setting_switch(
     id: &'static str,
     checked: bool,
-    apply: fn(&mut Preferences, bool),
-) -> kit::Switch {
+    apply: impl Fn(&mut Preferences, bool) + 'static,
+) -> AnyElement {
     kit::switch(id)
         .checked(checked)
         .on_click(move |checked, _, cx| {
             prefs::update_settings(cx, |prefs| apply(prefs, *checked));
         })
+        .into_any_element()
 }
 
 fn scale_help(shortcuts: &Shortcuts) -> String {

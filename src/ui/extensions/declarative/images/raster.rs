@@ -116,7 +116,8 @@ impl Raster {
         if self.failed() {
             return None;
         }
-        if let Some(image) = RASTERS.with(|cache| cache.borrow_mut().get(&self.key, &owner)) {
+        if let Some(image) = RASTERS.with(|cache| cache.borrow_mut().get_raster(&self.key, &owner))
+        {
             return Some(image);
         }
         // A cache miss gets a new native image identity. Old paint-frame Arcs
@@ -140,7 +141,7 @@ impl Raster {
             }
         };
         RASTERS.with(|cache| {
-            cache.borrow_mut().insert(
+            cache.borrow_mut().insert_raster(
                 self.key.clone(),
                 image.clone(),
                 self.key.size.pixels(),

@@ -4,13 +4,12 @@
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
 use proteus_contracts::domain::mcp_protocol_version;
 
 use super::SettingsView;
-use super::editors::{TextInput, editor_max_rows};
+use super::editors::TextInput;
 use super::mcp::{mcp_advanced_key, mcp_key};
 use crate::settings::mcp::{McpText, mcp_text};
 
@@ -20,7 +19,7 @@ pub(super) struct McpForm {
     pub errors: HashMap<McpText, SharedString>,
     pub edited: bool,
     index: Rc<Cell<usize>>,
-    _subscriptions: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
 }
 
 impl McpForm {
@@ -45,71 +44,32 @@ fn placeholder(field: McpText) -> String {
 impl SettingsView {
     /// Builds editors for the open profile servers that lack them.
     pub(super) fn prepare_mcp_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let missing: Vec<usize> = self
-            .draft
-            .addons
-            .mcp_servers
-            .iter()
-            .enumerate()
-            .filter(|(ix, server)| {
-                !self.editors.mcp.contains_key(ix) && self.is_open(&mcp_key(&server.name))
-            })
-            .map(|(ix, _)| ix)
-            .collect();
-        for ix in missing {
-            let form = self.mcp_form_editors(ix, window, cx);
-            self.editors.mcp.insert(ix, form);
-        }
-    }
-
-    fn mcp_form_editors(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> McpForm {
-        let server = &self.draft.addons.mcp_servers[ix];
-        let mut inputs = HashMap::new();
-        let mut subscriptions = Vec::new();
-        let index = Rc::new(Cell::new(ix));
-        for field in McpText::ALL {
-            let (text, hint) = (mcp_text(server, field), placeholder(field));
-            let index = index.clone();
-            let (input, subscription) = if field.is_multiline() {
-                let state = cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .auto_grow(2, editor_max_rows(&text))
-                        .placeholder(hint)
-                        .default_value(text)
-                });
-                let subscription =
-                    cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let text = state.read(cx).value();
-                            this.grow_editor(&state, cx);
-                            this.mcp_text_changed(index.get(), field, &text, cx);
-                        }
-                    });
-                (TextInput::Area(state), subscription)
-            } else {
-                let state = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(hint)
-                        .default_value(text)
-                });
-                let subscription =
-                    cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let text = state.read(cx).value();
-                            this.mcp_text_changed(index.get(), field, &text, cx);
-                        }
-                    });
-                (TextInput::Line(state), subscription)
+        for (ix, server) in self.draft.addons.mcp_servers.iter().enumerate() {
+            if self.editors.mcp.contains_key(&ix) || !self.is_open(&mcp_key(&server.name)) {
+                continue;
+            }
+            let mut form = McpForm {
+                inputs: HashMap::new(),
+                errors: HashMap::new(),
+                edited: false,
+                index: Rc::new(Cell::new(ix)),
+                subscriptions: Vec::new(),
             };
-            inputs.insert(field, input);
-            subscriptions.push(subscription);
-        }
-        McpForm {
-            inputs,
-            errors: HashMap::new(),
-            edited: false,
-            index,
-            _subscriptions: subscriptions,
+            for field in McpText::ALL {
+                let index = form.index.clone();
+                let (input, subscription) = TextInput::bind(
+                    mcp_text(server, field),
+                    placeholder(field),
+                    field.is_multiline(),
+                    false,
+                    window,
+                    cx,
+                    move |this, text, cx| this.mcp_text_changed(index.get(), field, text, cx),
+                );
+                form.inputs.insert(field, input);
+                form.subscriptions.push(subscription);
+            }
+            self.editors.mcp.insert(ix, form);
         }
     }
 

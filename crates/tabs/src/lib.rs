@@ -16,6 +16,7 @@ mod ops;
 mod pane;
 mod pins;
 mod retarget;
+mod shape;
 mod size;
 mod spaces;
 mod tree;

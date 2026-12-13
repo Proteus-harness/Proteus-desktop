@@ -3,7 +3,6 @@
 import contextlib
 from functools import cached_property
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -15,16 +14,9 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
-from _fixture_source import fixture_code
+from _fixture_source import load_file
 
 SCRIPTS = Path(__file__).resolve().parent
-
-
-def load_file(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    exec(fixture_code(path), vars(module))
-    return module
 
 
 cargo_binary = load_file("cargo_binary", SCRIPTS / "cargo_binary.py")

@@ -26,20 +26,11 @@ save, digest = helpers.save, helpers.digest
 
 
 def prepare(args):
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for name in ("control", "workspace", "session", "home", "runtime", "config",
-                 "xdg-config", "xdg-data", "xdg-cache", "extensions"):
-        (args.output / name).mkdir(mode=0o700)
+    env = helpers.prepare_output(args.output, extensions="extensions")
     # Own the installed copy; toggles/removal never alter the source portable.
     shutil.copytree(args.terminal, args.output / "extensions/terminal")
-    prefs = args.output / "xdg-config/dev.proteus.native"
-    prefs.mkdir(mode=0o700)
-    save(prefs / "preferences.json", {"motion": "off", "preferred_agent": "proteus"})
+    helpers.save_fixture_preferences(args.output)
     fixture = TerminalFixture(args.output, secrets.token_hex(24))
-    env = {key: str(args.output / name) for key, name in (
-        ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-        ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-        ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "extensions"))}
     env.update(SHELL="/bin/sh", PROTEUS_STARTUP_TRACE="1", PYTHONDONTWRITEBYTECODE="1")
     return fixture, env
 
@@ -171,8 +162,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+    helpers.run_cli(main)

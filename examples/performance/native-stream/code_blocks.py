@@ -5,16 +5,11 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
-import subprocess
-import sys
 import time
-from urllib.parse import urlencode
-from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, MESSAGE_ID, SESSION_ID, THREAD_ID, TURN_ID, message
-from run import digest, launched_executable, save, stop_native
-from status_demo import DIRECTORIES, delivered, record
+from run import digest, prepare_output, run_cli, save
+from status_demo import fixture_events, record, run_stages
 
 SOURCES = {
     "rust": ('let emoji = "☕ 🚀";\nprintln!("{emoji}");\n', "rust"),
@@ -177,18 +172,7 @@ def check_fixture(output, *, tool_previews=False, plain_previews=False, scale=10
                       secrets.token_hex(24), transcript(tool_previews=tool_previews,
                                                        plain_previews=plain_previews)).start()
     try:
-        client = build_opener(ProxyHandler({}))
-        request = Request(fixture.origin + "/events?" + urlencode({"session_dir": fixture.session}),
-                          headers={"Authorization": "Bearer " + fixture.token})
-        with client.open(request, timeout=3) as stream:
-            def read():
-                while True:
-                    line = stream.readline()
-                    if not line:
-                        raise RuntimeError("Fixture SSE closed early")
-                    if line.startswith(b"data: "):
-                        return json.loads(line[6:])["event"]
-
+        with fixture_events(fixture) as read:
             snapshot = read()["snapshot"]
             rows = snapshot["transcript"]
             assert rows == transcript(tool_previews=tool_previews, plain_previews=plain_previews)
@@ -232,8 +216,6 @@ def check_fixture(output, *, tool_previews=False, plain_previews=False, scale=10
                        (running, turn, delta, barrier, done))
             assert done["execution"]["active"] is None
             assert done["execution"]["last"]["status"] == "success"
-            delivered(fixture)
-            fixture.stopping.set()
         for stage in ("initial", "updated"):
             for name, (source, _language) in sources(stage, plain_previews=plain_previews).items():
                 assert (output / "expected" / stage / (name + ".txt")).read_bytes() == source.encode()
@@ -256,9 +238,7 @@ def run(args):
     fixture = Fixture(args.output / "workspace", args.output / "session",
                       secrets.token_hex(24), transcript(tool_previews=args.tool_previews,
                                                        plain_previews=args.plain_previews)).start()
-    process = None
     started = time.monotonic()
-    interrupted = False
     state = {"status": "starting", "stage": "connecting", "rows": len(fixture.transcript),
              "tool_previews": args.tool_previews,
              "plain_previews": args.plain_previews,
@@ -270,63 +250,14 @@ def run(args):
              "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
                                ("code_blocks.py", "status_demo.py", "fixture_server.py", "run.py")}}
 
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
+    def advance(fixture, control, stage):
+        if stage == "initial" and (control / "update").exists():
+            update(fixture, plain_previews=args.plain_previews)
+            return "updated"
+        return stage
 
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        env = os.environ.copy()
-        env.update({key: str(args.output / directory) for key, directory in (
-            ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-            ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-            ("XDG_CACHE_HOME", "xdg-cache"))})
-        env["PROTEUS_EXTENSIONS_DIR"] = state["selected_extensions"]
-        with (args.output / "native.log").open("w") as log:
-            process = subprocess.Popen([str(args.native), str(args.output / "workspace"),
-                                        "--origin", fixture.origin, "--token", fixture.token],
-                                       env=env, stdout=log, stderr=log, start_new_session=True)
-            state["pid"] = process.pid
-            record(args.output, fixture, state)
-            while not interrupted:
-                if fixture.errors:
-                    raise RuntimeError("; ".join(fixture.errors))
-                if process.poll() is not None:
-                    raise RuntimeError(f"Native exited early ({process.returncode}); see native.log")
-                if time.monotonic() - started > args.timeout:
-                    raise TimeoutError("Code block demo deadline reached")
-                if (args.output / "control/stop").exists():
-                    break
-                if fixture.connected.is_set() and state["status"] == "starting":
-                    state.update(launched_executable(process.pid))
-                    delivered(fixture)
-                    state.update(status="running", stage="initial")
-                    record(args.output, fixture, state)
-                    print("READY " + json.dumps(state), flush=True)
-                if state["stage"] == "initial" and (args.output / "control/update").exists():
-                    update(fixture, plain_previews=args.plain_previews)
-                    delivered(fixture)
-                    state["stage"] = "updated"
-                    record(args.output, fixture, state)
-                    print("STAGE updated", flush=True)
-                time.sleep(.05)
-        state["status"] = "stopped"
-    except BaseException as exc:
-        state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
-        raise
-    finally:
-        try:
-            fixture.stopping.set()
-            if process is not None:
-                stop_native(process)
-        finally:
-            try:
-                fixture.close()
-            finally:
-                state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
-                record(args.output, fixture, state)
-                for sig, handler in previous.items():
-                    signal.signal(sig, handler)
+    run_stages(args, fixture, state, started, initial_stage="initial", advance=advance,
+               deadline="Code block demo deadline reached", renderer=args.renderer)
 
 
 def main():
@@ -361,9 +292,7 @@ def main():
         if not args.extensions.is_dir():
             parser.error("--extensions must be an installed extensions directory")
     args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for directory in DIRECTORIES:
-        (args.output / directory).mkdir(mode=0o700)
+    prepare_output(args.output)
     expected(args.output, tool_previews=args.tool_previews, plain_previews=args.plain_previews)
     if args.check_fixture:
         check_fixture(args.output, tool_previews=args.tool_previews, plain_previews=args.plain_previews,
@@ -374,8 +303,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError, TimeoutError, AssertionError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+    run_cli(main, AssertionError)

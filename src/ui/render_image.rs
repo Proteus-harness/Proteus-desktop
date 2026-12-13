@@ -5,6 +5,7 @@
 //! element closures capture only Weak references or immutable SVG metadata.
 //! Raw RenderImage Arcs from an old frame cannot revive an evicted bitmap
 //! after its atlas removal has been scheduled.
+pub(super) mod cache;
 mod element;
 
 pub(super) use element::{retain, visible, with_lease};

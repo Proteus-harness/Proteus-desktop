@@ -50,7 +50,7 @@ impl Workspace {
         let collision_focused = active
             && (destination_elsewhere || self.layout.contains(&new))
             && self.layout.active(self.layout.focused) == Some(old.as_str());
-        if active {
+        let views = if active {
             // The painted layout owns the active pane state. Update it
             // directly and checkpoint it only once.
             if destination_elsewhere {
@@ -59,16 +59,12 @@ impl Workspace {
                 self.layout.retarget_document(&old, &new);
             }
             self.spaces.save_active(self.layout.clone());
-            if destination_elsewhere {
-                self.documents.remove(&old);
-            }
-            retarget_map(&mut self.documents, &old, &new);
-            if destination_elsewhere {
-                self.document_titles.remove(&old);
-            }
-            retarget_map(&mut self.document_titles, &old, &new);
-            retarget_history(&mut self.navigation, &old, &new);
-            retarget_strips(&mut self.tab_strips, &old, &new);
+            Some((
+                &mut self.documents,
+                &mut self.document_titles,
+                &mut self.navigation,
+                &mut self.tab_strips,
+            ))
         } else {
             self.spaces.save_active(self.layout.clone());
             let updated = if destination_elsewhere {
@@ -79,15 +75,33 @@ impl Workspace {
             if !updated {
                 return;
             }
-            if let Some(parked) = self.parked_spaces.get_mut(&Some(root)) {
-                if destination_elsewhere {
-                    parked.documents.remove(&old);
-                    parked.titles.remove(&old);
+            self.parked_spaces.get_mut(&Some(root)).map(|space| {
+                (
+                    &mut space.documents,
+                    &mut space.titles,
+                    &mut space.navigation,
+                    &mut space.strips,
+                )
+            })
+        };
+        if let Some((documents, titles, navigation, strips)) = views {
+            // Another window can own the new view. Navigation still follows the rename.
+            let destination = (!destination_elsewhere).then_some(new.as_str());
+            retarget_map(documents, &old, destination);
+            retarget_map(titles, &old, destination);
+            navigation.map(|destination| {
+                if let Destination::Tab(id) = destination
+                    && id == &old
+                {
+                    *id = new.clone();
                 }
-                retarget_map(&mut parked.documents, &old, &new);
-                retarget_map(&mut parked.titles, &old, &new);
-                retarget_history(&mut parked.navigation, &old, &new);
-                retarget_strips(&mut parked.strips, &old, &new);
+            });
+            for (_, selected) in strips.values_mut() {
+                if let Some((_, id)) = selected
+                    && id == &old
+                {
+                    *id = new.clone();
+                }
             }
         }
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
@@ -99,33 +113,11 @@ impl Workspace {
     }
 }
 
-fn retarget_map<T>(map: &mut HashMap<String, T>, from: &str, to: &str) {
-    if let Some(value) = map.remove(from) {
+fn retarget_map<T>(map: &mut HashMap<String, T>, from: &str, to: Option<&str>) {
+    if let Some(value) = map.remove(from)
+        && let Some(to) = to
+    {
         map.entry(to.to_owned()).or_insert(value);
-    }
-}
-
-fn retarget_history(history: &mut crate::navigation::History<Destination>, from: &str, to: &str) {
-    history.map(|destination| {
-        if let Destination::Tab(id) = destination
-            && id == from
-        {
-            *id = to.to_owned();
-        }
-    });
-}
-
-fn retarget_strips(
-    strips: &mut HashMap<PaneId, (ScrollHandle, Option<ShownTab>)>,
-    from: &str,
-    to: &str,
-) {
-    for (_, selected) in strips.values_mut() {
-        if let Some((_, id)) = selected
-            && id == from
-        {
-            *id = to.to_owned();
-        }
     }
 }
 
@@ -262,7 +254,6 @@ mod tests {
         let workspace = window.update(|window, cx| cx.new(|cx| Workspace::test_empty(window, cx)));
         window.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.api = Some(api.clone());
                 seed(workspace, "/one", cx);
                 workspace.layout.open("fixture:new", |_| false);
                 workspace.layout.keep("fixture:new");
@@ -271,17 +262,10 @@ mod tests {
                 workspace
                     .documents
                     .insert("fixture:new".into(), destination);
-                workspace.spaces.save_active(workspace.layout.clone());
-                // Park the first area while an unrelated session is displayed.
-                let mut parked = super::super::spaces::SpaceViews::default();
-                parked.documents = std::mem::take(&mut workspace.documents);
-                parked.titles = std::mem::take(&mut workspace.document_titles);
-                workspace
-                    .parked_spaces
-                    .insert(Some("chat:/one".into()), parked);
-                seed(workspace, "/two", cx);
+                assert!(workspace.select_space_root("chat:/two", cx));
+                let foreground_entity = seed(workspace, "/two", cx);
+                workspace.api = Some(api.clone());
                 let foreground = workspace.layout.clone();
-                let foreground_entity = workspace.documents["fixture:old"].view.entity_id();
                 workspace.retarget_document(
                     api.connection_id(),
                     Path::new("/one"),
@@ -301,14 +285,20 @@ mod tests {
                 let parked = &workspace.parked_spaces[&Some("chat:/one".into())];
                 assert_eq!(parked.documents["fixture:new"].view.entity_id(), identity);
                 assert!(!parked.documents.contains_key("fixture:old"));
-                let old = workspace
-                    .spaces
-                    .root_layouts()
-                    .find(|(root, _)| *root == "chat:/one")
-                    .unwrap()
-                    .1;
-                assert!(!old.contains("fixture:old"));
-                assert!(old.contains("fixture:new"));
+                workspace.api = None;
+                assert!(workspace.select_space_root("chat:/one", cx));
+                assert!(!workspace.layout.contains("fixture:old"));
+                assert!(workspace.layout.contains("fixture:new"));
+                assert_eq!(
+                    workspace.navigation.back_step(|_| true).unwrap().commit(),
+                    Destination::Tab("fixture:new".into())
+                );
+                assert!(workspace.select_space_root("chat:/two", cx));
+                assert_eq!(workspace.layout, foreground);
+                assert_eq!(
+                    workspace.documents["fixture:old"].view.entity_id(),
+                    foreground_entity
+                );
                 assert!(workspace.spaces.validate().is_ok());
             })
         });

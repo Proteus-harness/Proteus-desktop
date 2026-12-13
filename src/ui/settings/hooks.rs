@@ -81,16 +81,9 @@ impl SettingsView {
                         }))
                         .into_any_element()],
                 );
-                let key = format!("params:{HOOK_SLOT}:{}", module.id);
                 v_flex()
                     .child(self.spotted(&super::spot::hook(&module.id), row, cx))
-                    .children(self.params_disclosure(
-                        HOOK_SLOT,
-                        &module.id,
-                        &key,
-                        self.is_open(&key),
-                        cx,
-                    ))
+                    .children(self.params_disclosure(HOOK_SLOT, &module.id, cx))
                     .into_any_element()
             })
             .collect();
@@ -117,8 +110,6 @@ impl SettingsView {
             .and_then(|snapshot| module_info(snapshot, HOOK_SLOT, id))
             .map(|info| info.description.unwrap_or_default().to_string())
             .unwrap_or_else(|| "Модуль не найден в текущей сборке".to_string());
-        let key = format!("params:{HOOK_SLOT}:{id}");
-        let open = self.is_open(&key);
         let target = id.to_string();
         let title = h_flex()
             .min_w_0()
@@ -153,6 +144,6 @@ impl SettingsView {
         );
         v_flex()
             .child(self.spotted(&super::spot::hook(id), header, cx))
-            .children(self.params_disclosure(HOOK_SLOT, id, &key, open, cx))
+            .children(self.params_disclosure(HOOK_SLOT, id, cx))
     }
 }

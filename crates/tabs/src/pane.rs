@@ -1,27 +1,8 @@
 // Адаптировано из Zed: crates/workspace/src/pane.rs (activation history)
 //! A pane: its tabs, the pinned ones first, and which one is shown.
 
-use serde::{Deserialize, Serialize};
-
-use super::tree::PaneId;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pane {
-    pub id: PaneId,
-    pub tabs: Vec<String>,
-    /// The first `pinned` tabs are pinned: they stay in front and are left
-    /// out when closing the others.
-    pub pinned: usize,
-    pub active: Option<String>,
-    /// The user locked the pane's size: it keeps its pixels and is not
-    /// split further. See [`super::TabLayout::pane_locked`].
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub locked: bool,
-    /// Visited tabs, oldest first. Closing walks back through this history.
-    #[serde(skip)]
-    pub(super) history: Vec<String>,
-}
+pub use super::shape::Pane;
+use super::shape::PaneId;
 
 impl Pane {
     pub fn new(id: PaneId) -> Self {

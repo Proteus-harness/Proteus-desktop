@@ -12,10 +12,10 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, ElementId, Entity,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, DismissEvent, ElementId, Entity,
     Focusable as _, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Point, Refineable as _, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas,
-    div, px, size,
+    Point, Refineable as _, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window,
+    canvas, div, px, size,
 };
 
 #[derive(Default)]
@@ -61,18 +61,7 @@ pub(crate) fn menu_button(
     caret: bool,
     build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> ContextMenu {
-    ContextMenu {
-        id: id.into(),
-        trigger: Trigger::Button(button, caret),
-        build: std::rc::Rc::new(build),
-        style: StyleRefinement::default(),
-        right_click_filter: None,
-        at_pointer: false,
-        settings_selector: false,
-        floating: false,
-        align_end: false,
-        widget_placement: None,
-    }
+    ContextMenu::new(id.into(), Trigger::Button(button, caret), build)
 }
 
 /// Joined action and dropdown halves. Either the chevron or a right click
@@ -85,21 +74,33 @@ pub(crate) fn split_button(
     disabled: bool,
     build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> ContextMenu {
-    ContextMenu {
-        id: id.into(),
-        trigger: Trigger::Split(main, arrow, chevron_color, disabled),
-        build: std::rc::Rc::new(build),
-        style: StyleRefinement::default(),
-        right_click_filter: None,
-        at_pointer: false,
-        settings_selector: false,
-        floating: false,
-        align_end: false,
-        widget_placement: None,
-    }
+    ContextMenu::new(
+        id.into(),
+        Trigger::Split(main, arrow, chevron_color, disabled),
+        build,
+    )
 }
 
 impl ContextMenu {
+    fn new(
+        id: ElementId,
+        trigger: Trigger,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        Self {
+            id,
+            trigger,
+            build: std::rc::Rc::new(build),
+            style: StyleRefinement::default(),
+            right_click_filter: None,
+            at_pointer: false,
+            settings_selector: false,
+            floating: false,
+            align_end: false,
+            widget_placement: None,
+        }
+    }
+
     /// Style the trigger as a settings field and align its menu to the right.
     pub(crate) fn settings_selector(mut self) -> Self {
         self.settings_selector = true;
@@ -166,32 +167,29 @@ impl RenderOnce for ContextMenu {
         let at_pointer = self.at_pointer;
         let right_click_filter = self.right_click_filter;
         let (click_state, click_build) = (state.clone(), build.clone());
+        let on_click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            click(&click_state, &click_build, inset, window, cx);
+        };
+        let chevron = |color| {
+            motion::menu_chevron(
+                ElementId::Name(format!("{:?}:chevron", self.id).into()),
+                menu_open,
+                color,
+                motion::moves(cx),
+            )
+        };
         let trigger = match self.trigger {
             Trigger::Element(element) => element,
             Trigger::Button(button, caret) => button
                 .when(settings_selector, |button| {
                     button.settings_selector(cx).open(menu_open)
                 })
-                .when(caret, |b| {
-                    b.child(motion::menu_chevron(
-                        ElementId::Name(format!("{:?}:chevron", self.id).into()),
-                        menu_open,
-                        cx.theme().muted_foreground,
-                        motion::moves(cx),
-                    ))
-                })
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    click(&click_state, &click_build, inset, window, cx);
-                })
+                .when(caret, |b| b.child(chevron(cx.theme().muted_foreground)))
+                .on_click(on_click)
                 .into_any_element(),
             Trigger::Split(main, arrow, chevron_color, disabled) => {
-                let chevron = motion::menu_chevron(
-                    ElementId::Name(format!("{:?}:chevron", self.id).into()),
-                    menu_open,
-                    chevron_color,
-                    motion::moves(cx),
-                );
+                let arrow_icon = chevron(chevron_color);
                 h_flex()
                     .min_w_0()
                     .group("split-control")
@@ -206,11 +204,8 @@ impl RenderOnce for ContextMenu {
                             .px_0()
                             .disabled(disabled)
                             .selected(menu_open)
-                            .child(chevron)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                click(&click_state, &click_build, inset, window, cx);
-                            }),
+                            .child(arrow_icon)
+                            .on_click(on_click),
                     )
                     .into_any_element()
             }
@@ -383,18 +378,11 @@ pub(crate) trait RightClickMenu: InteractiveElement + IntoElement + Sized + 'sta
             Some(id) => format!("context-menu:{id:?}").into(),
             None => format!("context-menu:{caller}").into(),
         };
-        ContextMenu {
-            id: ElementId::Name(id),
-            trigger: Trigger::Element(self.into_any_element()),
-            build: std::rc::Rc::new(build),
-            style: StyleRefinement::default(),
-            right_click_filter: None,
-            at_pointer: false,
-            settings_selector: false,
-            floating: false,
-            align_end: false,
-            widget_placement: None,
-        }
+        ContextMenu::new(
+            ElementId::Name(id),
+            Trigger::Element(self.into_any_element()),
+            build,
+        )
     }
 }
 

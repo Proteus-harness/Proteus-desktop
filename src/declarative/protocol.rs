@@ -31,7 +31,6 @@ pub enum Outgoing<'a> {
         context: String,
         id: String,
         session_dir: PathBuf,
-        #[serde(serialize_with = "super::session::serialize_shared")]
         config: Option<Arc<proteus_contracts::app_protocol::config::ConfigSummary>>,
         error: Option<String>,
     },
@@ -125,65 +124,11 @@ pub struct Server {
     pub token: String,
 }
 
-/// Reply bodies borrow the transcript's immutable allocation. Other content
-/// producers keep the existing owned-string path.
-#[derive(Clone, Debug)]
-pub enum ContentSource {
-    Owned(Arc<str>),
-    Shared(Arc<str>),
-}
-
-impl ContentSource {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Owned(source) | Self::Shared(source) => source,
-        }
-    }
-}
-
-impl PartialEq for ContentSource {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for ContentSource {}
-
-impl Serialize for ContentSource {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl From<String> for ContentSource {
-    fn from(source: String) -> Self {
-        Self::Owned(source.into())
-    }
-}
-
-impl From<&String> for ContentSource {
-    fn from(source: &String) -> Self {
-        Self::Owned(Arc::from(source.as_str()))
-    }
-}
-
-impl From<&str> for ContentSource {
-    fn from(source: &str) -> Self {
-        Self::Owned(source.into())
-    }
-}
-
-impl From<&Arc<str>> for ContentSource {
-    fn from(source: &Arc<str>) -> Self {
-        Self::Shared(Arc::clone(source))
-    }
-}
-
 /// Original closed fence contents, separate from its stable view address.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Content {
     pub language: String,
-    pub source: ContentSource,
+    pub source: Arc<str>,
     pub context: Arc<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_revision: Option<u64>,
@@ -193,7 +138,7 @@ pub struct Content {
 #[derive(Clone, Debug, Serialize)]
 pub struct RenderContent {
     language: String,
-    pub(super) source: ContentSource,
+    pub(super) source: Arc<str>,
     context: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_revision: Option<u64>,
@@ -566,10 +511,8 @@ mod tests {
     #[test]
     fn render_borrows_source_and_preserves_themed_wire_payload() {
         let text = "alpha\r\n\"β\" 🦀 \\";
-        for source in [
-            ContentSource::from(text),
-            ContentSource::from(&Arc::from(text)),
-        ] {
+        let shared: Arc<str> = text.into();
+        for source in [Arc::<str>::from(text.to_owned()), shared.clone()] {
             for context in [
                 Value::Null,
                 json!([1, 2]),
@@ -585,10 +528,7 @@ mod tests {
                     };
                     let theme = json!({"palette": ["α", 0.5]});
                     let payload = content.for_render(theme.clone());
-                    assert!(std::ptr::eq(
-                        payload.source.as_str(),
-                        content.source.as_str()
-                    ));
+                    assert!(Arc::ptr_eq(&payload.source, &content.source));
                     assert_eq!(payload.language, content.language);
 
                     let mut former = content.clone();

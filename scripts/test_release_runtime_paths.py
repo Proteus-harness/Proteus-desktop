@@ -1,6 +1,5 @@
 """Ready artifact checks and development runner never compile external components."""
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -13,18 +12,13 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-from _fixture_source import fixture_code
+from _fixture_source import load_file
 
 HERE = Path(__file__).parent
 
 
 def load(name):
-    path = HERE / (name + ".py")
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    # Run the shared code in a fresh module with this test's imports.
-    exec(fixture_code(path), vars(module))
-    return module
+    return load_file(name, HERE / (name + ".py"))
 
 
 runtime = load("runtime_paths")

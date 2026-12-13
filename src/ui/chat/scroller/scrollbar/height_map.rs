@@ -62,6 +62,12 @@ impl Span {
         )
     }
 
+    fn mark_stale(&mut self) {
+        if self.kind == Kind::Measured {
+            self.kind = Kind::Stale;
+        }
+    }
+
     fn joins(self, other: Self) -> bool {
         self.kind == other.kind
             && self.persistent == other.persistent
@@ -465,20 +471,7 @@ impl HeightMap {
         }
         let (left, rest) = split(&self.tree, rows.start);
         let (middle, right) = split(&rest, rows.len());
-        let mut stale = SumTree::new(());
-        for span in middle.iter() {
-            push_joined(
-                &mut stale,
-                Span {
-                    kind: if span.kind == Kind::Measured {
-                        Kind::Stale
-                    } else {
-                        span.kind
-                    },
-                    ..*span
-                },
-            );
-        }
+        let stale = remap_spans(&middle, Span::mark_stale);
         self.assign(join(join(left, stale), right));
     }
 
@@ -507,16 +500,7 @@ impl HeightMap {
         if middle.iter().all(|span| !span.persistent) {
             return;
         }
-        let mut excluded = SumTree::new(());
-        for span in middle.iter() {
-            push_joined(
-                &mut excluded,
-                Span {
-                    persistent: false,
-                    ..*span
-                },
-            );
-        }
+        let excluded = remap_spans(&middle, |span| span.persistent = false);
         self.assign(join(join(left, excluded), right));
     }
 
@@ -524,21 +508,7 @@ impl HeightMap {
         if !self.tree.iter().any(|span| span.kind == Kind::Measured) {
             return;
         }
-        let mut stale = SumTree::new(());
-        for span in self.tree.iter() {
-            push_joined(
-                &mut stale,
-                Span {
-                    kind: if span.kind == Kind::Measured {
-                        Kind::Stale
-                    } else {
-                        span.kind
-                    },
-                    ..*span
-                },
-            );
-        }
-        self.assign(stale);
+        self.assign(remap_spans(&self.tree, Span::mark_stale));
     }
 
     /// Collapse cold regions to coarse spans, preserving their aggregate
@@ -609,18 +579,10 @@ impl HeightMap {
         {
             return;
         }
-        let mut unknown = SumTree::new(());
-        for span in self.tree.iter() {
-            push_joined(
-                &mut unknown,
-                Span {
-                    pixels: prior * span.rows as f64,
-                    kind: Kind::Unknown,
-                    ..*span
-                },
-            );
-        }
-        self.assign(unknown);
+        self.assign(remap_spans(&self.tree, |span| {
+            span.pixels = prior * span.rows as f64;
+            span.kind = Kind::Unknown;
+        }));
         self.prior = prior;
         self.resize(total);
     }
@@ -639,6 +601,15 @@ impl HeightMap {
         self.tree = tree;
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+fn remap_spans(tree: &SumTree<Span>, edit: impl Fn(&mut Span)) -> SumTree<Span> {
+    let mut next = SumTree::new(());
+    for mut span in tree.iter().copied() {
+        edit(&mut span);
+        push_joined(&mut next, span);
+    }
+    next
 }
 
 fn split(tree: &SumTree<Span>, row: usize) -> (SumTree<Span>, SumTree<Span>) {

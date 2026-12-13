@@ -4,7 +4,7 @@
 
 use super::layout::TabLayout;
 use super::size::{Size, extents, set_extents};
-use super::tree::{Axis, Edge, Node, PaneId};
+use super::tree::{Axis, Edge, Node, PaneId, Split};
 
 /// Part of the window, in pixels or as fractions of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,17 +49,29 @@ pub fn drop_edge(x: f32, y: f32) -> Option<Edge> {
     .map(|(_, edge)| edge)
 }
 
+impl Split {
+    pub(super) fn lengths(
+        &self,
+        width: f32,
+        height: f32,
+        gap: f32,
+    ) -> impl ExactSizeIterator<Item = f32> {
+        let gaps = gap * self.children.len().saturating_sub(1) as f32;
+        let total = match self.axis {
+            Axis::Row => width,
+            Axis::Column => height,
+        } - gaps;
+        extents(&self.children, total)
+    }
+}
+
 fn place(node: &Node, rect: Rect, gap: f32, out: &mut Vec<(PaneId, Rect)>) {
     match node {
         Node::Pane(pane) => out.push((pane.id, rect)),
         Node::Split(split) => {
-            let gaps = gap * split.children.len().saturating_sub(1) as f32;
-            let total = match split.axis {
-                Axis::Row => rect.w,
-                Axis::Column => rect.h,
-            } - gaps;
+            let lengths = split.lengths(rect.w, rect.h, gap);
             let mut offset = 0.;
-            for (child, len) in split.children.iter().zip(extents(&split.children, total)) {
+            for (child, len) in split.children.iter().zip(lengths) {
                 let part = match split.axis {
                     Axis::Row => Rect {
                         x: rect.x + offset,

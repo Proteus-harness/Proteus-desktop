@@ -16,6 +16,11 @@ pub struct ClosedTab {
 }
 
 impl TabLayout {
+    pub fn close(&mut self, id: &str) {
+        self.remember_closed(id);
+        self.extract(id);
+    }
+
     /// The keyboard close command protects pins. Like Zed it first moves
     /// to an unpinned tab, including another pane, rather than closing a pin.
     /// An explicit close button/context action still uses `close` directly.

@@ -340,7 +340,7 @@ impl SettingsView {
                 open,
                 "Установить из ZIP",
                 false,
-                toggler(ZIP_KEY, cx),
+                Self::toggler(ZIP_KEY, cx),
                 cx,
             ),
             content,
@@ -362,14 +362,6 @@ impl SettingsView {
             card(rows, cx),
             cx,
         )
-    }
-}
-
-/// Opens or closes the disclosure `key` of the settings view.
-fn toggler(key: &'static str, cx: &Context<SettingsView>) -> impl Fn(&mut App) + 'static {
-    let view = cx.weak_entity();
-    move |cx| {
-        let _ = view.update(cx, |this, cx| this.toggle_open(key, cx));
     }
 }
 

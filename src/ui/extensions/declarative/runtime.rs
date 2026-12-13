@@ -74,6 +74,14 @@ struct Attached {
     sent_to_process: bool,
 }
 
+impl Attached {
+    fn source_revision(&self) -> Option<u64> {
+        self.content
+            .as_ref()
+            .and_then(|content| content.source_revision)
+    }
+}
+
 impl Runtime {
     pub(super) fn new(
         extension: &'static Installed,
@@ -500,11 +508,8 @@ impl Runtime {
             let append = attached.content.as_ref().is_some_and(|previous| {
                 previous.language == content.language
                     && previous.context == content.context
-                    && previous.source.as_str().len() < content.source.as_str().len()
-                    && content
-                        .source
-                        .as_str()
-                        .starts_with(previous.source.as_str())
+                    && previous.source.len() < content.source.len()
+                    && content.source.starts_with(previous.source.as_ref())
             });
             if !append {
                 attached.queue.replace_source_line(content.source_revision);
@@ -528,40 +533,42 @@ impl Runtime {
             return;
         };
         if attached.surface == SurfaceKind::Content
-            && attached.queue.finish(
-                revision,
-                attached
-                    .content
-                    .as_ref()
-                    .and_then(|content| content.source_revision),
-            )
+            && attached.queue.finish(revision, attached.source_revision())
         {
             self.render(view, cx);
         }
     }
 
-    fn accepts_content_output(
+    /// Views and failures share a publication gate. RenderDone still drains
+    /// the captured request even when a rehost blocks publication.
+    fn output_target(
         &self,
         view: &str,
         session: &Option<PathBuf>,
         render: &Option<ContentRender>,
         revision: Option<u64>,
-    ) -> bool {
-        let Some(attached) = self.views.get(view) else {
-            return false;
-        };
-        if attached.surface != SurfaceKind::Content {
-            return render.is_none();
-        }
-        if !self.content_ack.enabled() {
-            return render.is_none();
-        }
-        render.as_ref().is_some_and(|render| {
+        cx: &App,
+    ) -> Option<&Attached> {
+        let attached = self.views.get(view)?;
+        let accepted = if attached.surface == SurfaceKind::Content && self.content_ack.enabled() {
             render
+                .as_ref()?
                 .request_id
                 .as_ref()
                 .is_none_or(|id| attached.queue.matches_output(id, session, revision))
-        })
+        } else {
+            render.is_none()
+        };
+        (accepted && session == &self.session_dir(view, cx)).then_some(attached)
+    }
+
+    fn narrow_badge(&self) -> bool {
+        self.extension
+            .manifest
+            .surfaces
+            .badge
+            .as_ref()
+            .is_some_and(|badge| badge.narrow)
     }
 
     fn clear_process(&mut self, cx: &mut Context<Self>) {
@@ -644,10 +651,7 @@ impl Runtime {
                     && attached.queue.finish_request(
                         &render_request_id,
                         &session_dir,
-                        attached
-                            .content
-                            .as_ref()
-                            .and_then(|content| content.source_revision),
+                        attached.source_revision(),
                     )
                 {
                     self.render(&view, cx);
@@ -672,20 +676,13 @@ impl Runtime {
                 source_revision,
                 content_render,
             }) => {
-                if !self.accepts_content_output(
-                    &view,
-                    &session_dir,
-                    &content_render,
-                    source_revision,
-                ) || session_dir != self.session_dir(&view, cx)
-                {
+                let Some(attached) =
+                    self.output_target(&view, &session_dir, &content_render, source_revision, cx)
+                else {
                     return;
-                }
-                if let Some(entity) = self
-                    .views
-                    .get(&view)
-                    .filter(|attached| attached.surface == SurfaceKind::Content)
-                    .and_then(|attached| attached.view.upgrade())
+                };
+                if attached.surface == SurfaceKind::Content
+                    && let Some(entity) = attached.view.upgrade()
                 {
                     entity.update(cx, |view, cx| {
                         view.fail_with_revision(error, sequence, source_revision, cx)
@@ -768,14 +765,7 @@ impl Runtime {
                     cx.notify();
                     return;
                 };
-                let narrow = self
-                    .extension
-                    .manifest
-                    .surfaces
-                    .badge
-                    .as_ref()
-                    .is_some_and(|badge| badge.narrow);
-                if narrow && !face.narrow() {
+                if self.narrow_badge() && !face.narrow() {
                     self.error = Some("a narrow badge cannot display text".into());
                 } else if let Some(entity) = attached.view.upgrade() {
                     entity.update(cx, |view, cx| {
@@ -802,49 +792,28 @@ impl Runtime {
                 sequence,
                 session_dir,
             }) => {
-                if !self.accepts_content_output(
-                    &view,
-                    &session_dir,
-                    &content_render,
-                    source_revision,
-                ) || session_dir != self.session_dir(&view, cx)
-                {
+                let Some(attached) =
+                    self.output_target(&view, &session_dir, &content_render, source_revision, cx)
+                else {
                     return;
-                }
-                let narrow = self
-                    .extension
-                    .manifest
-                    .surfaces
-                    .badge
-                    .as_ref()
-                    .is_some_and(|badge| badge.narrow);
-                if narrow
-                    && self
-                        .views
-                        .get(&view)
-                        .is_some_and(|attached| attached.surface == SurfaceKind::Badge)
-                {
+                };
+                if self.narrow_badge() && attached.surface == SurfaceKind::Badge {
                     self.error = Some("narrow badges require a badge presentation".into());
                     cx.notify();
                     return;
                 }
-                let progressive = self.views.get(&view).is_some_and(|attached| {
-                    content_render
-                        .as_ref()
-                        .and_then(|render| render.request_id.as_deref())
-                        .is_some_and(|id| {
-                            attached.queue.allows_intermediate(
-                                id,
-                                &session_dir,
-                                source_revision,
-                                attached
-                                    .content
-                                    .as_ref()
-                                    .and_then(|content| content.source_revision),
-                            )
-                        })
-                });
-                if let Some(entity) = self.views.get(&view).and_then(|a| a.view.upgrade()) {
+                let progressive = content_render
+                    .as_ref()
+                    .and_then(|render| render.request_id.as_deref())
+                    .is_some_and(|id| {
+                        attached.queue.allows_intermediate(
+                            id,
+                            &session_dir,
+                            source_revision,
+                            attached.source_revision(),
+                        )
+                    });
+                if let Some(entity) = attached.view.upgrade() {
                     let accepted = entity.update(cx, |view, cx| {
                         view.show_with_revision(
                             root,
@@ -857,7 +826,6 @@ impl Runtime {
                     });
                     if accepted
                         && let Some(title) = title
-                        && let Some(attached) = self.views.get(&view)
                         && attached.surface == SurfaceKind::Document
                         && let Some(argument) = &attached.argument
                         && let Some(host) = self.host_for(&view)

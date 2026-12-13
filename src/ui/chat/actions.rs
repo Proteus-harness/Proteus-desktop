@@ -144,7 +144,7 @@ impl Chat {
             self.send_codex(window, cx);
             return;
         }
-        if !self.session.connected || self.attachments_loading {
+        if !self.session.can_submit() || self.attachments_loading {
             return;
         }
         let draft_source = self.composer.read(cx).text();

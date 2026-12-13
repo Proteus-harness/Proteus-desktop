@@ -179,7 +179,7 @@ impl SettingsView {
                 hashed_id("pack-settings", &key),
                 page_title(None, &PageId::Tools),
                 Destination::new(PageId::Tools)
-                    .open(vec![format!("params:{TOOL_SLOT}:{}", pack.id)])
+                    .open(vec![spot::params(TOOL_SLOT, &pack.id)])
                     .spot(key.clone()),
                 cx,
             ),
@@ -225,7 +225,7 @@ impl SettingsView {
             hashed_id("hook-settings", &export.id),
             page_title(None, &PageId::Hooks),
             Destination::new(PageId::Hooks)
-                .open(vec![format!("params:{HOOK_SLOT}:{}", export.id)])
+                .open(vec![spot::params(HOOK_SLOT, &export.id)])
                 .spot(spot::hook(&export.id)),
             cx,
         );

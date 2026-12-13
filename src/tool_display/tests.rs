@@ -4,16 +4,15 @@ use super::*;
 
 #[test]
 fn known_tools_name_the_action_and_its_subject() {
-    let command = headline(
-        "exec_command",
-        &json!({"cmd": "ls -la", "max_output_tokens": 400}),
-    );
-    assert_eq!(command.label, "exec_command");
-    assert_eq!(command.subject.as_deref(), Some("ls -la"));
+    let args = json!({"cmd": "ls -la", "max_output_tokens": 400});
+    let key = subject_key("exec_command", &args);
+    assert_eq!(display_name("exec_command"), "exec_command");
+    assert_eq!(key, Some("cmd"));
+    assert_eq!(args[key.unwrap()], "ls -la");
     assert_eq!(
         other_args(
             &json!({"workdir": "/w", "cmd": "ls", "max_output_tokens": 400, "skip": null, "justification": "j"}),
-            command.subject_key.as_deref()
+            key
         )
         .collect::<Vec<_>>(),
         vec![
@@ -21,34 +20,35 @@ fn known_tools_name_the_action_and_its_subject() {
             ("workdir", ArgumentValue::Inline("/w".to_owned()))
         ]
     );
-    let files = headline(
-        "read_many_files",
-        &json!({"paths": ["a.rs", "b.rs", "c.rs"]}),
+    let files = json!({"paths": ["a.rs", "b.rs", "c.rs"]});
+    assert_eq!(subject_key("read_many_files", &files), Some("paths"));
+    assert_eq!(
+        path_list_preview("read_many_files", &files).as_deref(),
+        Some("\"a.rs\"\n\"b.rs\"\n\"c.rs\"")
     );
-    assert_eq!(files.subject.as_deref(), Some("a.rs +2"));
-    assert_eq!(headline("git_status", &json!({})).subject, None);
+    assert_eq!(subject_key("git_status", &json!({"path": "unused"})), None);
 }
 
 #[test]
-fn string_previews_clip_normalized_text_at_scalar_boundaries() {
+fn subjects_retain_multiline_unicode_and_reject_blank_values() {
     let prefix = "я🦀".repeat(149);
     let tail = "\r\n\n\u{2002}  \r\n  🦀 done  \r\nignored";
     let cmd = format!(" \t{prefix}{tail}");
     let args = json!({"cmd": cmd});
-    let subject = headline("exec_command", &args).subject.unwrap();
-    assert_eq!(subject, format!("{prefix} ↵"));
-    assert_eq!(subject.chars().count(), 300);
+    for name in ["exec_command", "external"] {
+        let key = subject_key(name, &args).unwrap();
+        assert_eq!(key, "cmd");
+        assert_eq!(args[key].as_str(), Some(cmd.as_str()));
+    }
     assert_eq!(
-        headline("external", &args).subject.as_deref(),
-        Some(subject.as_str())
+        other_args(&args, None).next(),
+        Some(("cmd", ArgumentValue::Block(&cmd)))
     );
     let singleton = json!({"paths":[false, cmd, null]});
+    assert_eq!(subject_key("read_many_files", &singleton), Some("paths"));
+    assert_eq!(path_list_preview("read_many_files", &singleton), None);
     assert_eq!(
-        headline("read_many_files", &singleton).subject,
-        Some(subject)
-    );
-    assert_eq!(
-        headline("exec_command", &json!({"cmd":"\r\n\u{2002}\t "})).subject,
+        subject_key("exec_command", &json!({"cmd":"\r\n\u{2002}\t "})),
         None
     );
 }
@@ -80,26 +80,27 @@ fn expanded_string_arguments_keep_long_text_and_line_breaks() {
 
 #[test]
 fn unknown_tools_keep_their_name_and_find_a_conventional_subject() {
-    let hover = headline("lsp_hover", &json!({"line": 3, "file_path": "src/lib.rs"}));
-    assert_eq!(hover.label, "lsp_hover");
-    assert_eq!(hover.subject.as_deref(), Some("src/lib.rs"));
-    let note = headline("memory_store", &json!({"note": "Use nextest", "ttl": 3}));
-    assert_eq!(note.subject.as_deref(), Some("Use nextest"));
-    assert_eq!(headline("probe", &json!({"body": "a\nb"})).subject, None);
-    let multi = headline("exec_command", &json!({"cmd": "cat <<EOF\nhi\nEOF"}));
-    assert_eq!(multi.subject.as_deref(), Some("cat <<EOF ↵ hi ↵ EOF"));
+    let hover = json!({"line": 3, "file_path": "src/lib.rs"});
+    assert_eq!(display_name("lsp_hover"), "lsp_hover");
+    assert_eq!(subject_key("lsp_hover", &hover), Some("file_path"));
+    let note = json!({"note": "Use nextest", "ttl": 3});
+    assert_eq!(subject_key("memory_store", &note), Some("note"));
+    assert_eq!(subject_key("probe", &json!({"body": "a\nb"})), None);
+    let multi = json!({"cmd": "cat <<EOF\nhi\nEOF"});
+    assert_eq!(subject_key("exec_command", &multi), Some("cmd"));
+    assert_eq!(multi["cmd"], "cat <<EOF\nhi\nEOF");
 }
 
 #[test]
 fn code_mode_uses_the_complete_script_as_its_disclosed_subject() {
     let code = format!("const text = {:?};\nconsole.log(text);", "a".repeat(200));
     let args = json!({"code": code, "timeout_ms": 1000});
-    let headline = headline(CODE_MODE, &args);
+    let key = subject_key(CODE_MODE, &args);
     assert_eq!(display_name(CODE_MODE), "Code Mode");
-    assert_eq!(headline.subject_key.as_deref(), Some("code"));
+    assert_eq!(key, Some("code"));
     assert_eq!(args["code"].as_str(), Some(code.as_str()));
     assert_eq!(
-        other_args(&args, headline.subject_key.as_deref()).collect::<Vec<_>>(),
+        other_args(&args, key).collect::<Vec<_>>(),
         [("timeout_ms", ArgumentValue::Inline("1000".to_owned()))]
     );
 }
@@ -118,20 +119,23 @@ fn patches_list_files_with_line_stats() {
 +new
  context
 *** End Patch";
-    let files = patch_files(patch);
+    let args = json!({"input": patch});
+    assert_eq!(patch_text(&args), Some(patch));
+    assert_eq!(patch_line_stats(patch), Some((3, 1)));
+    let files = crate::diff::parse(patch, &[]);
     assert_eq!(files.len(), 2);
     assert_eq!(
-        (files[0].operation, files[0].additions, files[0].deletions),
-        (PatchOperation::Add, 2, 0)
+        (files[0].status.as_str(), files[0].added, files[0].removed),
+        ("added", 2, 0)
     );
-    assert_eq!(files[0].body, "+one\n+two");
-    assert_eq!(files[1].path, "src/lib.rs → src/main.rs");
-    assert_eq!(files[1].operation, PatchOperation::Move);
-    assert_eq!(files[1].body, "@@\n-old\n+new\n context");
-
-    let summary = headline(APPLY_PATCH, &json!({ "input": patch }));
-    assert_eq!(summary.subject.as_deref(), Some("a.txt +1"));
-    assert_eq!(summary.stats, Some((3, 1)));
+    assert_eq!(files[0].patch.as_str(), "*** Add File: a.txt\n+one\n+two\n");
+    assert_eq!(files[1].old_path.as_deref(), Some("src/lib.rs"));
+    assert_eq!(files[1].path, "src/main.rs");
+    assert_eq!(files[1].status, "renamed");
+    assert_eq!(
+        files[1].patch.as_str(),
+        "*** Update File: src/lib.rs\n*** Move to: src/main.rs\n@@\n-old\n+new\n context\n"
+    );
 }
 
 #[test]
@@ -164,38 +168,44 @@ fn compact_patch_stats_preserve_permissive_envelopes() {
     ];
     for (patch, expected) in cases {
         assert_eq!(patch_line_stats(patch), expected, "{patch:?}");
-        let files = patch_files(patch);
-        assert_eq!(
-            (!files.is_empty()).then(|| patch_stats(&files)),
-            expected,
-            "{patch:?}"
-        );
     }
 }
 
 #[test]
-fn compact_patch_stats_match_full_parser_across_line_orderings() {
+fn compact_patch_stats_match_tagged_line_orderings() {
+    // Tags are assigned by the fixture, never inferred by a parser.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tag {
+        File,
+        Plus,
+        Minus,
+        Other,
+    }
+    use Tag::*;
     let lines = [
-        "*** Begin Patch",
-        "*** End Patch",
-        "*** Add File: ",
-        "*** Update File: файл.rs",
-        "*** Delete File: gone",
-        "*** Move to: next",
-        "*** Move to: ",
-        "*** Add File:",
-        "+added",
-        "-removed",
-        "@@ -1 +1 @@",
-        " context",
-        "",
+        ("*** Begin Patch", Other),
+        ("*** End Patch", Other),
+        ("*** Add File: ", File),
+        ("*** Update File: файл.rs", File),
+        ("*** Delete File: gone", File),
+        ("*** Move to: next", Other),
+        ("*** Move to: ", Other),
+        ("*** Add File:", Other),
+        ("+added", Plus),
+        ("-removed", Minus),
+        ("@@ -1 +1 @@", Other),
+        (" context", Other),
+        ("", Other),
     ];
-    for first in lines {
-        for second in lines {
-            for third in lines {
+    for (first, a) in lines {
+        for (second, b) in lines {
+            for (third, c) in lines {
                 let patch = format!("{first}\n{second}\n{third}");
-                let files = patch_files(&patch);
-                let expected = (!files.is_empty()).then(|| patch_stats(&files));
+                let tags = [a, b, c];
+                let expected = tags.iter().position(|&tag| tag == File).map(|at| {
+                    let count = |kind| tags[at..].iter().filter(|&&tag| tag == kind).count();
+                    (count(Plus), count(Minus))
+                });
                 assert_eq!(patch_line_stats(&patch), expected, "{patch:?}");
             }
         }
@@ -203,48 +213,60 @@ fn compact_patch_stats_match_full_parser_across_line_orderings() {
 }
 
 #[test]
-fn compact_patch_stats_keep_headline_argument_precedence() {
+fn compact_patch_stats_keep_argument_precedence() {
     let patch = "*** Add File: a\n+one";
-    for args in [
-        json!({"patch": patch}),
-        json!({"input": patch}),
-        json!({"patch": "*** Delete File: b\n-two", "input": patch}),
-        json!({"patch": null, "input": patch}),
-        json!({"patch": 7, "input": patch}),
-        json!({"patch": " \n", "input": patch}),
-        json!({"patch": "+orphan"}),
-        json!({}),
-        json!(null),
+    let deletion = "*** Delete File: b\n-two";
+    for (args, text, counts) in [
+        (json!({"patch": patch}), Some(patch), Some((1, 0))),
+        (json!({"input": patch}), Some(patch), Some((1, 0))),
+        (
+            json!({"patch": deletion, "input": patch}),
+            Some(deletion),
+            Some((0, 1)),
+        ),
+        (json!({"patch": null, "input": patch}), None, None),
+        (json!({"patch": 7, "input": patch}), None, None),
+        (json!({"patch": " \n", "input": patch}), None, None),
+        (json!({"patch": "+orphan"}), Some("+orphan"), None),
+        (json!({}), None, None),
+        (json!(null), None, None),
     ] {
+        assert_eq!(patch_text(&args), text, "{args}");
         assert_eq!(
             patch_text(&args).and_then(patch_line_stats),
-            headline(APPLY_PATCH, &args).stats,
+            counts,
             "{args}"
         );
     }
 }
 
 #[test]
-fn shared_patch_scan_preserves_bodies_and_repeated_moves() {
+fn compact_counts_and_expanded_diff_preserve_repeated_moves() {
     let patch = concat!(
         "*** Move to: ignored\n*** Update File: \n\n",
         "*** Move to: новый.rs\n*** Move to: final.rs\n",
         "@@\n+🦀\n*** End Patch\n-old\n\n context\n",
         "*** End Patch \n*** Delete File: gone"
     );
-    let files = patch_files(patch);
-    assert_eq!(files.len(), 2);
-    assert_eq!(files[0].path, " → новый.rs → final.rs");
-    assert_eq!(files[0].operation, PatchOperation::Move);
-    assert_eq!(files[0].body, "@@\n+🦀\n-old\n\n context\n*** End Patch ");
-    assert_eq!(files[1].operation, PatchOperation::Delete);
-    assert_eq!(files[1].body, "");
-    let summary = headline(APPLY_PATCH, &json!({"patch": patch}));
+    let args = json!({"patch": patch});
+    assert_eq!(patch_text(&args), Some(patch));
+    assert_eq!(patch_line_stats(patch), Some((1, 1)));
+    // The real diff also retains the leading orphan as a separate block.
+    let files = crate::diff::parse(patch, &[]);
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].path, "ignored");
+    assert_eq!(files[1].old_path.as_deref(), Some("новый.rs"));
+    assert_eq!(files[1].path, "final.rs");
+    assert_eq!(files[1].status, "renamed");
     assert_eq!(
-        summary.subject.as_deref(),
-        Some(" → новый.rs → final.rs +1")
+        files[1].patch.as_str(),
+        concat!(
+            "*** Update File: \n\n*** Move to: новый.rs\n*** Move to: final.rs\n",
+            "@@\n+🦀\n-old\n\n context\n*** End Patch \n"
+        )
     );
-    assert_eq!(summary.stats, Some((1, 1)));
+    assert_eq!(files[2].status, "deleted");
+    assert_eq!(files[2].patch.as_str(), "*** Delete File: gone");
 }
 
 #[test]
@@ -257,24 +279,27 @@ fn compact_patch_stats_count_long_lines_and_fresh_inputs() {
 }
 
 #[test]
-fn plans_summarize_progress() {
+fn plans_preserve_order_and_progress() {
     let args = json!({"plan": [
         {"step": "Read", "status": "completed"},
         {"step": "Write", "status": "in_progress"},
         {"step": "Test", "status": "pending"}
     ]});
     assert_eq!(
-        headline(UPDATE_PLAN, &args).subject.as_deref(),
-        Some("1/3 · Write")
+        plan_steps(&args)
+            .map(|item| (item.step, item.status))
+            .collect::<Vec<_>>(),
+        [
+            ("Read", StepStatus::Completed),
+            ("Write", StepStatus::InProgress),
+            ("Test", StepStatus::Pending)
+        ]
     );
-    assert_eq!(
-        plan_steps(&args).nth(2).unwrap().status,
-        StepStatus::Pending
-    );
+    assert_eq!(subject_key(UPDATE_PLAN, &args), None);
 }
 
 #[test]
-fn plan_preview_counts_only_visible_steps_and_clips_the_first_active_step() {
+fn plan_steps_skip_invalid_rows_and_borrow_complete_text() {
     let long = "🦀я".repeat(300);
     let args = json!({"plan": [
         null,
@@ -288,11 +313,12 @@ fn plan_preview_counts_only_visible_steps_and_clips_the_first_active_step() {
         {"step": "later", "status": "in_progress"},
         {"step": "unknown", "status": "wrong"}
     ]});
-    let preview = headline(UPDATE_PLAN, &args).subject.unwrap();
-    let original = format!("1/4 · {long}");
-    assert_eq!(preview, original.chars().take(300).collect::<String>());
     let expanded = plan_steps(&args).collect::<Vec<_>>();
     assert_eq!(expanded.len(), 4);
+    assert_eq!(expanded[0].status, StepStatus::Completed);
+    assert_eq!(expanded[1].status, StepStatus::InProgress);
+    assert_eq!(expanded[2].step, "later");
+    assert_eq!(expanded[2].status, StepStatus::InProgress);
     assert_eq!(expanded[1].step, long);
     assert_eq!(
         expanded[1].step.as_ptr(),
@@ -300,7 +326,6 @@ fn plan_preview_counts_only_visible_steps_and_clips_the_first_active_step() {
     );
     assert_eq!(expanded[3].status, StepStatus::Pending);
     for args in [json!({}), json!(null), json!({"plan": [null, {"step": 0}]})] {
-        assert_eq!(headline(UPDATE_PLAN, &args).subject, None);
         assert!(plan_steps(&args).next().is_none());
     }
 
@@ -309,28 +334,25 @@ fn plan_preview_counts_only_visible_steps_and_clips_the_first_active_step() {
         {"step": "not first", "status": "in_progress"},
     ]});
     assert_eq!(
-        headline(UPDATE_PLAN, &args).subject.as_deref(),
-        Some("0/2 · ")
+        plan_steps(&args)
+            .map(|entry| entry.step)
+            .collect::<Vec<_>>(),
+        ["", "not first"]
     );
 
     for n in [0, 293, 294, 295, 296, 300] {
         let step = format!(" \n{} ", "я".repeat(n));
         let args = json!({"plan": [{"step": step, "status": "in_progress"}]});
-        assert_eq!(
-            headline(UPDATE_PLAN, &args).subject.unwrap(),
-            format!("0/1 · {step}")
-                .chars()
-                .take(300)
-                .collect::<String>()
-        );
+        let item = plan_steps(&args).next().unwrap();
+        assert_eq!(item.status, StepStatus::InProgress);
+        assert_eq!(item.step, step);
     }
 }
 
 #[test]
 fn expanded_known_path_list_is_bounded_and_keeps_filename_boundaries() {
     let args = json!({"paths": ["src/lib.rs", "part\n2.rs", "α".repeat(161)]});
-    let header = headline("read_many_files", &args);
-    assert_eq!(header.subject.as_deref(), Some("src/lib.rs +2"));
+    assert_eq!(subject_key("read_many_files", &args), Some("paths"));
     assert_eq!(
         path_list_preview("read_many_files", &args),
         Some(format!(

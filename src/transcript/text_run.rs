@@ -280,20 +280,11 @@ impl Transcript {
             entry.streaming = true;
             Change::Updated(index)
         } else {
-            self.stop_streaming();
-            let key = self.allocate_key();
-            self.entries.push(super::Entry {
-                key,
-                message_id: Some(first.message_id),
-                role: super::Role::Assistant,
-                text,
-                images: Vec::new(),
-                tool: None,
-                subagent: None,
-                turn_metrics: None,
-                streaming: true,
-                time: created.map(|(_, at)| at),
-            });
+            let mut entry =
+                self.begin_live_row(super::Role::Assistant, Some(first.message_id), text);
+            entry.streaming = true;
+            entry.time = created.map(|(_, at)| at);
+            self.entries.push(entry);
             // Creation survives even if a later empty delta truncates the row.
             Change::Pushed
         };

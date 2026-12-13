@@ -2,7 +2,6 @@
 mod catalog;
 mod executable;
 mod projection;
-mod recovery;
 mod router;
 mod subscriptions;
 mod types;
@@ -240,32 +239,14 @@ impl CodexService {
         let _subscription = subscription.lock().unwrap();
         let (events, current_turn, generation) = self.router.lock().unwrap().register(id)?;
         let handle = self.handle(id, current_turn, generation);
-        let response = self
-            .client
-            .request("thread/resume", json!({"threadId":id,"excludeTurns":true}))?;
-        let (metadata, cursor) = resumed_metadata(response, id)?;
+        let (metadata, cursor) = self.resume_metadata(id)?;
         if metadata.active {
-            let turns = self.client.request(
-                "thread/turns/list",
-                json!({
-                    "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"
-                }),
-            )?;
-            let current = array(&turns, "data")?
-                .first()
-                .filter(|turn| turn.get("status").and_then(Value::as_str) == Some("inProgress"))
-                .and_then(|turn| turn.get("id").and_then(Value::as_str))
-                .map(str::to_owned);
+            let current = self.active_turn(id)?;
             self.router.lock().unwrap().seed_turn(id, current);
         }
         // Legacy threads can still be paginated through items/list. Never request full turns.
         handle.ensure_connected()?;
-        let history = ThreadHandle::load_history(
-            &self.client,
-            id,
-            cursor.as_deref(),
-            proteus_contracts::app_protocol::HISTORY_PAGE_ROWS,
-        )?;
+        let history = self.initial_history(id, cursor.as_deref())?;
         Ok(Opened {
             handle,
             events,
@@ -318,7 +299,8 @@ impl CodexService {
         if let Err(error) = &result {
             // Only a remote rejection establishes a known outcome. A timeout
             // does not cancel deletion and must never recreate that thread.
-            let recovered = matches!(error, Error::Remote(_)) && self.recover_subscription(id);
+            let recovered =
+                matches!(error, Error::Remote(_)) && self.recover_subscription(id).unwrap_or(false);
             if !recovered {
                 self.router.lock().unwrap().disconnect_thread(
                     id,
@@ -327,6 +309,63 @@ impl CodexService {
             }
         }
         result
+    }
+
+    /// Release the raw response before fetching active turn and history.
+    fn resume_metadata(&self, id: &str) -> Result<(Summary, Option<String>), Error> {
+        let mut response = self
+            .client
+            .request("thread/resume", json!({"threadId":id,"excludeTurns":true}))?;
+        let metadata = metadata(&response)?;
+        if metadata.id != id {
+            return Err(Error::Protocol("Codex resumed a different thread".into()));
+        }
+        let cursor = match response.get_mut("itemsBackwardsCursor") {
+            Some(Value::String(cursor)) => Some(std::mem::take(cursor)),
+            _ => None,
+        };
+        Ok((metadata, cursor))
+    }
+
+    fn active_turn(&self, id: &str) -> Result<Option<String>, Error> {
+        let turns = self.client.request(
+            "thread/turns/list",
+            json!({"threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}),
+        )?;
+        Ok(array(&turns, "data")?
+            .first()
+            .filter(|turn| turn.get("status").and_then(Value::as_str) == Some("inProgress"))
+            .and_then(|turn| turn.get("id").and_then(Value::as_str))
+            .map(str::to_owned))
+    }
+
+    fn initial_history(&self, id: &str, cursor: Option<&str>) -> Result<Page<Item>, Error> {
+        ThreadHandle::load_history(
+            &self.client,
+            id,
+            cursor,
+            proteus_contracts::app_protocol::HISTORY_PAGE_ROWS,
+        )
+    }
+
+    /// Restore only definitively rejected deletions, using the existing route.
+    fn recover_subscription(&self, id: &str) -> Result<bool, Error> {
+        let Some(generation) = self.router.lock().unwrap().begin_resync(id) else {
+            // A closed tab must not acquire a new server subscription.
+            return Ok(false);
+        };
+        let (metadata, cursor) = self.resume_metadata(id)?;
+        let current = if metadata.active {
+            self.active_turn(id)?
+        } else {
+            None
+        };
+        let history = self.initial_history(id, cursor.as_deref())?;
+        Ok(self
+            .router
+            .lock()
+            .unwrap()
+            .finish_resync(id, generation, current, history.data))
     }
 }
 
@@ -467,20 +506,6 @@ fn unsupported_request() -> RpcError {
         message: "This Codex client does not support this server request".into(),
         data: None,
     }
-}
-
-/// Keep only what the following turn and history reads need, not their entire
-/// preceding response. The cursor is opaque and may be absent on older peers.
-fn resumed_metadata(mut response: Value, id: &str) -> Result<(Summary, Option<String>), Error> {
-    let metadata = metadata(&response)?;
-    if metadata.id != id {
-        return Err(Error::Protocol("Codex resumed a different thread".into()));
-    }
-    let cursor = match response.get_mut("itemsBackwardsCursor") {
-        Some(Value::String(cursor)) => Some(std::mem::take(cursor)),
-        _ => None,
-    };
-    Ok((metadata, cursor))
 }
 
 fn metadata(response: &Value) -> Result<Summary, Error> {

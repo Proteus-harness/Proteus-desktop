@@ -84,7 +84,9 @@ def _read_ready_line(pipe, log_path, *, timeout=30):
 
 
 @contextmanager
-def relocated_http(cli, workspace, env, log_path):
+def relocated_http(cli, workspace, env, log_path, *, connect=requests_to,
+                   early_exit="Portable HTTP exited before readiness"):
+    """Own the local child; callers retain their transport and scenario checks."""
     token = uuid.uuid4().hex
     with log_path.open("w") as log, subprocess.Popen(
         list(map(str, cli + ["server", "http", "--port", "0", "--token", token, "--ready-stdout"])),
@@ -93,11 +95,10 @@ def relocated_http(cli, workspace, env, log_path):
         try:
             line = _read_ready_line(process.stdout, log_path)
             if not line:
-                tail = log_tail(log_path)
-                raise RuntimeError(f"Portable HTTP exited before readiness: {tail}")
+                raise RuntimeError(f"{early_exit}: {log_tail(log_path)}")
             ready = json.loads(line)
             assert ready["type"] == "http_ready"
-            request = requests_to(ready["origin"], token)
+            request = connect(ready["origin"], token)
             yield request
             request("/shutdown", {})
             assert process.wait(timeout=15) == 0

@@ -55,11 +55,11 @@ class ReleaseSourcesTests(unittest.TestCase):
             (path / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0-alpha.2"\n')
             (path / "LICENSE").write_text("synthetic MIT notice\n")
             subprocess.run(["git", "init", "--template=", "-q", path], check=True)
-        for name, relative in (("harness", "crates/proteus-core"),
-                               ("modules", "components/process-module")):
-            package = roots[name] / relative
-            package.mkdir(parents=True)
-            (package / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0-alpha.2"\n')
+        package = roots["harness"] / "crates/proteus-core"
+        package.mkdir(parents=True)
+        shutil.copyfile(roots["harness"] / "Cargo.toml", package / "Cargo.toml")
+        (roots["modules"] / "Cargo.toml").write_text(
+            '[workspace.metadata.proteus]\nrelease-version="0.1.0-alpha.2"\n')
         cls.revisions = {}
         for name, path in roots.items():
             cls.commit(path)
@@ -430,16 +430,30 @@ class ReleaseSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "dirty"):
             release.check_sources()
 
-    def test_mismatched_package_version_and_tag_are_rejected(self):
+    def test_mismatched_suite_version_and_tag_are_rejected(self):
         with self.assertRaisesRegex(SystemExit, "Release tag must be"):
             release.check_sources("v0.1.0-alpha.3")
         root = self.source["modules"]
-        package = root / "components/process-module/Cargo.toml"
+        package = root / "Cargo.toml"
         package.write_text(package.read_text().replace("alpha.2", "alpha.3"))
         self.commit(root)
         self.specs["modules"]["rev"] = release.git(root, "rev-parse", "HEAD")
-        with self.assertRaisesRegex(SystemExit, "package version"):
+        with self.assertRaisesRegex(SystemExit, "Modules release version"):
             release.check_sources()
+
+    def test_only_legacy_modules_pins_use_the_reference_package(self):
+        root = self.source["modules"]
+        fixture = root / "components/process-module/Cargo.toml"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text('[package]\nname="fixture"\nversion="0.2.0"\n')
+        self.assertEqual(release.modules_release_version(root), "0.1.0-alpha.2")
+        suite = root / "Cargo.toml"
+        suite.write_text("[workspace]")
+        self.assertEqual(release.modules_release_version(root), "0.2.0")
+        for broken in ("[workspace.metadata.proteus]", "[workspace.metadata.proteus]\nrelease-version=1"):
+            suite.write_text(broken)
+            with self.assertRaisesRegex(SystemExit, "Missing or invalid Modules"):
+                release.modules_release_version(root)
 
     def test_tag_build_cannot_skip_tag_validation(self):
         with patch.dict(os.environ, {"GITHUB_REF_TYPE": "tag"}):

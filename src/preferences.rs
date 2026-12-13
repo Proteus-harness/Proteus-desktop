@@ -239,123 +239,61 @@ impl Preferences {
     }
 }
 
-/// One device-local setting. Reset restores its default or inherited value;
-/// unrelated preferences and workspace state are never touched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Preference {
-    Theme,
-    DarkPalette,
-    LightPalette,
-    InterfaceFont,
-    InterfaceText,
-    Scale,
-    SurfaceRadius,
-    Motion,
-    FrameMeter,
-    HintDelay,
-    HintTitle,
-    HintDescription,
-    HintShortcut,
-    LabelTruncation,
-    Send,
-    ChatFont,
-    UserChatFont,
-    ChatText,
-    ChatWidth,
-    SettingsWidth,
-    CompactTools,
-    Autoscroll,
-    TurnTime,
-    TurnModel,
-    TurnTps,
-    TurnInfoAlways,
-    Notifications,
+// A setting's reset button must compare and restore the same field and default.
+// Compare palette names by reference; own them only when the user resets one.
+macro_rules! device_settings {
+    ($($name:ident => $($field:ident).+ = $default:expr),+ $(,)?) => {
+        /// One device-local setting. Reset restores its default or inherited value;
+        /// unrelated preferences and workspace state are never touched.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Preference {
+            $($name),+
+        }
+
+        impl Preference {
+            pub fn is_default(self, prefs: &Preferences) -> bool {
+                match self {
+                    $(Self::$name => prefs.$($field).+ == $default),+
+                }
+            }
+
+            pub fn reset(self, prefs: &mut Preferences) {
+                match self {
+                    $(Self::$name => prefs.$($field).+ = ($default).into()),+
+                }
+            }
+        }
+    };
 }
 
-impl Preference {
-    pub fn is_default(self, prefs: &Preferences) -> bool {
-        match self {
-            Self::Theme => prefs.theme == ThemePreference::default(),
-            Self::DarkPalette => prefs.themes.dark == DEFAULT_DARK_THEME,
-            Self::LightPalette => prefs.themes.light == DEFAULT_LIGHT_THEME,
-            Self::InterfaceFont => prefs.fonts.interface.is_none(),
-            Self::InterfaceText => {
-                prefs.view.interface_text == ViewPreferences::default().interface_text
-            }
-            Self::Scale => prefs.view.scale == ViewPreferences::default().scale,
-            Self::SurfaceRadius => {
-                prefs.view.surface_radius == ViewPreferences::default().surface_radius
-            }
-            Self::Motion => prefs.motion == MotionPreference::default(),
-            Self::FrameMeter => !prefs.show_frame_meter,
-            Self::HintDelay => prefs.hints.show_delay_ms == Hints::default().show_delay_ms,
-            Self::HintTitle => prefs.hints.title == Hints::default().title,
-            Self::HintDescription => prefs.hints.description == Hints::default().description,
-            Self::HintShortcut => prefs.hints.shortcut == Hints::default().shortcut,
-            Self::LabelTruncation => prefs.label_truncation == LabelTruncation::default(),
-            Self::Send => prefs.send == SendMode::default(),
-            Self::ChatFont => prefs.fonts.chat.is_none(),
-            Self::UserChatFont => prefs.fonts.user_chat.is_none(),
-            Self::ChatText => prefs.view.chat_text == ViewPreferences::default().chat_text,
-            Self::ChatWidth => prefs.view.chat_width == ViewPreferences::default().chat_width,
-            Self::SettingsWidth => {
-                prefs.view.settings_width == ViewPreferences::default().settings_width
-            }
-            Self::CompactTools => {
-                prefs.view.compact_tools == ViewPreferences::default().compact_tools
-            }
-            Self::Autoscroll => prefs.view.autoscroll == ViewPreferences::default().autoscroll,
-            Self::TurnTime => prefs.view.turn_time == ViewPreferences::default().turn_time,
-            Self::TurnModel => prefs.view.turn_model == ViewPreferences::default().turn_model,
-            Self::TurnTps => prefs.view.turn_tps == ViewPreferences::default().turn_tps,
-            Self::TurnInfoAlways => {
-                prefs.view.turn_info_always == ViewPreferences::default().turn_info_always
-            }
-            Self::Notifications => prefs.notifications == Notifications::default(),
-        }
-    }
-
-    pub fn reset(self, prefs: &mut Preferences) {
-        match self {
-            Self::Theme => prefs.theme = ThemePreference::default(),
-            Self::DarkPalette => prefs.themes.dark = DEFAULT_DARK_THEME.into(),
-            Self::LightPalette => prefs.themes.light = DEFAULT_LIGHT_THEME.into(),
-            Self::InterfaceFont => prefs.fonts.interface = None,
-            Self::InterfaceText => {
-                prefs.view.interface_text = ViewPreferences::default().interface_text
-            }
-            Self::Scale => prefs.view.scale = ViewPreferences::default().scale,
-            Self::SurfaceRadius => {
-                prefs.view.surface_radius = ViewPreferences::default().surface_radius
-            }
-            Self::Motion => prefs.motion = MotionPreference::default(),
-            Self::FrameMeter => prefs.show_frame_meter = false,
-            Self::HintDelay => prefs.hints.show_delay_ms = Hints::default().show_delay_ms,
-            Self::HintTitle => prefs.hints.title = Hints::default().title,
-            Self::HintDescription => prefs.hints.description = Hints::default().description,
-            Self::HintShortcut => prefs.hints.shortcut = Hints::default().shortcut,
-            Self::LabelTruncation => prefs.label_truncation = LabelTruncation::default(),
-            Self::Send => prefs.send = SendMode::default(),
-            Self::ChatFont => prefs.fonts.chat = None,
-            Self::UserChatFont => prefs.fonts.user_chat = None,
-            Self::ChatText => prefs.view.chat_text = ViewPreferences::default().chat_text,
-            Self::ChatWidth => prefs.view.chat_width = ViewPreferences::default().chat_width,
-            Self::SettingsWidth => {
-                prefs.view.settings_width = ViewPreferences::default().settings_width
-            }
-            Self::CompactTools => {
-                prefs.view.compact_tools = ViewPreferences::default().compact_tools
-            }
-            Self::Autoscroll => prefs.view.autoscroll = ViewPreferences::default().autoscroll,
-            Self::TurnTime => prefs.view.turn_time = ViewPreferences::default().turn_time,
-            Self::TurnModel => prefs.view.turn_model = ViewPreferences::default().turn_model,
-            Self::TurnTps => prefs.view.turn_tps = ViewPreferences::default().turn_tps,
-            Self::TurnInfoAlways => {
-                prefs.view.turn_info_always = ViewPreferences::default().turn_info_always
-            }
-            Self::Notifications => prefs.notifications = Notifications::default(),
-        }
-    }
+device_settings! {
+    Theme => theme = ThemePreference::default(),
+    DarkPalette => themes.dark = DEFAULT_DARK_THEME,
+    LightPalette => themes.light = DEFAULT_LIGHT_THEME,
+    InterfaceFont => fonts.interface = None,
+    InterfaceText => view.interface_text = ViewPreferences::default().interface_text,
+    Scale => view.scale = ViewPreferences::default().scale,
+    SurfaceRadius => view.surface_radius = ViewPreferences::default().surface_radius,
+    Motion => motion = MotionPreference::default(),
+    FrameMeter => show_frame_meter = false,
+    HintDelay => hints.show_delay_ms = Hints::default().show_delay_ms,
+    HintTitle => hints.title = Hints::default().title,
+    HintDescription => hints.description = Hints::default().description,
+    HintShortcut => hints.shortcut = Hints::default().shortcut,
+    LabelTruncation => label_truncation = LabelTruncation::default(),
+    Send => send = SendMode::default(),
+    ChatFont => fonts.chat = None,
+    UserChatFont => fonts.user_chat = None,
+    ChatText => view.chat_text = ViewPreferences::default().chat_text,
+    ChatWidth => view.chat_width = ViewPreferences::default().chat_width,
+    SettingsWidth => view.settings_width = ViewPreferences::default().settings_width,
+    CompactTools => view.compact_tools = ViewPreferences::default().compact_tools,
+    Autoscroll => view.autoscroll = ViewPreferences::default().autoscroll,
+    TurnTime => view.turn_time = ViewPreferences::default().turn_time,
+    TurnModel => view.turn_model = ViewPreferences::default().turn_model,
+    TurnTps => view.turn_tps = ViewPreferences::default().turn_tps,
+    TurnInfoAlways => view.turn_info_always = ViewPreferences::default().turn_info_always,
+    Notifications => notifications = Notifications::default(),
 }
 
 /// Optional installed families; `None` inherits the theme/interface family.
@@ -470,35 +408,16 @@ impl ViewPreferences {
         if !SCALES.contains(&self.scale) {
             return Err(anyhow!("scale {} is not one of {SCALES:?}", self.scale));
         }
-        if !INTERFACE_TEXT.contains(&self.interface_text) {
-            return Err(anyhow!(
-                "interface_text {} is outside {INTERFACE_TEXT:?}",
-                self.interface_text
-            ));
-        }
-        if !CHAT_TEXT.contains(&self.chat_text) {
-            return Err(anyhow!(
-                "chat_text {} is outside {CHAT_TEXT:?}",
-                self.chat_text
-            ));
-        }
-        if !CHAT_WIDTH.contains(&self.chat_width) {
-            return Err(anyhow!(
-                "chat_width {} is outside {CHAT_WIDTH:?}",
-                self.chat_width
-            ));
-        }
-        if !SETTINGS_WIDTH.contains(&self.settings_width) {
-            return Err(anyhow!(
-                "settings_width {} is outside {SETTINGS_WIDTH:?}",
-                self.settings_width
-            ));
-        }
-        if !SURFACE_RADIUS.contains(&self.surface_radius) {
-            return Err(anyhow!(
-                "surface_radius {} is outside {SURFACE_RADIUS:?}",
-                self.surface_radius
-            ));
+        for (field, value, range) in [
+            ("interface_text", self.interface_text, INTERFACE_TEXT),
+            ("chat_text", self.chat_text, CHAT_TEXT),
+            ("chat_width", self.chat_width, CHAT_WIDTH),
+            ("settings_width", self.settings_width, SETTINGS_WIDTH),
+            ("surface_radius", self.surface_radius, SURFACE_RADIUS),
+        ] {
+            if !range.contains(&value) {
+                return Err(anyhow!("{field} {value} is outside {range:?}"));
+            }
         }
         Ok(())
     }
@@ -538,7 +457,7 @@ impl SidebarPreferences {
 }
 
 /// Which client extensions are on, and where their icons are.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExtensionPreferences {
     /// Extension order in the settings list and their pages.
@@ -549,18 +468,6 @@ pub struct ExtensionPreferences {
     pub badge_order: Vec<String>,
     /// Icons fixed in place: they cannot be dragged.
     pub pinned: Vec<String>,
-}
-
-impl Default for ExtensionPreferences {
-    fn default() -> Self {
-        Self {
-            order: Vec::new(),
-            disabled: Vec::new(),
-            badges: BTreeMap::new(),
-            badge_order: Vec::new(),
-            pinned: Vec::new(),
-        }
-    }
 }
 
 impl ExtensionPreferences {

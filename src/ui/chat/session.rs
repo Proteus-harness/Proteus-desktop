@@ -5,7 +5,7 @@ use proteus_client_common::pending::PendingCursor;
 use proteus_client_common::sync::SessionCursor;
 use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::{
-    AppExecutionState, AppPendingRequests, AppRunStatus, AppServerEvent, AppSessionSnapshot,
+    AppExecutionState, AppPendingRequests, AppRun, AppRunStatus, AppServerEvent, AppSessionSnapshot,
 };
 use proteus_contracts::domain::{Event, EventEnvelope, SessionId, ThreadId};
 
@@ -92,6 +92,29 @@ impl Session {
         self.external
             .as_ref()
             .map_or_else(|| self.execution.active.is_some(), |state| state.running())
+    }
+
+    pub(super) fn stopping_run(&self) -> Option<&AppRun> {
+        self.execution
+            .active
+            .as_ref()
+            .filter(|run| run.status == AppRunStatus::CancelRequested)
+    }
+
+    /// Core queues during a run, but refuses new input while stopping.
+    /// Codex has no queue. Only a fresh user action may submit a held draft.
+    pub(super) fn can_submit(&self) -> bool {
+        self.connected
+            && match &self.external {
+                Some(run) => !run.running(),
+                None => self.stopping_run().is_none(),
+            }
+    }
+
+    fn canceling(&self) -> bool {
+        self.external
+            .as_ref()
+            .map_or_else(|| self.stopping_run().is_some(), |run| run.canceling)
     }
 
     pub(super) fn stream_connected(&mut self) {
@@ -251,16 +274,7 @@ impl Session {
         if !self.connected {
             return None;
         }
-        let canceling = self.external.as_ref().map_or_else(
-            || {
-                self.execution
-                    .active
-                    .as_ref()
-                    .is_some_and(|run| run.status == AppRunStatus::CancelRequested)
-            },
-            |run| run.canceling,
-        );
-        if canceling {
+        if self.canceling() {
             return Some(Activity {
                 text: "Остановка…",
                 animated: false,
@@ -330,21 +344,12 @@ impl Session {
                 None => ChatState::Busy("Подключение…"),
             };
         }
-        if let Some(external) = &self.external {
-            return if external.running() {
-                ChatState::Busy(if external.canceling {
-                    "Остановка…"
-                } else {
-                    "Работает…"
-                })
-            } else {
-                ChatState::Idle
-            };
-        }
-        match self.execution.active.as_ref().map(|run| &run.status) {
-            Some(AppRunStatus::CancelRequested) => ChatState::Busy("Остановка…"),
-            Some(_) => ChatState::Busy("Работает…"),
-            None => ChatState::Idle,
+        if !self.running() {
+            ChatState::Idle
+        } else if self.canceling() {
+            ChatState::Busy("Остановка…")
+        } else {
+            ChatState::Busy("Работает…")
         }
     }
 }

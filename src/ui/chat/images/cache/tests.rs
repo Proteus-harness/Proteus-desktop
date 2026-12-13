@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::render_image::cache::MAX_ENTRIES;
 use gpui_kit::RenderImage;
 
 fn key(id: usize) -> Key {
@@ -33,7 +34,7 @@ fn independent_owners_share_one_lru_and_last_owner_releases_cpu_image() {
     drop(second);
     cache.prune();
     assert!(weak.upgrade().is_none());
-    assert_eq!(cache.pixels, 0);
+    assert_eq!(cache.usage().1, 0);
 }
 
 #[::core::prelude::v1::test]
@@ -48,7 +49,7 @@ fn byte_budget_evicts_old_bitmap_even_when_local_owner_is_alive() {
     cache.insert(key(2), preview(MAX_PIXELS / 2), &owner, None);
     assert!(old.upgrade().is_some());
     assert!(second.upgrade().is_none());
-    assert!(cache.pixels <= MAX_PIXELS);
+    assert!(cache.usage().1 <= MAX_PIXELS);
 }
 
 #[::core::prelude::v1::test]
@@ -58,7 +59,7 @@ fn tiny_images_are_limited_by_entry_count_and_key_includes_connection_and_scale(
     for index in 0..200 {
         cache.insert(key(index), preview(1), &owner, None);
     }
-    assert_eq!(cache.entries.len(), MAX_ENTRIES);
+    assert_eq!(cache.usage().0, MAX_ENTRIES);
     let mut wrong = key(199);
     wrong.connection = 2;
     assert!(cache.get(&wrong, &owner).is_none());
@@ -84,11 +85,11 @@ fn a_lookup_never_revives_an_abandoned_key_and_prune_keeps_the_pixel_budget() {
     let first = cache.get(&key(2), &current).unwrap();
     assert!(Arc::ptr_eq(&first, &live));
     cache.prune();
-    assert_eq!(cache.pixels, 11);
-    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.usage().1, 11);
+    assert_eq!(cache.usage().0, 1);
     assert!(cache.get(&key(1), &current).is_none());
 
     let replacement = cache.insert(key(0), preview(5), &current, None);
     assert!(!Arc::ptr_eq(&replacement, &old));
-    assert_eq!(cache.pixels, 16);
+    assert_eq!(cache.usage().1, 16);
 }

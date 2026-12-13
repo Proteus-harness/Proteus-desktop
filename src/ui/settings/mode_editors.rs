@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
+use proteus_contracts::domain::BehaviorModeDefinition;
 
 use super::editors::EditorRevision;
 use super::{SettingsView, modes::mode_key};
@@ -69,62 +70,27 @@ impl SettingsView {
             self.editors.modes.name = Some(input);
             self.editors.modes._name_subscription = Some(subscription);
         }
-        let refresh = self
-            .editors
-            .modes
-            .fields
-            .iter()
-            .flat_map(|(name, fields)| {
-                let mode = self.draft.modes.get(name);
-                [
-                    (ModeText::Title, fields.title_revision.needs_refresh()),
-                    (
-                        ModeText::Instructions,
-                        fields.instructions_revision.needs_refresh(),
-                    ),
-                ]
-                .into_iter()
-                .filter(|(_, refresh)| *refresh)
-                .filter_map(move |(field, _)| {
-                    mode.map(|mode| (name.clone(), field, modes::text(mode, field).to_owned()))
-                })
-            })
-            .collect::<Vec<_>>();
-        for (name, field, text) in refresh {
-            match field {
-                ModeText::Title => {
-                    let (input, subscription) = self.mode_title_input(&name, text, window, cx);
-                    let fields = self.editors.modes.fields.get_mut(&name).unwrap();
-                    fields.title = input;
-                    fields._title_subscription = subscription;
-                    fields.title_revision = EditorRevision::default();
-                }
-                ModeText::Instructions => {
-                    let (input, subscription) =
-                        self.mode_instructions_input(&name, text, window, cx);
-                    let fields = self.editors.modes.fields.get_mut(&name).unwrap();
-                    fields.instructions = input;
-                    fields._instructions_subscription = subscription;
-                    fields.instructions_revision = EditorRevision::default();
-                }
+        // Refresh mounted inputs even when their card is currently collapsed.
+        for (name, fields) in &mut self.editors.modes.fields {
+            let Some(mode) = self.draft.modes.get(name) else {
+                continue;
+            };
+            if fields.title_revision.needs_refresh() {
+                (fields.title, fields._title_subscription) =
+                    Self::mode_title_input(name, mode, window, cx);
+                fields.title_revision = EditorRevision::default();
+            }
+            if fields.instructions_revision.needs_refresh() {
+                (fields.instructions, fields._instructions_subscription) =
+                    Self::mode_instructions_input(name, mode, window, cx);
+                fields.instructions_revision = EditorRevision::default();
             }
         }
-        let missing = self
-            .draft
-            .modes
-            .iter()
-            .filter(|(name, _)| {
-                self.is_open(&mode_key(name)) && !self.editors.modes.fields.contains_key(*name)
-            })
-            .map(|(name, mode)| {
-                (
-                    name.clone(),
-                    modes::text(mode, ModeText::Title).to_owned(),
-                    modes::text(mode, ModeText::Instructions).to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        for (name, title, instructions) in missing {
+
+        for (name, mode) in &self.draft.modes {
+            if !self.is_open(&mode_key(name)) || self.editors.modes.fields.contains_key(name) {
+                continue;
+            }
             let id = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
             let target = name.clone();
             let id_change =
@@ -133,9 +99,9 @@ impl SettingsView {
                     InputEvent::PressEnter { .. } => this.rename_behavior_mode(&target, window, cx),
                     _ => {}
                 });
-            let (title, title_change) = self.mode_title_input(&name, title, window, cx);
+            let (title, title_change) = Self::mode_title_input(name, mode, window, cx);
             let (instructions, instructions_change) =
-                self.mode_instructions_input(&name, instructions, window, cx);
+                Self::mode_instructions_input(name, mode, window, cx);
             let mut subscriptions = vec![id_change];
             let mut queries = HashMap::new();
             for kind in [ModeList::Tools, ModeList::Hooks] {
@@ -155,7 +121,7 @@ impl SettingsView {
                 queries.insert(kind, input);
             }
             self.editors.modes.fields.insert(
-                name,
+                name.clone(),
                 ModeFields {
                     id,
                     title,
@@ -172,12 +138,12 @@ impl SettingsView {
     }
 
     fn mode_title_input(
-        &mut self,
         name: &str,
-        text: String,
+        mode: &BehaviorModeDefinition,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Subscription) {
+        let text = modes::text(mode, ModeText::Title).to_owned();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         let target = name.to_owned();
         let subscription = cx.subscribe_in(&input, window, move |this, state, event, _, cx| {
@@ -189,12 +155,12 @@ impl SettingsView {
     }
 
     fn mode_instructions_input(
-        &mut self,
         name: &str,
-        text: String,
+        mode: &BehaviorModeDefinition,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<TextareaState>, Subscription) {
+        let text = modes::text(mode, ModeText::Instructions).to_owned();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, super::editors::editor_max_rows(&text))

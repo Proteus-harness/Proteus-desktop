@@ -2,6 +2,7 @@
 """Launch a ready Native against a bounded synthetic loopback SSE transport."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,9 +23,68 @@ def save(path, value):
     temporary.replace(path)
 
 
+def private_environment(output, *, extensions="empty-extensions"):
+    return {key: str(output / name) for key, name in (
+        ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
+        ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
+        ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", extensions))}
+
+
+def prepare_output(output, *, scenario_dirs=("session",), extensions="empty-extensions"):
+    """Reserve a fresh run and create the same private paths the child receives."""
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    env = private_environment(output, extensions=extensions)
+    for name in ("control", "workspace", *scenario_dirs):
+        (output / name).mkdir(mode=0o700)
+    for path in env.values():
+        Path(path).mkdir(mode=0o700)
+    return env
+
+
+def save_fixture_preferences(output):
+    prefs = output / "xdg-config/dev.proteus.native"
+    prefs.mkdir(mode=0o700)
+    save(prefs / "preferences.json", {"motion": "off", "preferred_agent": "proteus"})
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def redacted_sampler(path, module_name):
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class RedactedTree(module.Tree):
+        def _observe(self, pid, start):
+            row = super()._observe(pid, start)
+            if row:
+                argv = row.get("argv", [])
+                for index, arg in enumerate(argv):
+                    if index and argv[index - 1] == "--token":
+                        argv[index] = "<redacted>"
+                    elif arg.startswith("--token="):
+                        argv[index] = "--token=<redacted>"
+            return row
+
+    return RedactedTree, module.Recorder
+
+
+def sample_controls(control, recorder, marked_samples):
+    """Sample each named marker once and keep the periodic sample last."""
+    phase_file = control / "phase"
+    if phase_file.exists():
+        phase = phase_file.read_text().strip()
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", phase) and phase != recorder.phase:
+            recorder.mark(phase)
+    for marker in sorted(control.glob("mark-*")):
+        label = marker.name[5:]
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", label) and label not in marked_samples:
+            recorder.mark(label)
+            marked_samples[label] = recorder.sample()
+    recorder.sample()
 
 
 def launched_executable(pid):
@@ -65,6 +125,69 @@ def stop_native(process):
     raise RuntimeError("Native process did not exit")
 
 
+def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructions=None):
+    """Serve a readonly demo, optionally launch Native, and keep its audit on failure."""
+    process = None
+    started = time.monotonic()
+    interrupted = False
+    env = private_environment(args.output)
+    argv = ([str(args.native), fixture.workspace, "--origin", fixture.origin,
+             "--token", fixture.token] if args.native else None)
+    save(args.output / "launch.json", {"argv": argv, "env": env, "origin": fixture.origin,
+                                      "workspace": fixture.workspace,
+                                      "token": fixture.token})
+    state = {"status": "serving", "session": fixture.session, "origin": fixture.origin,
+             "native_verified": False, "checks": checks,
+             "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
+                               (script, "fixture_server.py", "run.py")}}
+
+    def on_signal(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        if argv:
+            with (args.output / "native.log").open("w") as log:
+                process = subprocess.Popen(argv, env={**os.environ, **env}, stdout=log, stderr=log,
+                                           start_new_session=True)
+            state.update(pid=process.pid, launcher=str(args.native),
+                         launcher_sha256=digest(args.native))
+        serving = {"origin": fixture.origin, "launch": str(args.output / "launch.json")}
+        if instructions is not None:
+            serving["instructions"] = instructions
+        print("SERVING " + json.dumps(serving), flush=True)
+        while not interrupted and not (args.output / "control/stop").exists():
+            if process and process.poll() is not None:
+                raise RuntimeError(f"Native exited early ({process.returncode}); see native.log")
+            if time.monotonic() - started > args.timeout:
+                raise TimeoutError(deadline)
+            if fixture.connected.is_set() and state["status"] == "serving":
+                if process:
+                    state.update(launched_executable(process.pid))
+                state["status"] = "connected"
+                print(ready, flush=True)
+            tick(args.output, fixture, state)
+            time.sleep(.25)
+        state["status"] = "stopped"
+    except BaseException as exc:
+        state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
+        raise
+    finally:
+        fixture.stopping.set()
+        try:
+            if process:
+                stop_native(process)
+        finally:
+            fixture.close()
+            # Failed requests remain reviewable even when the audit rejects them.
+            save(args.output / "trace.json", fixture.trace)
+            state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
+            save(args.output / "state.json", state)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
 def close_fixture(fixture):
     if fixture.thread.ident is None:
         fixture.server.server_close()
@@ -83,6 +206,72 @@ def teardown(state, steps):
             state.update(status="failed", teardown_error="; ".join(errors), teardown_errors=list(errors))
     if errors:
         raise RuntimeError("Fixture teardown failed: " + "; ".join(errors))
+
+
+def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_receipts=None, reaper=None):
+    """Own the sampled child from launch to final report, even on partial startup."""
+    process = tree = recorder = None
+    interrupted = False
+
+    def record(*, strict=True):
+        with fixture.lock:
+            state.update(fixture.metrics(), fixture_errors=list(fixture.errors))
+            save(args.output / "trace.json", fixture.trace)
+        if update_receipts is not None:
+            update_receipts(strict)
+        save(args.output / "state.json", state)
+
+    def on_signal(_signal, _frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        if reaper is not None:
+            enable, reap = reaper
+            enable()
+        fixture.start()
+        argv = [str(args.native), fixture.workspace, "--origin", fixture.origin, "--token", fixture.token]
+        save(args.output / "launch.json", {"argv": argv[:-1] + ["<redacted>"], "env": env})
+        with (args.output / "native.log").open("w") as log:
+            process = subprocess.Popen(argv, env={**os.environ, **env}, cwd=fixture.workspace,
+                                       stdout=log, stderr=log, start_new_session=True)
+        state["pid"] = process.pid
+        Tree, Recorder = sampler()
+        tree = Tree(process.pid, root_group="gui")
+        state["root_start_ticks"] = tree.root_start
+        recorder = Recorder(tree, args.output / "samples.jsonl")
+        recorder.mark("startup")
+        record()
+        print("STARTED " + json.dumps({"pid": process.pid, "output": str(args.output)}), flush=True)
+        while not interrupted and not (args.output / "control/stop").exists():
+            if fixture.errors:
+                raise RuntimeError("; ".join(fixture.errors))
+            tick(process, recorder)
+            sample_controls(args.output / "control", recorder, state["marked_samples"])
+            record()
+            time.sleep(.1)
+        state["status"] = "stopped"
+    except BaseException as exc:
+        state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        fixture.stopping.set()
+        steps = [("stop_native", lambda: stop_native(process) if process else None)]
+        if reaper is not None:
+            steps.append(("reap_children", lambda: state.update(reaped_children=reap())))
+        if recorder:
+            steps.extend([("sampler_mark", lambda: recorder.mark("teardown")),
+                          ("sampler_sample", recorder.sample), ("sampler_close", recorder.close),
+                          ("tree_totals", lambda: state.update(tree_totals=tree.totals()))])
+        teardown(state, steps + [
+            ("fixture_close", lambda: close_fixture(fixture)),
+            *[(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
+              for sig, handler in previous.items()],
+            ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
+            ("state_receipt", lambda: record(strict=False)),
+            ("report_receipt", lambda: save(args.output / "report.json", state)),
+        ])
 
 
 def advance(args):
@@ -146,10 +335,7 @@ def run(args):
     if not 10 <= args.timeout <= 1800:
         raise ValueError("--timeout must be between 10 and 1800 seconds")
     args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for directory in ("control", "workspace", "session", "home", "runtime", "config",
-                      "xdg-config", "xdg-data", "xdg-cache", "empty-extensions"):
-        (args.output / directory).mkdir(mode=0o700)
+    private = prepare_output(args.output)
     for stage, rows in EXPECTED.items():
         for row, text in rows.items():
             (args.output / f"expected-{stage}-{row}.txt").write_bytes(text.encode())
@@ -172,11 +358,7 @@ def run(args):
                          for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         env = os.environ.copy()
-        env.update({key: str(args.output / directory) for key, directory in (
-            ("HOME", "home"), ("PROTEUS_HOME", "runtime"),
-            ("PROTEUS_CONFIG_HOME", "config"), ("XDG_CONFIG_HOME", "xdg-config"),
-            ("XDG_DATA_HOME", "xdg-data"), ("XDG_CACHE_HOME", "xdg-cache"),
-            ("PROTEUS_EXTENSIONS_DIR", "empty-extensions"))})
+        env.update(private)
         env["PROTEUS_STARTUP_TRACE"] = "1"
         with (args.output / "native.log").open("w") as log:
             process = subprocess.Popen([str(args.native), str(args.output / "workspace"),
@@ -268,9 +450,14 @@ def main():
     {"run": run, "advance": advance, "check-copy": check_copy}[args.command](args)
 
 
-if __name__ == "__main__":
+def run_cli(main, *extra_errors):
+    """Report expected CLI failures; only smoke demos opt in to assertion errors."""
     try:
         main()
-    except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
+    except (OSError, RuntimeError, ValueError, TimeoutError, *extra_errors) as exc:
         print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run_cli(main)

@@ -67,6 +67,11 @@ pub(super) fn field(path: &FieldPath) -> String {
     )
 }
 
+/// Collapsible card shared by search, links from Modules and the owning page.
+pub(super) fn params(slot: &str, module: &str) -> String {
+    format!("params:{slot}:{module}")
+}
+
 pub(super) fn params_json(slot: &str, module: &str) -> String {
     format!("params-json:{slot:?}:{module:?}")
 }

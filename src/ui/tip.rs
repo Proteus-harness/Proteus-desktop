@@ -43,15 +43,21 @@ pub(crate) struct TooltipContent {
 }
 
 impl TooltipContent {
-    fn is_empty(&self) -> bool {
-        [
+    fn into_builder(self) -> Option<TooltipBuilder> {
+        let empty = [
             &self.title,
             &self.description,
             &self.context,
             &self.shortcut,
         ]
         .into_iter()
-        .all(|part| part.as_ref().is_none_or(|text| text.is_empty()))
+        .all(|part| part.as_ref().is_none_or(|text| text.is_empty()));
+        if empty {
+            return None;
+        }
+        Some(Rc::new(move |window, cx| {
+            content_view(self.clone(), window, cx)
+        }))
     }
 }
 
@@ -112,17 +118,15 @@ fn with_owner<R>(window: &Window, f: impl FnOnce(&Option<Owner>) -> R) -> R {
 fn replace_owner(window: &Window, owner: Option<Owner>) {
     with_state(window, |state| state.owner = owner);
 }
-fn with_suppressed<R>(window: &Window, f: impl FnOnce(&mut Option<WeakFocusHandle>) -> R) -> R {
-    with_state(window, |state| f(&mut state.suppressed))
-}
-fn replace_suppressed(window: &Window, focus: Option<WeakFocusHandle>) {
-    with_state(window, |state| state.suppressed = focus);
-}
-fn set_pressed(window: &Window, pressed: Option<Bounds<Pixels>>) {
-    with_state(window, |state| state.pressed = pressed);
-}
-fn pressed_bounds(window: &Window) -> Option<Bounds<Pixels>> {
-    with_state(window, |state| state.pressed)
+// A press keeps the pointer owner until leave. Other input dismisses it.
+// Resolve focus outside the state borrow, before any overlay callbacks.
+fn suppress(window: &Window, cx: &App, pressed: Option<Bounds<Pixels>>) {
+    let suppressed = window.focused(cx).map(|focus| focus.downgrade());
+    with_state(window, |state| {
+        state.owner = pressed.map(Owner::Hover);
+        state.pressed = pressed;
+        state.suppressed = suppressed;
+    });
 }
 
 impl Global for Overlay {}
@@ -134,7 +138,7 @@ pub(super) fn init(cx: &mut App) {
         }
         dismiss(window, cx);
         if event.keystroke.key == "tab" {
-            replace_suppressed(window, None);
+            with_state(window, |state| state.suppressed = None);
         }
     })
     .detach();
@@ -143,9 +147,7 @@ pub(super) fn init(cx: &mut App) {
 /// Captured window input invalidates both visible and delayed requests before
 /// scrolling, virtualisation or a click can remove the old hover target.
 pub(super) fn dismiss(window: &mut Window, cx: &mut App) {
-    replace_owner(window, None);
-    replace_suppressed(window, window.focused(cx).map(|focus| focus.downgrade()));
-    set_pressed(window, None);
+    suppress(window, cx, None);
     // A mutable entity lease marks a change even when hide has no work.
     // Idle tooltips should not prevent scroll-only layer reuse.
     if let Some(overlay) = overlay_for(cx, window)
@@ -209,23 +211,16 @@ fn focused(
     if !window.is_window_active() || !super::kit::keyboard() || !handle.is_focused(window) {
         return;
     }
-    let blocked = with_suppressed(window, |suppressed| {
-        if suppressed.as_ref().is_some_and(|old| old == handle) {
-            true
-        } else {
-            *suppressed = None;
-            false
-        }
-    });
-    if blocked {
-        return;
-    }
     let trigger = anchor.bounds();
-    let unchanged = with_owner(window, |owner| {
-        matches!(owner,
-        Some(Owner::Focus { handle: old, bounds }) if old == handle && *bounds == trigger)
+    let skip = with_state(window, |state| {
+        if state.suppressed.as_ref().is_some_and(|old| old == handle) {
+            return true;
+        }
+        state.suppressed = None;
+        matches!(&state.owner,
+            Some(Owner::Focus { handle: old, bounds }) if old == handle && *bounds == trigger)
     });
-    if unchanged {
+    if skip {
         return;
     }
     let build = resolve(window, cx);
@@ -331,19 +326,11 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         build: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
         let build: TooltipBuilder = Rc::new(build);
-        self.tip_resolved_at(anchor, move |_, _| Some(build.clone()))
+        self.tip_resolved_observing(anchor, None, move |_, _| Some(build.clone()))
     }
 
     /// Resolve an optional tooltip on hover, then build it only after the
     /// normal dwell delay. An absent result never creates an empty overlay.
-    fn tip_resolved_at(
-        self,
-        anchor: TooltipAnchor,
-        resolve: impl Fn(&mut Window, &mut App) -> Option<TooltipBuilder> + 'static,
-    ) -> Self {
-        self.tip_resolved_observing(anchor, None, resolve)
-    }
-
     fn tip_resolved_observing(
         self,
         anchor: TooltipAnchor,
@@ -380,20 +367,19 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
             }
             let hovered = *hovered;
             let trigger = anchor.bounds();
-            if hovered {
-                replace_owner(window, Some(Owner::Hover(trigger)));
-            } else {
-                let owns = with_owner(
-                    window,
-                    |owner| matches!(owner, Some(Owner::Hover(bounds)) if *bounds == trigger),
-                );
-                if !owns {
-                    return;
+            let accepted = with_state(window, |state| {
+                if hovered {
+                    state.owner = Some(Owner::Hover(trigger));
+                    return state.pressed != Some(trigger);
                 }
-                replace_owner(window, None);
-                set_pressed(window, None);
-            }
-            if hovered && pressed_bounds(window) == Some(trigger) {
+                if !matches!(state.owner, Some(Owner::Hover(bounds)) if bounds == trigger) {
+                    return false;
+                }
+                state.owner = None;
+                state.pressed = None;
+                true
+            });
+            if !accepted {
                 return;
             }
             let build = hovered.then(|| resolve(window, cx)).flatten();
@@ -406,11 +392,7 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
             }
         });
         self.capture_any_mouse_down(move |_, window, cx| {
-            // Retain the pressed pointer owner so leaving this control can
-            // clear its suppression before it is hovered again.
-            replace_owner(window, Some(Owner::Hover(pressed.bounds())));
-            replace_suppressed(window, window.focused(cx).map(|focus| focus.downgrade()));
-            set_pressed(window, Some(pressed.bounds()));
+            suppress(window, cx, Some(pressed.bounds()));
             update(cx, window, |overlay, _, cx| overlay.hide(cx));
         })
     }
@@ -430,13 +412,7 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         let anchor = TooltipAnchor::default();
         self.tip_anchor(anchor.clone())
             .tip_resolved_observing_focus(anchor, observer, focus, move |_, cx| {
-                let content = resolve(cx)?;
-                if content.is_empty() {
-                    return None;
-                }
-                Some(Rc::new(move |window, cx| {
-                    content_view(content.clone(), window, cx)
-                }))
+                resolve(cx)?.into_builder()
             })
     }
 
@@ -445,15 +421,7 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         anchor: TooltipAnchor,
         resolve: impl Fn(&App) -> Option<TooltipContent> + 'static,
     ) -> Self {
-        self.tip_resolved_at(anchor, move |_, cx| {
-            let content = resolve(cx)?;
-            if content.is_empty() {
-                return None;
-            }
-            Some(Rc::new(move |window, cx| {
-                content_view(content.clone(), window, cx)
-            }))
-        })
+        self.tip_resolved_observing(anchor, None, move |_, cx| resolve(cx)?.into_builder())
     }
 
     /// A plain text tooltip.
@@ -468,15 +436,8 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         body: impl Fn(&mut Window, &mut App) -> E + 'static,
     ) -> Self {
         let anchor = TooltipAnchor::default();
-        self.tip_anchor(anchor.clone()).tip_element_at(anchor, body)
-    }
-
-    fn tip_element_at<E: IntoElement>(
-        self,
-        anchor: TooltipAnchor,
-        body: impl Fn(&mut Window, &mut App) -> E + 'static,
-    ) -> Self {
-        self.tip_element_observing_at(anchor, None, body)
+        self.tip_anchor(anchor.clone())
+            .tip_element_observing_at(anchor, None, body)
     }
 
     fn tip_element_observing_at<E: IntoElement>(
@@ -521,23 +482,6 @@ impl Tip for gpui_kit::component::button::Button {
         super::kit::button_hints(self, Some(text.into()), None)
     }
 
-    fn tip_resolved_at(
-        self,
-        anchor: TooltipAnchor,
-        resolve: impl Fn(&mut Window, &mut App) -> Option<TooltipBuilder> + 'static,
-    ) -> Self {
-        let resolve = Rc::new(resolve);
-        self.render_with(move |button, context, _, _| {
-            let resolve = resolve.clone();
-            button.tip_resolved_observing_focus(
-                anchor.clone(),
-                context.on_hover,
-                Some(context.focus_handle),
-                move |window, cx| resolve(window, cx),
-            )
-        })
-    }
-
     fn tip_resolved_observing(
         self,
         anchor: TooltipAnchor,
@@ -547,19 +491,16 @@ impl Tip for gpui_kit::component::button::Button {
         let resolve = Rc::new(resolve);
         self.render_with(move |button, context, _, _| {
             let resolve = resolve.clone();
-            let native = context.on_hover;
-            let observer = observer.clone();
-            let combined: HoverObserver = Rc::new(move |hovered, window, cx| {
-                if let Some(native) = &native {
+            let combined: Option<HoverObserver> = match (context.on_hover, observer.clone()) {
+                (Some(native), Some(extra)) => Some(Rc::new(move |hovered, window, cx| {
                     native(hovered, window, cx);
-                }
-                if let Some(observer) = &observer {
-                    observer(hovered, window, cx);
-                }
-            });
+                    extra(hovered, window, cx);
+                })),
+                (native, extra) => native.or(extra),
+            };
             button.tip_resolved_observing_focus(
                 anchor.clone(),
-                Some(combined),
+                combined,
                 Some(context.focus_handle),
                 move |window, cx| resolve(window, cx),
             )

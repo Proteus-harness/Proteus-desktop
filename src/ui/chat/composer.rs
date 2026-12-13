@@ -36,8 +36,8 @@ impl Chat {
         let input_background = kit::composer_background(theme);
         let dock_background = kit::composer_dock_background(theme);
         let dock = self.render_activity_dock(window, cx);
-        let start = (self.extras)(cx.entity_id(), ComposerSlot::ControlsStart, cx);
-        let end = (self.extras)(cx.entity_id(), ComposerSlot::ControlsEnd, cx);
+        let start = self.composer_extra(ComposerSlot::ControlsStart, cx);
+        let end = self.composer_extra(ComposerSlot::ControlsEnd, cx);
         let banner = self.render_connection_banner(cx);
         h_flex().w_full().justify_center().px_6().pb_4().child(
             v_flex()
@@ -277,13 +277,12 @@ impl SendButton {
 
 impl Chat {
     pub(super) fn update_send_button(&self, cx: &mut Context<Self>) {
-        let running = self.session.running();
+        let can_submit = self.session.can_submit();
         let state = SendButtonState {
-            enabled: self.session.connected
+            enabled: can_submit
                 && (!self.composer_blank || !self.attachments.is_empty())
-                && !self.attachments_loading
-                && !(self.codex.is_some() && running),
-            queues: running && self.supports_core(),
+                && !self.attachments_loading,
+            queues: can_submit && self.session.running() && self.supports_core(),
             enter_sends: self.enter_sends,
         };
         if self.send_button.read(cx).state != Some(state) {

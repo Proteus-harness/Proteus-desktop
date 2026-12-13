@@ -40,46 +40,33 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
             print(line, file=sys.stderr)
             invalid = True
             continue
-        if not isinstance(message, dict):
-            invalid = True
-            continue
-        reason = message.get("reason")
-        if reason == "build-finished":
-            finished += 1
-            if message.get("success") is not True:
+        match message:
+            case {"reason": "build-finished", "success": True}:
+                finished += 1
+            case {"reason": "compiler-message", "message": dict() as details}:
+                diagnostic = details.get("rendered")
+                if diagnostic is not None and not isinstance(diagnostic, str):
+                    invalid = True
+                elif diagnostic:
+                    print(diagnostic, end="" if diagnostic.endswith("\n") else "\n", file=sys.stderr)
+            case {"reason": "compiler-artifact", "target": dict() as target, "profile": dict() as profile}:
+                # A matching normal binary still needs the requested package's manifest.
+                if target.get("name") != binary or target.get("kind") != ["bin"] or profile.get("test", False):
+                    continue
+                artifact_manifest = message.get("manifest_path")
+                if not isinstance(artifact_manifest, str) or (cwd / artifact_manifest).resolve() != manifest:
+                    continue
+                executable = message.get("executable")
+                if not isinstance(executable, str) or not executable or selected_executable is not None:
+                    invalid = True
+                else:
+                    selected_executable = executable
+            case {"reason": "build-finished" | "compiler-message" | "compiler-artifact"}:
+                invalid = True  # A known event with a malformed payload or an unsuccessful build.
+            case dict():
+                pass  # Other Cargo events, such as build-script-executed.
+            case _:
                 invalid = True
-            continue
-        if reason == "compiler-message":
-            details = message.get("message")
-            if not isinstance(details, dict):
-                invalid = True
-                continue
-            diagnostic = details.get("rendered")
-            if diagnostic is not None and not isinstance(diagnostic, str):
-                invalid = True
-                continue
-            if diagnostic:
-                print(diagnostic, end="" if diagnostic.endswith("\n") else "\n", file=sys.stderr)
-            continue
-        if reason != "compiler-artifact":
-            continue
-        target = message.get("target")
-        profile = message.get("profile")
-        if not isinstance(target, dict) or not isinstance(profile, dict):
-            invalid = True
-            continue
-        # Only normal binaries with this name can belong to the requested
-        # artifact. Its manifest still distinguishes same-name packages.
-        if target.get("name") != binary or target.get("kind") != ["bin"] or profile.get("test", False):
-            continue
-        artifact_manifest = message.get("manifest_path")
-        if not isinstance(artifact_manifest, str) or (cwd / artifact_manifest).resolve() != manifest:
-            continue
-        executable = message.get("executable")
-        if not isinstance(executable, str) or not executable or selected_executable is not None:
-            invalid = True
-            continue
-        selected_executable = executable
     if result.returncode:
         raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout)
     if invalid or finished != 1 or selected_executable is None:

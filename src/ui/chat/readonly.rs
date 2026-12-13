@@ -11,7 +11,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppSubagentSession;
 use serde::{Deserialize, Serialize};
 
-use super::{Chat, ComposerExtras, Session};
+use super::{Chat, Session};
 use crate::api::Api;
 use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
 use crate::ui::workspace::Workspace;
@@ -75,15 +75,13 @@ impl Chat {
         document: &str,
         target: Target,
         source: Option<String>,
-        extras: ComposerExtras,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut chat = Self::base(
+        let mut chat = Self::transcript_view(
             Some(api),
             workspace,
             Session::new(target.session.session_dir.clone()),
-            extras,
             window,
             cx,
         );
@@ -480,7 +478,6 @@ mod tests {
                     &target.id(),
                     target,
                     Some("running".into()),
-                    std::rc::Rc::new(|_, _, _| None),
                     window,
                     cx,
                 )
@@ -507,14 +504,10 @@ mod tests {
         let destination = cx.add_empty_window();
         let replacement = destination.update(|window, cx| {
             let (api, target) = chat.update(cx, |chat, cx| {
-                chat.rehost(
-                    WeakEntity::new_invalid(),
-                    Rc::new(|_, _, _| None),
-                    window,
-                    cx,
-                );
+                chat.rehost_window(WeakEntity::new_invalid(), window, cx);
                 let binding = chat.readonly.as_ref().unwrap();
                 assert!(Rc::ptr_eq(&binding.document, &document));
+                assert!(chat.composer_host.is_none());
                 (chat.api.clone().unwrap(), binding.target.clone())
             });
             cx.new(|cx| {
@@ -524,7 +517,6 @@ mod tests {
                     &target.id(),
                     target,
                     None,
-                    Rc::new(|_, _, _| None),
                     window,
                     cx,
                 )
@@ -580,7 +572,6 @@ mod tests {
                     &target.id(),
                     target,
                     Some("running".into()),
-                    std::rc::Rc::new(|_, _, _| None),
                     window,
                     cx,
                 )
@@ -599,6 +590,7 @@ mod tests {
                 chat.readonly_thread_bound(Some("logical-task".into()));
                 assert_eq!(chat.readonly_child_thread_id(), Some("logical-task"));
                 assert_eq!(chat.readonly_target().unwrap().id(), original);
+                assert!(chat.composer_host.is_none());
                 assert!(!chat.supports_core());
                 assert!(!chat.session.connected);
                 assert!(

@@ -10,18 +10,14 @@ use gpui_kit::*;
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
 
 use super::SettingsView;
-use super::editors::TextInput;
 use super::mcp::mcp_advanced_key;
 use super::widgets::{
-    Fit, MenuOption, SHORT_INPUT_WIDTH, changed_dot, described, disclosure, field_row, hashed_id,
-    nested, nested_group, select_menu,
+    Fit, MenuOption, changed_dot, described, disclosure, field_row, hashed_id, nested,
+    nested_group, select_menu,
 };
-use crate::settings::mcp::{
-    McpProblem, McpText, SAFETY_TITLES, mcp_problems, mcp_text, safety_title,
-};
+use crate::settings::mcp::{McpProblem, McpText, SAFETY_TITLES, mcp_text, safety_title};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
-use crate::ui::prefs;
 
 const MAIN: [McpText; 5] = [
     McpText::Name,
@@ -139,11 +135,11 @@ impl SettingsView {
         &self,
         ix: usize,
         server: &ConfiguredMcpServerConfig,
+        problems: &[McpProblem],
         cx: &Context<Self>,
     ) -> AnyElement {
         let saved = self.draft.mcp_baseline(&self.baseline, ix);
-        let problems = mcp_problems(&self.draft, self.addons());
-        let text_row = |field: McpText| self.mcp_text_row(ix, field, server, saved, &problems, cx);
+        let text_row = |field: McpText| self.mcp_text_row(ix, field, server, saved, problems, cx);
         let mut rows: Vec<AnyElement> = MAIN.into_iter().map(&text_row).collect();
         rows.push(self.mcp_safety_row(ix, server, saved, cx));
 
@@ -154,16 +150,12 @@ impl SettingsView {
                     .into_iter()
                     .any(|field| mcp_text(saved, field) != mcp_text(server, field))
         });
-        let view = cx.weak_entity();
-        let toggle_key = key.clone();
         let header = disclosure(
             hashed_id("mcp-advanced", &ix),
             self.is_open(&key),
             format!("Дополнительно · {}", ADVANCED.len() + 1),
             changed,
-            move |cx| {
-                let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-            },
+            Self::toggler(key.clone(), cx),
             cx,
         );
         let content = self.reveal(&key, cx, || {
@@ -213,20 +205,7 @@ impl SettingsView {
         } else {
             Fit::Fill
         };
-        let control = match form.and_then(|form| form.inputs.get(&field)) {
-            Some(TextInput::Line(state)) => kit::input(state)
-                .small()
-                .map(|input| {
-                    if short {
-                        input.w(prefs::scaled(SHORT_INPUT_WIDTH))
-                    } else {
-                        input.w_full()
-                    }
-                })
-                .into_any_element(),
-            Some(TextInput::Area(state)) => self.text_area(state, cx),
-            None => div().into_any_element(),
-        };
+        let control = self.text_control(form.and_then(|form| form.inputs.get(&field)), short, cx);
         let error = form
             .and_then(|form| form.errors.get(&field).cloned())
             .or_else(|| {

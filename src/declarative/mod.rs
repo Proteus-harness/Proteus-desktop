@@ -20,5 +20,6 @@ pub mod process;
 pub mod protocol;
 pub mod session;
 pub mod svg;
+pub mod tone;
 pub mod tree;
 pub mod widget;

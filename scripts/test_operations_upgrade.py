@@ -27,7 +27,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 from threading import Thread
@@ -215,37 +214,16 @@ def endpoint(origin, token):
 
 @contextmanager
 def server(lab, bundle, generation=None, *, offline=False, current_store=False):
-    from smoke_portable import _read_ready_line, log_tail
+    from smoke_portable import relocated_http
     profile = write_profile(lab, bundle, generation, offline=offline, current_store=current_store)
-    token = uuid.uuid4().hex
     cli = [bundle / "bin/proteus", "--config", profile, "--cwd", lab.cwd]
     if bundle == lab.previous:
         cli.append("--new-session")
-    cli += ["server", "http", "--port", "0", "--token", token, "--ready-stdout"]
-    log_path = lab.root / "server.log"
-    with log_path.open("w") as log, subprocess.Popen(
-            cli, cwd=lab.cwd, env=lab.environment(bundle), stdout=subprocess.PIPE,
-            stderr=log, text=True) as child:
-        try:
-            line = _read_ready_line(child.stdout, log_path)
-            if not line:
-                raise RuntimeError(f"Server failed to start: {log_tail(log_path)}")
-            ready = json.loads(line)
-            assert ready["type"] == "http_ready"
-            request = endpoint(ready["origin"], token)
-            assert request("/sessions") == []
-            yield request
-            assert request("/sessions") == []
-            request("/shutdown", {})
-            assert child.wait(timeout=15) == 0
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=5)
+    with relocated_http(cli, lab.cwd, lab.environment(bundle), lab.root / "server.log",
+                        connect=endpoint, early_exit="Server failed to start") as request:
+        assert request("/sessions") == []
+        yield request
+        assert request("/sessions") == []
     for pattern in ("session.json", "journal.jsonl", "journal.sqlite"):
         assert not list(lab.root.rglob(pattern)), "unexpected chat was created"
 

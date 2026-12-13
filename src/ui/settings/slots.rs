@@ -41,7 +41,6 @@ impl SettingsView {
     }
 
     pub(super) fn policy_rules(&self, cx: &Context<Self>) -> AnyElement {
-        let view = cx.weak_entity();
         let changed = self.draft.modules.get(POLICY_SLOT) != self.baseline.modules.get(POLICY_SLOT)
             || self.draft.config.get(POLICY_SLOT) != self.baseline.config.get(POLICY_SLOT);
         let header = disclosure(
@@ -49,9 +48,7 @@ impl SettingsView {
             self.is_open(POLICY_RULES),
             "Правила инструментов",
             changed,
-            move |cx| {
-                let _ = view.update(cx, |this, cx| this.toggle_open(POLICY_RULES, cx));
-            },
+            Self::toggler(POLICY_RULES, cx),
             cx,
         );
         let body = self.reveal(POLICY_RULES, cx, || {
@@ -277,8 +274,6 @@ impl SettingsView {
         let theme = cx.theme();
         let rows: Vec<AnyElement> = exports(snapshot, CONTEXT_PROVIDER_SLOT)
             .map(|(plugin, export)| {
-                let key = format!("params:{CONTEXT_PROVIDER_SLOT}:{}", export.id);
-                let open = self.is_open(&key);
                 let header = h_flex().px_4().py_3().gap_3().items_start().child(
                     v_flex()
                         .flex_1()
@@ -308,13 +303,7 @@ impl SettingsView {
                         header,
                         cx,
                     ))
-                    .children(self.params_disclosure(
-                        CONTEXT_PROVIDER_SLOT,
-                        &export.id,
-                        &key,
-                        open,
-                        cx,
-                    ))
+                    .children(self.params_disclosure(CONTEXT_PROVIDER_SLOT, &export.id, cx))
                     .into_any_element()
             })
             .collect();
@@ -346,13 +335,18 @@ impl SettingsView {
         &self,
         slot: &str,
         module: &str,
-        key: &str,
-        open: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        let key = spot::params(slot, module);
+        let open = self.is_open(&key);
         if !self.has_params(slot, module) {
             return None;
         }
+        let body = || {
+            crate::ui::reorder::controls(self.params_nested(slot, module, cx))
+                .w_full()
+                .into_any_element()
+        };
         if self
             .snapshot()
             .and_then(|snapshot| crate::settings::catalog::module_info(snapshot, slot, module))
@@ -366,11 +360,7 @@ impl SettingsView {
                     == 1
             })
         {
-            return Some(
-                crate::ui::reorder::controls(self.params_nested(slot, module, cx))
-                    .w_full()
-                    .into_any_element(),
-            );
+            return Some(body());
         }
         let changed =
             self.draft.module_config(slot, module) != self.baseline.module_config(slot, module);
@@ -380,24 +370,16 @@ impl SettingsView {
             } else {
                 "Параметры"
             };
-        let view = cx.weak_entity();
-        let toggle_key = key.to_string();
         Some(super::widgets::nested_group(
             super::widgets::disclosure(
                 hashed_id("params-open", &key),
                 open,
                 label,
                 changed,
-                move |cx| {
-                    let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-                },
+                Self::toggler(key.clone(), cx),
                 cx,
             ),
-            self.reveal(key, cx, || {
-                crate::ui::reorder::controls(self.params_nested(slot, module, cx))
-                    .w_full()
-                    .into_any_element()
-            }),
+            self.reveal(&key, cx, body),
             cx,
         ))
     }

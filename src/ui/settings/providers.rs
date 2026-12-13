@@ -260,8 +260,6 @@ impl SettingsView {
                         .child(format!("Задано {count}")),
                 )
             });
-        let view = cx.weak_entity();
-        let toggle_key = key.clone();
         let changed = if raw {
             self.draft.module_config(MODEL_SLOT, id) != self.baseline.module_config(MODEL_SLOT, id)
         } else {
@@ -272,9 +270,7 @@ impl SettingsView {
             open,
             label,
             changed,
-            move |cx| {
-                let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-            },
+            Self::toggler(key.clone(), cx),
             cx,
         );
         let content = self.reveal(&key, cx, || {

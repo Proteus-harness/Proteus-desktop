@@ -26,13 +26,28 @@ use crate::ui::tip::Tip as _;
 use crate::ui::workspace::Workspace;
 use crate::ui::{motion, prefs};
 
-mod project_rows;
-use project_rows::PROJECT_ROWS;
+/// Chats a project folder shows before "show more".
+const PROJECT_ROWS: usize = 5;
 
 /// How long after the list arrives its rows still enter one by one.
 const ENTRANCE: Duration = Duration::from_millis(600);
 /// Motion key of the archived chats.
 const ARCHIVE: &str = "sessions-archive";
+
+/// A root containing the active chat stays visible even beyond the first
+/// five. Only roots hidden when folded are new when the folder expands.
+fn visit_project_rows(rows: &[Row], all: bool, mut show: impl FnMut(&Row, bool)) -> usize {
+    let mut hidden = 0;
+    for (index, row) in rows.iter().enumerate() {
+        let extra = index >= PROJECT_ROWS && !row.on_active_path;
+        if all || !extra {
+            show(row, extra);
+        } else {
+            hidden += 1;
+        }
+    }
+    hidden
+}
 
 enum Item {
     Heading(&'static str),
@@ -258,13 +273,9 @@ impl Workspace {
             let opening_more = all && animate_more && layout.opening(&more_key(project.path), cx);
             let group =
                 layout.order_group(project.rows.len(), || OrderGroup::Project(path.clone()));
-            let mut visible_roots = 0;
-            let (hidden, _) = project_rows::visit(&project.rows, all, false, |row| {
-                // In the expanded layout the visit walks all roots in
-                // order, including any active root shown while collapsed.
-                let extra = opening_more && visible_roots >= PROJECT_ROWS && !row.on_active_path;
-                visible_roots += 1;
-                layout.add(row, 1, appearing || extra, group.as_ref(), &mut items, cx);
+            let hidden = visit_project_rows(&project.rows, all, |row, extra| {
+                let appearing = appearing || (opening_more && extra);
+                layout.add(row, 1, appearing, group.as_ref(), &mut items, cx);
             });
             if !layout.searching && (project.rows.len() > PROJECT_ROWS || has_more) {
                 items.push(Item::More {
@@ -803,6 +814,55 @@ mod tests {
                 }
             );
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn active_nested_root_stays_visible_without_becoming_an_extra() {
+        use crate::conversations::ConversationSummary;
+        use crate::sessions::SessionMarks;
+
+        let key = |i| ChatKey::Codex(format!("c{i}"));
+        let summaries: Vec<_> = (0..9)
+            .map(|i| ConversationSummary {
+                key: key(i),
+                proteus_session_id: None,
+                parent: (i == 8).then(|| key(7)),
+                workspace_path: "/synthetic/project".into(),
+                message_count: 0,
+                updated_at_ms: Some(100 - i),
+                preview: None,
+                activity: None,
+            })
+            .collect();
+        let marks = SessionMarks::default();
+        let listing = marks.arrange(
+            &summaries,
+            &View {
+                archived: false,
+                search: "",
+                active: Some(&key(8)),
+            },
+        );
+        let roots = &listing.projects[0].rows;
+        let mut shown = Vec::new();
+        let hidden = visit_project_rows(roots, false, |row, extra| {
+            assert!(!extra);
+            shown.push(row.summary.key.clone());
+        });
+        assert_eq!(shown, [0, 1, 2, 3, 4, 7].map(key));
+        assert_eq!(hidden, 2);
+
+        shown.clear();
+        let mut extras = Vec::new();
+        let hidden = visit_project_rows(roots, true, |row, extra| {
+            shown.push(row.summary.key.clone());
+            if extra {
+                extras.push(row.summary.key.clone());
+            }
+        });
+        assert_eq!(shown, [0, 1, 2, 3, 4, 5, 6, 7].map(key));
+        assert_eq!(extras, [key(5), key(6)]);
+        assert_eq!(hidden, 0);
     }
 
     #[::core::prelude::v1::test]

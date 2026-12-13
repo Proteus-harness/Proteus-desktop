@@ -9,15 +9,13 @@ use proteus_contracts::domain::{ConfigChoice, ConfigField, ConfigValueSchema};
 use serde_json::Value;
 
 use super::SettingsView;
-use super::editors::TextInput;
 use super::widgets::{
-    Fit, MenuOption, SHORT_INPUT_WIDTH, Tone, changed_dot, chip, described, field_row, hashed_id,
-    reset_mark, select_menu,
+    Fit, MenuOption, Tone, changed_dot, chip, described, field_row, hashed_id, reset_mark,
+    select_menu,
 };
 use crate::settings::catalog::module_info;
 use crate::settings::{FieldKind, FieldPath, TextFormat, choice_title, field_kind};
 use crate::ui::kit;
-use crate::ui::prefs;
 
 #[cfg(test)]
 #[path = "audit_tests/field_edits.rs"]
@@ -163,20 +161,7 @@ impl SettingsView {
                 FieldKind::Choice(options) => choice_menu(&spec, options),
                 FieldKind::MultiChoice(options) => multi_choice(&spec, options),
                 FieldKind::Group(fields) => return self.render_group(path, field, fields, cx),
-                FieldKind::Text(_) => match text.map(|text| &text.input) {
-                    Some(TextInput::Line(state)) => kit::input(state)
-                        .small()
-                        .map(|input| {
-                            if short {
-                                input.w(prefs::scaled(SHORT_INPUT_WIDTH))
-                            } else {
-                                input.w_full()
-                            }
-                        })
-                        .into_any_element(),
-                    Some(TextInput::Area(state)) => self.text_area(state, cx),
-                    None => div().into_any_element(),
-                },
+                FieldKind::Text(_) => self.text_control(text.map(|text| &text.input), short, cx),
             }
         };
         let unit = field

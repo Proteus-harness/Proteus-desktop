@@ -29,48 +29,21 @@ impl SizeSliders {
         let visual = prefs::visual(cx);
         let view = visual.view;
         let hint_delay_ms = visual.hints.show_delay_ms;
-        let interface_text = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(*INTERFACE_TEXT.end()))
-                .min(f32::from(*INTERFACE_TEXT.start()))
-                .step(1.)
-                .default_value(f32::from(view.interface_text))
-        });
-        let chat_text = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(*CHAT_TEXT.end()))
-                .min(f32::from(*CHAT_TEXT.start()))
-                .step(1.)
-                .default_value(f32::from(view.chat_text))
-        });
-        let chat_width = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(*CHAT_WIDTH.end()))
-                .min(f32::from(*CHAT_WIDTH.start()))
-                .step(10.)
-                .default_value(f32::from(view.chat_width))
-        });
-        let surface_radius = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(*SURFACE_RADIUS.end()))
-                .min(f32::from(*SURFACE_RADIUS.start()))
-                .step(1.)
-                .default_value(f32::from(view.surface_radius))
-        });
-        let settings_width = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(*SETTINGS_WIDTH.end()))
-                .min(f32::from(*SETTINGS_WIDTH.start()))
-                .step(10.)
-                .default_value(f32::from(view.settings_width))
-        });
-        let hint_delay = cx.new(|_| {
-            SliderState::new()
-                .max(f32::from(*HINT_SHOW_DELAY.end()))
-                .min(f32::from(*HINT_SHOW_DELAY.start()))
-                .step(10.)
-                .default_value(f32::from(hint_delay_ms))
-        });
+        let mut make_slider = |range: std::ops::RangeInclusive<u16>, step: f32, value: u16| {
+            cx.new(|_| {
+                SliderState::new()
+                    .max(f32::from(*range.end()))
+                    .min(f32::from(*range.start()))
+                    .step(step)
+                    .default_value(f32::from(value))
+            })
+        };
+        let interface_text = make_slider(INTERFACE_TEXT, 1., view.interface_text);
+        let chat_text = make_slider(CHAT_TEXT, 1., view.chat_text);
+        let chat_width = make_slider(CHAT_WIDTH, 10., view.chat_width);
+        let surface_radius = make_slider(SURFACE_RADIUS, 1., view.surface_radius);
+        let settings_width = make_slider(SETTINGS_WIDTH, 10., view.settings_width);
+        let hint_delay = make_slider(HINT_SHOW_DELAY, 10., hint_delay_ms);
         let subscriptions = [
             follow_on_release(&interface_text, window, cx, |prefs, value| {
                 prefs.view.interface_text = value

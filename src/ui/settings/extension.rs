@@ -42,7 +42,50 @@ const BADGE_PLACES: [(BadgePlace, &str); BadgePlace::SHOWN.len() + 1] = [
     (BadgePlace::Hidden, "Скрыт"),
 ];
 
+pub(super) type SurfaceSlot = Option<(&'static str, extensions::SurfaceView)>;
+
+fn sync_surface(
+    slot: &mut SurfaceSlot,
+    entry: Option<&'static Installed>,
+    build: impl FnOnce(&'static str) -> extensions::SurfaceView,
+) {
+    let next = entry.map(Installed::id);
+    if slot.as_ref().map(|(id, _)| *id) != next {
+        *slot = next.map(|id| (id, build(id)));
+    }
+}
+
 impl SettingsView {
+    pub(super) fn sync_extension_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = || match &self.page {
+            PageId::Extension(id) => extensions::find(id),
+            _ => None,
+        };
+        let host = |id| extensions::Host::new(self.workspace.clone(), id);
+        let page = selected().filter(|entry| {
+            entry.manifest.surfaces.page.is_some()
+                && (extensions::page_embedded(entry) || extensions::is_enabled(entry.id(), cx))
+        });
+        sync_surface(&mut self.extension_view, page, |id| {
+            extensions::build_page(host(id), window, cx)
+        });
+
+        let preview = selected().filter(|entry| {
+            let key = preview_key(entry.id());
+            let open = self.is_open(&key);
+            entry.manifest.surfaces.preview.is_some()
+                && (open
+                    || (self
+                        .extension_preview
+                        .as_ref()
+                        .is_some_and(|(old, _)| *old == entry.id())
+                        && crate::ui::motion::moving(&super::reveal_key(&key), open, cx)))
+        });
+        sync_surface(&mut self.extension_preview, preview, |id| {
+            extensions::build_preview(host(id), window, cx)
+        });
+    }
+
     /// Switch beside the page title; required pages have none.
     pub(super) fn extension_switch(&self, id: &str, cx: &App) -> Option<AnyElement> {
         let entry = extensions::find(id)?;
@@ -104,11 +147,11 @@ impl SettingsView {
         let mut details = Vec::new();
         if crate::ui::extensions::page_embedded(entry)
             && let Some((page_id, page)) = &self.extension_view
-            && page_id == id
+            && *page_id == id
         {
             details.push(page.view.clone().into_any_element());
         }
-        details.extend(self.surface_rows(entry, cx));
+        Self::append_surface_rows(&mut details, entry, cx);
         if !details.is_empty() {
             parts.push(card(details, cx));
         }
@@ -155,22 +198,18 @@ impl SettingsView {
         if entry.manifest.surfaces.preview.is_some() {
             let key = preview_key(id);
             let open = self.is_open(&key);
-            let target = cx.weak_entity();
-            let toggle_key = key.clone();
             let toggle = disclosure(
                 hashed_id("extension-preview-toggle", &key),
                 open,
                 "Предпросмотр",
                 false,
-                move |cx| {
-                    let _ = target.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-                },
+                Self::toggler(key.clone(), cx),
                 cx,
             );
             let body = crate::ui::motion::reveal(super::reveal_key(&key), open, cx, || {
                 self.extension_preview
                     .as_ref()
-                    .filter(|(preview_id, _)| preview_id == id)
+                    .filter(|(preview_id, _)| *preview_id == id)
                     .map(|(_, preview)| {
                         div()
                             .px_4()
@@ -194,72 +233,52 @@ impl SettingsView {
         parts
     }
 
-    fn surface_rows(&self, entry: &'static Installed, cx: &App) -> Vec<AnyElement> {
-        let id = entry.id();
-        let mut rows = Vec::new();
-        if entry.manifest.surfaces.activity.is_some() {
-            rows.push(
-                row(
-                    "Панель над полем ввода",
-                    Some("Раскрываемое содержимое рядом с запросами и состоянием чата.".into()),
-                    div(),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
+    fn append_surface_rows(rows: &mut Vec<AnyElement>, entry: &'static Installed, cx: &App) {
+        let surfaces = &entry.manifest.surfaces;
+        let info = |title: SharedString, about: &'static str, control: Div| {
+            row(title, Some(about.into()), control, false, cx).into_any_element()
+        };
+        if surfaces.activity.is_some() {
+            rows.push(info(
+                "Панель над полем ввода".into(),
+                "Раскрываемое содержимое рядом с запросами и состоянием чата.",
+                div(),
+            ));
         }
-        if let Some(panel) = &entry.manifest.surfaces.panel {
-            rows.push(
-                row(
-                    format!("Панель «{}»", panel.title),
-                    Some("Открывается вкладкой рядом с чатами.".into()),
-                    div(),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
+        if let Some(panel) = &surfaces.panel {
+            rows.push(info(
+                format!("Панель «{}»", panel.title).into(),
+                "Открывается вкладкой рядом с чатами.",
+                div(),
+            ));
         }
-        if entry.manifest.surfaces.document.is_some() {
-            rows.push(
-                row(
-                    "Вкладки",
-                    Some("Открывает свои документы во вкладках.".into()),
-                    div(),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
+        if surfaces.document.is_some() {
+            rows.push(info(
+                "Вкладки".into(),
+                "Открывает свои документы во вкладках.",
+                div(),
+            ));
         }
-        if let Some(content) = &entry.manifest.surfaces.content {
-            if !content.formats.is_empty() {
-                rows.push(
-                    row(
-                        "Форматы сообщений",
-                        Some("Типы содержимого, которые обрабатывает расширение.".into()),
-                        mono(content.formats.join(", "), cx),
-                        false,
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-            }
-            if !content.languages.is_empty() {
-                rows.push(
-                    row(
-                        "Языки блоков",
-                        Some("Метки языков в блоках кода, которые обрабатывает расширение.".into()),
-                        mono(content.languages.join(", "), cx),
-                        false,
-                        cx,
-                    )
-                    .into_any_element(),
-                );
+        if let Some(content) = &surfaces.content {
+            for (values, title, about) in [
+                (
+                    &content.formats,
+                    "Форматы сообщений",
+                    "Типы содержимого, которые обрабатывает расширение.",
+                ),
+                (
+                    &content.languages,
+                    "Языки блоков",
+                    "Метки языков в блоках кода, которые обрабатывает расширение.",
+                ),
+            ] {
+                if !values.is_empty() {
+                    rows.push(info(title.into(), about, mono(values.join(", "), cx)));
+                }
             }
         }
-        if let Some(widget) = &entry.manifest.surfaces.badge {
+        if let Some(widget) = &surfaces.badge {
+            let id = entry.id();
             let saved = &prefs::visual(cx).extensions;
             // A saved placement can equal the package default today but
             // still override a different default after an update.
@@ -321,19 +340,13 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if entry.manifest.surfaces.page.is_some() && !crate::ui::extensions::page_embedded(entry) {
-            rows.push(
-                row(
-                    "Страница",
-                    Some("Показывается здесь, пока расширение включено.".into()),
-                    div(),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
+        if surfaces.page.is_some() && !extensions::page_embedded(entry) {
+            rows.push(info(
+                "Страница".into(),
+                "Показывается здесь, пока расширение включено.",
+                div(),
+            ));
         }
-        rows
     }
 
     fn origin_section(&self, entry: &'static Installed, cx: &Context<Self>) -> Div {

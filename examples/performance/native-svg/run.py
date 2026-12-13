@@ -10,7 +10,6 @@ import re
 import secrets
 import shutil
 import signal
-import subprocess
 import sys
 import time
 
@@ -29,30 +28,11 @@ SAMPLER = HERE.parents[3] / "Proteus-core/examples/performance/common/proc_sampl
 
 
 def sampler():
-    spec = importlib.util.spec_from_file_location("native_svg_sampler", SAMPLER)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    class RedactedTree(module.Tree):
-        def _observe(self, pid, start):
-            row = super()._observe(pid, start)
-            if row:
-                argv = row.get("argv", [])
-                for index, arg in enumerate(argv):
-                    if index and argv[index - 1] == "--token":
-                        argv[index] = "<redacted>"
-                    elif arg.startswith("--token="):
-                        argv[index] = "--token=<redacted>"
-            return row
-
-    return RedactedTree, module.Recorder
+    return helpers.redacted_sampler(SAMPLER, "native_svg_sampler")
 
 
 def prepare(args):
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for name in ("control", "workspace", "session", "home", "runtime", "config",
-                 "xdg-config", "xdg-data", "xdg-cache", "extensions"):
-        (args.output / name).mkdir(mode=0o700)
+    env = helpers.prepare_output(args.output, extensions="extensions")
     package = args.output / "extensions/memory-svg"
     package.mkdir(mode=0o700)
     for name in ("renderer.py", "corpus.py"):
@@ -66,14 +46,8 @@ def prepare(args):
         "author": "Proteus Project"})
     corpus = manifest()
     save(args.output / "corpus.json", corpus)
-    prefs = args.output / "xdg-config/dev.proteus.native"
-    prefs.mkdir(mode=0o700)
-    save(prefs / "preferences.json", {"motion": "off", "preferred_agent": "proteus"})
+    helpers.save_fixture_preferences(args.output)
     fixture = SvgFixture(args.output, secrets.token_hex(24))
-    env = {key: str(args.output / name) for key, name in (
-        ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-        ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-        ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "extensions"))}
     env.update(SHELL="/bin/sh", PROTEUS_STARTUP_TRACE="1", PYTHONDONTWRITEBYTECODE="1")
     # Keep validating against the corpus generated for this run, not a
     # file that could be replaced while the fixture is receiving receipts.
@@ -133,9 +107,7 @@ def reap_adopted():
 
 def run(args):
     fixture, env, expected_stages = prepare(args)
-    process = tree = recorder = None
     started = time.monotonic()
-    interrupted = False
     state = {"status": "starting", "stage": "connecting", "native_verified": False,
              "origin": fixture.origin, "launcher": str(args.native), "launcher_sha256": digest(args.native),
              "source_sha256": {path.name: digest(path) for path in HERE.glob("*.py")},
@@ -144,10 +116,7 @@ def run(args):
              "transport_sha256": digest(TRANSPORT), "launch_helpers_sha256": digest(STREAM / "run.py"),
              "sampler_sha256": digest(SAMPLER), "marked_samples": {}}
 
-    def record(strict=True):
-        with fixture.lock:
-            state.update(fixture.metrics(), fixture_errors=list(fixture.errors))
-            save(args.output / "trace.json", fixture.trace)
+    def update_receipts(strict):
         try:
             receipts = read_receipts(args.output, expected_stages)
             state.update(renderer_receipts=len(receipts), rendered_stages=sorted({row["stage"] for row in receipts}))
@@ -155,96 +124,41 @@ def run(args):
             if strict:
                 raise
             state.update(status="failed", receipt_error=f"{type(exc).__name__}: {exc}")
-        save(args.output / "state.json", state)
 
-    def on_signal(_signal, _frame):
-        nonlocal interrupted
-        interrupted = True
+    consumed = set()
 
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        enable_subreaper()
-        fixture.start()
-        argv = [str(args.native), fixture.workspace, "--origin", fixture.origin, "--token", fixture.token]
-        save(args.output / "launch.json", {"argv": argv[:-1] + ["<redacted>"], "env": env})
-        with (args.output / "native.log").open("w") as log:
-            process = subprocess.Popen(argv, env={**os.environ, **env}, cwd=fixture.workspace,
-                                       stdout=log, stderr=log, start_new_session=True)
-        state["pid"] = process.pid
-        Tree, Recorder = sampler()
-        tree = Tree(process.pid, root_group="gui")
-        state["root_start_ticks"] = tree.root_start
-        recorder = Recorder(tree, args.output / "samples.jsonl")
-        recorder.mark("startup")
-        record()
-        print("STARTED " + json.dumps({"pid": process.pid, "output": str(args.output)}), flush=True)
-        marked = set()
-        consumed = set()
-        while not interrupted and not (args.output / "control/stop").exists():
-            if fixture.errors:
-                raise RuntimeError("; ".join(fixture.errors))
-            if process.poll() is not None:
-                state["native_exit"] = process.returncode
-                raise RuntimeError(f"Native exited without a stop request ({process.returncode})")
-            if time.monotonic() - started > args.timeout:
-                raise TimeoutError("SVG fixture deadline reached")
-            if fixture.connected.is_set() and state["status"] == "starting":
-                state.update(helpers.launched_executable(process.pid), status="running", stage="svg-00")
-                recorder.mark("svg-00")
-                print("READY · stage 00 snapshot delivered; paint acceptance is separate", flush=True)
-            controls = sorted((args.output / "control").glob("next-*"))
-            fresh = [control for control in controls if control.name not in consumed]
-            if fresh:
-                if len(fresh) != 1 or not re.fullmatch(r"next-\d{2}", fresh[0].name):
-                    raise RuntimeError("Request one exact next-NN stage at a time")
-                stage = int(fresh[0].name[5:])
-                delivered = {row["stage"] for row in read_receipts(args.output, expected_stages)}
-                if fixture.stage not in delivered:
-                    raise RuntimeError("Previous stage has no SVG callback receipt; wait for renderer")
-                fixture.advance(stage)
-                consumed.add(fresh[0].name)
-                state["stage"] = f"svg-{stage:02d}"
-                recorder.mark(state["stage"])
-            if (args.output / "control/clear").exists() and state["stage"] != "cleared":
-                if STAGES - 1 not in {row["stage"] for row in read_receipts(args.output, expected_stages)}:
-                    raise RuntimeError("Final stage has no SVG callback receipt; wait for renderer")
-                fixture.clear()
-                state["stage"] = "cleared"
-                recorder.mark("cleared")
-            phase_file = args.output / "control/phase"
-            if phase_file.exists():
-                phase = phase_file.read_text().strip()
-                if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", phase) and phase != recorder.phase:
-                    recorder.mark(phase)
-            for marker in sorted((args.output / "control").glob("mark-*")):
-                label = marker.name[5:]
-                if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", label) and label not in marked:
-                    marked.add(label)
-                    recorder.mark(label)
-                    state["marked_samples"][label] = recorder.sample()
-            recorder.sample()
-            record()
-            time.sleep(.1)
-        state["status"] = "stopped"
-    except BaseException as exc:
-        state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-        raise
-    finally:
-        fixture.stopping.set()
-        steps = [("stop_native", lambda: helpers.stop_native(process) if process else None),
-                 ("reap_children", lambda: state.update(reaped_children=reap_adopted()))]
-        if recorder:
-            steps.extend([("sampler_mark", lambda: recorder.mark("teardown")),
-                          ("sampler_sample", recorder.sample), ("sampler_close", recorder.close),
-                          ("tree_totals", lambda: state.update(tree_totals=tree.totals()))])
-        helpers.teardown(state, steps + [
-            ("fixture_close", lambda: helpers.close_fixture(fixture)),
-            *[(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
-              for sig, handler in previous.items()],
-            ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
-            ("state_receipt", lambda: record(strict=False)),
-            ("report_receipt", lambda: save(args.output / "report.json", state)),
-        ])
+    def tick(process, recorder):
+        if process.poll() is not None:
+            state["native_exit"] = process.returncode
+            raise RuntimeError(f"Native exited without a stop request ({process.returncode})")
+        if time.monotonic() - started > args.timeout:
+            raise TimeoutError("SVG fixture deadline reached")
+        if fixture.connected.is_set() and state["status"] == "starting":
+            state.update(helpers.launched_executable(process.pid), status="running", stage="svg-00")
+            recorder.mark("svg-00")
+            print("READY · stage 00 snapshot delivered; paint acceptance is separate", flush=True)
+        controls = sorted((args.output / "control").glob("next-*"))
+        fresh = [control for control in controls if control.name not in consumed]
+        if fresh:
+            if len(fresh) != 1 or not re.fullmatch(r"next-\d{2}", fresh[0].name):
+                raise RuntimeError("Request one exact next-NN stage at a time")
+            stage = int(fresh[0].name[5:])
+            delivered = {row["stage"] for row in read_receipts(args.output, expected_stages)}
+            if fixture.stage not in delivered:
+                raise RuntimeError("Previous stage has no SVG callback receipt; wait for renderer")
+            fixture.advance(stage)
+            consumed.add(fresh[0].name)
+            state["stage"] = f"svg-{stage:02d}"
+            recorder.mark(state["stage"])
+        if (args.output / "control/clear").exists() and state["stage"] != "cleared":
+            if STAGES - 1 not in {row["stage"] for row in read_receipts(args.output, expected_stages)}:
+                raise RuntimeError("Final stage has no SVG callback receipt; wait for renderer")
+            fixture.clear()
+            state["stage"] = "cleared"
+            recorder.mark("cleared")
+
+    helpers.run_sampled(args, fixture, env, state, started, sampler=sampler, tick=tick,
+                        update_receipts=update_receipts, reaper=(enable_subreaper, reap_adopted))
 
 
 def main():
@@ -265,8 +179,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+    helpers.run_cli(main)

@@ -171,16 +171,7 @@ def resume(request, folder):
     assert response["ok"] and response["output"]["session_dir"] == str(folder), response
 
 
-def send(request, folder, text, expected, attachment=None):
-    body = {"session_dir": str(folder), "id": str(uuid.uuid4()), "text": text}
-    if attachment is not None:
-        body["images"] = [{"name": f"photo-{attachment}.png", "mime_type": "image/png",
-                           "data": base64.b64encode(IMAGES[attachment]).decode()}]
-    result = request("/send", body)
-    assert result["ok"] and result["output"]["text"].strip() == image_reply(DIGESTS[:expected]).strip(), result
-
-
-def read_history(request, folder, *, active):
+def read_history(request, folder):
     query = "?" + urllib.parse.urlencode({"session_dir": folder})
     messages = request("/history" + query)
     page = request("/history/page" + query)
@@ -192,18 +183,22 @@ def read_history(request, folder, *, active):
                for row in caches), "missing or stale display cache"
     # Compare the complete projection, including IDs and timestamps. The only
     # allowed difference is the checked, content-addressed image location.
-    storage = folder / ".conversation" if active else folder
+    images = folder / ".conversation" / "images"
     for message in messages:
         for image in message["images"]:
-            path = storage / "images" / image["id"]
+            path = images / image["id"]
             assert image["id"] in DIGESTS and image.pop("path") == str(path)
             assert path.read_bytes() == IMAGES[DIGESTS.index(image["id"])]
     return messages
 
 
-def appended(request, folder, previous, text, expected, *, active, attachment=None):
-    send(request, folder, text, expected, attachment)
-    messages = read_history(request, folder, active=active)
+def appended(request, folder, previous, text, expected, *, attachment):
+    body = {"session_dir": str(folder), "id": str(uuid.uuid4()), "text": text,
+            "images": [{"name": f"photo-{attachment}.png", "mime_type": "image/png",
+                        "data": base64.b64encode(IMAGES[attachment]).decode()}]}
+    result = request("/send", body)
+    assert result["ok"] and result["output"]["text"].strip() == image_reply(DIGESTS[:expected]).strip(), result
+    messages = read_history(request, folder)
     assert messages[:-2] == previous and messages[-2]["text"] == text
     assert [row["role"] for row in messages[-2:]] == ["user", "assistant"]
     assert [img["id"] for row in messages for img in row["images"]] == DIGESTS[:expected]
@@ -221,15 +216,15 @@ def verify(lab):
         rejected = request("/resume", {"id": "old", "session_dir": str(previous)})
         assert not rejected["ok"], rejected
         resume(request, native)
-        first = read_history(request, native, active=True)
+        first = read_history(request, native)
         assert first[0]["text"] == "New conversation"
-        history = appended(request, native, first, "First photo", 1, active=True, attachment=0)
+        history = appended(request, native, first, "First photo", 1, attachment=0)
     for cache in native.glob(".storage-cache-*.json"):
         cache.unlink()
     with lab.server(lab.current) as request:
         resume(request, native)
-        assert read_history(request, native, active=True) == history
-        appended(request, native, history, "Second photo", 2, active=True, attachment=1)
+        assert read_history(request, native) == history
+        appended(request, native, history, "Second photo", 2, attachment=1)
     assert digest(journal) == before and not (previous / ".conversation").exists()
     assert not list(native.glob("journal.*"))
     return {"retired_journal_rejected": True, "unchanged": True, "cold_resume": True, "verified_images": 2}
@@ -251,7 +246,7 @@ def verify_tool(lab):
     assert (lab.cwd / "smoke.txt").read_text() == "smoke\n"
     with lab.server(lab.current) as request:
         resume(request, folder)
-        history = read_history(request, folder, active=True)
+        history = read_history(request, folder)
         assert "MIGRATED_HOOK_SUCCESS" in json.dumps(history)
     assert not list(folder.glob("journal.*"))
 
@@ -273,9 +268,13 @@ def main():
     results = {"sha256": fingerprints()}
     with tempfile.TemporaryDirectory(prefix="proteus-upgrade-") as tmp:
         root = Path(tmp).resolve()
-        for backend in ("jsonl", "sqlite"):
+        retired = ("jsonl", "sqlite")
+        for backend in retired:
             results[backend] = verify(Lab(root / backend, current, previous, backend))
-            verify_tool(Lab(root / f"{backend}-tool", current, previous, backend, tools=True))
+        # The tool and hook only use the current Conversation store. Share
+        # their restart check but keep the existing per-backend report keys.
+        verify_tool(Lab(root / "conversation-tool", current, previous, "conversation", tools=True))
+        for backend in retired:
             results[backend]["tool_and_hook_after_restart"] = True
     assert fingerprints() == results["sha256"], "package changed during verification"
     print(json.dumps(results, indent=2))

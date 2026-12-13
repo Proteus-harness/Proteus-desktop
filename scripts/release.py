@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from pathlib import Path
 
 import package_record
@@ -19,17 +20,12 @@ from package_publication import publish, update_lock
 from portable_tui import prepare_tui
 from release_archive import linux_archive_stem, normalize_member, open_archive
 from release_metadata import manifest, package_version, version, worktree_status
+from sources import run_logged as run
 from release_symbols import release_symbol_files
-from sources import ROOT, checkout_path, fetch_revision, release_source_path, require_source_pin, staged_checkout
+from sources import ROOT, checkout_path, fetch_revision, release_source_path, require_source_pin, source_checkout
 
 BUILD = ROOT / "build"
 SPECS = json.loads((ROOT / "repositories.json").read_text())
-
-
-def run(args, cwd=ROOT, **kwargs):
-    command = list(map(str, args))
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, cwd=cwd, check=True, **kwargs)
 
 
 def git(root, *args):
@@ -45,13 +41,6 @@ def paths():
     return roots
 
 
-def checkout_pin(name, spec, destination):
-    if git(destination, "remote", "get-url", "origin") != spec["url"]:
-        raise SystemExit(f"Unexpected source origin: {name}")
-    fetch_revision(destination, spec["rev"], shallow=True, pinned=True, run=run)
-    run(["git", "checkout", "--detach", spec["rev"]], destination)
-
-
 def prepare():
     """Ignore siblings and ambient source overrides; CI always builds committed pins."""
     plan = []
@@ -65,14 +54,11 @@ def prepare():
             raise SystemExit(f"Release source checkout is dirty: {name}")
     lines = []
     for name, spec, destination in plan:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists():
-            checkout_pin(name, spec, destination)
-        else:
-            # A fresh CI checkout needs one pinned tree, not the default
-            # branch history. Leave no partial source directory on failure.
-            with staged_checkout(destination, spec["url"], run=run) as staged:
-                checkout_pin(name, spec, staged)
+        with source_checkout(destination, spec, run=run) as (checkout, _):
+            if git(checkout, "remote", "get-url", "origin") != spec["url"]:
+                raise SystemExit(f"Unexpected source origin: {name}")
+            fetch_revision(checkout, spec["rev"], shallow=True, pinned=True, run=run)
+            run(["git", "checkout", "--detach", spec["rev"]], checkout)
         lines.append(f"{spec['env']}={destination}")
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a") as output:
@@ -80,6 +66,20 @@ def prepare():
     else:
         print("Set these exact source paths for subsequent commands:")
         print("\n".join(lines))
+
+
+def modules_release_version(root):
+    workspace = tomllib.loads((root / "Cargo.toml").read_text()).get("workspace")
+    metadata = workspace.get("metadata", {}) if isinstance(workspace, dict) else None
+    match metadata:
+        case {"proteus": {"release-version": str(value)}}:
+            return value
+        case dict() if "proteus" not in metadata:
+            # Older pins predate suite metadata. Never mask a broken declaration.
+            legacy = root / "components/process-module/Cargo.toml"
+            if legacy.is_file():
+                return package_version(legacy)
+    raise SystemExit("Missing or invalid Modules workspace.metadata.proteus.release-version")
 
 
 def check_sources(tag=None, *, checked_heads=None):
@@ -106,13 +106,10 @@ def check_sources(tag=None, *, checked_heads=None):
                 raise SystemExit(f"Release source changed during gates: {name}; "
                                  f"started at {previous}, finished at {head}")
     release_version = version(ROOT)
-    expected = {
-        "Core": source["harness"] / "crates/proteus-core/Cargo.toml",
-        "Modules": source["modules"] / "components/process-module/Cargo.toml",
-    }
-    for name, path in expected.items():
-        if package_version(path) != release_version:
-            raise SystemExit(f"{name} package version must equal Desktop {release_version}")
+    if package_version(source["harness"] / "crates/proteus-core/Cargo.toml") != release_version:
+        raise SystemExit(f"Core package version must equal Desktop {release_version}")
+    if modules_release_version(source["modules"]) != release_version:
+        raise SystemExit(f"Modules release version must equal Desktop {release_version}")
     if tag and tag != "v" + release_version:
         raise SystemExit(f"Release tag must be v{release_version}; received {tag!r}")
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and not tag:
@@ -286,8 +283,7 @@ def assets():
         stage.mkdir()
         staged_archive = stage / binary_archive.name
         shutil.copy2(binary_archive, staged_archive)
-        with staged_archive.open("rb") as stream:
-            archive_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        archive_digest = package_record.file_sha256(staged_archive)
         if expected_digest != archive_digest:
             raise SystemExit("Release archive differs from the successfully relocated archive")
         # Export the committed sources only for a portable that passed smoke.
@@ -298,11 +294,8 @@ def assets():
         (stage / "release-smoke.json").write_bytes(smoke_bytes)
         checksums = []
         for path in sorted(stage.iterdir()):
-            if path == staged_archive:
-                digest = archive_digest  # These staged bytes were checked against smoke.
-            else:
-                with path.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            # The staged binary archive was already checked against smoke.
+            digest = archive_digest if path == staged_archive else package_record.file_sha256(path)
             checksums.append(f"{digest}  {path.name}")
         (stage / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
         # Exports and hashing can take time. Do not replace a known good release

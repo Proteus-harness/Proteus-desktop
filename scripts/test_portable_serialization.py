@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import gzip
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -12,11 +11,10 @@ import sys
 import tarfile
 import tempfile
 import threading
-import types
 import unittest
 from unittest.mock import patch
 
-from _fixture_source import fixture_code
+from _fixture_source import load_file, portable_fixture
 
 
 HERE = Path(__file__).resolve().parent
@@ -26,41 +24,18 @@ def forbidden(*args, **kwargs):
     raise AssertionError('Unexpected build/source operation')
 
 
-def module(name, **attributes):
-    value = types.ModuleType(name)
-    value.__dict__.update(attributes)
-    return value
-
-
 def load_source(name, filename):
     path = HERE / filename
-    spec = importlib.util.spec_from_file_location(name, path)
-    value = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {name: value}):
-        exec(fixture_code(path), vars(value))
+    value = load_file(name, path, register=True)
     if Path(value.__file__).resolve() != path:
         raise AssertionError('Wrong source module')
     return value
 
 
 def load_portable():
-    state = load_source('_serialization_state', 'portable_state.py')
-    # Scope fake imports to loading only, retaining any pre-existing modules.
-    replacements = {
-        'sources': module('sources', source_resolver=forbidden, copy_tracked=forbidden),
-        'limits': module('limits', limit=forbidden),
-        'cargo_binary': module('cargo_binary', build_binary=forbidden),
-        'desktop_toolchain': module('desktop_toolchain', prepare_desktop=forbidden),
-        'portable_modules': module('portable_modules', assemble=forbidden, require_node=lambda: None),
-        'portable_state': state,
-        'release_metadata': module('release_metadata',
-            NOTICE_README='notices', TUI_NOTICE='terminal notice',
-            forge_build_environment=lambda _root: {},
-            install_component_notices=forbidden, source_record=forbidden,
-            version=forbidden, write_manifest=forbidden),
-    }
-    with patch.dict(sys.modules, replacements):
-        portable = load_source('_serialization_portable', 'portable.py')
+    portable, _, _ = portable_fixture(load_source, "_serialization", forbidden,
+                                      require_node=lambda: None, NOTICE_README="notices",
+                                      TUI_NOTICE="terminal notice")
     return portable
 
 

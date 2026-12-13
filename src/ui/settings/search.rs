@@ -23,7 +23,8 @@ use crate::settings::addons;
 use crate::settings::catalog::{
     CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId,
     SESSION_STORAGE_SLOT, TOOL_SLOT, builtin_page_groups, editable_field, exports, find_slot,
-    missing_tools, module_info, page_description, page_title, selected_module, slot_pages,
+    missing_tools, module_info, page_description, page_title, selected_module, slot_page,
+    slot_pages,
 };
 use crate::settings::mcp::McpText;
 use crate::settings::models::{ModelTarget, ModelText};
@@ -375,16 +376,7 @@ impl SettingsView {
                 &[&fold(kind.unwrap_or_default())],
                 &[module.description.as_deref().unwrap_or("")],
             );
-            let place = format!("{providers} · {}", module.id);
-            self.search_params(
-                snapshot,
-                finder,
-                MODEL_SLOT,
-                &module.id,
-                &PageId::Providers,
-                &place,
-                &[],
-            );
+            self.search_params(snapshot, finder, MODEL_SLOT, &module.id, &providers);
         }
         for page in slot_pages(Some(snapshot)) {
             let slot = match &page {
@@ -418,8 +410,7 @@ impl SettingsView {
                 );
             }
             if let Some(module) = selected_module(snapshot, &self.draft, slot) {
-                let place = format!("{name} · {module}");
-                self.search_params(snapshot, finder, slot, module, &page, &place, &open);
+                self.search_params(snapshot, finder, slot, module, &name);
             }
             if slot != CONTEXT_SLOT {
                 continue;
@@ -437,17 +428,7 @@ impl SettingsView {
                         &plugin.id,
                     ],
                 );
-                let open = [format!("params:{CONTEXT_PROVIDER_SLOT}:{}", export.id)];
-                let place = format!("{name} · {}", export.id);
-                self.search_params(
-                    snapshot,
-                    finder,
-                    CONTEXT_PROVIDER_SLOT,
-                    &export.id,
-                    &page,
-                    &place,
-                    &open,
-                );
+                self.search_params(snapshot, finder, CONTEXT_PROVIDER_SLOT, &export.id, &name);
             }
         }
         search_tools(snapshot, &self.draft, finder);
@@ -457,12 +438,7 @@ impl SettingsView {
                 Hit::new(&module.id, &hooks, PageId::Hooks).spot(spot::hook(&module.id)),
                 &[module.description.as_deref().unwrap_or_default()],
             );
-            let page = PageId::Hooks;
-            let place = format!("{hooks} · {}", module.id);
-            let open = [format!("params:{HOOK_SLOT}:{}", module.id)];
-            self.search_params(
-                snapshot, finder, HOOK_SLOT, &module.id, &page, &place, &open,
-            );
+            self.search_params(snapshot, finder, HOOK_SLOT, &module.id, &hooks);
         }
         let modules = page_title(None, &PageId::Modules);
         let tools = page_title(None, &PageId::Tools);
@@ -488,31 +464,18 @@ impl SettingsView {
                     .spot(key.clone()),
                     &[about],
                 );
-                let place = format!("{tools} · {}", pack.id);
-                let open = [format!("params:{TOOL_SLOT}:{}", pack.id)];
-                self.search_params(
-                    snapshot,
-                    finder,
-                    TOOL_SLOT,
-                    &pack.id,
-                    &PageId::Tools,
-                    &place,
-                    &open,
-                );
+                self.search_params(snapshot, finder, TOOL_SLOT, &pack.id, &tools);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn search_params(
         &self,
         snapshot: &ConfigBuilderSnapshot,
         finder: &mut Finder,
         slot: &str,
         module: &str,
-        page: &PageId,
-        place: &str,
-        open: &[String],
+        page_title: &str,
     ) {
         let Some(schema) = module_info(snapshot, slot, module).and_then(|info| info.schema) else {
             return;
@@ -520,19 +483,26 @@ impl SettingsView {
         if schema.fields.is_empty() {
             return;
         }
+        let page = &slot_page(slot);
+        let mut open = match slot {
+            CONTEXT_PROVIDER_SLOT | HOOK_SLOT | TOOL_SLOT => vec![spot::params(slot, module)],
+            _ => super::slots::implementation_disclosures(slot),
+        };
         let scope = Scope { slot, module, page };
+        let place = format!("{page_title} · {module}");
         let first = finder.hits.len();
         let controls = if slot == MODEL_SLOT {
             super::providers::declaration(&schema.fields).1
         } else {
             &schema.fields
         };
-        scope.fields(finder, controls, None, place, &mut open.to_vec());
+        // Traversal pops nested groups, leaving only the card path for raw JSON.
+        scope.fields(finder, controls, None, &place, &mut open);
         if finder.hits.len() > first && self.is_json(slot, module) {
             finder.keep_best(first);
             let hit = &mut finder.hits[first].1;
             hit.place.push_str(" · JSON");
-            open.clone_into(&mut hit.target.open);
+            hit.target.open = open;
             hit.target.spot = Some(spot::params_json(slot, module));
         }
     }

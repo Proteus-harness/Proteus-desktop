@@ -10,37 +10,36 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn tracked_revision() -> Option<String> {
+    let git_path = |name: &str| git(&["rev-parse", "--git-path", name]).map(PathBuf::from);
+    let watch = |path: &Path| println!("cargo:rerun-if-changed={}", path.display());
+
     // A source archive outside Git has no ref store to watch. In a checkout,
     // HEAD and any worktree-local reftable belong to this same Git directory.
-    let head = PathBuf::from(git(&["rev-parse", "--git-path", "HEAD"])?);
+    let head = git_path("HEAD")?;
     let local = head.parent()?;
     if head.exists() {
-        println!("cargo:rerun-if-changed={}", head.display());
+        watch(&head);
     }
-    if let Some(path) = git(&["symbolic-ref", "-q", "HEAD"])
-        .and_then(|name| git(&["rev-parse", "--git-path", &name]))
+    if let Some(name) = git(&["symbolic-ref", "-q", "HEAD"])
+        && let Some(path) = git_path(&name)
     {
-        let path = Path::new(&path);
         if path.exists() {
-            println!("cargo:rerun-if-changed={}", path.display());
+            watch(&path);
         } else {
             // Packed branches have no loose ref: watching the missing file
             // makes every build dirty. Watch its nearest existing directory
             // within refs to detect a later commit creating the loose ref.
-            if let Some(refs) = git(&["rev-parse", "--git-path", "refs"]) {
-                if let Some(parent) = path
+            if let Some(refs) = git_path("refs")
+                && let Some(parent) = path
                     .ancestors()
                     .skip(1)
-                    .take_while(|parent| parent.starts_with(Path::new(&refs)))
+                    .take_while(|parent| parent.starts_with(&refs))
                     .find(|parent| parent.is_dir())
-                {
-                    println!("cargo:rerun-if-changed={}", parent.display());
-                }
+            {
+                watch(parent);
             }
-            if let Some(packed) = git(&["rev-parse", "--git-path", "packed-refs"]) {
-                if Path::new(&packed).is_file() {
-                    println!("cargo:rerun-if-changed={packed}");
-                }
+            if let Some(packed) = git_path("packed-refs").filter(|path| path.is_file()) {
+                watch(&packed);
             }
         }
     }
@@ -49,22 +48,16 @@ fn tracked_revision() -> Option<String> {
     for directory in std::iter::once(local).chain(common.as_deref().filter(|p| *p != local)) {
         let store = directory.join("reftable");
         if store.is_dir() {
-            println!("cargo:rerun-if-changed={}", store.display());
+            watch(&store);
         }
     }
     let revision = git(&["rev-parse", "--short=12", "HEAD"])?;
     // Git also walks into the parent of an unpacked source archive. Only
     // attribute a nested build to that commit if it actually contains this crate.
     if !Path::new(".git").exists() {
-        let files = git(&[
-            "ls-tree",
-            "--name-only",
-            &revision,
-            "--",
-            "Cargo.toml",
-            "build.rs",
-        ])?;
-        if !files.lines().eq(["Cargo.toml", "build.rs"]) {
+        let (manifest, script) = ("Cargo.toml", "build.rs");
+        let files = git(&["ls-tree", "--name-only", &revision, "--", manifest, script])?;
+        if !files.lines().eq([manifest, script]) {
             return None;
         }
     }

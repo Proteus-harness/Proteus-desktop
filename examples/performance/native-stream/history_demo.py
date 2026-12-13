@@ -12,8 +12,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import digest, launched_executable, stop_native
-from status_demo import DIRECTORIES, delivered, record
+from run import digest, launched_executable, prepare_output, private_environment, stop_native
+from status_demo import delivered, record
 
 REVISION = "synthetic-history-v1"
 PAGE = 50
@@ -127,10 +127,7 @@ def run(args):
     previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         env = os.environ.copy()
-        env.update({key: str(args.output / directory) for key, directory in (
-            ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-            ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-            ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "empty-extensions"))})
+        env.update(private_environment(args.output))
         if args.preferences:
             from run import save
             preferences = json.loads(args.preferences.read_text())
@@ -198,9 +195,7 @@ def main():
     require(args.native.is_file() and os.access(args.native, os.X_OK), "Ready executable required")
     require(10 <= args.timeout <= 1800, "Timeout must be 10..1800")
     args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for directory in DIRECTORIES:
-        (args.output / directory).mkdir(mode=0o700)
+    prepare_output(args.output)
     run(args)
 
 

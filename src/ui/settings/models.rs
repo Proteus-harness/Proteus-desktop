@@ -109,8 +109,6 @@ impl SettingsView {
                 .fields
                 .iter()
                 .any(|((key, _), input)| *key == target && input.error.is_some());
-        let view = cx.weak_entity();
-        let toggle_key = key.clone();
         let header = disclosure(
             hashed_id("model-role", &role.name),
             self.is_open(&key),
@@ -127,9 +125,7 @@ impl SettingsView {
                         .child(crate::ui::fade::faded(summary)),
                 ),
             changed,
-            move |cx| {
-                let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-            },
+            Self::toggler(key.clone(), cx),
             cx,
         );
         let content = self.reveal(&key, cx, || {
@@ -321,8 +317,6 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let key = spot::model_advanced(target);
-        let view = cx.weak_entity();
-        let toggle = key.clone();
         let saved = target.configured(&self.baseline);
         let invalid = self
             .editors
@@ -355,9 +349,7 @@ impl SettingsView {
             self.is_open(&key),
             label,
             changed || invalid,
-            move |cx| {
-                let _ = view.update(cx, |this, cx| this.toggle_open(&toggle, cx));
-            },
+            Self::toggler(key.clone(), cx),
             cx,
         );
         let content = self.reveal(&key, cx, || {

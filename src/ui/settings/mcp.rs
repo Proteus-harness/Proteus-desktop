@@ -8,13 +8,14 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use super::addons::AddonsState;
+use super::mcp_editors::McpForm;
 use super::widgets::{
     Tone, card, chip, disclosure, hashed_id, mono_line, nested_group, note, section,
 };
 use super::{SettingsView, spot};
 use crate::settings::addons::{McpServer, mcp_servers};
 use crate::settings::catalog::{find_tool, plural};
-use crate::settings::mcp::mcp_problems;
+use crate::settings::mcp::{McpProblem, mcp_problems};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::prefs;
@@ -36,24 +37,23 @@ impl SettingsView {
         if servers.is_empty() && matches!(self.addons, AddonsState::Loading { .. }) {
             return parts;
         }
-        let enabled = servers
-            .iter()
-            .filter(|server| self.draft.mcp_enabled(server.name))
-            .count();
-        let rows: Vec<AnyElement> = if servers.is_empty() {
-            vec![
+        let problems = std::cell::OnceCell::new();
+        let mut enabled = 0;
+        let mut rows = Vec::with_capacity(servers.len().max(1));
+        for server in &servers {
+            let on = self.draft.mcp_enabled(server.name);
+            enabled += usize::from(on);
+            rows.push(self.mcp_row(server, on, &problems, cx));
+        }
+        if rows.is_empty() {
+            rows.push(
                 note(
                     "Серверов нет. Добавьте свой сервер или подключите пакет в разделе «Пакеты».",
                     cx,
                 )
                 .into_any_element(),
-            ]
-        } else {
-            servers
-                .iter()
-                .map(|server| self.mcp_row(server, cx))
-                .collect()
-        };
+            );
+        }
         let add = kit::button("mcp-add")
             .icon(Lucide::Plus)
             .faded_label("Добавить сервер")
@@ -90,10 +90,16 @@ impl SettingsView {
         }
     }
 
-    fn mcp_row(&self, server: &McpServer, cx: &Context<Self>) -> AnyElement {
+    fn mcp_row(
+        &self,
+        server: &McpServer,
+        on: bool,
+        diagnostics: &std::cell::OnceCell<Vec<McpProblem>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let key = mcp_key(server.name);
         let open = self.is_open(&key);
-        let on = self.draft.mcp_enabled(server.name);
+        let problems = || diagnostics.get_or_init(|| mcp_problems(&self.draft, self.addons()));
         let changed = on != self.baseline.mcp_enabled(server.name)
             || server.configured.is_some_and(|(ix, configured)| {
                 self.draft.mcp_baseline(&self.baseline, ix) != Some(configured)
@@ -104,16 +110,10 @@ impl SettingsView {
             (None, None) => "пакет".to_string(),
         };
         let mut chips = vec![chip(origin, Tone::Muted, cx)];
-        let invalid = server.configured.is_some_and(|(ix, _)| {
-            self.editors
-                .mcp
-                .get(&ix)
-                .is_some_and(|form| form.has_errors())
-                || mcp_problems(&self.draft, self.addons())
-                    .iter()
-                    .any(|problem| problem.index == ix)
-        });
-        if invalid {
+        if server.configured.is_some_and(|(ix, _)| {
+            self.editors.mcp.get(&ix).is_some_and(McpForm::has_errors)
+                || problems().iter().any(|problem| problem.index == ix)
+        }) {
             chips.push(chip("нужно исправить", Tone::Danger, cx));
         }
         match server.state {
@@ -138,8 +138,6 @@ impl SettingsView {
             )),
             _ => {}
         }
-        let view = cx.weak_entity();
-        let toggle_key = key.clone();
         let line = disclosure(
             hashed_id("mcp", &key),
             open,
@@ -148,9 +146,7 @@ impl SettingsView {
                 server.name.to_string(),
             )),
             changed,
-            move |cx| {
-                let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-            },
+            Self::toggler(key.clone(), cx),
             cx,
         );
         let name = server.name.to_string();
@@ -171,7 +167,12 @@ impl SettingsView {
             }));
         // The whole row is one hover target, so the switch sits inside it.
         let header = line.children(chips).child(switch);
-        let content = self.reveal(&key, cx, || self.mcp_details(server, cx));
+        let content = self.reveal(&key, cx, || {
+            let form = server
+                .configured
+                .map(|(ix, entry)| self.mcp_form(ix, entry, problems(), cx));
+            self.mcp_details(server, v_flex().children(form), cx)
+        });
         nested_group(
             self.spotted(&spot::mcp(server.name), header.into_any_element(), cx),
             content,
@@ -179,13 +180,8 @@ impl SettingsView {
         )
     }
 
-    fn mcp_details(&self, server: &McpServer, cx: &Context<Self>) -> AnyElement {
+    fn mcp_details(&self, server: &McpServer, mut content: Div, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let mut content = v_flex().children(
-            server
-                .configured
-                .map(|(ix, configured)| self.mcp_form(ix, configured, cx)),
-        );
         let Some(state) = server.state else {
             return content.into_any_element();
         };

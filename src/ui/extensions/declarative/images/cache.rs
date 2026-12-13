@@ -1,102 +1,46 @@
 //! One UI-thread LRU owns managed bitmap tokens; canvases hold Weak owners.
 //! Eviction drops the LRU lease; the last cache/painted-scene lease schedules
 //! atlas cleanup. Raw pixels alone cannot revive the managed lifetime.
-use std::collections::VecDeque;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+
+use crate::ui::render_image::cache::BitmapLru;
 
 pub(super) const MAX_CACHE_PIXELS: u64 = 8 * 1024 * 1024;
-const MAX_ENTRIES: usize = 64;
 const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 
-struct Entry<K, V> {
-    key: K,
-    value: V,
-    pixels: u64,
-    source_bytes: usize,
-    owners: Vec<Weak<()>>,
-}
-
-pub(super) struct Cache<K, V> {
-    entries: VecDeque<Entry<K, V>>,
-}
-
-impl<K, V> Default for Cache<K, V> {
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-        }
-    }
-}
+pub(super) type Cache<K, V> = BitmapLru<K, V>;
 
 impl<K: Eq, V: Clone> Cache<K, V> {
-    pub(super) fn prune(&mut self) {
-        self.entries.retain_mut(|entry| {
-            entry.owners.retain(|owner| owner.strong_count() > 0);
-            !entry.owners.is_empty()
-        });
-    }
-
-    fn used_budget(&self) -> (u64, usize) {
-        self.entries.iter().fold((0, 0), |(pixels, bytes), entry| {
-            (pixels + entry.pixels, bytes + entry.source_bytes)
-        })
-    }
-
-    pub fn get(&mut self, key: &K, owner: &Arc<()>) -> Option<V> {
+    pub(super) fn get_raster(&mut self, key: &K, owner: &Arc<()>) -> Option<V> {
         self.prune();
-        let position = self.entries.iter().position(|entry| &entry.key == key)?;
-        let mut entry = self.entries.remove(position)?;
-        if !entry
-            .owners
-            .iter()
-            .any(|previous| previous.as_ptr() == Arc::as_ptr(owner))
-        {
-            entry.owners.push(Arc::downgrade(owner));
-        }
-        let value = entry.value.clone();
-        self.entries.push_back(entry);
-        Some(value)
+        self.get(key, owner)
     }
 
-    /// Evict BEFORE the renderer allocates a new bitmap, not after insertion.
-    pub fn reserve(&mut self, pixels: u64, source_bytes: usize) {
+    pub(super) fn reserve(&mut self, pixels: u64, source_bytes: usize) {
         self.prune();
-        let (mut used_pixels, mut used_bytes) = self.used_budget();
-        while !self.entries.is_empty()
-            && (used_pixels + pixels > MAX_CACHE_PIXELS
-                || used_bytes + source_bytes > MAX_SOURCE_BYTES
-                || self.entries.len() >= MAX_ENTRIES)
-        {
-            let old = self.entries.pop_front().unwrap();
-            used_pixels -= old.pixels;
-            used_bytes -= old.source_bytes;
-        }
+        self.make_room((pixels, source_bytes), (MAX_CACHE_PIXELS, MAX_SOURCE_BYTES));
     }
 
-    pub fn insert(&mut self, key: K, value: V, pixels: u64, source_bytes: usize, owner: &Arc<()>) {
+    pub(super) fn insert_raster(
+        &mut self,
+        key: K,
+        value: V,
+        pixels: u64,
+        source_bytes: usize,
+        owner: &Arc<()>,
+    ) {
         if pixels > MAX_CACHE_PIXELS || source_bytes > MAX_SOURCE_BYTES {
             return;
         }
         self.reserve(pixels, source_bytes);
-        self.entries.push_back(Entry {
-            key,
-            value,
-            pixels,
-            source_bytes,
-            owners: vec![Arc::downgrade(owner)],
-        });
-    }
-
-    #[cfg(test)]
-    pub(super) fn usage(&self) -> (usize, u64, usize) {
-        let (pixels, bytes) = self.used_budget();
-        (self.entries.len(), pixels, bytes)
+        self.push(key, value, pixels, source_bytes, owner);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::render_image::cache::MAX_ENTRIES;
 
     #[test]
     fn lru_eviction_releases_the_old_bitmap_before_allocation() {
@@ -104,9 +48,9 @@ mod tests {
         let mut cache = Cache::default();
         let images: Vec<_> = (0..4).map(|_| Arc::new(())).collect();
         for (index, image) in images.iter().enumerate() {
-            cache.insert(index, image.clone(), 2 * 1024 * 1024, 1, &owner);
+            cache.insert_raster(index, image.clone(), 2 * 1024 * 1024, 1, &owner);
         }
-        assert!(cache.get(&0, &owner).is_some()); // 1 is now least recently used.
+        assert!(cache.get_raster(&0, &owner).is_some()); // 1 is now least recently used.
         cache.reserve(2 * 1024 * 1024, 1);
         assert_eq!(Arc::strong_count(&images[1]), 1);
         assert_eq!(Arc::strong_count(&images[0]), 2);
@@ -118,15 +62,15 @@ mod tests {
         let first = Arc::new(());
         let second = Arc::new(());
         let mut cache = Cache::default();
-        cache.insert("old-dpi", 1, 100, 1, &first);
-        assert_eq!(cache.get(&"old-dpi", &second), Some(1));
+        cache.insert_raster("old-dpi", 1, 100, 1, &first);
+        assert_eq!(cache.get_raster(&"old-dpi", &second), Some(1));
         drop(first);
         cache.prune();
-        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.usage().0, 1);
         drop(second);
         cache.prune();
         assert_eq!(cache.usage().1, 0);
-        assert!(cache.entries.is_empty());
+        assert_eq!(cache.usage().0, 0);
     }
 
     #[test]
@@ -134,12 +78,12 @@ mod tests {
         let owner = Arc::new(());
         let mut cache = Cache::default();
         for index in 0..200 {
-            cache.insert(index, index, 1, 100_000, &owner);
+            cache.insert_raster(index, index, 1, 100_000, &owner);
         }
-        assert!(cache.entries.len() <= MAX_ENTRIES);
+        assert!(cache.usage().0 <= MAX_ENTRIES);
         assert!(cache.usage().2 <= MAX_SOURCE_BYTES);
         drop(owner);
         cache.reserve(1, 1);
-        assert!(cache.entries.is_empty());
+        assert_eq!(cache.usage().0, 0);
     }
 }

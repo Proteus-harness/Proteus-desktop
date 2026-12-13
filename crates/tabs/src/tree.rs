@@ -1,23 +1,9 @@
 //! The tree of areas: panes with tabs, and splits that share their space
 //! between children.
 
-use serde::{Deserialize, Serialize};
-
-use super::pane::Pane;
-use super::size::{self, Size};
-
-/// Stable id of a pane; survives moves and normalization.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct PaneId(pub u32);
-
-/// How a split places its children: side by side or stacked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Axis {
-    Row,
-    Column,
-}
+pub use super::shape::{Axis, Child, Node, PaneId, Split};
+use super::shape::{Pane, Size};
+use super::size;
 
 /// Side of a pane: where a new pane appears, or where to look for a
 /// neighbor.
@@ -41,27 +27,6 @@ impl Edge {
     fn leading(self) -> bool {
         matches!(self, Edge::Left | Edge::Top)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Node {
-    Pane(Pane),
-    Split(Split),
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Split {
-    pub axis: Axis,
-    pub children: Vec<Child>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Child {
-    pub size: Size,
-    pub node: Node,
 }
 
 impl Child {

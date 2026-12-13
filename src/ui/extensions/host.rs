@@ -300,17 +300,13 @@ impl Host {
                 || workspace.active_chat_key(),
             )
         });
-        if self.space.is_some()
-            && !key.as_ref().is_some_and(|key| {
-                key.proteus_dir()
-                    .is_some_and(|dir| workspace.session_projects.contains_key(dir))
-                    || workspace.sessions.iter().any(|summary| &summary.key == key)
-            })
-        {
+        let project = if self.space.is_some() {
             // Late metadata can fill this in; another displayed folder cannot.
-            return None;
-        }
-        Some(workspace.project_for_key(key.as_ref()).to_path_buf())
+            workspace.known_project(key.as_ref())?
+        } else {
+            workspace.project_for_key(key.as_ref())
+        };
+        Some(project.to_path_buf())
     }
 
     pub(in crate::ui) fn read<R>(&self, cx: &App, read: impl FnOnce(&HostView) -> R) -> Option<R> {

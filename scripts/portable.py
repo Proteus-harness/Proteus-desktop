@@ -7,7 +7,6 @@ An explicit --full bootstraps all components. --plan never builds or clones.
 import argparse
 from contextlib import nullcontext
 import copy
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,7 @@ import sys
 import tempfile
 
 import package_record
-from sources import copy_tracked, source_resolver
+from sources import copy_tracked, run_logged as run, source_resolver
 from limits import limit
 from cargo_binary import build_binary
 from component_names import (DESKTOP_ENTRYPOINTS, OPENTUI_NOTICES, PINNED_COMPONENTS,
@@ -42,11 +41,6 @@ NATIVE = Path(__file__).resolve().parent.parent
 BUILD = NATIVE / "build"
 PORTABLE = NATIVE / portable_destination(forge=False)
 ASSETS = Path(__file__).resolve().parent / "portable"
-
-
-def run(command, cwd, *, env=None):
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, cwd=cwd, check=True, env=env)
 
 
 def install_file(source, target, executable=False):
@@ -135,8 +129,7 @@ def split_packaged_symbols(stage, selected, debug_root):
     for manifest, (spec, binary) in module_programs.items():
         if binary in replaced:
             if binary not in digests:
-                with binary.open("rb") as contents:
-                    digests[binary] = hashlib.file_digest(contents, "sha256").hexdigest()
+                digests[binary] = package_record.file_sha256(binary)
             spec["sha256"] = digests[binary]
             manifest.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n")
     return digests
@@ -180,28 +173,26 @@ def assemble(stage, selected, roots, profile, base_record=None):
         record["build_components"] = list(selected)
         # No staged binary changes between symbol splitting and this inventory.
         record["binary_sha256"] = binary_hashes(stage, module_digests)
-        # Whole-group replacement supersedes earlier single-package updates.
-        # Reused groups keep their exact shipped source and hash provenance.
+
+        def replace_overrides(key, components, value=None):
+            entries = copy.copy(record.get(key, {}))
+            for component in components:
+                if value:
+                    entries[component] = value
+                else:
+                    entries.pop(component, None)
+            if entries:
+                record[key] = entries
+            else:
+                record.pop(key, None)
+
+        # Whole-group installs supersede package updates; compiler provenance covers every build.
+        groups = [group for group in ("modules", "extensions") if group in selected]
         for key in ("package_source_overrides", "build_package_updates"):
             if key in record:
-                record[key] = copy.copy(record[key])
-                for component in ("modules", "extensions"):
-                    if component in selected:
-                        record[key].pop(component, None)
-                if not record[key]:
-                    del record[key]
-        environment_overrides = copy.copy(record.get("component_build_environment", {}))
-        forge = forge_build_environment(NATIVE)
+                replace_overrides(key, groups)
         sources = (*selected, "tui") if "core" in selected else selected
-        for component in sources:
-            if forge:
-                environment_overrides[component] = forge
-            else:
-                environment_overrides.pop(component, None)
-        if environment_overrides:
-            record["component_build_environment"] = environment_overrides
-        else:
-            record.pop("component_build_environment", None)
+        replace_overrides("component_build_environment", sources, forge_build_environment(NATIVE))
         core = SOURCE_NAMES["core"]
         # A full bundle takes its hook SDK from the same checkout as its Core.
         # Preserve that source before a partial update can replace Core alone.
@@ -298,7 +289,14 @@ def _ordinary_directory(directory):
     return stat.S_ISDIR(mode) and mode & (ordinary | special) == ordinary
 
 
-def _ignore_replaced_binary(base, *names):
+def _ignore_children(parent, replaced):
+    def ignore(directory, entries):
+        return replaced.intersection(entries) if Path(directory) == parent else ()
+
+    return ignore
+
+
+def _ignore_replaced_binaries(base, selected):
     bin_dir = base / "bin"
     if not _ordinary_directory(bin_dir):
         return None
@@ -315,14 +313,17 @@ def _ignore_replaced_binary(base, *names):
         except OSError:
             return False
 
-    omitted = tuple(name for name in names if ordinary(bin_dir / name))
-    if not omitted:
-        return None
-
-    def ignore(directory, _names):
-        return omitted if Path(directory) == bin_dir else ()
-
-    return ignore
+    # Only leading binary installers replace files before a package can read the stage.
+    replaced = set()
+    for component in selected:
+        name = COMPONENT_BINARIES.get(component)
+        if name is None:
+            break
+        replaced.add(name)
+        if component == "core":
+            replaced.add(TUI_BINARY)
+    omitted = {name for name in replaced if ordinary(bin_dir / name)}
+    return _ignore_children(bin_dir, omitted) if omitted else None
 
 
 def _ignore_replaced_extensions(base):
@@ -330,10 +331,7 @@ def _ignore_replaced_extensions(base):
     if not all(map(_ordinary_directory, (share, share / "extensions"))):
         return None
 
-    def ignore(directory, _names):
-        return ("extensions",) if Path(directory) == share else ()
-
-    return ignore
+    return _ignore_children(share, {"extensions"})
 
 
 def _ignore_replaced_module_workers(base):
@@ -361,10 +359,7 @@ def _ignore_replaced_module_workers(base):
         # The ordinary staging path owns the original diagnostics and cleanup.
         return None
 
-    def ignore(directory, names):
-        return discarded.intersection(names) if Path(directory) == bin_dir else ()
-
-    return ignore
+    return _ignore_children(bin_dir, discarded)
 
 
 def _update(args, selected, portable):
@@ -416,16 +411,7 @@ def _update(args, selected, portable):
             ignore = None
             if base_input.absolute() == base:
                 if base == portable and selected and selected[0] in COMPONENT_BINARIES:
-                    # These installers replace their own staged binary from
-                    # source before a later package can read the stage.
-                    replaced = []
-                    for component in selected:
-                        if component not in COMPONENT_BINARIES:
-                            break
-                        replaced.append(COMPONENT_BINARIES[component])
-                        if component == "core":
-                            replaced.append(TUI_BINARY)
-                    ignore = _ignore_replaced_binary(base, *replaced)
+                    ignore = _ignore_replaced_binaries(base, selected)
                 elif selected[:1] == ("extensions",):
                     # The first installer replaces the complete tree before any
                     # later selected component can consume it.

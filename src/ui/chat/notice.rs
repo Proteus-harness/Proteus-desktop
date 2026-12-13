@@ -147,13 +147,7 @@ impl Chat {
             self.notice.error = None;
             cx.notify();
         }
-        let Some(run) = self
-            .session
-            .execution
-            .active
-            .as_ref()
-            .filter(|run| run.status == AppRunStatus::CancelRequested)
-        else {
+        let Some(run) = self.session.stopping_run() else {
             self.notice.cancel = None;
             return;
         };

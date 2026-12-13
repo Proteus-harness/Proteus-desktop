@@ -6,132 +6,60 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Command {
-    NewSession,
-    NewTerminal,
-    ToggleSettings,
-    ToggleSessions,
-    ToggleFiles,
-    NextTab,
-    PreviousTab,
-    NavigateBack,
-    NavigateForward,
-    CloseTab,
-    ReopenClosedTab,
-    SplitRight,
-    SplitDown,
-    FocusPaneLeft,
-    FocusPaneRight,
-    FocusPaneUp,
-    FocusPaneDown,
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
+// Keep the settings order, persisted IDs, labels and default chords together.
+// The mapping to GPUI actions stays exhaustive in ui::keys.
+macro_rules! commands {
+    ($($name:ident => ($id:literal, $title:literal, [$($key:literal),*])),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Command {
+            $($name),+
+        }
+
+        impl Command {
+            pub const ALL: [Self; [$($id),+].len()] = [$(Self::$name),+];
+
+            /// Stable key in preferences.
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$name => $id),+ }
+            }
+
+            pub fn title(self) -> &'static str {
+                match self { $(Self::$name => $title),+ }
+            }
+
+            pub fn defaults(self) -> &'static [&'static str] {
+                match self { $(Self::$name => &[$($key),*]),+ }
+            }
+        }
+    };
+}
+
+commands! {
+    NewSession => ("new_session", "Новая сессия", ["ctrl-n"]),
+    NewTerminal => ("new_terminal", "Новый терминал", ["ctrl-`"]),
+    ToggleSettings => ("toggle_settings", "Настройки", ["ctrl-,"]),
+    ToggleSessions => ("toggle_sessions", "Панель сессий", ["ctrl-shift-h"]),
+    ToggleFiles => ("toggle_files", "Панель файлов", ["ctrl-shift-e"]),
+    NextTab => ("next_tab", "Следующая вкладка", ["ctrl-tab"]),
+    PreviousTab => ("previous_tab", "Предыдущая вкладка", ["ctrl-shift-tab"]),
+    NavigateBack => ("navigate_back", "Назад", ["alt-left"]),
+    NavigateForward => ("navigate_forward", "Вперёд", ["alt-right"]),
+    CloseTab => ("close_tab", "Закрыть вкладку", ["ctrl-w", "ctrl-f4"]),
+    ReopenClosedTab => ("reopen_closed_tab", "Вернуть закрытую вкладку", ["ctrl-shift-t"]),
+    SplitRight => ("split_right", "Отделить вкладку вправо", ["ctrl-\\"]),
+    // Shift+\ arrives as `|`.
+    SplitDown => ("split_down", "Отделить вкладку вниз", ["ctrl-|"]),
+    FocusPaneLeft => ("focus_pane_left", "Область слева", ["ctrl-alt-left"]),
+    FocusPaneRight => ("focus_pane_right", "Область справа", ["ctrl-alt-right"]),
+    FocusPaneUp => ("focus_pane_up", "Область сверху", ["ctrl-alt-up"]),
+    FocusPaneDown => ("focus_pane_down", "Область снизу", ["ctrl-alt-down"]),
+    // Shift+= arrives as `+`.
+    ZoomIn => ("zoom_in", "Увеличить масштаб", ["ctrl-=", "ctrl-+"]),
+    ZoomOut => ("zoom_out", "Уменьшить масштаб", ["ctrl--"]),
+    ZoomReset => ("zoom_reset", "Сбросить масштаб", ["ctrl-0"]),
 }
 
 impl Command {
-    pub const ALL: [Command; 20] = [
-        Command::NewSession,
-        Command::NewTerminal,
-        Command::ToggleSettings,
-        Command::ToggleSessions,
-        Command::ToggleFiles,
-        Command::NextTab,
-        Command::PreviousTab,
-        Command::NavigateBack,
-        Command::NavigateForward,
-        Command::CloseTab,
-        Command::ReopenClosedTab,
-        Command::SplitRight,
-        Command::SplitDown,
-        Command::FocusPaneLeft,
-        Command::FocusPaneRight,
-        Command::FocusPaneUp,
-        Command::FocusPaneDown,
-        Command::ZoomIn,
-        Command::ZoomOut,
-        Command::ZoomReset,
-    ];
-
-    /// Stable key in preferences.
-    pub fn id(self) -> &'static str {
-        match self {
-            Command::NewSession => "new_session",
-            Command::NewTerminal => "new_terminal",
-            Command::ToggleSettings => "toggle_settings",
-            Command::ToggleSessions => "toggle_sessions",
-            Command::ToggleFiles => "toggle_files",
-            Command::NextTab => "next_tab",
-            Command::PreviousTab => "previous_tab",
-            Command::NavigateBack => "navigate_back",
-            Command::NavigateForward => "navigate_forward",
-            Command::CloseTab => "close_tab",
-            Command::ReopenClosedTab => "reopen_closed_tab",
-            Command::SplitRight => "split_right",
-            Command::SplitDown => "split_down",
-            Command::FocusPaneLeft => "focus_pane_left",
-            Command::FocusPaneRight => "focus_pane_right",
-            Command::FocusPaneUp => "focus_pane_up",
-            Command::FocusPaneDown => "focus_pane_down",
-            Command::ZoomIn => "zoom_in",
-            Command::ZoomOut => "zoom_out",
-            Command::ZoomReset => "zoom_reset",
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Command::NewSession => "Новая сессия",
-            Command::NewTerminal => "Новый терминал",
-            Command::ToggleSettings => "Настройки",
-            Command::ToggleSessions => "Панель сессий",
-            Command::ToggleFiles => "Панель файлов",
-            Command::NextTab => "Следующая вкладка",
-            Command::PreviousTab => "Предыдущая вкладка",
-            Command::NavigateBack => "Назад",
-            Command::NavigateForward => "Вперёд",
-            Command::CloseTab => "Закрыть вкладку",
-            Command::ReopenClosedTab => "Вернуть закрытую вкладку",
-            Command::SplitRight => "Отделить вкладку вправо",
-            Command::SplitDown => "Отделить вкладку вниз",
-            Command::FocusPaneLeft => "Область слева",
-            Command::FocusPaneRight => "Область справа",
-            Command::FocusPaneUp => "Область сверху",
-            Command::FocusPaneDown => "Область снизу",
-            Command::ZoomIn => "Увеличить масштаб",
-            Command::ZoomOut => "Уменьшить масштаб",
-            Command::ZoomReset => "Сбросить масштаб",
-        }
-    }
-
-    pub fn defaults(self) -> &'static [&'static str] {
-        match self {
-            Command::NewSession => &["ctrl-n"],
-            Command::NewTerminal => &["ctrl-`"],
-            Command::ToggleSettings => &["ctrl-,"],
-            Command::ToggleSessions => &["ctrl-shift-h"],
-            Command::ToggleFiles => &["ctrl-shift-e"],
-            Command::NextTab => &["ctrl-tab"],
-            Command::PreviousTab => &["ctrl-shift-tab"],
-            Command::NavigateBack => &["alt-left"],
-            Command::NavigateForward => &["alt-right"],
-            Command::CloseTab => &["ctrl-w", "ctrl-f4"],
-            Command::ReopenClosedTab => &["ctrl-shift-t"],
-            Command::SplitRight => &["ctrl-\\"],
-            // Shift+\ arrives as `|`.
-            Command::SplitDown => &["ctrl-|"],
-            Command::FocusPaneLeft => &["ctrl-alt-left"],
-            Command::FocusPaneRight => &["ctrl-alt-right"],
-            Command::FocusPaneUp => &["ctrl-alt-up"],
-            Command::FocusPaneDown => &["ctrl-alt-down"],
-            // Shift+= arrives as `+`.
-            Command::ZoomIn => &["ctrl-=", "ctrl-+"],
-            Command::ZoomOut => &["ctrl--"],
-            Command::ZoomReset => &["ctrl-0"],
-        }
-    }
-
     /// Whether the shortcut wins over a focused terminal; otherwise the key
     /// goes to the shell (Ctrl+N is shell history there).
     pub fn in_terminal(self) -> bool {

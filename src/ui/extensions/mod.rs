@@ -17,13 +17,13 @@ pub(super) use badge::DraggedBadge;
 pub(in crate::ui) use declarative::content;
 pub(in crate::ui) use declarative::{ActivityContribution, ActivitySummary};
 pub(super) use declarative::{
-    build_badge, build_document, build_page, build_panel, preview as build_preview,
-    set_panel_hidden,
+    build_badge, build_document, build_page, build_panel, catalog, find, folder,
+    preview as build_preview, problems, rescan as rescan_files, set_panel_hidden,
 };
 pub(super) use host::{Host, HostEvent, OpenDocument};
 
 use super::prefs;
-use crate::declarative::manifest::{DocumentSurface, Installed, Problem};
+use crate::declarative::manifest::{DocumentSurface, Installed};
 use crate::preferences::BadgePlace;
 
 /// Content-size estimates can outlive their native renderer views. Keep their
@@ -109,27 +109,6 @@ pub(super) fn page_embedded(extension: &Installed) -> bool {
         .is_some_and(|page| page.embedded)
 }
 
-/// Shipped packages, overridden by user installations with the same id. The extensions folder
-/// is read on first use and again after an install or removal.
-pub(super) fn catalog() -> Vec<&'static Installed> {
-    declarative::catalog()
-}
-
-/// Installed extension folders that failed to load, and where they live.
-pub(super) fn problems() -> Vec<Problem> {
-    declarative::problems()
-}
-
-/// Discover folders on the worker before native lifecycle publication.
-pub(super) fn rescan_files() {
-    declarative::rescan();
-}
-
-/// Folder of an extension installed by the user; built-in ones have none.
-pub(super) fn folder(id: &str) -> Option<&'static Path> {
-    declarative::folder(id)
-}
-
 /// Archive, filesystem and catalog discovery work belongs on a worker.
 pub(super) fn install_files(archive: &Path) -> anyhow::Result<String> {
     let root = crate::declarative::manifest::root()
@@ -204,10 +183,6 @@ pub(super) fn packages_changed(cx: &mut App) {
     bump_render_generation(cx);
     declarative::reload_runtimes(cx);
     cx.refresh_windows();
-}
-
-pub(super) fn find(id: &str) -> Option<&'static Installed> {
-    declarative::find(id)
 }
 
 pub(super) fn is_enabled(id: &str, cx: &App) -> bool {

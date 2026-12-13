@@ -27,15 +27,15 @@ impl TabLayout {
         }
     }
 
-    pub fn close(&mut self, id: &str) {
-        self.remember_closed(id);
-        let before = self.pane_ids();
-        self.detach(id);
-        self.settle(&before);
+    /// Turns the preview tab `id` into a regular one.
+    pub fn keep(&mut self, id: &str) {
+        if self.preview.as_deref() == Some(id) {
+            self.preview = None;
+        }
     }
 
-    /// Removes a transferred tab without adding it to recently closed tabs.
-    /// The destination window keeps the same document or chat entity.
+    /// Removes a tab without recording a close. On transfer, the destination
+    /// window keeps the same document or chat entity.
     pub fn extract(&mut self, id: &str) {
         let before = self.pane_ids();
         self.detach(id);

@@ -41,7 +41,6 @@ pub(in crate::ui) struct DetachedWorkspace {
     group: WindowGroup,
     sessions: Vec<ConversationSummary>,
     session_projects: HashMap<PathBuf, PathBuf>,
-    codex_models: Arc<[crate::agents::codex::Model]>,
     visual: prefs::WindowVisualPreferences,
 }
 
@@ -59,7 +58,6 @@ impl DetachedWorkspace {
             workspace.api = self.api;
             workspace.sessions = self.sessions;
             workspace.session_projects = self.session_projects;
-            workspace.codex_models = self.codex_models;
             workspace.status = Status::Ready;
             workspace
         });
@@ -168,29 +166,14 @@ impl WindowGroup {
                     return;
                 };
                 cx.update(|cx| {
-                    let views: Vec<_> = group
-                        .borrow()
-                        .windows
-                        .iter()
-                        .map(|(view, _)| view.clone())
-                        .collect();
+                    let views = group.borrow().view_snapshot(None);
                     // Store removal once, rather than once per native window.
                     prefs::update(cx, |prefs| {
                         for key in &deleted {
                             prefs.sessions.forget(key);
                         }
                     });
-                    for view in views {
-                        let Ok(handle) = view.read_with(cx, |this, _| this.window_handle) else {
-                            continue;
-                        };
-                        handle
-                            .update(cx, |_, window, cx| {
-                                view.update(cx, |this, cx| this.forget_chats(&deleted, window, cx))
-                                    .ok();
-                            })
-                            .ok();
-                    }
+                    Self::forget_in_views(views, &deleted, cx);
                 });
                 super::super::chat::yield_after_batch().await;
             }
@@ -213,14 +196,15 @@ impl WindowGroup {
         keys: &std::collections::HashSet<crate::tabs::ChatKey>,
         cx: &mut App,
     ) {
-        let views: Vec<_> = self
-            .0
-            .borrow()
-            .windows
-            .iter()
-            .filter(|(view, _)| view.entity_id() != source)
-            .map(|(view, _)| view.clone())
-            .collect();
+        let views = self.0.borrow().view_snapshot(Some(source));
+        Self::forget_in_views(views, keys, cx);
+    }
+
+    fn forget_in_views(
+        views: Vec<WeakEntity<Workspace>>,
+        keys: &std::collections::HashSet<crate::tabs::ChatKey>,
+        cx: &mut App,
+    ) {
         for view in views {
             let Ok(handle) = view.read_with(cx, |this, _| this.window_handle) else {
                 continue;
@@ -294,13 +278,7 @@ impl WindowGroup {
             return;
         }
         self.0.borrow_mut().phone = Default::default();
-        let views: Vec<_> = self
-            .0
-            .borrow()
-            .windows
-            .iter()
-            .map(|(view, _)| view.clone())
-            .collect();
+        let views = self.0.borrow().view_snapshot(None);
         for view in views {
             view.update(cx, |this, cx| {
                 for chat in this.chats.values() {
@@ -391,13 +369,7 @@ impl WindowGroup {
             });
             cx.update(|cx| match result {
                 Ok((api, resumed)) => {
-                    let views: Vec<_> = group
-                        .0
-                        .borrow()
-                        .windows
-                        .iter()
-                        .map(|(view, _)| view.clone())
-                        .collect();
+                    let views = group.0.borrow().view_snapshot(None);
                     for view in views {
                         view.update(cx, |view, cx| {
                             group.watch_backend(api.connection_id(), cx);
@@ -491,6 +463,18 @@ impl WindowGroup {
 }
 
 impl Group {
+    /// Snapshot weak handles before callbacks can change the window list.
+    fn view_snapshot(&self, except: Option<EntityId>) -> Vec<WeakEntity<Workspace>> {
+        let views = self.windows.iter().map(|(view, _)| view);
+        match except {
+            Some(id) => views
+                .filter(|view| view.entity_id() != id)
+                .cloned()
+                .collect(),
+            None => views.cloned().collect(),
+        }
+    }
+
     fn saved_layout(&self) -> Option<ChatSpaces> {
         let mut windows = self.windows.iter();
         let mut saved = windows.next()?.1.clone();
@@ -568,7 +552,6 @@ impl Workspace {
             group: self.windows.clone(),
             sessions: self.sessions.clone(),
             session_projects: self.session_projects.clone(),
-            codex_models: self.codex_models.clone(),
             visual: prefs::visual_snapshot(cx),
         };
         let opening = open_window(seed, cx);

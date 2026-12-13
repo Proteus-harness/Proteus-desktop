@@ -207,9 +207,8 @@ impl Workspace {
         let (source, child) =
             self.subagent_document_state(&target, target.child_thread_id.as_deref(), cx);
         let owner = cx.weak_entity();
-        let extras = self.composer_extras(cx);
         let chat = cx.new(|cx| {
-            let mut chat = Chat::saved_subagent(api, owner, id, target, source, extras, window, cx);
+            let mut chat = Chat::saved_subagent(api, owner, id, target, source, window, cx);
             chat.readonly_thread_bound(child);
             chat
         });
@@ -218,9 +217,7 @@ impl Workspace {
             view: chat.clone().into(),
             focus: chat.focus_handle(cx),
             rehost: Rc::new(move |workspace, window, cx| {
-                rehost.update(cx, |chat, cx| {
-                    chat.rehost(workspace, Rc::new(|_, _, _| None), window, cx)
-                });
+                rehost.update(cx, |chat, cx| chat.rehost_window(workspace, window, cx));
             }),
         };
         self.documents.insert(id.to_owned(), surface.clone());
@@ -236,24 +233,29 @@ impl Workspace {
             && self.layout.is_visible(id)
     }
 
+    fn retained_chat_documents(&self) -> impl Iterator<Item = (&str, Entity<Chat>)> {
+        self.retained_documents().filter_map(|(id, surface)| {
+            let chat = surface.view.clone().downcast::<Chat>().ok()?;
+            Some((id.as_str(), chat))
+        })
+    }
+
     pub(super) fn refresh_subagent_documents(
         &self,
         parent: &str,
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        for (id, surface) in self.retained_documents() {
-            let Ok(view) = surface.view.clone().downcast::<Chat>() else {
-                continue;
-            };
-            let Some(target) = view.read(cx).readonly_target() else {
+        for (id, view) in self.retained_chat_documents() {
+            let chat = view.read(cx);
+            let Some(target) = chat.readonly_target() else {
                 continue;
             };
             if target.parent != parent && !(force && target.owner == parent) {
                 continue;
             }
             let (source, child) =
-                self.subagent_document_state(target, view.read(cx).readonly_child_thread_id(), cx);
+                self.subagent_document_state(target, chat.readonly_child_thread_id(), cx);
             let visible = self.document_visible(id, view.entity_id());
             view.update(cx, |chat, cx| {
                 chat.readonly_thread_bound(child);
@@ -269,29 +271,15 @@ impl Workspace {
         status: &str,
         cx: &mut Context<Self>,
     ) {
-        for (id, surface) in self.retained_documents() {
-            let Ok(view) = surface.view.clone().downcast::<Chat>() else {
-                continue;
-            };
-            let Some(target) = view.read(cx).readonly_target() else {
-                continue;
-            };
-            if (target.parent != parent && target.owner != parent)
-                || (view.read(cx).readonly_child_thread_id() != Some(child_thread_id)
-                    && !self.subagent_matches(target, parent, child_thread_id, cx))
-            {
-                continue;
-            }
-            let visible = self.document_visible(id, view.entity_id());
-            view.update(cx, |chat, cx| {
-                chat.readonly_source_changed(
-                    Some(crate::transcript::subagent::status(status).to_owned()),
-                    false,
-                    visible,
-                    cx,
-                )
-            });
-        }
+        self.refresh_subagent_status(
+            crate::transcript::subagent::status(status),
+            cx,
+            |target, chat, cx| {
+                (target.parent == parent || target.owner == parent)
+                    && (chat.readonly_child_thread_id() == Some(child_thread_id)
+                        || self.subagent_matches(target, parent, child_thread_id, cx))
+            },
+        );
     }
 
     fn subagent_parent(&self, parent: &str, cx: &App) -> Option<Entity<Chat>> {
@@ -299,8 +287,7 @@ impl Workspace {
             .get(parent)
             .map(|chat| chat.view.clone())
             .or_else(|| {
-                self.retained_documents().find_map(|(_, surface)| {
-                    let chat = surface.view.clone().downcast::<Chat>().ok()?;
+                self.retained_chat_documents().find_map(|(_, chat)| {
                     chat.read(cx)
                         .readonly_target()
                         .is_some_and(|target| {
@@ -343,25 +330,28 @@ impl Workspace {
         status: proteus_contracts::app_protocol::AppSessionActivityStatus,
         cx: &mut Context<Self>,
     ) {
-        for (id, surface) in self.retained_documents() {
-            let Ok(view) = surface.view.clone().downcast::<Chat>() else {
-                continue;
-            };
-            if !view
-                .read(cx)
+        self.refresh_subagent_status(status.as_str(), cx, |target, _, _| {
+            target.session.session_dir == dir
+        });
+    }
+
+    fn refresh_subagent_status(
+        &self,
+        status: &str,
+        cx: &mut Context<Self>,
+        matches: impl Fn(&Target, &Chat, &App) -> bool,
+    ) {
+        for (id, view) in self.retained_chat_documents() {
+            let chat = view.read(cx);
+            if !chat
                 .readonly_target()
-                .is_some_and(|target| target.session.session_dir == dir)
+                .is_some_and(|target| matches(target, chat, cx))
             {
                 continue;
             }
             let visible = self.document_visible(id, view.entity_id());
             view.update(cx, |chat, cx| {
-                chat.readonly_source_changed(
-                    Some(activity_source(status).into()),
-                    false,
-                    visible,
-                    cx,
-                )
+                chat.readonly_source_changed(Some(status.to_owned()), false, visible, cx)
             });
         }
     }
@@ -380,7 +370,7 @@ impl Workspace {
                         && summary.proteus_session_id == Some(target.session.session_id)
                 })
                 .and_then(|summary| summary.activity.as_ref())
-                .map(|activity| activity_source(activity.status).to_owned())
+                .map(|activity| activity.status.as_str().to_owned())
         };
         let Some(parent_chat) = self.subagent_parent(&target.parent, cx) else {
             return (activity(), None);
@@ -426,18 +416,6 @@ fn document_binding<'a>(
         }
     }
     newest_task
-}
-
-fn activity_source(
-    status: proteus_contracts::app_protocol::AppSessionActivityStatus,
-) -> &'static str {
-    use proteus_contracts::app_protocol::AppSessionActivityStatus::*;
-    match status {
-        Running => "running",
-        WaitingApproval => "waiting_approval",
-        WaitingInput => "waiting_input",
-        Idle => "idle",
-    }
 }
 
 #[cfg(test)]

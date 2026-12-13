@@ -306,8 +306,8 @@ impl Chat {
                 }));
             }
         }
-        let start = (self.extras)(cx.entity_id(), ComposerSlot::Start, cx);
-        let end = (self.extras)(cx.entity_id(), ComposerSlot::End, cx);
+        let start = self.composer_extra(ComposerSlot::Start, cx);
+        let end = self.composer_extra(ComposerSlot::End, cx);
         if !self.activity_dock.present(start.is_some(), end.is_some()) {
             return None;
         }

@@ -73,7 +73,7 @@ fn with_loaded<T>(read: impl FnOnce(&Loaded) -> T) -> T {
 
 /// Reads the extensions folder again. Entries that did not change are kept,
 /// so their surfaces and processes stay as they are.
-pub(super) fn rescan() {
+pub(in crate::ui) fn rescan() {
     let _scan = SCANS.lock().unwrap();
     // Keep the previous immutable registry readable throughout filesystem I/O.
     let (found, problems) =
@@ -108,11 +108,12 @@ pub(super) fn with_catalog<T>(read: impl FnOnce(&[&'static Installed]) -> T) -> 
     with_loaded(|loaded| read(&loaded.entries))
 }
 
-pub(super) fn catalog() -> Vec<&'static Installed> {
+/// Shipped packages, overridden by user installations with the same id.
+pub(in crate::ui) fn catalog() -> Vec<&'static Installed> {
     with_catalog(<[_]>::to_vec)
 }
 
-pub(super) fn find(id: &str) -> Option<&'static Installed> {
+pub(in crate::ui) fn find(id: &str) -> Option<&'static Installed> {
     with_loaded(|loaded| find_in(loaded, id))
 }
 
@@ -125,11 +126,12 @@ fn find_in(loaded: &Loaded, id: &str) -> Option<&'static Installed> {
 }
 
 /// Folders that look like extensions but did not load.
-pub(super) fn problems() -> Vec<Problem> {
+pub(in crate::ui) fn problems() -> Vec<Problem> {
     with_loaded(|loaded| loaded.problems.clone())
 }
 
-pub(super) fn folder(id: &str) -> Option<&'static Path> {
+/// Folder of an extension installed by the user; built-in ones have none.
+pub(in crate::ui) fn folder(id: &str) -> Option<&'static Path> {
     find(id)
         .filter(|entry| manifest::root().as_deref() == entry.dir.parent())
         .map(|entry| entry.dir.as_path())
@@ -251,21 +253,32 @@ fn rehost_runtime(runtime: &Entity<Runtime>, host: &Host, cx: &mut App) {
     host.retain_process(runtime.clone().into(), cx);
 }
 
-pub(super) fn surface(
+/// Embedded settings and previews own isolated runtimes. Ordinary pages,
+/// panels and documents retain the supplied workspace host.
+fn surface(
     host: Host,
     kind: SurfaceKind,
     argument: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) -> SurfaceView {
+    let isolated = match kind {
+        SurfaceKind::Preview => Some(Lifetime::Preview),
+        SurfaceKind::Page if installed(host.extension()).is_some_and(super::page_embedded) => {
+            Some(Lifetime::Settings)
+        }
+        _ => None,
+    };
+    let host = match isolated {
+        Some(lifetime) => host.isolated(lifetime),
+        None => host,
+    };
     let runtime = runtime(&host, window, cx).expect("catalog lists installed extensions only");
-    let view = cx.new(|cx| DeclarativeView::new(runtime, host, kind, argument, window, cx));
-    surface_view(view, cx)
-}
-
-/// Shared native focus and rehost adapter. Host isolation and runtime choice
-/// stay with the caller that constructs the declarative view.
-fn surface_view(view: Entity<DeclarativeView>, cx: &App) -> SurfaceView {
+    let view = cx.new(|cx| {
+        let mut view = DeclarativeView::new(runtime, host, kind, argument, window, cx);
+        view.embedded = isolated.is_some();
+        view
+    });
     let focus = view.read(cx).focus();
     let moved = view.downgrade();
     SurfaceView {
@@ -297,39 +310,12 @@ pub(in crate::ui) fn build_document(
 }
 
 pub(in crate::ui) fn build_page(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
-    let embedded = installed(host.extension()).is_some_and(super::page_embedded);
-    if embedded {
-        settings_surface(host, SurfaceKind::Page, true, window, cx)
-    } else {
-        surface(host, SurfaceKind::Page, None, window, cx)
-    }
+    surface(host, SurfaceKind::Page, None, window, cx)
 }
 
 /// Explicitly selected extension demo, released when its settings view closes.
 pub(in crate::ui) fn preview(host: Host, window: &mut Window, cx: &mut App) -> SurfaceView {
-    settings_surface(host, SurfaceKind::Preview, true, window, cx)
-}
-
-fn settings_surface(
-    host: Host,
-    kind: SurfaceKind,
-    embedded: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> SurfaceView {
-    let lifetime = if kind == SurfaceKind::Preview {
-        Lifetime::Preview
-    } else {
-        Lifetime::Settings
-    };
-    let host = host.isolated(lifetime);
-    let runtime = runtime(&host, window, cx).expect("catalog lists installed extensions only");
-    let view = cx.new(|cx| {
-        let mut view = DeclarativeView::new(runtime, host, kind, None, window, cx);
-        view.embedded = embedded;
-        view
-    });
-    surface_view(view, cx)
+    surface(host, SurfaceKind::Preview, None, window, cx)
 }
 
 /// Switch the defaults for new surfaces while retaining attached old views.

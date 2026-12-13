@@ -17,7 +17,7 @@ use super::spot::Destination;
 use super::widgets::{Tone, card, changed_dot, chip, hashed_id, item_row, named, note, section};
 use crate::settings::Draft;
 use crate::settings::addons::{ToolOrigin, package_state, tool_origin};
-use crate::settings::catalog::{PageId, find_tool, missing_tools, tool_pack};
+use crate::settings::catalog::{PageId, TOOL_SLOT, find_tool, missing_tools, tool_pack};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::prefs;
@@ -111,9 +111,9 @@ impl SettingsView {
         let export = plugin
             .exports
             .iter()
-            .find(|export| export.slot == "tool" && export.id == pack.id);
-        let changed = self.draft.module_config("tool", &pack.id)
-            != self.baseline.module_config("tool", &pack.id);
+            .find(|export| export.slot == TOOL_SLOT && export.id == pack.id);
+        let changed = self.draft.module_config(TOOL_SLOT, &pack.id)
+            != self.baseline.module_config(TOOL_SLOT, &pack.id);
         let title = h_flex()
             .min_w_0()
             .gap_2()
@@ -160,14 +160,7 @@ impl SettingsView {
         if pack.tools.is_empty() {
             rows.push(note("Пакет не сообщил инструментов.", cx).into_any_element());
         }
-        let params_key = format!("params:tool:{}", pack.id);
-        rows.extend(self.params_disclosure(
-            "tool",
-            &pack.id,
-            &params_key,
-            self.is_open(&params_key),
-            cx,
-        ));
+        rows.extend(self.params_disclosure(TOOL_SLOT, &pack.id, cx));
         card(rows, cx)
     }
 

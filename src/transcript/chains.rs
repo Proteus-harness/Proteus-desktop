@@ -2,18 +2,19 @@
 
 use std::ops::Range;
 
-use super::{Entry, Role};
+use super::{AppTranscriptTool, Entry, Role};
+
+pub(crate) fn foldable_tool(tool: &AppTranscriptTool) -> bool {
+    !super::subagent::is_task(tool)
+        && (tool.terminal.is_none()
+            || matches!(
+                tool.status.as_str(),
+                "done" | "failed" | "denied" | "interrupted"
+            ))
+}
 
 fn is_tool(entry: &Entry) -> bool {
-    entry.role == Role::System
-        && entry.tool.as_ref().is_some_and(|tool| {
-            !super::subagent::is_task(tool)
-                && (tool.terminal.is_none()
-                    || matches!(
-                        tool.status.as_str(),
-                        "done" | "failed" | "denied" | "interrupted"
-                    ))
-        })
+    entry.role == Role::System && entry.tool.as_deref().is_some_and(foldable_tool)
 }
 
 fn can_join_run(entry: &Entry) -> bool {

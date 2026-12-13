@@ -1,5 +1,11 @@
-"""The packaged source record, shared by writers, validation, smoke and release."""
+"""Portable source records and file digests shared by packaging and release."""
+import hashlib
 import json
+
+
+def file_sha256(artifact):
+    with artifact.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def path(portable):

@@ -9,13 +9,17 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 impl Workspace {
-    /// Document and panel extensions follow the selected conversation's
-    /// folder; the backend/profile launch folder remains immutable.
-    pub(super) fn project_for_key(&self, key: Option<&ChatKey>) -> &Path {
+    /// A lifecycle acknowledgement may arrive before the catalog catches up.
+    pub(super) fn known_project(&self, key: Option<&ChatKey>) -> Option<&Path> {
         key.and_then(ChatKey::proteus_dir)
             .and_then(|dir| self.session_projects.get(dir))
             .map(PathBuf::as_path)
-            .unwrap_or_else(|| session_project(&self.sessions, key, &self.workspace_path))
+            .or_else(|| session_project(&self.sessions, key))
+    }
+
+    /// Dynamic views can use the immutable launch folder until metadata arrives.
+    pub(super) fn project_for_key(&self, key: Option<&ChatKey>) -> &Path {
+        self.known_project(key).unwrap_or(&self.workspace_path)
     }
 
     pub(super) fn active_project_path(&self) -> &Path {
@@ -277,11 +281,10 @@ fn project_open() -> super::extensions::OpenDocument {
 fn session_project<'a>(
     sessions: &'a [ConversationSummary],
     key: Option<&ChatKey>,
-    fallback: &'a Path,
-) -> &'a Path {
-    key.and_then(|key| sessions.iter().find(|summary| &summary.key == key))
-        .map(|summary| summary.workspace_path.as_path())
-        .unwrap_or(fallback)
+) -> Option<&'a Path> {
+    let key = key?;
+    let summary = sessions.iter().find(|summary| &summary.key == key)?;
+    Some(&summary.workspace_path)
 }
 
 /// Project navigation moves received rows to the end. Repeated IDs use the
@@ -360,7 +363,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn project_context_uses_each_drivers_child_folder_and_safe_fallback() {
+    fn catalog_project_uses_each_drivers_child_folder_or_none() {
         let core = ChatKey::Proteus("/child".into());
         let codex = ChatKey::Codex("opaque:child".into());
         let sessions = [
@@ -377,20 +380,19 @@ mod tests {
                 Some(ChatKey::Codex("opaque:main".into())),
             ),
         ];
-        let fallback = Path::new("/launch");
         assert_eq!(
-            session_project(&sessions, Some(&core), fallback),
-            Path::new("/core-worktree")
+            session_project(&sessions, Some(&core)),
+            Some(Path::new("/core-worktree"))
         );
         assert_eq!(
-            session_project(&sessions, Some(&codex), fallback),
-            Path::new("/codex-worktree")
+            session_project(&sessions, Some(&codex)),
+            Some(Path::new("/codex-worktree"))
         );
         assert_eq!(
-            session_project(&sessions, Some(&ChatKey::Codex("unknown".into())), fallback),
-            fallback
+            session_project(&sessions, Some(&ChatKey::Codex("unknown".into()))),
+            None
         );
-        assert_eq!(session_project(&sessions, None, fallback), fallback);
+        assert_eq!(session_project(&sessions, None), None);
     }
 
     #[::core::prelude::v1::test]

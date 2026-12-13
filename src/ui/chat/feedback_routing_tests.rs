@@ -201,12 +201,20 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
         .transcript
         .reset(vec![tool("read_file", "done"), tool("shell", "done")]);
     assert_eq!(session.activity().unwrap().text, "Думаю");
+    assert!(session.can_submit(), "a running Core accepts queued drafts");
     session.execution.active.as_mut().unwrap().status = AppRunStatus::CancelRequested;
     session.feedback.execution(&session.execution);
     let stopping = session.activity().unwrap();
     assert_eq!(stopping.text, "Остановка…");
     assert!(!stopping.animated);
-    session.execution.active = None;
+    assert!(session.running());
+    assert!(!session.can_submit());
+    assert_eq!(session.state(), ChatState::Busy("Остановка…"));
+    session.execution.last = session.execution.active.take();
+    session.execution.last.as_mut().unwrap().status = AppRunStatus::Canceled;
     session.feedback.execution(&session.execution);
     assert!(session.activity().is_none());
+    assert!(session.can_submit());
+    session.stream_disconnected("offline".into());
+    assert!(!session.can_submit());
 }

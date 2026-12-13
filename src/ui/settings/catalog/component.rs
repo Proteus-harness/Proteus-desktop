@@ -14,7 +14,6 @@ use crate::{
         connections::{model_templates_only, template_receipt_would_replace},
         open::OFFICIAL,
     },
-    settings::reconcile::CatalogChange,
     ui::prefs,
 };
 
@@ -112,32 +111,12 @@ impl SettingsView {
             }],
             ..Default::default()
         };
-        let submitted_revision = self.edit_revision;
-        let change = CatalogChange {
-            before: self.baseline.addons.clone(),
-            replacement: None,
-        };
-        let Some(super::super::context::Profile { api, dir }) = self.context.profile.clone() else {
-            return self
-                .catalog_failed(anyhow::anyhow!("Для этого нужен открытый чат Proteus"), cx);
-        };
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.save_config_builder(&dir, &request) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.finish_catalog_profile_write(
-                    result,
-                    submitted_revision,
-                    &change,
-                    move |cx| prefs::update(cx, |prefs| prefs.catalogs.remember(installed)),
-                    "Установлено · модуль доступен в профиле",
-                    cx,
-                );
-            })
-            .ok();
-        })
-        .detach();
+        self.submit_catalog_profile(
+            request,
+            None,
+            move |cx| prefs::update(cx, |prefs| prefs.catalogs.remember(installed)),
+            "Установлено · модуль доступен в профиле",
+            cx,
+        );
     }
 }

@@ -20,7 +20,7 @@ use crate::preferences::{
 
 /// An independently selectable appearance and extension arrangement. Omitted
 /// fields use built-in values, never model/session settings from the agent.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VisualConfig {
     pub theme: ThemePreference,
@@ -34,12 +34,6 @@ pub struct VisualConfig {
     pub sidebar: SidebarPreferences,
     /// Package-owned presentation parameters, separate from agent settings.
     pub package_visual_settings: BTreeMap<String, Map<String, Value>>,
-}
-
-impl Default for VisualConfig {
-    fn default() -> Self {
-        Self::from_preferences(&Preferences::default())
-    }
 }
 
 impl VisualConfig {

@@ -176,6 +176,13 @@ impl ChatEvent {
     }
 }
 
+/// The interactive workspace supplies both the extension slots and the
+/// window-bound input listener. A saved child document has neither.
+struct ComposerHost {
+    extras: ComposerExtras,
+    _events: Subscription,
+}
+
 pub(super) struct Chat {
     api: Option<Api>,
     restarting_backend: bool,
@@ -230,10 +237,9 @@ pub(super) struct Chat {
     /// Chat-bound fixed contributions; inactive tabs release their processes.
     extension_activities: HashMap<&'static str, crate::ui::extensions::ActivityContribution>,
     notice: Notice,
-    extras: ComposerExtras,
+    composer_host: Option<ComposerHost>,
     /// Current owner; asynchronous replies follow a transferred tab.
     window_handle: AnyWindowHandle,
-    _composer_events: Subscription,
     /// Sizes the row heights were measured with.
     view: ViewPreferences,
     row_fonts: RowFonts,
@@ -401,6 +407,18 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut chat = Self::transcript_view(api, workspace, session, window, cx);
+        chat.bind_composer(extras, window, cx);
+        chat
+    }
+
+    fn transcript_view(
+        api: Option<Api>,
+        workspace: WeakEntity<crate::ui::workspace::Workspace>,
+        session: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let autoscroll = prefs::visual(cx).view.autoscroll;
         let scroller = cx.new(|_| ChatScroller::new(autoscroll));
         let enter_sends = prefs::current(cx).send == SendMode::Enter;
@@ -431,7 +449,6 @@ impl Chat {
             ),
         ];
         let visual_subscriptions = Self::observe_visual_preferences(window, cx);
-        let composer_events = Self::subscribe_composer(&composer, window, cx);
         let chat = cx.weak_entity();
         let send_button = cx.new(|_| composer::SendButton::new(chat.clone()));
         let composer_input =
@@ -487,9 +504,8 @@ impl Chat {
             activity_dock: activity_dock::DockState::default(),
             extension_activities: HashMap::new(),
             notice: Notice::default(),
-            extras,
+            composer_host: None,
             window_handle: window.window_handle(),
-            _composer_events: composer_events,
             view: prefs::visual(cx).view,
             row_fonts: RowFonts::current(cx),
             enter_sends,
@@ -572,15 +588,23 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.rehost_window(workspace, window, cx);
+        self.bind_composer(extras, window, cx);
+    }
+
+    pub(in crate::ui) fn rehost_window(
+        &mut self,
+        workspace: WeakEntity<crate::ui::workspace::Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.window_handle = window.window_handle();
         self._visual_subscriptions = Self::observe_visual_preferences(window, cx);
         self.preferences_changed(cx);
         self.extension_activities.clear();
         self.workspace = workspace.clone();
-        self.extras = extras;
         self.composer
             .update(cx, |composer, cx| composer.rehost(window, cx));
-        self._composer_events = Self::subscribe_composer(&self.composer, window, cx);
         self.replies.rehost(workspace, window, cx);
         if let Some(binding) = &mut self.codex {
             for input in binding.answers.values() {
@@ -592,13 +616,13 @@ impl Chat {
         cx.notify();
     }
 
-    fn subscribe_composer(
-        composer: &Entity<TextareaState>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
-        cx.subscribe_in(
-            &composer,
+    fn composer_extra(&self, slot: ComposerSlot, cx: &Context<Self>) -> Option<AnyElement> {
+        (self.composer_host.as_ref()?.extras)(cx.entity_id(), slot, cx)
+    }
+
+    fn bind_composer(&mut self, extras: ComposerExtras, window: &Window, cx: &mut Context<Self>) {
+        let events = cx.subscribe_in(
+            &self.composer,
             window,
             |this, _, event: &InputEvent, window, cx| {
                 if this.readonly.is_some() {
@@ -638,7 +662,11 @@ impl Chat {
                     this.send(window, cx);
                 }
             },
-        )
+        );
+        self.composer_host = Some(ComposerHost {
+            extras,
+            _events: events,
+        });
     }
 
     pub(in crate::ui) fn supports_core(&self) -> bool {

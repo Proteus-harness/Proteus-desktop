@@ -2,7 +2,7 @@
 //! puts its dot on a lane, and segments join lanes across row edges.
 
 use super::control::MenuItem;
-use super::widget::Tone;
+use super::tone::Tone;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 

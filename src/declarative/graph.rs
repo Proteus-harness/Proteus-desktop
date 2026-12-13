@@ -1,4 +1,4 @@
-use super::widget::Tone;
+use super::tone::Tone;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

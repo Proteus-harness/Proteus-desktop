@@ -12,6 +12,18 @@ use serde_json::Value;
 
 use super::Draft;
 
+// Each path names one independently editable field. If both sides created
+// the entry, there is no common baseline and the local version wins.
+macro_rules! retained_fields {
+    ($entry:ty; $($($field:ident).+),+ $(,)?) => {
+        |local: &mut $entry, old: Option<&$entry>, saved: &$entry| {
+            if let Some(old) = old {
+                $(scalar(&mut local.$($field).+, &old.$($field).+, &saved.$($field).+);)+
+            }
+        }
+    };
+}
+
 impl Draft {
     /// Addons are rebased separately by `CatalogChange`, which also accounts
     /// for edited raw MCP forms and exact package replacements.
@@ -35,21 +47,27 @@ impl Draft {
             &mut self.models,
             &previous.models,
             &accepted.models,
-            |local, old, saved| {
-                if let Some(old) = old {
-                    model(local, old, saved);
-                }
-            },
+            retained_fields!(ConfigBuilderModelPreset;
+                provider,
+                model,
+                stream,
+                reasoning.effort,
+                reasoning.summary,
+                reasoning.budget_tokens,
+                reasoning_efforts,
+            ),
         );
         map(
             &mut self.modes,
             &previous.modes,
             &accepted.modes,
-            |local, old, saved| {
-                if let Some(old) = old {
-                    mode(local, old, saved);
-                }
-            },
+            retained_fields!(BehaviorModeDefinition;
+                title,
+                instructions,
+                tools,
+                hooks,
+                permission_mode,
+            ),
         );
         map(
             &mut self.config,
@@ -100,56 +118,6 @@ fn map<T: Clone + PartialEq>(
             merge(local, old.get(key), saved);
         }
     }
-}
-
-fn model(
-    local: &mut ConfigBuilderModelPreset,
-    old: &ConfigBuilderModelPreset,
-    saved: &ConfigBuilderModelPreset,
-) {
-    scalar(&mut local.provider, &old.provider, &saved.provider);
-    scalar(&mut local.model, &old.model, &saved.model);
-    scalar(&mut local.stream, &old.stream, &saved.stream);
-    scalar(
-        &mut local.reasoning.effort,
-        &old.reasoning.effort,
-        &saved.reasoning.effort,
-    );
-    scalar(
-        &mut local.reasoning.summary,
-        &old.reasoning.summary,
-        &saved.reasoning.summary,
-    );
-    scalar(
-        &mut local.reasoning.budget_tokens,
-        &old.reasoning.budget_tokens,
-        &saved.reasoning.budget_tokens,
-    );
-    scalar(
-        &mut local.reasoning_efforts,
-        &old.reasoning_efforts,
-        &saved.reasoning_efforts,
-    );
-}
-
-fn mode(
-    local: &mut BehaviorModeDefinition,
-    old: &BehaviorModeDefinition,
-    saved: &BehaviorModeDefinition,
-) {
-    scalar(&mut local.title, &old.title, &saved.title);
-    scalar(
-        &mut local.instructions,
-        &old.instructions,
-        &saved.instructions,
-    );
-    scalar(&mut local.tools, &old.tools, &saved.tools);
-    scalar(&mut local.hooks, &old.hooks, &saved.hooks);
-    scalar(
-        &mut local.permission_mode,
-        &old.permission_mode,
-        &saved.permission_mode,
-    );
 }
 
 fn json(local: &mut Value, old: Option<&Value>, saved: &Value) {

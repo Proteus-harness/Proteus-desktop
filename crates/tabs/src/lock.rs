@@ -2,9 +2,8 @@
 //! when the window grows or its neighbours close, and is not split further;
 //! an unlocked one keeps its share of the room.
 
-use super::geometry::Rect;
 use super::layout::TabLayout;
-use super::size::{Size, balance, extents};
+use super::size::{Size, balance};
 use super::tree::{Axis, Child, Node, PaneId};
 
 impl TabLayout {
@@ -32,19 +31,26 @@ impl TabLayout {
         let Some((&ix, parent)) = path.split_last() else {
             return;
         };
-        let whole = Rect {
-            x: 0.,
-            y: 0.,
-            w: width,
-            h: height,
-        };
-        let Some(total) = room(&self.root, parent, whole, gap) else {
+        // Only the size along the path affects the lock, not the pane's origin.
+        let mut node = &mut self.root;
+        let (mut w, mut h) = (width, height);
+        for &at in parent {
+            let Node::Split(split) = node else {
+                return;
+            };
+            let Some(len) = split.lengths(w, h, gap).nth(at) else {
+                return;
+            };
+            match split.axis {
+                Axis::Row => w = len,
+                Axis::Column => h = len,
+            }
+            node = &mut split.children[at].node;
+        }
+        let Node::Split(split) = node else {
             return;
         };
-        let Some(split) = self.root.split_at_mut(parent) else {
-            return;
-        };
-        let lengths: Vec<_> = extents(&split.children, total).collect();
+        let lengths: Vec<_> = split.lengths(w, h, gap).collect();
         if locked {
             split.children[ix].size = Size::Fixed(lengths[ix].max(1.));
             // Someone has to take the rest: when no neighbour shares it, the
@@ -70,7 +76,7 @@ impl TabLayout {
             }
         }
         balance(&mut split.children);
-        if let Some(target) = self.root.pane_mut(pane) {
+        if let Node::Pane(target) = &mut split.children[ix].node {
             target.locked = locked;
         }
         // An empty pane that held the room of a pane now unlocked goes.
@@ -146,35 +152,4 @@ impl TabLayout {
         let (&ix, parent) = path.split_last()?;
         Some((&self.root.split_at(parent)?.children, ix))
     }
-}
-
-/// Pixels the children of the split at `path` share along its axis, inside
-/// `rect` for `node`.
-fn room(node: &Node, path: &[usize], rect: Rect, gap: f32) -> Option<f32> {
-    let Node::Split(split) = node else {
-        return None;
-    };
-    let gaps = gap * split.children.len().saturating_sub(1) as f32;
-    let total = match split.axis {
-        Axis::Row => rect.w,
-        Axis::Column => rect.h,
-    } - gaps;
-    let Some((&ix, rest)) = path.split_first() else {
-        return Some(total);
-    };
-    let lengths: Vec<_> = extents(&split.children, total).collect();
-    let offset: f32 = lengths[..ix].iter().map(|len| len + gap).sum();
-    let part = match split.axis {
-        Axis::Row => Rect {
-            x: rect.x + offset,
-            w: lengths[ix],
-            ..rect
-        },
-        Axis::Column => Rect {
-            y: rect.y + offset,
-            h: lengths[ix],
-            ..rect
-        },
-    };
-    room(&split.children.get(ix)?.node, rest, part, gap)
 }

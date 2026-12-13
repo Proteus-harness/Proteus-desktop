@@ -2,7 +2,6 @@
 import contextlib
 import errno
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -10,12 +9,11 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import Mock, patch
 
 import storage_compatibility
-from _fixture_source import fixture_code
+from _fixture_source import load_file, portable_fixture
 
 
 HERE = Path(__file__).resolve().parent
@@ -26,38 +24,13 @@ def forbidden(*args, **kwargs):
     raise AssertionError("Unexpected build, source or command execution")
 
 
-def module(name, **attributes):
-    value = types.ModuleType(name)
-    value.__dict__.update(attributes)
-    return value
-
-
 def load(name, filename):
-    spec = importlib.util.spec_from_file_location(name, HERE / filename)
-    value = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {name: value}):
-        # Keep the isolated module and current fake imports; only reuse its code.
-        exec(fixture_code(HERE / filename), vars(value))
-    return value
+    return load_file(name, HERE / filename, register=True)
 
 
 def load_portable():
-    state = load("_compatibility_state", "portable_state.py")
-    replacements = {
-        "sources": module("sources", source_resolver=forbidden, copy_tracked=forbidden),
-        "limits": module("limits", limit=forbidden),
-        "cargo_binary": module("cargo_binary", build_binary=forbidden),
-        "desktop_toolchain": module("desktop_toolchain", prepare_desktop=forbidden),
-        "portable_modules": module("portable_modules", assemble=forbidden, require_node=forbidden),
-        "portable_state": state,
-        "release_metadata": module("release_metadata", NOTICE_README="synthetic notices", TUI_NOTICE="client",
-            forge_build_environment=lambda _root: {},
-            install_component_notices=forbidden, source_record=forbidden,
-            version=forbidden, write_manifest=forbidden),
-    }
-    with patch.dict(sys.modules, replacements):
-        portable = load("_compatibility_portable", "portable.py")
-    return portable, state, replacements
+    return portable_fixture(load, "_compatibility", forbidden, require_node=forbidden,
+                            NOTICE_README="synthetic notices", TUI_NOTICE="client")
 
 
 def put(path, text="inert fixture", executable=False):
@@ -802,7 +775,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         base = self.portable.PORTABLE
         binary = base / "bin/proteus-native"
         def plan(path):
-            return self.portable._ignore_replaced_binary(path, "proteus-native")
+            return self.portable._ignore_replaced_binaries(path, ("desktop",))
         binary.chmod(0o555)
         self.assertIsNone(plan(base))
         binary.chmod(0o755)

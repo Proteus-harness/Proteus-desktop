@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 use gpui_kit::*;
+use proteus_contracts::app_protocol::http::SetConfigBuilderRequest;
 
 use super::super::{SettingsEvent, SettingsView};
 use super::{component::MODEL_TEMPLATE_UPGRADE_HOLD, in_profile};
@@ -318,6 +319,18 @@ impl SettingsView {
             return;
         }
         let request = draft.changes(&self.baseline);
+        self.submit_catalog_profile(request, replacement, saved, done, cx);
+    }
+
+    /// Capture the baseline and revision together before either catalog write.
+    pub(super) fn submit_catalog_profile(
+        &mut self,
+        request: SetConfigBuilderRequest,
+        replacement: Option<Replacement>,
+        saved: impl FnOnce(&mut App) + 'static,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let submitted_revision = self.edit_revision;
         let change = CatalogChange {
             before: self.baseline.addons.clone(),

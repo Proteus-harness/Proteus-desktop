@@ -114,7 +114,7 @@ impl Reply {
         }
         self.text = text.clone();
         self.view.update(cx, |view, cx| {
-            view.set_source(self.media_type, text, cx);
+            view.set_source(self.media_type, Arc::clone(text), cx);
         });
     }
 }
@@ -172,7 +172,7 @@ impl Replies {
         }
         let payload = Content {
             language: media_type.into(),
-            source: text.into(),
+            source: Arc::clone(text),
             context: self.body_context.for_routes(languages),
             source_revision: Some(0),
         };
@@ -419,7 +419,7 @@ mod tests {
                     let renderer = content::ContentView::test_unstarted(
                         Content {
                             language: format.into(),
-                            source: (&text).into(),
+                            source: Arc::clone(&text),
                             context: serde_json::Value::Null.into(),
                             source_revision: Some(0),
                         },

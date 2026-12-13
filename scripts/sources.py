@@ -12,6 +12,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def run_logged(args, cwd=ROOT, **kwargs):
+    command = list(map(str, args))
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, cwd=cwd, check=True, **kwargs)
+
+
 def checkout_path(build, name):
     """Return the checkout shared by dev fallback, pinned CI and release smoke."""
     return build / "sources" / name
@@ -29,19 +35,19 @@ def _run_git(args, cwd):
 
 
 @contextmanager
-def staged_checkout(destination, url, *, run=_run_git):
-    """Publish a fresh source checkout only after its initial pin was materialized."""
+def source_checkout(destination, spec, *, run=_run_git):
+    """Yield (checkout, fresh), publishing a new checkout only after success."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        yield destination, False
+        return
+    url = spec["url"]
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         staged = Path(temporary) / "checkout"
         run(["git", "init", "--quiet", "--object-format=sha1", staged], Path(temporary))
         run(["git", "remote", "add", "origin", url], staged)
-        yield staged
+        yield staged, True
         staged.rename(destination)
-
-
-def _detach(path, revision):
-    subprocess.run(["git", "checkout", "--detach", revision], cwd=path, check=True,
-                   stdout=subprocess.DEVNULL)
 
 
 def require_source_pin(name, spec):
@@ -97,24 +103,20 @@ def _resolve(name, spec, *, pinned):
             return local
     revision = require_source_pin(name, spec) if pinned else spec["rev"]
     path = checkout_path(ROOT / "build", name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists():
-        with staged_checkout(path, spec["url"]) as staged:
-            fetch_revision(staged, revision, shallow=True, pinned=pinned)
-            _detach(staged, revision)
-        return path
-    if not _commit_available(path, revision, pinned=pinned):
-        # Keep release checkouts shallow while preserving full development clones.
-        shallow = pinned and subprocess.check_output(
-            ["git", "rev-parse", "--is-shallow-repository"], cwd=path,
-        ).strip() == b"true"
-        fetch_revision(path, revision, shallow=shallow, pinned=pinned)
-    # Only the presence of a tracked change matters; filenames are not text.
-    if pinned and subprocess.check_output(
-        ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"], cwd=path,
-    ):
-        raise SystemExit(f"Tracked changes in pinned source checkout: {path}")
-    _detach(path, revision)
+    with source_checkout(path, spec) as (checkout, fresh):
+        if fresh or not _commit_available(checkout, revision, pinned=pinned):
+            # First fetch is shallow. Preserve full development clones on updates.
+            shallow = fresh or (pinned and subprocess.check_output(
+                ["git", "rev-parse", "--is-shallow-repository"], cwd=checkout,
+            ).strip() == b"true")
+            fetch_revision(checkout, revision, shallow=shallow, pinned=pinned)
+        # Only the presence of a tracked change matters; filenames are not text.
+        if pinned and not fresh and subprocess.check_output(
+            ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"], cwd=checkout,
+        ):
+            raise SystemExit(f"Tracked changes in pinned source checkout: {checkout}")
+        subprocess.run(["git", "checkout", "--detach", revision], cwd=checkout, check=True,
+                       stdout=subprocess.DEVNULL)
     return path
 
 

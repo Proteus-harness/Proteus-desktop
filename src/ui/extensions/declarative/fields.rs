@@ -177,94 +177,54 @@ impl Fields {
 
 impl DeclarativeView {
     pub(super) fn prune_fields(&mut self, root: &Node) {
+        // Keep each widget kind and its state map paired for collection and removal.
         // A native field belongs to its widget kind, not just its wire id.
-        // Borrow the tree's String by value equality, without a second length.
-        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-        enum Field<'a> {
-            RichText(&'a String),
-            Content(&'a String),
-            Input(&'a String),
-            Code(&'a String),
-            Terminal(&'a String),
-            Tree(&'a String),
-            Graph(&'a String),
-            Steps(&'a String),
-            Lanes(&'a String),
-            List(&'a String),
-            Diff(&'a String),
-            Picker(&'a String),
-            Disclosure(&'a String),
-        }
+        macro_rules! prune {
+            ($($kind:ident => $map:ident),+ $(,)?) => {{
+                #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+                enum Field<'a> { $($kind(&'a String)),+ }
 
-        let mut ids = HashSet::new();
-        let fields = &mut self.fields;
-        fields.shared_rich_text.clear();
-        fields.shared_content.clear();
-        let tracks_layout = self.layout_owner.is_some();
-        root.visit(&mut |node| {
-            // Only mounted kinds need pruning. Layout also needs to know about
-            // shared leaves on the first frame, before any field is mounted.
-            let field = match node {
-                Node::RichText { id, .. } if tracks_layout || !fields.rich_text.is_empty() => {
-                    Field::RichText(id)
-                }
-                Node::Content { id, .. } if tracks_layout || !fields.contents.is_empty() => {
-                    Field::Content(id)
-                }
-                Node::Input { id, .. } if !fields.inputs.is_empty() => Field::Input(id),
-                Node::Code { id, .. } if !fields.codes.is_empty() => Field::Code(id),
-                Node::Terminal { id, .. } if !fields.terminals.is_empty() => Field::Terminal(id),
-                Node::Tree { id, .. } if !fields.trees.is_empty() => Field::Tree(id),
-                Node::Graph { id, .. } if !fields.graphs.is_empty() => Field::Graph(id),
-                Node::Steps { id, .. } if !fields.steps.is_empty() => Field::Steps(id),
-                Node::Lanes { id, .. } if !fields.lanes.is_empty() => Field::Lanes(id),
-                Node::List { id, .. } if !fields.lists.is_empty() => Field::List(id),
-                Node::Diff { id, .. } if !fields.diffs.is_empty() => Field::Diff(id),
-                Node::Picker { id, .. } if !fields.pickers.is_empty() => Field::Picker(id),
-                Node::Disclosure { id, .. } if !fields.disclosures.is_empty() => {
-                    Field::Disclosure(id)
-                }
-                _ => return,
-            };
-            if !ids.insert(field) && tracks_layout {
-                match field {
-                    Field::RichText(id) => {
-                        fields.shared_rich_text.insert(id.clone());
+                let fields = &mut self.fields;
+                fields.shared_rich_text.clear();
+                fields.shared_content.clear();
+                let tracks_layout = self.layout_owner.is_some();
+                let mut ids = HashSet::new();
+                root.visit(&mut |node| {
+                    // Layout needs duplicate leaf ids even before the first mount.
+                    let track_leaf = tracks_layout
+                        && matches!(node, Node::RichText { .. } | Node::Content { .. });
+                    let field = match node {
+                        $(Node::$kind { id, .. } if track_leaf || !fields.$map.is_empty() => {
+                            Field::$kind(id)
+                        })+
+                        _ => return,
+                    };
+                    if !ids.insert(field) && tracks_layout {
+                        match field {
+                            Field::RichText(id) => { fields.shared_rich_text.insert(id.clone()); }
+                            Field::Content(id) => { fields.shared_content.insert(id.clone()); }
+                            _ => {}
+                        }
                     }
-                    Field::Content(id) => {
-                        fields.shared_content.insert(id.clone());
-                    }
-                    _ => {}
-                }
-            }
-        });
-        fields
-            .rich_text
-            .retain(|id, _| ids.contains(&Field::RichText(id)));
-        fields
-            .contents
-            .retain(|id, _| ids.contains(&Field::Content(id)));
-        fields
-            .inputs
-            .retain(|id, _| ids.contains(&Field::Input(id)));
-        fields.codes.retain(|id, _| ids.contains(&Field::Code(id)));
-        fields
-            .terminals
-            .retain(|id, _| ids.contains(&Field::Terminal(id)));
-        fields.trees.retain(|id, _| ids.contains(&Field::Tree(id)));
-        fields
-            .graphs
-            .retain(|id, _| ids.contains(&Field::Graph(id)));
-        fields.steps.retain(|id, _| ids.contains(&Field::Steps(id)));
-        fields.lanes.retain(|id, _| ids.contains(&Field::Lanes(id)));
-        fields.lists.retain(|id, _| ids.contains(&Field::List(id)));
-        fields.diffs.retain(|id, _| ids.contains(&Field::Diff(id)));
-        fields
-            .pickers
-            .retain(|id, _| ids.contains(&Field::Picker(id)));
-        fields
-            .disclosures
-            .retain(|id, _| ids.contains(&Field::Disclosure(id)));
+                });
+                $(fields.$map.retain(|id, _| ids.contains(&Field::$kind(id)));)+
+            }};
+        }
+        prune! {
+            RichText => rich_text,
+            Content => contents,
+            Input => inputs,
+            Code => codes,
+            Terminal => terminals,
+            Tree => trees,
+            Graph => graphs,
+            Steps => steps,
+            Lanes => lanes,
+            List => lists,
+            Diff => diffs,
+            Picker => pickers,
+            Disclosure => disclosures,
+        }
     }
 
     pub(super) fn prepare_fields(

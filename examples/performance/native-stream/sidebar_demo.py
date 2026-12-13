@@ -6,18 +6,11 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
-import subprocess
-import sys
-import time
 import uuid
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import digest, launched_executable, save, stop_native
-
-DIRECTORIES = ("control", "workspace", "other-project", "session", "home", "runtime",
-               "config", "xdg-config", "xdg-data", "xdg-cache", "empty-extensions")
+from run import hold_demo, prepare_output, run_cli, save
 
 
 def session_id(number):
@@ -112,75 +105,23 @@ def check_fixture(output):
         fixture.close()
 
 
+def _tick(output, fixture, state):
+    control = output / "control/check"
+    if control.exists():
+        control.unlink()
+        state["checks"] += 1
+        print("CHECK " + json.dumps(assert_lazy(fixture.requests, fixture.session,
+                                                fixture.errors)), flush=True)
+    record(output, fixture, state)
+
+
 def hold(args):
     fixture = SidebarFixture(args.output, secrets.token_hex(24)).start()
-    process = None
-    started = time.monotonic()
-    interrupted = False
-    env = {key: str(args.output / directory) for key, directory in (
-        ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-        ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-        ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "empty-extensions"))}
-    argv = ([str(args.native), fixture.workspace, "--origin", fixture.origin,
-             "--token", fixture.token] if args.native else None)
-    save(args.output / "launch.json", {"argv": argv, "env": env, "origin": fixture.origin,
-                                      "workspace": fixture.workspace,
-                                      "token": fixture.token})
-    state = {"status": "serving", "session": fixture.session, "origin": fixture.origin,
-             "native_verified": False, "checks": 0,
-             "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
-                               ("sidebar_demo.py", "fixture_server.py", "run.py")}}
-
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        if argv:
-            with (args.output / "native.log").open("w") as log:
-                process = subprocess.Popen(argv, env={**os.environ, **env}, stdout=log, stderr=log,
-                                           start_new_session=True)
-            state.update(pid=process.pid, launcher=str(args.native),
-                         launcher_sha256=digest(args.native))
-        print("SERVING " + json.dumps({"origin": fixture.origin, "launch": str(args.output / "launch.json"),
-                                      "instructions": "Expand MAIN, expand CHILD, search NEEDLE, clear search, "
-                                                      "open current project; never click a child row."}), flush=True)
-        while not interrupted and not (args.output / "control/stop").exists():
-            if process and process.poll() is not None:
-                raise RuntimeError(f"Native exited early ({process.returncode}); see native.log")
-            if time.monotonic() - started > args.timeout:
-                raise TimeoutError("Sidebar demo deadline reached")
-            if fixture.connected.is_set() and state["status"] == "serving":
-                if process:
-                    state.update(launched_executable(process.pid))
-                state["status"] = "connected"
-                print("READY · MAIN SSE connected; check the native window separately", flush=True)
-            control = args.output / "control/check"
-            if control.exists():
-                control.unlink()
-                state["checks"] += 1
-                print("CHECK " + json.dumps(assert_lazy(fixture.requests, fixture.session,
-                                                        fixture.errors)), flush=True)
-            record(args.output, fixture, state)
-            time.sleep(.25)
-        state["status"] = "stopped"
-    except BaseException as exc:
-        state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
-        raise
-    finally:
-        fixture.stopping.set()
-        try:
-            if process:
-                stop_native(process)
-        finally:
-            fixture.close()
-            # Failed requests remain reviewable even when the audit rejects them.
-            save(args.output / "trace.json", fixture.trace)
-            state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
-            save(args.output / "state.json", state)
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+    hold_demo(args, fixture, _tick, script="sidebar_demo.py", checks=0,
+              deadline="Sidebar demo deadline reached",
+              ready="READY · MAIN SSE connected; check the native window separately",
+              instructions="Expand MAIN, expand CHILD, search NEEDLE, clear search, "
+                           "open current project; never click a child row.")
 
 
 def main():
@@ -197,15 +138,9 @@ def main():
         if not os.access(args.native, os.X_OK):
             parser.error("--native must be executable")
     args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for directory in DIRECTORIES:
-        (args.output / directory).mkdir(mode=0o700)
+    prepare_output(args.output, scenario_dirs=("other-project", "session"))
     check_fixture(args.output) if args.check_fixture else hold(args)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError, TimeoutError, AssertionError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+    run_cli(main, AssertionError)

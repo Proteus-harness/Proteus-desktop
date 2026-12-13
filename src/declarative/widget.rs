@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
 
+pub use super::tone::{Tone, hex_color};
+
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 5_000;
 
@@ -107,21 +109,17 @@ pub enum Node {
     Select {
         id: String,
         label: String,
-        #[serde(deserialize_with = "shared_vec")]
         options: Arc<Vec<super::graph::Choice>>,
         action: String,
     },
     Graph {
         id: String,
-        #[serde(deserialize_with = "shared_vec")]
         nodes: Arc<Vec<super::graph::Node>>,
-        #[serde(deserialize_with = "shared_vec")]
         edges: Arc<Vec<super::graph::Edge>>,
         action: String,
     },
     Tree {
         id: String,
-        #[serde(deserialize_with = "shared_vec")]
         rows: Arc<Vec<super::tree::Row>>,
         action: String,
         /// Pixels per depth level.
@@ -252,13 +250,11 @@ pub enum Node {
         #[serde(default)]
         hint: Option<String>,
         // Each render captures a handle; the popup uses this exact menu snapshot.
-        #[serde(deserialize_with = "shared_vec")]
         items: Arc<Vec<super::control::MenuItem>>,
     },
     /// Native selectable HTML text; parsing Markdown belongs to the producer.
     RichText {
         id: String,
-        #[serde(deserialize_with = "rich_html")]
         html: std::sync::Arc<String>,
         /// Atomic content slots referenced by HTML `data-content` attributes.
         #[serde(default)]
@@ -298,7 +294,6 @@ pub enum Node {
     /// Read-only unified lines. Metadata keeps non-text files visible too.
     Diff {
         id: String,
-        #[serde(deserialize_with = "document_patch")]
         patch: std::sync::Arc<String>,
         #[serde(default)]
         files: Vec<crate::diff::FileInfo>,
@@ -394,7 +389,6 @@ pub enum Node {
     },
     Table {
         columns: Vec<String>,
-        #[serde(deserialize_with = "shared_vec")]
         rows: Arc<Vec<Vec<String>>>,
         #[serde(default)]
         filterable: bool,
@@ -488,14 +482,6 @@ pub struct Segment {
 
 const MAX_CELLS: usize = 2_000;
 
-/// Parses `#rrggbb` into `0xrrggbb`.
-pub fn hex_color(color: &str) -> Option<u32> {
-    let hex = color.strip_prefix('#')?;
-    (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(hex, 16).ok())
-        .flatten()
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -512,58 +498,6 @@ pub enum Gap {
     Small,
     Medium,
     Large,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tone {
-    #[default]
-    Default,
-    Muted,
-    Accent,
-    Success,
-    Warning,
-    Danger,
-    /// `#rrggbb` from the process.
-    Color(u32),
-}
-
-impl<'de> Deserialize<'de> for Tone {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ToneVisitor;
-
-        impl serde::de::Visitor<'_> for ToneVisitor {
-            type Value = Result<Tone, String>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a string")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
-                Ok(match name {
-                    "default" => Ok(Tone::Default),
-                    "muted" => Ok(Tone::Muted),
-                    "accent" => Ok(Tone::Accent),
-                    "success" => Ok(Tone::Success),
-                    "warning" => Ok(Tone::Warning),
-                    "danger" => Ok(Tone::Danger),
-                    color => hex_color(color).map(Tone::Color).ok_or_else(|| {
-                        format!("tone {color:?} is neither a tone name nor #rrggbb")
-                    }),
-                })
-            }
-
-            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-                let name = std::str::from_utf8(bytes)
-                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self))?;
-                self.visit_str(name)
-            }
-        }
-
-        // As before, a malformed tone is reported after reading the string.
-        deserializer
-            .deserialize_str(ToneVisitor)?
-            .map_err(serde::de::Error::custom)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -625,13 +559,6 @@ pub struct PickerChoice {
     pub group: Option<String>,
 }
 
-/// Decode the original required array into storage shared by native views.
-fn shared_vec<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> std::result::Result<Arc<Vec<T>>, D::Error> {
-    Vec::deserialize(d).map(Arc::new)
-}
-
 fn search_placeholder() -> String {
     "Поиск…".into()
 }
@@ -641,13 +568,6 @@ fn no_matches() -> String {
 
 fn hundred() -> f64 {
     100.
-}
-
-/// Decode the original required patch string, then share its backing with the document.
-fn document_patch<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<std::sync::Arc<String>, D::Error> {
-    String::deserialize(d).map(std::sync::Arc::new)
 }
 
 fn one() -> usize {
@@ -668,13 +588,6 @@ fn yes() -> bool {
 
 fn muted() -> Tone {
     Tone::Muted
-}
-
-/// Decode the same required HTML string and share it with the native update guard.
-fn rich_html<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<std::sync::Arc<String>, D::Error> {
-    String::deserialize(d).map(std::sync::Arc::new)
 }
 
 impl Node {

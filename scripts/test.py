@@ -29,8 +29,11 @@ CARGO_BUILD_FLAGS = frozenset({
 HEADLESS_FLAGS = CARGO_BUILD_FLAGS | {"--lib", "--doc", "--no-run", "--no-fail-fast"}
 
 
-def short_package_tail(arg):
-    """Find Cargo's -p after simple -q/-r/-v flags, without consuming its value."""
+def package_tail(arg):
+    """Return the suffix of a package flag, empty for a separate operand, None otherwise."""
+    if arg == "--package" or arg.startswith("--package="):
+        return arg.removeprefix("--package")
+    # Cargo allows -p after a cluster of simple -q/-r/-v flags.
     if not arg.startswith("-"):
         return None
     cluster = arg[1:].lstrip("qrv")
@@ -63,21 +66,18 @@ def headless_only(args):
     Unknown options and any broader/foreign selection retain the full gate.
     This is a package check, not a replacement for workspace qualification.
     """
-    packages = []
+    package_selected = False
     filters = 0
     integration = False
     arguments = iter(args)
     for arg in arguments:
         option, separator, value = arg.partition("=")
-        short = short_package_tail(arg)
-        package_value_follows = arg == "--package" or short == ""
-        if package_value_follows:
-            package = next(arguments, "")
-            if not package or package.startswith("-"):
+        tail = package_tail(arg)
+        if tail is not None:
+            package = tail.removeprefix("=") if tail else next(arguments, "")
+            if package not in HEADLESS_PACKAGES:
                 return False
-            packages.append(package)
-        elif option == "--package" and separator:
-            packages.append(value)
+            package_selected = True
         elif option == "--test":
             if not separator:
                 value = next(arguments, "")
@@ -86,17 +86,13 @@ def headless_only(args):
             if integration or not value.isidentifier():
                 return False
             integration = True
-        elif short is not None:
-            packages.append(short.removeprefix("="))
-        elif arg in HEADLESS_FLAGS:
-            pass
-        elif neutral_build_option(arg, arguments):
-            pass
+        elif arg in HEADLESS_FLAGS or neutral_build_option(arg, arguments):
+            continue
         elif not arg.startswith("-") and arg and not filters:
             filters += 1
         else:
             return False
-    return bool(packages) and all(package in HEADLESS_PACKAGES for package in packages)
+    return package_selected
 
 
 def runner_options(args):
@@ -133,10 +129,9 @@ def conformance_args(args):
 
 def explicit_selection(args):
     """Cargo owns package/manifest selection; never widen an explicit request."""
-    # Cargo accepts clusters such as -vp and -rqp=package: q/r/v take no value.
-    return any(arg in ("--package", "--workspace", "--all", "--manifest-path")
-               or arg.startswith(("--package=", "--manifest-path="))
-               or short_package_tail(arg) is not None
+    return any(arg in ("--workspace", "--all", "--manifest-path")
+               or arg.startswith("--manifest-path=")
+               or package_tail(arg) is not None
                for arg in args)
 
 

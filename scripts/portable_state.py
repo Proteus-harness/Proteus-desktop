@@ -1,5 +1,4 @@
 """Ready-package validation, provenance and component staging; no builds."""
-import hashlib
 import json
 import os
 import shutil
@@ -111,12 +110,12 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
         ) from error
 
     if desktop_update is not None:
-        protocols, requirements = _extension_compatibility(extension_specs)
-        desktop = desktop_compatibility(desktop_update)
-        if protocols != {desktop["desktop_protocol"]}:
-            raise SystemExit("Ready extensions use another protocol; explicitly select "
-                             "--components desktop extensions (no components are rebuilt automatically)")
-        verify_feature_requirements(requirements, desktop["desktop_features"])
+        _verify_extensions(
+            record, extension_specs,
+            "Ready extensions use another protocol; explicitly select "
+            "--components desktop extensions (no components are rebuilt automatically)",
+            desktop_update=desktop_update,
+        )
     if verify_compatibility or retain_desktop:
         # Keep repair possible, but do not build unrelated components when
         # their retained launcher is already missing its migration helper.
@@ -125,7 +124,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
             raise SystemExit("Packaged Desktop requires nonempty share/settings-migration.py; "
                              "include desktop in --components to restore it")
     if verify_compatibility:
-        _verify_extensions_for_record(
+        _verify_extensions(
             record, extension_specs,
             "Packaged extensions use another protocol than the packaged Desktop; select compatible Desktop and extensions",
         )
@@ -137,12 +136,18 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
     return record
 
 
-def _extension_specs(directory):
-    for path in directory.glob("*/extension.json"):
-        yield path, json.loads(path.read_text())
+def _verify_extensions(record, specs, mismatch, *, desktop_update=None):
+    # Retained Desktop provenance must be valid before reading replacement
+    # manifests. Rebuilding Desktop can repair it; use the new contract instead.
+    if desktop_update is None:
+        protocol = record.get("desktop_protocol")
+        if protocol is None:
+            raise SystemExit("Ready Desktop has no protocol provenance; explicitly rebuild Desktop first")
+        try:
+            validate_extension_protocol(protocol)
+        except ValueError as error:
+            raise SystemExit(f"Invalid ready Desktop provenance: {error}; explicitly rebuild Desktop first") from error
 
-
-def _extension_compatibility(specs):
     protocols = set()
     requirements = []
     for path, manifest in specs:
@@ -151,30 +156,18 @@ def _extension_compatibility(specs):
         except ValueError as error:
             raise SystemExit(f"Extension {path.parent.name}: {error}.") from error
         requirements.append((path, manifest.get("required_features", [])))
-    return protocols, requirements
 
-
-def _required_desktop_protocol(record):
-    protocol = record.get("desktop_protocol")
-    if protocol is None:
-        raise SystemExit("Ready Desktop has no protocol provenance; explicitly rebuild Desktop first")
-    try:
-        return validate_extension_protocol(protocol)
-    except ValueError as error:
-        raise SystemExit(f"Invalid ready Desktop provenance: {error}; explicitly rebuild Desktop first") from error
-
-
-def _verify_extensions_for_record(record, specs, mismatch):
-    expected = _required_desktop_protocol(record)
-    protocols, requirements = _extension_compatibility(specs)
-    if protocols != {expected}:
+    if desktop_update is not None:
+        record = desktop_compatibility(desktop_update)
+    if protocols != {record["desktop_protocol"]}:
         raise SystemExit(mismatch)
     verify_feature_requirements(requirements, record.get("desktop_features"))
 
 
 def verify_extension_source(extensions, record):
-    _verify_extensions_for_record(
-        record, _extension_specs(source_packages(extensions)),
+    manifests = source_packages(extensions).glob("*/extension.json")
+    _verify_extensions(
+        record, ((path, json.loads(path.read_text())) for path in manifests),
         "Selected extensions use another protocol than the ready Desktop; explicitly select --components desktop extensions",
     )
 
@@ -184,11 +177,8 @@ def binary_hashes(stage, module_digests):
     result = {}
     for program in binary_paths(stage):
         key = program.name if program.parent == stage / "bin" else str(program.relative_to(stage))
-        if program in module_digests:
-            result[key] = module_digests[program]
-        else:
-            with program.open("rb") as stream:
-                result[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+        result[key] = (module_digests[program] if program in module_digests
+                       else package_record.file_sha256(program))
     return result
 
 

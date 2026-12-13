@@ -272,20 +272,9 @@ impl Transcript {
         text: &str,
         images: Vec<ImageRef>,
     ) -> Change {
-        self.stop_streaming();
-        let key = self.allocate_key();
-        self.entries.push(Entry {
-            key,
-            message_id,
-            role: Role::User,
-            text: text.into(),
-            images,
-            tool: None,
-            subagent: None,
-            turn_metrics: None,
-            streaming: false,
-            time: None,
-        });
+        let mut row = self.begin_live_row(Role::User, message_id, text);
+        row.images = images;
+        self.entries.push(row);
         Change::Pushed
     }
 
@@ -390,28 +379,17 @@ impl Transcript {
                 description,
                 child_thread_id,
             } => {
-                self.stop_streaming();
-                let key = self.allocate_key();
-                self.entries.push(Entry {
-                    key,
-                    message_id: None,
-                    role: Role::System,
-                    text: "".into(),
-                    images: Vec::new(),
-                    tool: None,
-                    subagent: Some(Arc::new(AppTranscriptSubagent {
-                        child_thread_id: child_thread_id.to_string(),
-                        session: None,
-                        role: role.clone(),
-                        description: description.clone(),
-                        status: "running".to_owned(),
-                        iterations: None,
-                        tools: Vec::new(),
-                    })),
-                    turn_metrics: None,
-                    streaming: false,
-                    time: None,
-                });
+                let mut row = self.begin_live_row(Role::System, None, "");
+                row.subagent = Some(Arc::new(AppTranscriptSubagent {
+                    child_thread_id: child_thread_id.to_string(),
+                    session: None,
+                    role: role.clone(),
+                    description: description.clone(),
+                    status: "running".to_owned(),
+                    iterations: None,
+                    tools: Vec::new(),
+                }));
+                self.entries.push(row);
                 Change::Pushed
             }
             Event::SubagentSessionBound {
@@ -419,16 +397,9 @@ impl Transcript {
                 session_id,
                 session_dir,
             } => {
-                let child = child_thread_id.to_string();
-                let Some(index) = self.entries.iter().rposition(|entry| {
-                    entry
-                        .subagent
-                        .as_ref()
-                        .is_some_and(|agent| agent.child_thread_id == child)
-                }) else {
+                let Some((index, subagent)) = self.child_cards_mut(*child_thread_id).next() else {
                     return Change::None;
                 };
-                let subagent = self.entries[index].subagent.as_mut().unwrap();
                 Arc::make_mut(subagent).session =
                     Some(proteus_contracts::app_protocol::AppSubagentSession {
                         session_id: *session_id,
@@ -442,19 +413,9 @@ impl Transcript {
                 child_thread_id,
                 ..
             } => {
-                let child = child_thread_id.to_string();
-                let Some(index) = self.entries.iter().rposition(|entry| {
-                    entry
-                        .subagent
-                        .as_ref()
-                        .is_some_and(|subagent| subagent.child_thread_id == child)
-                }) else {
+                let Some((index, subagent)) = self.child_cards_mut(*child_thread_id).next() else {
                     return Change::None;
                 };
-                let subagent = self.entries[index]
-                    .subagent
-                    .as_mut()
-                    .expect("subagent entry");
                 let subagent = Arc::make_mut(subagent);
                 subagent.status = status.clone();
                 subagent.iterations = Some(*iterations);
@@ -543,34 +504,27 @@ impl Transcript {
         if !completed {
             self.text_work.delta_row_replacements += 1;
         }
-        self.stop_streaming();
-        let key = self.allocate_key();
-        self.entries.push(Entry {
-            key,
-            message_id: Some(message_id),
-            role: Role::Assistant,
-            text: text.into(),
-            images: Vec::new(),
-            tool: None,
-            subagent: None,
-            turn_metrics: None,
-            streaming: !completed,
-            time: None,
-        });
+        let mut row = self.begin_live_row(Role::Assistant, Some(message_id), text);
+        row.streaming = !completed;
+        self.entries.push(row);
         Change::Pushed
     }
 
-    fn subagent_index(&self, thread_id: ThreadId) -> Option<usize> {
-        if self.turn_thread == Some(thread_id) {
-            return None;
-        }
-        let thread = thread_id.to_string();
-        self.entries.iter().rposition(|entry| {
-            entry
-                .subagent
-                .as_ref()
-                .is_some_and(|subagent| subagent.child_thread_id == thread)
-        })
+    /// Newest first. Lifecycle events target the latest card; a late tool
+    /// update may belong to an older card for the same child.
+    fn child_cards_mut(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> impl Iterator<Item = (usize, &mut Arc<AppTranscriptSubagent>)> {
+        let child = thread_id.to_string();
+        self.entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .filter_map(move |(index, row)| {
+                let card = row.subagent.as_mut()?;
+                (card.child_thread_id == child).then_some((index, card))
+            })
     }
 
     fn request_tool(
@@ -578,11 +532,9 @@ impl Transcript {
         thread_id: ThreadId,
         prepare_tool: impl FnOnce() -> AppTranscriptTool,
     ) -> Change {
-        if let Some(index) = self.subagent_index(thread_id) {
-            let subagent = self.entries[index]
-                .subagent
-                .as_mut()
-                .expect("subagent entry");
+        if self.turn_thread != Some(thread_id)
+            && let Some((index, subagent)) = self.child_cards_mut(thread_id).next()
+        {
             if subagent.status != "running" {
                 return Change::None;
             }
@@ -596,20 +548,9 @@ impl Transcript {
             return Change::None;
         }
         let tool = prepare_tool();
-        self.stop_streaming();
-        let key = self.allocate_key();
-        self.entries.push(Entry {
-            key,
-            message_id: None,
-            role: Role::System,
-            text: "".into(),
-            images: Vec::new(),
-            tool: Some(Arc::new(tool)),
-            subagent: None,
-            turn_metrics: None,
-            streaming: false,
-            time: None,
-        });
+        let mut row = self.begin_live_row(Role::System, None, "");
+        row.tool = Some(Arc::new(tool));
+        self.entries.push(row);
         Change::Pushed
     }
 
@@ -620,16 +561,8 @@ impl Transcript {
         update: impl FnOnce(&mut AppTranscriptTool),
     ) -> Change {
         if self.turn_thread != Some(thread_id) {
-            let child = thread_id.to_string();
             let mut child_has_card = false;
-            for (index, row) in self.entries.iter_mut().enumerate().rev() {
-                let Some(card) = row
-                    .subagent
-                    .as_mut()
-                    .filter(|card| card.child_thread_id == child)
-                else {
-                    continue;
-                };
+            for (index, card) in self.child_cards_mut(thread_id) {
                 child_has_card = true;
                 if let Some(tool) = card.tools.iter().rposition(|tool| tool.call_id == call_id) {
                     // Late updates still belong to an existing card after the child ends.
@@ -652,9 +585,28 @@ impl Transcript {
         Change::None
     }
 
-    fn stop_streaming(&mut self) {
+    /// Finish previous streams before starting a live row. Snapshot,
+    /// compaction and external rows keep their own streaming rules.
+    fn begin_live_row(
+        &mut self,
+        role: Role,
+        message_id: Option<MessageId>,
+        text: impl Into<Arc<str>>,
+    ) -> Entry {
         for entry in &mut self.entries {
             entry.streaming = false;
+        }
+        Entry {
+            key: self.allocate_key(),
+            message_id,
+            role,
+            text: text.into(),
+            images: Vec::new(),
+            tool: None,
+            subagent: None,
+            turn_metrics: None,
+            streaming: false,
+            time: None,
         }
     }
 
@@ -940,7 +892,7 @@ pub(crate) use text_run::{TextRun, TextRunOutcome};
 pub(crate) use cache::incoming_bytes;
 pub use cache::window_changes;
 
-pub(crate) use chains::{ToolGroup, tool_chain_key, tool_group, tool_run};
+pub(crate) use chains::{ToolGroup, foldable_tool, tool_chain_key, tool_group, tool_run};
 pub use chains::{affected_rows, tool_chain};
 
 #[cfg(test)]

@@ -6,18 +6,13 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
-import subprocess
-import sys
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import digest, launched_executable, save, stop_native
+from run import hold_demo, prepare_output, run_cli, save
 
-DIRECTORIES = ("control", "workspace", "session", "child-A", "child-B", "home", "runtime",
-               "config", "xdg-config", "xdg-data", "xdg-cache", "empty-extensions")
 CHILD_IDS = {"A": "00000000-0000-0000-0000-0000000000a1",
              "B": "00000000-0000-0000-0000-0000000000b1"}
 THREAD_IDS = {"A": "00000000-0000-0000-0000-0000000000a2",
@@ -261,81 +256,34 @@ def check_fixture(output):
         fixture.close()
 
 
+def _tick(output, fixture, state):
+    for name, action in (("bindA", fixture.bind_a), ("appendA", fixture.append_a)):
+        control = output / "control" / name
+        if control.exists():
+            control.unlink()
+            action()
+            print("APPLIED " + name, flush=True)
+    control = output / "control/finishA"
+    if control.exists():
+        control.unlink()
+        fixture.finish_a()
+        print("FINISHED A · child append and parent event emitted", flush=True)
+    for name in ("check-unopened", "check", "check-repeat", "check-refresh-A", "check-refresh-B"):
+        control = output / "control" / name
+        if control.exists():
+            control.unlink()
+            previous_check = state["checks"][-1] if state["checks"] else None
+            checkpoint = fixture.checkpoint(name, previous_check)
+            state["checks"].append(checkpoint)
+            print("CHECK " + json.dumps(checkpoint), flush=True)
+    record(output, fixture, state)
+
+
 def hold(args):
     fixture = SubagentFixture(args.output, secrets.token_hex(24), deferred_a=args.deferred_a).start()
-    process = None
-    started = time.monotonic()
-    interrupted = False
-    env = {key: str(args.output / directory) for key, directory in (
-        ("HOME", "home"), ("PROTEUS_HOME", "runtime"), ("PROTEUS_CONFIG_HOME", "config"),
-        ("XDG_CONFIG_HOME", "xdg-config"), ("XDG_DATA_HOME", "xdg-data"),
-        ("XDG_CACHE_HOME", "xdg-cache"), ("PROTEUS_EXTENSIONS_DIR", "empty-extensions"))}
-    argv = ([str(args.native), fixture.workspace, "--origin", fixture.origin,
-             "--token", fixture.token] if args.native else None)
-    save(args.output / "launch.json", {"argv": argv, "env": env, "origin": fixture.origin,
-                                      "workspace": fixture.workspace, "token": fixture.token})
-    state = {"status": "serving", "session": fixture.session, "origin": fixture.origin,
-             "native_verified": False, "checks": [],
-             "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
-                               ("subagent_demo.py", "fixture_server.py", "run.py")}}
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        if argv:
-            with (args.output / "native.log").open("w") as log:
-                process = subprocess.Popen(argv, env={**os.environ, **env}, stdout=log, stderr=log,
-                                           start_new_session=True)
-            state.update(pid=process.pid, launcher=str(args.native), launcher_sha256=digest(args.native))
-        print("SERVING " + json.dumps({"origin": fixture.origin, "launch": str(args.output / "launch.json")}), flush=True)
-        while not interrupted and not (args.output / "control/stop").exists():
-            if process and process.poll() is not None:
-                raise RuntimeError(f"Native exited early ({process.returncode}); see native.log")
-            if time.monotonic() - started > args.timeout:
-                raise TimeoutError("Subagent demo deadline reached")
-            if fixture.connected.is_set() and state["status"] == "serving":
-                if process:
-                    state.update(launched_executable(process.pid))
-                state["status"] = "connected"
-                print("READY · parent SSE connected; check the native window separately", flush=True)
-            for name, action in (("bindA", fixture.bind_a), ("appendA", fixture.append_a)):
-                control = args.output / "control" / name
-                if control.exists():
-                    control.unlink()
-                    action()
-                    print("APPLIED " + name, flush=True)
-            control = args.output / "control/finishA"
-            if control.exists():
-                control.unlink()
-                fixture.finish_a()
-                print("FINISHED A · child append and parent event emitted", flush=True)
-            for name in ("check-unopened", "check", "check-repeat", "check-refresh-A", "check-refresh-B"):
-                control = args.output / "control" / name
-                if control.exists():
-                    control.unlink()
-                    previous_check = state["checks"][-1] if state["checks"] else None
-                    checkpoint = fixture.checkpoint(name, previous_check)
-                    state["checks"].append(checkpoint)
-                    print("CHECK " + json.dumps(checkpoint), flush=True)
-            record(args.output, fixture, state)
-            time.sleep(.25)
-        state["status"] = "stopped"
-    except BaseException as exc:
-        state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
-        raise
-    finally:
-        fixture.stopping.set()
-        try:
-            if process:
-                stop_native(process)
-        finally:
-            fixture.close()
-            save(args.output / "trace.json", fixture.trace)
-            state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
-            save(args.output / "state.json", state)
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+    hold_demo(args, fixture, _tick, script="subagent_demo.py", checks=[],
+              deadline="Subagent demo deadline reached",
+              ready="READY · parent SSE connected; check the native window separately")
 
 
 def main():
@@ -354,15 +302,9 @@ def main():
         if not os.access(args.native, os.X_OK):
             parser.error("--native must be executable")
     args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for directory in DIRECTORIES:
-        (args.output / directory).mkdir(mode=0o700)
+    prepare_output(args.output, scenario_dirs=("session", "child-A", "child-B"))
     check_fixture(args.output) if args.check_fixture else hold(args)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, RuntimeError, ValueError, TimeoutError, AssertionError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
-        sys.exit(1)
+    run_cli(main, AssertionError)

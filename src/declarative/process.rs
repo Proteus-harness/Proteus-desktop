@@ -439,7 +439,7 @@ impl Process {
                 .as_mut()
                 .map(|content| std::mem::replace(&mut content.source, "".into()));
             let estimate = io::encoded_size(&message)?;
-            let raw = source.as_ref().map_or(0, |source| source.as_str().len());
+            let raw = source.as_ref().map_or(0, |source| source.len());
             if let Outgoing::Render {
                 content: Some(content),
                 ..

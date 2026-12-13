@@ -1,5 +1,5 @@
 use super::control::MenuItem;
-use super::widget::Tone;
+use super::tone::Tone;
 use serde::Deserialize;
 use std::sync::Arc;
 

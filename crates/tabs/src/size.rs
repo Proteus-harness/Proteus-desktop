@@ -1,19 +1,8 @@
 //! How a child of a split claims its room: a share of what fixed children
 //! leave, or a fixed number of pixels that resizing the window keeps.
 
-use serde::{Deserialize, Serialize};
-
-use super::tree::Child;
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Size {
-    /// Share of the room left by fixed children: the weight over the sum of
-    /// the weights.
-    Weight(f32),
-    /// Pixels along the split's axis.
-    Fixed(f32),
-}
+use super::shape::Child;
+pub use super::shape::Size;
 
 impl Size {
     pub fn is_valid(self) -> bool {

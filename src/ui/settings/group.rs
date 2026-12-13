@@ -52,9 +52,9 @@ impl SettingsView {
         scope: &str,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
+        let render = |field: &ConfigField| self.render_field(&path_of(&field.key), field, cx);
         let mut rows = Vec::new();
-        for section in field_sections(fields) {
-            let section_scope = section_scope(scope, section.fields[0]);
+        for mut section in field_sections(fields) {
             if let Some(metadata) = section.metadata
                 && (section.fields.iter().any(|field| !field.advanced)
                     || matches!(section.fields.as_slice(), [field]
@@ -62,14 +62,23 @@ impl SettingsView {
                             || adds_context(&metadata.description, &field.description)))
             {
                 rows.push(section_heading(metadata, cx));
+                // The visible heading owns the caption, not the disclosure below it.
+                section.metadata = None;
             }
-            rows.extend(self.section_rows(
-                &section.fields,
-                &path_of,
-                &section_scope,
-                section.metadata,
-                cx,
-            ));
+            // Emit ordinary fields directly and keep the rest in declaration order.
+            let fields = &mut section.fields;
+            rows.extend(fields.extract_if(.., |field| !field.advanced).map(render));
+            match fields.as_slice() {
+                [] => {}
+                [field] => rows.push(render(field)),
+                [first, ..] => rows.push(self.advanced_group(
+                    format!("advanced:{}", section_scope(scope, first)),
+                    fields,
+                    section.metadata,
+                    &path_of,
+                    cx,
+                )),
+            }
         }
         let extra: Vec<&str> = object
             .and_then(Value::as_object)
@@ -90,90 +99,55 @@ impl SettingsView {
         rows
     }
 
-    fn section_rows(
+    fn advanced_group(
         &self,
+        key: String,
         fields: &[&ConfigField],
-        path_of: &impl Fn(&str) -> FieldPath,
-        scope: &str,
         metadata: Option<&ConfigSection>,
+        path_of: &impl Fn(&str) -> FieldPath,
         cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let field_row = |field: &&ConfigField| self.render_field(&path_of(&field.key), field, cx);
-        let mut rows: Vec<AnyElement> = fields
-            .iter()
-            .filter(|field| !field.advanced)
-            .map(field_row)
-            .collect();
-        let advanced: Vec<_> = fields.iter().filter(|field| field.advanced).collect();
-        if advanced.len() == 1 {
-            rows.push(field_row(advanced[0]));
-            return rows;
-        }
-        if !advanced.is_empty() {
-            let key = format!("advanced:{scope}");
-            let open = self.is_open(&key);
-            let changed = advanced.iter().any(|field| {
-                let path = path_of(&field.key);
-                self.draft.value(&path) != self.baseline.value(&path)
-            });
-            let advanced_count = advanced.len();
-            // The divider under the toggle is part of the revealed rows, so
-            // nothing is left over once they close.
-            let content = self.reveal(&key, cx, || {
-                nested(
-                    v_flex()
-                        .children(
-                            metadata
-                                .filter(|metadata| {
-                                    advanced_count == fields.len()
-                                        && !metadata.description.is_empty()
-                                })
-                                .map(|metadata| note(metadata.description.clone(), cx)),
-                        )
-                        .children(
-                            advanced
-                                .into_iter()
-                                .map(|field| div().row_rule(cx).child(field_row(field))),
-                        ),
-                )
-                .into_any_element()
-            });
-            let view = cx.weak_entity();
-            let toggle_key = key.clone();
-            rows.push(
-                nested_group(
-                    disclosure(
-                        hashed_id("params-advanced", &key),
-                        open,
-                        described(
-                            hashed_id("params-advanced-title", &key),
-                            if advanced_count == fields.len() {
-                                metadata
-                                    .map(|metadata| metadata.title.clone())
-                                    .unwrap_or_else(|| format!("Дополнительно · {advanced_count}"))
-                            } else {
-                                format!("Дополнительно · {advanced_count}")
-                            }
-                            .into(),
-                            metadata
-                                .filter(|_| advanced_count == fields.len())
-                                .map(|metadata| metadata.description.clone().into()),
-                            None,
-                            cx,
-                        ),
-                        changed,
-                        move |cx| {
-                            let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-                        },
-                        cx,
-                    ),
-                    content,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        rows
+    ) -> AnyElement {
+        let open = self.is_open(&key);
+        let changed = fields.iter().any(|field| {
+            let path = path_of(&field.key);
+            self.draft.value(&path) != self.baseline.value(&path)
+        });
+        // The divider belongs to the revealed rows, not the closed header.
+        let content = self.reveal(&key, cx, || {
+            nested(
+                v_flex()
+                    .children(
+                        metadata
+                            .filter(|section| !section.description.is_empty())
+                            .map(|section| note(section.description.clone(), cx)),
+                    )
+                    .children(fields.iter().map(|field| {
+                        div()
+                            .row_rule(cx)
+                            .child(self.render_field(&path_of(&field.key), field, cx))
+                    })),
+            )
+            .into_any_element()
+        });
+        let title = metadata
+            .map(|section| section.title.clone())
+            .unwrap_or_else(|| format!("Дополнительно · {}", fields.len()));
+        let label = described(
+            hashed_id("params-advanced-title", &key),
+            title.into(),
+            metadata.map(|section| section.description.clone().into()),
+            None,
+            cx,
+        );
+        let header = disclosure(
+            hashed_id("params-advanced", &key),
+            open,
+            label,
+            changed,
+            Self::toggler(key, cx),
+            cx,
+        );
+        nested_group(header, content, cx)
     }
 
     /// Object field: a header that folds its nested fields and resets them
@@ -205,8 +179,7 @@ impl SettingsView {
                 cx,
             )
         });
-        let view = cx.weak_entity();
-        let toggle_key = key.clone();
+        let toggle = Self::toggler(key.clone(), cx);
         let header = kit::disclosure_header(
             hashed_id("group", path),
             kit::DisclosureDensity::Settings,
@@ -235,9 +208,7 @@ impl SettingsView {
         })
         .children(self.required_field_hint(path, field, value, cx))
         .when(changed, |title| title.child(changed_dot(cx)))
-        .on_click(move |_, _, cx| {
-            let _ = view.update(cx, |this, cx| this.toggle_open(&toggle_key, cx));
-        });
+        .on_click(move |_, _, cx| toggle(cx));
         let content = self.reveal(&key, cx, || {
             let rows = self.field_rows(fields, |key| path.child(key), value, &scope, cx);
             v_flex().children(rows).into_any_element()

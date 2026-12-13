@@ -214,8 +214,6 @@ impl SettingsView {
                         let copied = command.clone();
                         let key = format!("catalog-build-{}-{}", item.source.key(), entry.id);
                         let open = self.is_open(&key);
-                        let owner = cx.weak_entity();
-                        let toggle_key = key.clone();
                         v_flex()
                             .gap_2()
                             .children((!source.requirements.is_empty()).then(|| {
@@ -233,11 +231,7 @@ impl SettingsView {
                                     open,
                                     "Команда сборки",
                                     false,
-                                    move |cx| {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.toggle_open(&toggle_key, cx)
-                                        });
-                                    },
+                                    Self::toggler(key.clone(), cx),
                                     cx,
                                 ),
                                 self.reveal(&key, cx, || {

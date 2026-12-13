@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use crate::conversations::ConversationSummary;
@@ -83,7 +82,6 @@ pub struct Workspace {
     target: Target,
     pub(super) codex_catalog_loading: bool,
     pub(super) codex_catalogs: HashMap<PathBuf, super::chats::CodexCatalog>,
-    pub(super) codex_models: Arc<[crate::agents::codex::Model]>,
     pub(super) layout: TabLayout,
     pub(super) spaces: ChatSpaces,
     parked_spaces: HashMap<Option<String>, spaces::SpaceViews>,
@@ -332,7 +330,6 @@ impl Workspace {
             target,
             codex_catalog_loading: false,
             codex_catalogs: HashMap::new(),
-            codex_models: Default::default(),
             layout,
             spaces,
             parked_spaces: HashMap::new(),
@@ -403,7 +400,6 @@ impl Workspace {
                 if let Some(service) = boot.codex {
                     self.windows.set_codex(service, cx);
                 }
-                self.replace_codex_models(boot.codex_models);
                 self.startup_streams = boot.streams;
                 self.sessions = boot.sessions;
                 self.session_projects = boot.projects;
@@ -416,7 +412,7 @@ impl Workspace {
                         let key = crate::tabs::ChatKey::Codex(opened.handle.thread_id().to_owned());
                         self.select_chat_space(&key, cx);
                     }
-                    self.insert_codex_chat(opened, is_new, window, cx);
+                    self.insert_codex_chat(opened, boot.codex_models.clone(), is_new, window, cx);
                 }
                 for (id, message) in boot.codex_failed {
                     self.fail_chat_resume(&id, message.clone(), cx);

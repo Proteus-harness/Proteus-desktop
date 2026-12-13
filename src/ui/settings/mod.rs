@@ -128,9 +128,9 @@ pub struct SettingsView {
     fonts: fonts::Fonts,
     catalogs: catalog::State,
     workspace: WeakEntity<crate::ui::workspace::Workspace>,
-    extension_view: Option<(String, crate::ui::extensions::SurfaceView)>,
+    extension_view: extension::SurfaceSlot,
     /// On-demand, synthetic preview; dropped after collapse or navigation.
-    extension_preview: Option<(String, crate::ui::extensions::SurfaceView)>,
+    extension_preview: extension::SurfaceSlot,
     /// One packaged skill, read only after an explicit settings action.
     extension_instructions: Option<extension_instructions::Instructions>,
     /// Result of the last extension install or removal.
@@ -442,6 +442,14 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Toggle this disclosure without keeping the settings view alive.
+    fn toggler(key: impl AsRef<str> + 'static, cx: &Context<Self>) -> impl Fn(&mut App) + 'static {
+        let view = cx.weak_entity();
+        move |cx| {
+            let _ = view.update(cx, |this, cx| this.toggle_open(key.as_ref(), cx));
+        }
+    }
+
     fn toggle_open(&mut self, key: &str, cx: &mut Context<Self>) {
         let open = !self.open.remove(key);
         if open {
@@ -515,58 +523,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.disclosures.retain_open(&self.open);
         self.release_closed_instructions(cx);
-        let extension = match &self.page {
-            PageId::Extension(id) => crate::ui::extensions::find(id).filter(|entry| {
-                entry.manifest.surfaces.page.is_some()
-                    && (crate::ui::extensions::page_embedded(entry)
-                        || crate::ui::extensions::is_enabled(id, cx))
-            }),
-            _ => None,
-        };
-        if let Some(extension) = extension {
-            if self
-                .extension_view
-                .as_ref()
-                .is_none_or(|(id, _)| id != extension.id())
-            {
-                let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id());
-                self.extension_view = Some((
-                    extension.id().to_owned(),
-                    crate::ui::extensions::build_page(host, window, cx),
-                ));
-            }
-        } else {
-            self.extension_view = None;
-        }
-        let preview = match &self.page {
-            PageId::Extension(id) => crate::ui::extensions::find(id).filter(|entry| {
-                let key = extension::preview_key(id);
-                let open = self.is_open(&key);
-                entry.manifest.surfaces.preview.is_some()
-                    && (open
-                        || (self
-                            .extension_preview
-                            .as_ref()
-                            .is_some_and(|(old, _)| old == id)
-                            && crate::ui::motion::moving(&reveal_key(&key), open, cx)))
-            }),
-            _ => None,
-        };
-        if let Some(extension) = preview {
-            if self
-                .extension_preview
-                .as_ref()
-                .is_none_or(|(id, _)| id != extension.id())
-            {
-                let host = crate::ui::extensions::Host::new(self.workspace.clone(), extension.id());
-                self.extension_preview = Some((
-                    extension.id().to_owned(),
-                    crate::ui::extensions::build_preview(host, window, cx),
-                ));
-            }
-        } else {
-            self.extension_preview = None;
-        }
+        self.sync_extension_surfaces(window, cx);
         self.prepare_editors(window, cx);
         if !self.scrolls.contains_key(&self.page) {
             self.scrolls
