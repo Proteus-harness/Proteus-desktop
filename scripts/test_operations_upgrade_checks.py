@@ -1,5 +1,9 @@
 """Fail-closed checks for the synthetic, two-release operation probe."""
 from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -9,6 +13,25 @@ import test_operations_upgrade as upgrade
 
 def key(number):
     return str(uuid.UUID(int=number))
+
+
+class PreviousChatExport(unittest.TestCase):
+    def test_chat_selection_does_not_change_operation_storage(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "share/modules/session-storage/module.json"
+            manifest.parent.mkdir(parents=True)
+            for backend in ("jsonl", "sqlite"):
+                for exports, expected in [(["conversation"], "conversation"), (["jsonl", "sqlite"], backend)]:
+                    with self.subTest(backend=backend, exports=exports):
+                        manifest.write_text(json.dumps({"exports": {"session_storage": exports}}))
+                        lab = SimpleNamespace(root=root, previous=root, backend=backend,
+                                              previous_chat=upgrade.previous_chat_export(root, backend))
+                        profile = json.loads(upgrade.write_profile(lab, root).read_text())
+                        self.assertEqual(profile["app_server"]["standalone_operations"]["storage"], backend)
+                        self.assertEqual(profile["modules"]["session_storage"], expected)
+                        self.assertEqual(profile["components"]["storage"]["exports"]["session_storage"],
+                                         {expected: {}})
 
 
 class ReportAssertions(unittest.TestCase):

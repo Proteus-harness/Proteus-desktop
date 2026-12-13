@@ -155,16 +155,30 @@ def unchanged(before, after, *, additions=False, old_sqlite=False):
     return sidecars
 
 
+def previous_chat_export(source, backend):
+    # Old binary-only fixtures predate the Conversation export. Operation
+    # storage still uses both physical formats independently of chat storage.
+    root = source.parent if source.name == "bin" else source
+    manifest = root / "share/modules/session-storage/module.json"
+    if not manifest.is_file():
+        return backend
+    exports = json.loads(manifest.read_text())["exports"]["session_storage"]
+    if "conversation" in exports:
+        return "conversation"
+    assert backend in exports, f"Missing previous session storage export: {backend}"
+    return backend
+
+
 def write_profile(lab, bundle, generation=None, *, offline=False, current_store=False):
     settings = {"root": "operations", "storage": lab.backend}
     config = {"app_server": {"standalone_operations": settings}}
     if bundle == lab.previous:
         # The original Forge host requires a session-storage export to start HTTP.
         # No model or workflow is needed and no chat is ever written.
-        config["modules"] = {"session_storage": lab.backend}
+        config["modules"] = {"session_storage": lab.previous_chat}
         config["components"] = {"storage": {
             "command": str(bundle / "bin" / STORAGE),
-            "exports": {"session_storage": {lab.backend: {}}},
+            "exports": {"session_storage": {lab.previous_chat: {}}},
         }}
     if current_store:
         settings["store_worker"] = str(lab.current / "bin" / STORAGE)
@@ -436,6 +450,7 @@ def main():
                    "different_storage_binaries": fingerprints["previous"][STORAGE] != fingerprints["current"][STORAGE]}
         for backend in ("jsonl", "sqlite"):
             lab = Lab(root / backend, current, previous, backend)
+            lab.previous_chat = previous_chat_export(args.previous, backend)
             if backend == "jsonl":
                 results["versions"] = {bundle.name: lab.run(
                     bundle, [bundle / "bin/proteus", "--version"]).strip()
