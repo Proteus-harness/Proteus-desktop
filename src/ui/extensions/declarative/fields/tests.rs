@@ -82,7 +82,7 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
             dir: "/synthetic-retained-input".into(),
             revision: 0,
             manifest: serde_json::from_value(json!({
-                "protocol":4, "id":"input-fixture", "title":"Fixture",
+                "protocol":1, "id":"input-fixture", "title":"Fixture",
                 "command":["never-start"], "surfaces":{"page":{}}
             }))
             .unwrap(),
@@ -215,7 +215,7 @@ fn unchanged_code_declarations_retain_the_native_highlighter() {
             dir: "/synthetic-retained-code".into(),
             revision: 0,
             manifest: serde_json::from_value(json!({
-                "protocol":4, "id":"code-fixture", "title":"Fixture",
+                "protocol":1, "id":"code-fixture", "title":"Fixture",
                 "command":["never-start"], "surfaces":{"page":{}}
             }))
             .unwrap(),

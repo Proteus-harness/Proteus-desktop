@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic workflow/v23. Each installed executable embeds its own version."""
+"""Synthetic workflow/v1. Each installed executable embeds its own version."""
 import json
 from pathlib import Path
 import sys
@@ -12,11 +12,11 @@ VERSION = "@VERSION@"
 def initialize(params):
     export, = params["exports"]
     assert (export["slot"], export["contract_version"], export["composition"]) == (
-        "workflow", "v23", "select_one"
+        "workflow", "v1", "select_one"
     )
     manifest = {key: export[key] for key in ("slot", "module_id", "contract_version", "composition")}
     manifest.update(module_features=[], config_schema=None)
-    return {"protocol_version": "v3", "component_id": params["component_id"], "exports": [manifest]}
+    return {"protocol_version": "proteus.component/v1", "component_id": params["component_id"], "exports": [manifest]}
 
 
 def run(params):

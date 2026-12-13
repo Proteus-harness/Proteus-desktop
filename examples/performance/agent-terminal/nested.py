@@ -11,13 +11,13 @@ def initialize(params):
     exports = []
     for export in params["exports"]:
         if (export["slot"], export["contract_version"], export["composition"]) != (
-            "tool", "v7", "ordered_many"
+            "tool", "v1", "ordered_many"
         ):
-            raise ProtocolError("expected tool/v7")
+            raise ProtocolError("expected tool/v1")
         exports.append({key: export[key] for key in (
             "slot", "module_id", "contract_version", "composition"
         )} | {"module_features": [], "config_schema": None})
-    return {"protocol_version": "v3", "component_id": params["component_id"], "exports": exports}
+    return {"protocol_version": "proteus.component/v1", "component_id": params["component_id"], "exports": exports}
 
 
 def invoke(context, method, params):

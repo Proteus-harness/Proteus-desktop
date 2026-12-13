@@ -7,13 +7,8 @@ The older server must read new reports if it implements the report endpoint.
 Only the exact pair of legacy route errors qualifies as a pre-report release.
 Use --require-previous-reports when both releases are known to support reports.
 
-Use --previous-worker-without-components only for workers predating component
-identity in admission records. These must refuse external operations unchanged.
-Rollback then selects the current module in app_server.standalone_operations.store_worker
-and must read and append through the previous CLI on the same directory.
-
-For a Forge bundle built from Core 98838d47 and Modules 1abd7ae, run
-  python3 scripts/test_operations_upgrade.py --previous OLD --current NEW --previous-worker-without-components
+With --previous-component-v3, an alpha CLI must reject a new worker without
+changing any operation. Rollback must still work with its original worker.
 For two releases with external aggregates and reports, run
   python3 scripts/test_operations_upgrade.py --previous OLD --current NEW --require-previous-reports
 """
@@ -84,7 +79,7 @@ def worker(root):
         reply = {"jsonrpc": "2.0", "id": message["id"]}
         if method == "initialize":
             [slot] = params["exports"]
-            assert params["protocol_version"] == "v3" and not slot["host_features"]
+            assert params["protocol_version"] == "proteus.component/v1" and not slot["host_features"]
             assert all(slot[key] == value for key, value in binding.items())
             generation = slot["module_config"]["version"]
             assert generation in ("A", "B", "broken")
@@ -94,7 +89,7 @@ def worker(root):
                 reply["error"] = {"code": -32602, "message": "synthetic replacement rejected"}
             else:
                 reply["result"] = {
-                    "protocol_version": "v3", "component_id": params["component_id"],
+                    "protocol_version": "proteus.component/v1", "component_id": params["component_id"],
                     "exports": [{**binding, "module_features": [], "config_schema": None}],
                 }
         else:
@@ -331,7 +326,7 @@ def reject_components(request, operations):
         assert request(AGGREGATE, submission, status=503) == OLD_WORKER
 
 
-def verify(lab, require_previous_reports, previous_worker_without_components):
+def verify(lab, require_previous_reports, previous_worker_without_components, previous_component_v3):
     root = lab.root / "operations"
     with server(lab, lab.previous) as request:
         earlier = [submit(request, [7, -3, 5]), submit(request, [2, 11])]
@@ -386,7 +381,14 @@ def verify(lab, require_previous_reports, previous_worker_without_components):
         operations.append(submit(request, [-4, 23]))
     old_pair = snapshot(root)
     unchanged(after_cold, old_pair, additions=True, old_sqlite=lab.backend == "sqlite")
-    with server(lab, lab.previous, current_store=True) as request:
+    if previous_component_v3:
+        # A different wire version cannot be substituted, even though both
+        # matched CLI/worker pairs can read and append the same records.
+        with server(lab, lab.previous, current_store=True) as request:
+            failed = request("/executions/" + operations[0][1]["execution_id"], status=503)
+            assert failed == {"ok": False, "error": "execution unavailable"}, failed
+            unchanged(old_pair, snapshot(root))
+    with server(lab, lab.previous, current_store=not previous_component_v3) as request:
         replay(request, operations)
         if previous_reports:
             check_report(request, mixed, existing=True)
@@ -422,7 +424,8 @@ def verify(lab, require_previous_reports, previous_worker_without_components):
                            "execution_ids": [row["execution_id"] for row in report["rows"]]}
                     for key, report in reports.items()},
         "previous_reports": "verified_both_ways" if previous_reports else "legacy_route_rejected",
-        "previous_component_reader": ("requires_current_store_worker"
+        "previous_component_reader": ("verified_matched_pairs_rejected_cross_version_worker"
+            if previous_component_v3 else "requires_current_store_worker"
             if previous_worker_without_components else "verified_bundled_and_selected_worker"),
         "reports_read_without_store": len(reports), "previous_read_sidecars": dict(Counter(sidecars)),
         "producer_calls": [generation for event, generation, _, _ in recorded if event == "call"],
@@ -437,7 +440,9 @@ def main():
     parser.add_argument("--current", type=Path, required=True)
     parser.add_argument("--previous", type=Path, required=True)
     parser.add_argument("--require-previous-reports", action="store_true")
-    parser.add_argument("--previous-worker-without-components", action="store_true")
+    previous_protocol = parser.add_mutually_exclusive_group()
+    previous_protocol.add_argument("--previous-worker-without-components", action="store_true")
+    previous_protocol.add_argument("--previous-component-v3", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="proteus-operation-upgrade-") as tmp:
         root = Path(tmp).resolve()
@@ -456,7 +461,7 @@ def main():
                     bundle, [bundle / "bin/proteus", "--version"]).strip()
                     for bundle in (previous, current)}
             results[backend] = verify(lab, args.require_previous_reports,
-                                      args.previous_worker_without_components)
+                                      args.previous_worker_without_components, args.previous_component_v3)
         print(json.dumps({"status": "passed", **results}, indent=2))
 
 

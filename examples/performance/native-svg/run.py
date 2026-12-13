@@ -38,7 +38,7 @@ def prepare(args):
     for name in ("renderer.py", "corpus.py"):
         shutil.copyfile(HERE / name, package / name)
     save(package / "extension.json", {
-        "protocol": 4, "id": "memory-svg", "title": "Synthetic SVG memory fixture",
+        "protocol": 1, "id": "memory-svg", "title": "Synthetic SVG memory fixture",
         "description": "Deterministic SVG churn; benchmark only", "icon": "chart-column",
         "command": [str(Path(sys.executable).resolve()), "renderer.py", str(args.output / "rendered.jsonl")],
         "surfaces": {"content": {"languages": ["memory-svg"], "formats": ["text/markdown"]}},

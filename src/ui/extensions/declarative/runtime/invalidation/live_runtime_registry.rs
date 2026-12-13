@@ -38,7 +38,7 @@ fn fixture(
         dir: "/synthetic-registry-fixture".into(),
         revision: 0,
         manifest: serde_json::from_value(serde_json::json!({
-            "protocol": 4, "id": extension, "title": "Registry fixture",
+            "protocol": 1, "id": extension, "title": "Registry fixture",
             "command": ["never-start"], "surfaces": {"document": {}}
         }))
         .unwrap(),

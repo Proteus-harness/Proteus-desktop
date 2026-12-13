@@ -1,5 +1,5 @@
 {
-  "protocol": 4,
+  "protocol": 1,
   "id": "sessions-overview",
   "title": "Обзор сессий",
   "description": "Пример расширения: сессии рабочей папки и счётчик нажатий.",

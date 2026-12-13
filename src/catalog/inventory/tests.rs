@@ -16,7 +16,7 @@ impl Fixture {
         let path = self.0.join(root).join("terminal");
         fs::create_dir_all(&path).unwrap();
         let text = if valid {
-            r#"{"protocol":4,"id":"terminal","title":"Terminal","command":["./run"],"surfaces":{"page":{}}}"#
+            r#"{"protocol":1,"id":"terminal","title":"Terminal","command":["./run"],"surfaces":{"page":{}}}"#
         } else {
             "{broken manifest"
         };

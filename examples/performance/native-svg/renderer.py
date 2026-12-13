@@ -44,8 +44,8 @@ def run(receipts):
             message = json.loads(line)
             kind = message["type"]
             if kind == "hello":
-                if message["protocol"] != 4:
-                    raise ValueError("Expected protocol 4")
+                if message["protocol"] != 1:
+                    raise ValueError("Expected protocol 1")
             elif kind == "render":
                 count += 1
                 if count > MAX_RECEIPTS:

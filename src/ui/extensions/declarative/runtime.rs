@@ -311,7 +311,8 @@ impl Runtime {
         current: Option<&'static Installed>,
         cx: &mut Context<Self>,
     ) {
-        if self.retired || current.is_some_and(|extension| std::ptr::eq(extension, self.extension)) {
+        if self.retired || current.is_some_and(|extension| std::ptr::eq(extension, self.extension))
+        {
             return;
         }
         if self.process.is_some() && !self.views.is_empty() {

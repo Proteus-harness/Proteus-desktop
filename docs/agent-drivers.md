@@ -1,14 +1,9 @@
 # Один интерфейс для нескольких агентов
 
-Состояние на 2026-12-12. Основной Desktop подключает Proteus через HTTP/SSE.
-Эксперимент прямого подключения внешнего Codex через
-`codex app-server --listen stdio://` отложен владельцем из-за проблем при
-использовании. Текущий приоритет — обычный Proteus backend, удаление сессий
-и завершение tool-команд. Эксперимент возобновляется по отдельному решению;
-сохранённые ниже описание и код не означают готовности к повседневной работе.
-Codex-compatible model/tool adapters внутри Proteus этим решением не
-откладываются. Claude Code и ACP client также остаются отложенными;
-реализация терминального движка описана ниже отдельно.
+Основной клиент подключает Proteus по HTTP/SSE. Прямое подключение внешнего
+Codex через `codex app-server --listen stdio://` остаётся экспериментом.
+Выбор провайдера ChatGPT в профиле Core от него не зависит. Подключения
+Claude Code и ACP здесь описаны как варианты для исследования.
 
 ## Codex: сохранённый эксперимент
 
@@ -16,7 +11,8 @@ Codex-compatible model/tool adapters внутри Proteus этим решени�
 Desktop использует обычные конфигурацию и авторизацию Codex; ключи из профилей
 Proteus в него не переносит. Путь к executable задаётся через
 `PROTEUS_CODEX_EXECUTABLE`. Без него Desktop ищет `codex` сначала в `PATH`,
-затем [в стандартных местах установки](../README.md#экспериментальное-подключение-codex--отложено) на Unix:
+затем в настроенном npm prefix, `~/.local/bin`, `~/.npm-global/bin`,
+`~/.cargo/bin` и `/usr/lib/chatgpt/resources/codex`.
 
 ```bash
 ./build/Proteus/proteus-native /path/to/project --agent codex
@@ -56,7 +52,7 @@ Desktop не повторяет удаление и не возобновляе�
 сохраняет один фоновый writer: текущая запись и последний ожидающий снимок,
 без очереди всех кликов и без обновления всех окон при изменении метаданных.
 
-В текущем MVP управление профилем, modules/hooks/policy и другие Core-настройки
+Управление профилем, модулями, хуками и разрешениями Core
 не применяются к Codex. Связанные с Core панели файлов и Git для него
 недоступны; терминал работает с рабочей папкой без Core через общую декларацию
 `dependencies.core: false`. Контентные рендереры используются общие. Подключение
@@ -132,9 +128,9 @@ Codex использует отдельные typed events и непрозрач
 
 ### Состояние внешних компонентов
 
-- В официальной документации ACP v1 — Latest, v2 — Draft. Номер версии SDK
+- На момент исследования ACP v1 обозначался как Latest, v2 — Draft. Номер версии SDK
   не равен автоматически wire protocol version.
-- Актуальный [codex-acp v2.5.0](https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.5.0)
+- [codex-acp v2.5.0](https://github.com/agentclientprotocol/codex-acp/releases/tag/v2.5.0)
   — TypeScript adapter поверх Codex App Server. Это отдельный проект ACP,
   не встроенный ACP transport OpenAI Codex. Старый Zed fork архивирован.
 - [claude-agent-acp v0.99.1](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.99.1)

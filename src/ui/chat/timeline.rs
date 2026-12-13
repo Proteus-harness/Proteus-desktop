@@ -661,8 +661,8 @@ fn marker(
 
 fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {
     let range = document_range(chat);
-    let loaded = loaded_user_row(chat.display_transcript().entries(), row, range)
-        .map(|(local, _)| local);
+    let loaded =
+        loaded_user_row(chat.display_transcript().entries(), row, range).map(|(local, _)| local);
     let can_seek = range.is_some_and(|range| {
         row < range.total && !(range.start..range.start + range.rows).contains(&row)
     }) && chat.history.turn_cursor().is_some()
@@ -707,7 +707,11 @@ fn turn_preview(
 fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, bookmarked: bool, cx: &App) -> Div {
     let content = chat
         .read_with(cx, |chat, _| {
-            turn_preview(chat.display_transcript().entries(), row, document_range(chat))
+            turn_preview(
+                chat.display_transcript().entries(),
+                row,
+                document_range(chat),
+            )
         })
         .ok()
         .flatten();

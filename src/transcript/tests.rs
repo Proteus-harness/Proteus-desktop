@@ -858,14 +858,23 @@ fn successful_root_compaction_is_a_standalone_row_replaced_by_snapshot() {
     transcript.set_root_thread(Some(root));
     let mut report = HistoryCompactionReport::unchanged(4, Some("auto".into()));
     let event = |report| Event::HistoryCompactionCompleted { report };
-    assert_eq!(transcript.apply_runtime_owned(root, event(report.clone())), Change::None);
+    assert_eq!(
+        transcript.apply_runtime_owned(root, event(report.clone())),
+        Change::None
+    );
     report.changed = true;
-    assert_eq!(transcript.apply_runtime_owned(child, event(report.clone())), Change::None);
+    assert_eq!(
+        transcript.apply_runtime_owned(child, event(report.clone())),
+        Change::None
+    );
     let change = transcript.apply_runtime_owned(root, event(report.clone()));
     assert_eq!(change, Change::Pushed);
     transcript.stamp(change, 42);
     assert_eq!(transcript.entries()[0].role, Role::System);
-    assert_eq!(transcript.entries()[0].text.as_ref(), "Контекст автоматически сжат");
+    assert_eq!(
+        transcript.entries()[0].text.as_ref(),
+        "Контекст автоматически сжат"
+    );
     let durable = AppTranscriptMessage::compaction_notice(&report, Some(43)).unwrap();
     transcript.reset(vec![durable]);
     assert_eq!(transcript.entries().len(), 1);

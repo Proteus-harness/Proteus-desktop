@@ -505,24 +505,23 @@ impl Chat {
                 self.row_positions.insert(key, entries.len() - 1);
                 self.fresh_rows.mark(key);
             }
-            self.scroller
-                .update(cx, |scroller, cx| match change {
-                    Change::Pushed => {
-                        scroller.append(1, cx);
-                        if let Some(rows) = layout.chain {
-                            scroller.remeasure_items(rows, cx);
-                        }
+            self.scroller.update(cx, |scroller, cx| match change {
+                Change::Pushed => {
+                    scroller.append(1, cx);
+                    if let Some(rows) = layout.chain {
+                        scroller.remeasure_items(rows, cx);
                     }
-                    Change::Updated(row) => {
-                        let rows = layout.chain.unwrap_or(row..row + 1);
-                        match update {
-                            // TextRun can only update an existing Assistant row.
-                            RowUpdate::AssistantDelta => scroller.remeasure_geometry(rows, cx),
-                            RowUpdate::General => scroller.remeasure_items(rows, cx),
-                        }
+                }
+                Change::Updated(row) => {
+                    let rows = layout.chain.unwrap_or(row..row + 1);
+                    match update {
+                        // TextRun can only update an existing Assistant row.
+                        RowUpdate::AssistantDelta => scroller.remeasure_geometry(rows, cx),
+                        RowUpdate::General => scroller.remeasure_items(rows, cx),
                     }
-                    _ => unreachable!("row layout is only produced for pushes and updates"),
-                });
+                }
+                _ => unreachable!("row layout is only produced for pushes and updates"),
+            });
         } else if let Change::Spliced {
             start,
             removed,

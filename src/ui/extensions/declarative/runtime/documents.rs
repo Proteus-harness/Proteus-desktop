@@ -252,7 +252,7 @@ mod tests {
             dir: PathBuf::from("/synthetic-extension"),
             revision: 0,
             manifest: serde_json::from_value(serde_json::json!({
-                "protocol":4, "id":"retarget-fixture", "title":"Fixture", "command":["never-start"],
+                "protocol":1, "id":"retarget-fixture", "title":"Fixture", "command":["never-start"],
                 "surfaces":{"document":{}}
             }))
             .unwrap(),

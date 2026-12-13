@@ -66,19 +66,19 @@ def module_files(stage):
     put(stage / "share/modules/sample/module.json", json.dumps({"command": ["bin/module"]}))
 
 
-def extension_files(folder, protocol=4, required=(), *, name="sample"):
+def extension_files(folder, protocol=1, required=(), *, name="sample"):
     put(folder / name / "bin/extension", executable=True)
     put(folder / name / "extension.json", json.dumps({
         "id": name, "command": ["bin/extension"], "protocol": protocol, "required_features": list(required),
     }))
 
 
-def record(state, protocol=4, features=()):
+def record(state, protocol=1, features=()):
     return {"version": "fixture", "desktop_protocol": protocol, "desktop_features": list(features),
             "sources": {name: {"commit": "synthetic"} for name in state.SOURCE_NAMES.values()}}
 
 
-def seed(stage, state, protocol=4, features=(), extension_protocol=4, required=()):
+def seed(stage, state, protocol=1, features=(), extension_protocol=1, required=()):
     desktop_files(stage)
     core_files(stage)
     tui_files(stage)
@@ -115,7 +115,7 @@ class PortableCompatibilityTests(unittest.TestCase):
 
         with patch.object(Path, "read_text", observe):
             saved = self.state.read_record(base)
-        self.assertEqual(saved["desktop_protocol"], 4)
+        self.assertEqual(saved["desktop_protocol"], 1)
         self.assertCountEqual(reads, [
             "share/extensions/another/extension.json",
             "share/extensions/sample/extension.json",
@@ -158,9 +158,9 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.BUILD = self.root / "build"
         p.PORTABLE = p.BUILD / "Proteus"
         self.source = {name: self.root / name for name in ("harness", "modules", "extensions", "tui")}
-        self.protocol = 4
+        self.protocol = 1
         self.features = []
-        self.shipped_protocol = 4
+        self.shipped_protocol = 1
         self.shipped_required = []
         self.set_native()
         extension_files(self.source["extensions"] / "packages")
@@ -273,7 +273,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         raw = example.read_bytes()
         spec = json.loads(raw)
         identity = spec["id"]
-        token = b'"protocol": 4,'
+        token = b'"protocol": 1,'
         self.assertEqual(raw.count(token), 1)
         manifest = raw
 
@@ -285,7 +285,7 @@ class PortableCompatibilityTests(unittest.TestCase):
 
         self.portable.run.side_effect = package_catalog
         args = ["--components", "desktop", "extensions"]
-        for protocol in (b"4.0", b"4e0"):
+        for protocol in (b"1.0", b"1e0"):
             manifest = raw.replace(token, b'"protocol": ' + protocol + b",")
             self.assert_rejected_unchanged(
                 args, f"Extension {identity}: protocol must be an unsigned 32-bit JSON integer")
@@ -298,14 +298,14 @@ class PortableCompatibilityTests(unittest.TestCase):
 
     def test_non_integer_retained_protocol_can_be_repaired_by_joint_update(self):
         base = self.portable.PORTABLE
-        extension_files(base / "share/extensions", protocol=4.0)
-        self.assertEqual(self.state.read_record(base)["desktop_protocol"], 4)
+        extension_files(base / "share/extensions", protocol=1.0)
+        self.assertEqual(self.state.read_record(base)["desktop_protocol"], 1)
         self.assert_rejected_unchanged(["--components", "desktop"],
                                        "Extension sample: protocol must be an unsigned 32-bit JSON integer")
         self.portable.install_desktop.assert_not_called()
         self.run_main(["--components", "desktop", "extensions"])
         self.portable.publish.assert_called_once()
-        self.assertEqual(shipped_protocols(base), {4})
+        self.assertEqual(shipped_protocols(base), {1})
 
     def test_joint_protocol_mismatch_preserves_destination(self):
         self.shipped_protocol = 5
@@ -349,7 +349,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.publish.assert_called_once()
         saved = self.state.read_record(self.portable.PORTABLE)
         self.assertEqual(saved["desktop_features"], [FEATURE])
-        self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
+        self.assertEqual(shipped_protocols(self.portable.PORTABLE), {1})
 
     def test_pinned_full_rejects_wrong_tui_revision_before_publication(self):
         p = self.portable
@@ -430,7 +430,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         extension_files(self.portable.PORTABLE / "share/extensions", 5, [FEATURE])
         self.run_main(["--components", "desktop", "extensions"])
         self.portable.publish.assert_called_once()
-        self.assertEqual(shipped_protocols(self.portable.PORTABLE), {4})
+        self.assertEqual(shipped_protocols(self.portable.PORTABLE), {1})
 
     def test_incomplete_settings_helper_blocks_publish_but_desktop_update_repairs_it(self):
         helper = self.portable.PORTABLE / "share/settings-migration.py"
@@ -463,7 +463,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.run_main(["--components", "desktop"])
         self.portable.publish.assert_called_once()
         saved = self.state.read_record(self.portable.PORTABLE)
-        self.assertEqual(saved["desktop_protocol"], 4)
+        self.assertEqual(saved["desktop_protocol"], 1)
         self.assertEqual(saved["desktop_features"], [])
 
     def test_desktop_preflight_and_postbuild_each_read_one_compatibility_snapshot(self):
@@ -540,8 +540,8 @@ class PortableCompatibilityTests(unittest.TestCase):
         path = base / "share/release-sources.json"
         original = json.loads(path.read_text())
         for key, value, requirement, error in (
-            ("desktop_protocol", 4.0, FEATURE, "unsigned 32-bit JSON integer"),
-            ("desktop_protocol", [4], FEATURE, "unsigned 32-bit JSON integer"),
+            ("desktop_protocol", 1.0, FEATURE, "unsigned 32-bit JSON integer"),
+            ("desktop_protocol", [1], FEATURE, "unsigned 32-bit JSON integer"),
             ("desktop_features", {FEATURE: False}, FEATURE, "string array"),
             ("desktop_features", "xyz", "x", "string array"),
             ("desktop_features", [FEATURE, False], FEATURE, "string array"),
@@ -556,7 +556,7 @@ class PortableCompatibilityTests(unittest.TestCase):
 
         # Only a retained Desktop consumes the old evidence. Rebuilding it
         # replaces both damaged fields and still verifies the retained package.
-        path.write_text(json.dumps({**original, "desktop_protocol": [4], "desktop_features": FEATURE}))
+        path.write_text(json.dumps({**original, "desktop_protocol": [1], "desktop_features": FEATURE}))
         self.features = [FEATURE]
         self.set_native()
         self.run_main(["--components", "desktop"])
@@ -574,7 +574,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.install_core.assert_not_called()
         self.portable.run.assert_not_called()
         self.portable.publish.assert_called_once()
-        self.assertEqual(self.state.read_record(self.portable.PORTABLE)["desktop_protocol"], 4)
+        self.assertEqual(self.state.read_record(self.portable.PORTABLE)["desktop_protocol"], 1)
 
     def test_invalid_command_tail_cannot_be_published_but_its_component_can_be_repaired(self):
         for component, path in (("modules", "modules/sample/module.json"),
@@ -613,7 +613,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.publish.assert_called_once()
 
     def test_incompatible_reuse_is_rejected(self):
-        extension_files(self.portable.PORTABLE / "share/extensions", 4, [FEATURE])
+        extension_files(self.portable.PORTABLE / "share/extensions", 1, [FEATURE])
         self.assert_rejected_unchanged(["--reuse-binaries"], "unsupported.*" + FEATURE)
         self.portable.source_resolver.assert_not_called()
         self.portable.run.assert_not_called()
@@ -828,7 +828,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         after = snapshot(stage)
         self.assertEqual(after[kept], before[kept])
         self.assertEqual(snapshot(base), before)
-        self.assertEqual(shipped_protocols(stage), {4})
+        self.assertEqual(shipped_protocols(stage), {1})
         saved = self.state.read_record(stage)
         self.assertEqual(saved["build_components"], ["extensions"])
         self.assertIn("share/extensions/sample/bin/extension", saved["binary_sha256"])

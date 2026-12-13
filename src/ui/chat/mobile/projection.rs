@@ -206,6 +206,9 @@ impl View {
                     role: Role::User,
                     text: format!("{prefix}{text}"),
                     streaming: false,
+                    timestamp_ms: None,
+                    tool_name: None,
+                    tool_status: None,
                 });
             }
         }
@@ -260,11 +263,19 @@ fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option
     };
     let visible = tail(&text, *remaining, truncated);
     *remaining = remaining.saturating_sub(text.len());
+    // Only an intact label can be split into its name and lifecycle.
+    let tool = entry
+        .tool
+        .as_ref()
+        .filter(|_| visible.len() == text.len() && text.len() <= 256);
     Some(Message {
         id: format!("row-{}", entry.key),
         role,
         text: visible.to_owned(),
         streaming: entry.streaming,
+        timestamp_ms: entry.time,
+        tool_name: tool.map(|t| t.name.clone()),
+        tool_status: tool.map(|t| t.status.clone()),
     })
 }
 
@@ -423,7 +434,7 @@ mod tests {
         let mut view = view();
         let message = |role: &str, text: &str| -> AppTranscriptMessage {
             serde_json::from_value(
-                serde_json::json!({"role":role,"text":text,"images":[],"streaming":false}),
+                serde_json::json!({"role":role,"text":text,"images":[],"streaming":false,"timestamp_ms":1_793_295_600_000_i64}),
             )
             .unwrap()
         };
@@ -449,6 +460,7 @@ mod tests {
         let state = view.state();
         assert_eq!(state.messages.len(), 2);
         assert_eq!(state.messages[1].text, "Ответ");
+        assert_eq!(state.messages[1].timestamp_ms, Some(1_793_295_600_000));
         for _ in 0..120 {
             view.session.transcript.push_user(None, "Текст", vec![]);
         }

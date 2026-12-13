@@ -32,7 +32,7 @@ fn active_package_leases_keep_the_launched_files_during_update_and_removal() {
     fs::write(
         source.join("extension.json"),
         serde_json::json!({
-            "protocol": 4,
+            "protocol": 1,
             "id": "demo",
             "title": "Fixture",
             "command": [current.join("run"), current.join("asset")],
@@ -125,7 +125,7 @@ fn replacing_a_legacy_package_preserves_its_pinned_files() {
     fs::create_dir_all(&current).unwrap();
     fs::write(
         current.join("extension.json"),
-        r#"{"protocol":4,"id":"demo","title":"Fixture","command":["cat"],
+        r#"{"protocol":1,"id":"demo","title":"Fixture","command":["cat"],
             "surfaces":{"panel":{"title":"Fixture"}}}"#,
     )
     .unwrap();

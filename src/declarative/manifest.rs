@@ -457,9 +457,13 @@ pub fn parse(text: &str) -> Result<Manifest> {
         if !manifest.session_events
             || !manifest.session_entries
             || !manifest.dependencies.core
-            || !required.iter().any(|feature| feature.as_str() == super::protocol::SESSION_ENTRY_TOOLS)
+            || !required
+                .iter()
+                .any(|feature| feature.as_str() == super::protocol::SESSION_ENTRY_TOOLS)
         {
-            bail!("session_entry_tools requires Core, session entries and session.entries.tools.v1");
+            bail!(
+                "session_entry_tools requires Core, session entries and session.entries.tools.v1"
+            );
         }
         let mut seen = std::collections::HashSet::new();
         if names.is_empty()
@@ -650,7 +654,7 @@ mod tests {
 
     #[test]
     fn state_only_subscription_keeps_state_but_rejects_tool_projection() {
-        let mut value = serde_json::json!({"protocol":4,"id":"demo","title":"Demo","command":["run"],
+        let mut value = serde_json::json!({"protocol":1,"id":"demo","title":"Demo","command":["run"],
             "session_events":true, "surfaces":{"badge":{}}});
         let entries = super::super::session::Update::Entries {
             start: 0,
@@ -685,13 +689,17 @@ mod tests {
 
     #[test]
     fn exact_tool_subscription_requires_session_entries_and_a_capability() {
-        let mut value = serde_json::json!({"protocol":4,"id":"demo","title":"Demo","command":["run"],
+        let mut value = serde_json::json!({"protocol":1,"id":"demo","title":"Demo","command":["run"],
             "session_events":true, "session_entry_tools":["tools/a", "update_plan"],
             "surfaces":{"badge":{}}});
         assert!(parse(&value.to_string()).is_err());
-        value["required_features"] = serde_json::json!([super::super::protocol::SESSION_ENTRY_TOOLS]);
+        value["required_features"] =
+            serde_json::json!([super::super::protocol::SESSION_ENTRY_TOOLS]);
         let manifest = parse(&value.to_string()).unwrap();
-        assert_eq!(manifest.session_entry_tools.unwrap(), ["tools/a", "update_plan"]);
+        assert_eq!(
+            manifest.session_entry_tools.unwrap(),
+            ["tools/a", "update_plan"]
+        );
 
         let mut no_entries = value.clone();
         no_entries["session_entries"] = serde_json::json!(false);
@@ -699,7 +707,11 @@ mod tests {
         let mut no_events = value.clone();
         no_events["session_events"] = serde_json::json!(false);
         assert!(parse(&no_events.to_string()).is_err());
-        for invalid in [serde_json::json!([]), serde_json::json!(["a", "a"]), serde_json::json!([" a"])] {
+        for invalid in [
+            serde_json::json!([]),
+            serde_json::json!(["a", "a"]),
+            serde_json::json!([" a"]),
+        ] {
             value["session_entry_tools"] = invalid;
             assert!(parse(&value.to_string()).is_err());
         }
@@ -714,7 +726,7 @@ mod tests {
     #[test]
     fn core_dependency_defaults_to_true_and_local_opt_out_is_explicit() {
         let mut value = serde_json::json!({
-            "protocol":4,"id":"local","title":"Local","command":["run"],
+            "protocol":1,"id":"local","title":"Local","command":["run"],
             "surfaces":{"document":{}}
         });
         assert!(Dependencies::default().core);
@@ -741,7 +753,7 @@ mod tests {
     #[test]
     fn activity_settings_preview_and_tool_dependencies_are_independent_capabilities() {
         let mut value = serde_json::json!({
-            "protocol":4,"id":"plan","title":"Plan","command":["run"],
+            "protocol":1,"id":"plan","title":"Plan","command":["run"],
             "surfaces":{"activity":{},"popup":{},"page":{"embedded":true},"preview":{}},
             "dependencies":{"tools":["update_plan"]}
         });
@@ -767,7 +779,7 @@ mod tests {
 
     #[test]
     fn initial_badge_visibility_is_opt_in_and_tags_are_descriptive() {
-        let mut value = serde_json::json!({"protocol":4,"id":"demo","title":"Demo","command":["run"],
+        let mut value = serde_json::json!({"protocol":1,"id":"demo","title":"Demo","command":["run"],
             "surfaces":{"badge":{}}, "_meta":{"org.proteus/tags":["Контекстное содержимое"],"org.example/other":{"future":true}}});
         let parsed = parse(&value.to_string()).unwrap();
         assert!(!parsed.surfaces.badge.as_ref().unwrap().initially_hidden);
@@ -805,18 +817,18 @@ mod tests {
         write(
             &root,
             "todo",
-            r#"{"protocol": 4, "id": "todo", "title": "Задачи", "command": ["python3", "main.py"],
+            r#"{"protocol": 1, "id": "todo", "title": "Задачи", "command": ["python3", "main.py"],
                 "surfaces": {"panel": {"title": "Задачи"}, "badge": {}}}"#,
         );
         write(
             &root,
             "other",
-            r#"{"protocol": 4, "id": "todo", "title": "x", "command": ["x"], "surfaces": {"document": {}}}"#,
+            r#"{"protocol": 1, "id": "todo", "title": "x", "command": ["x"], "surfaces": {"document": {}}}"#,
         );
         write(
             &root,
             "bad",
-            r#"{"protocol": 4, "id": "bad", "title": "x", "command": ["x"], "surfaces": {}}"#,
+            r#"{"protocol": 1, "id": "bad", "title": "x", "command": ["x"], "surfaces": {}}"#,
         );
         std::fs::create_dir_all(root.join("empty")).unwrap();
 
@@ -847,7 +859,7 @@ mod tests {
 
     #[test]
     fn content_only_packages_register_new_languages_without_host_catalog_entries() {
-        let mut value = serde_json::json!({"protocol":4,"id":"figures","title":"Figures",
+        let mut value = serde_json::json!({"protocol":1,"id":"figures","title":"Figures",
             "command":["bin/figures"],"required_features":["surfaces.content.v1"],
             "surfaces":{"content":{"languages":["future-diagram","c++"]}}});
         let parsed = parse(&value.to_string()).unwrap();
@@ -868,7 +880,7 @@ mod tests {
 
     #[test]
     fn content_formats_are_media_types_and_need_no_fence_registration() {
-        let mut value = serde_json::json!({"protocol":4,"id":"text","title":"Text",
+        let mut value = serde_json::json!({"protocol":1,"id":"text","title":"Text",
             "command":["bin/text"], "surfaces":{"content":{"formats":["text/markdown"]}}});
         let parsed = parse(&value.to_string()).unwrap();
         assert_eq!(parsed.surfaces.content.unwrap().formats, ["text/markdown"]);
@@ -886,7 +898,7 @@ mod tests {
 
     #[test]
     fn metadata_is_optional_but_required_features_and_behavior_are_checked() {
-        let mut value = serde_json::json!({"protocol":4,"id":"demo","title":"Demo","command":["run"],
+        let mut value = serde_json::json!({"protocol":1,"id":"demo","title":"Demo","command":["run"],
             "required_features":["session.settings.v1"], "surfaces":{"page":{}},
             "_meta":{"org.example/catalog":{"version":"future"}}});
         parse(&value.to_string()).unwrap();
@@ -907,7 +919,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("proteus-sources-{}", uuid::Uuid::new_v4()));
         let bundled = root.join("bundled");
         let user = root.join("user");
-        let text = r#"{"protocol":4,"id":"quota","title":"Quota","command":["python3","main.py"],"surfaces":{"badge":{"narrow":true,"place":"rail_end"}}}"#;
+        let text = r#"{"protocol":1,"id":"quota","title":"Quota","command":["python3","main.py"],"surfaces":{"badge":{"narrow":true,"place":"rail_end"}}}"#;
         write(&bundled, "quota", text);
         write(&user, "quota", &text.replace("Quota", "Updated"));
         write(&user, "custom", &text.replace("\"quota\"", "\"custom\""));
@@ -920,7 +932,7 @@ mod tests {
         write(
             &user,
             "quota",
-            &text.replace("\"protocol\":4", "\"protocol\":1"),
+            &text.replace("\"protocol\":1", "\"protocol\":4"),
         );
         let (found, errors) = discover_sources(&bundled, Some(&user));
         assert!(errors.is_empty());

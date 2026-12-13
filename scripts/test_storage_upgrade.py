@@ -31,14 +31,14 @@ def image_reply(images):
 
 
 def model_result(root, method, params):
-    """Minimal synchronous model/v14 fixture. Read and hash the actual provider inputs."""
+    """Minimal synchronous model/v1 fixture. Read and hash the actual provider inputs."""
     if method == "initialize":
         [export] = params["exports"]
-        assert params["protocol_version"] == "v3" and export["contract_version"] == "v14"
+        assert params["protocol_version"] == "proteus.component/v1" and export["contract_version"] == "v1"
         return {
-            "component_id": params["component_id"], "protocol_version": "v3",
+            "component_id": params["component_id"], "protocol_version": "proteus.component/v1",
             "exports": [{"slot": "model", "module_id": "vision", "composition": "select_one",
-                         "contract_version": "v14", "module_features": [], "config_schema": None}],
+                         "contract_version": "v1", "module_features": [], "config_schema": None}],
         }
     if method == "describe":
         return {

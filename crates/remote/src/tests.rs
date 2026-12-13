@@ -75,11 +75,17 @@ impl Turn {
                 id: "1".into(),
                 role: Role::User,
                 text: "Проба".into(),
+                timestamp_ms: None,
+                tool_name: None,
+                tool_status: None,
                 streaming: false,
             });
             messages.push(Message {
                 id: "2".into(),
                 role: Role::Assistant,
+                timestamp_ms: None,
+                tool_name: None,
+                tool_status: None,
                 streaming: active,
                 text: if active {
                     "Отвечаю…"

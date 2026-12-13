@@ -162,21 +162,46 @@ impl SettingsView {
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
             let removed_id = id.clone();
-            let mut result = cx.background_executor().spawn(async move { extensions::remove_files(&removed_id) }).await;
+            let mut result = cx
+                .background_executor()
+                .spawn(async move { extensions::remove_files(&removed_id) })
+                .await;
             let finalized = if let Ok(receipt) = &result {
                 extensions::settle_removal(&id, receipt, cx).await
-            } else { Ok(false) };
-            let applied = match finalized { Ok(applied) => applied, Err(error) => { result = Err(error); false } };
+            } else {
+                Ok(false)
+            };
+            let applied = match finalized {
+                Ok(applied) => applied,
+                Err(error) => {
+                    result = Err(error);
+                    false
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.catalogs.busy = false;
-                if result.is_ok() && applied && this.page == PageId::Extension(id) { this.set_page(PageId::Extensions, cx); }
+                if result.is_ok() && applied && this.page == PageId::Extension(id) {
+                    this.set_page(PageId::Extensions, cx);
+                }
                 this.extension_notice = Some(match result {
-                    Ok(_) => Feedback { text: if applied { "Пользовательское расширение удалено" } else { "Удаление завершено; более новое состояние расширения сохранено" }.into(), error: false },
-                    Err(error) => Feedback { text: format!("Не удалено: {error:#}").into(), error: true },
+                    Ok(_) => Feedback {
+                        text: if applied {
+                            "Пользовательское расширение удалено"
+                        } else {
+                            "Удаление завершено; более новое состояние расширения сохранено"
+                        }
+                        .into(),
+                        error: false,
+                    },
+                    Err(error) => Feedback {
+                        text: format!("Не удалено: {error:#}").into(),
+                        error: true,
+                    },
                 });
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 

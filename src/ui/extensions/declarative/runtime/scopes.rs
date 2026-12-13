@@ -14,7 +14,7 @@ fn replace_workspace(current: &mut PathBuf, workspace: PathBuf) -> bool {
     changed
 }
 
-/// NavigationChanged makes existing protocol-4 extensions redraw after Context;
+/// NavigationChanged makes existing protocol-1 extensions redraw after Context;
 /// Context alone only updates the SDK's metadata.
 fn workspace_messages(
     context: &str,

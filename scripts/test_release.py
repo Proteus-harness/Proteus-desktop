@@ -441,16 +441,14 @@ class ReleaseSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Modules release version"):
             release.check_sources()
 
-    def test_only_legacy_modules_pins_use_the_reference_package(self):
+    def test_modules_release_never_uses_the_reference_fixture_version(self):
         root = self.source["modules"]
         fixture = root / "components/process-module/Cargo.toml"
         fixture.parent.mkdir(parents=True)
         fixture.write_text('[package]\nname="fixture"\nversion="0.2.0"\n')
         self.assertEqual(release.modules_release_version(root), "0.1.0-alpha.2")
         suite = root / "Cargo.toml"
-        suite.write_text("[workspace]")
-        self.assertEqual(release.modules_release_version(root), "0.2.0")
-        for broken in ("[workspace.metadata.proteus]", "[workspace.metadata.proteus]\nrelease-version=1"):
+        for broken in ("[workspace]", "[workspace.metadata.proteus]", "[workspace.metadata.proteus]\nrelease-version=1"):
             suite.write_text(broken)
             with self.assertRaisesRegex(SystemExit, "Missing or invalid Modules"):
                 release.modules_release_version(root)

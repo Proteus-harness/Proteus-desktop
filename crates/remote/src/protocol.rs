@@ -249,6 +249,12 @@ pub struct Message {
     pub role: Role,
     pub text: String,
     pub streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<String>,
 }
 
 #[derive(Serialize)]

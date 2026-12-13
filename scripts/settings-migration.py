@@ -13,6 +13,9 @@ import sys
 import tomllib
 
 SCHEMA = 1
+# File formats are independent of the transfer archive's manifest version.
+PROFILE_SCHEMA_VERSION = 1
+PREFERENCES_SCHEMA_VERSION = 1
 MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 SECTIONS = {
@@ -73,6 +76,14 @@ def structured(data, suffix):
     return json.loads(text) if suffix == '.json' else tomllib.loads(text)
 
 
+def check_schema(document, path, supported):
+    if isinstance(document, dict) and 'schema_version' in document:
+        version = document['schema_version']
+        # Python treats True and 1.0 as equal to 1; neither is a format revision.
+        if type(version) is not int or version != supported:
+            raise ValueError(f'{path}: unsupported schema_version (expected integer {supported})')
+
+
 def reject_credentials(value, location):
     if isinstance(value, dict):
         for key, child in value.items():
@@ -122,13 +133,16 @@ def _portable_preferences(preferences):
     return _settings_json(preferences)
 
 
-def _export_data(path, preferences_source):
+def _export_data(path, preferences_source, *, agent):
     data = read_settings(path)
     suffix = path.suffix
     if suffix in ('.json', '.toml'):
         decoded = structured(data, suffix)
+        if agent:
+            check_schema(decoded, path, PROFILE_SCHEMA_VERSION)
         reject_credentials(decoded, path)
         if suffix == '.json' and path == preferences_source:
+            check_schema(decoded, path, PREFERENCES_SCHEMA_VERSION)
             return _portable_preferences(decoded)
         del decoded
     # If preferences.json is a directory, retain the old bytes decoder for its files.
@@ -201,7 +215,7 @@ def export_archive(args):
                 if path.is_dir() or EXCLUDED.intersection(relative.parts):
                     continue
                 name = f'files/{kind}/{relative.as_posix()}'
-                data = _export_data(path, preferences_source)
+                data = _export_data(path, preferences_source, agent=kind == 'agent')
                 total = checked_archive_total(total, name, len(data))
                 files[name] = data
     if not files:
@@ -263,13 +277,14 @@ def preserve_window_state(preferences, destination):
         raise ValueError(f'Cannot preserve window state from {destination}: invalid JSON') from error
     if not isinstance(preferences, dict) or not isinstance(current, dict):
         raise ValueError(f'Expected a JSON object for Desktop preferences: {destination}')
+    check_schema(current, destination, PREFERENCES_SCHEMA_VERSION)
     for key in WINDOW_STATE:
         preferences.pop(key, None)
     # Keep the original local values (including paths), in stable file order.
     preferences.update((key, value) for key, value in current.items() if key in WINDOW_STATE)
 
 
-def relocate(data, suffix, mappings, *, preferences_at=None):
+def relocate(data, suffix, mappings, *, preferences_at=None, profile_at=None):
     def path_value(value):
         for source, destination in mappings:
             if value == source or value.startswith(source + '/'):
@@ -296,6 +311,13 @@ def relocate(data, suffix, mappings, *, preferences_at=None):
     if suffix not in ('.json', '.toml'):
         return data
     value = structured(data, suffix)
+    if preferences_at is not None:
+        check_schema(value, 'archive preferences.json', PREFERENCES_SCHEMA_VERSION)
+    if profile_at is not None:
+        check_schema(value, f'archive profile for {profile_at}', PROFILE_SCHEMA_VERSION)
+        if profile_at.exists():
+            current = structured(read_settings(profile_at), suffix)
+            check_schema(current, profile_at, PROFILE_SCHEMA_VERSION)
     reject_credentials(value, 'archive')
     if suffix == '.json':
         value = visit(value)
@@ -341,6 +363,7 @@ def profile_storage(path, data_by_path, home, *, doc=None):
         if doc is None:
             data = data_by_path[path] if path in data_by_path else read_settings(path)
             doc = structured(data, path.suffix)
+        check_schema(doc, path, PROFILE_SCHEMA_VERSION)
         local_selection = 'session_storage' in doc.get('modules', {})
         components = doc.get('components', {})
         declared |= 'session-storage' in components or any(
@@ -414,6 +437,7 @@ def restore_archive(args):
         preferences_at = destination if name == 'files/desktop/preferences.json' else None
         data_by_path[destination] = relocate(
             files[name], destination.suffix, mappings, preferences_at=preferences_at,
+            profile_at=destination if parts[1] == 'agent' else None,
         )
         # Drop the validated source payload without changing member order.
         files[name] = None
@@ -567,6 +591,8 @@ def stock_tool_policy_updates(installed, bundled, *, recover_partial=False):
         target = installed / source.relative_to(bundled)
         if (target.is_file() and target.stat().st_size in {len(data) for data in previous}
                 and target.read_bytes() in previous):
+            # Only policy lines differ. Source and target have the same revision.
+            check_schema(structured(template, source.suffix), target, PROFILE_SCHEMA_VERSION)
             updates[target] = template
     return updates
 

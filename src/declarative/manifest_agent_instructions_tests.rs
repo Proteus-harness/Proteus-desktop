@@ -2,7 +2,7 @@ use super::*;
 
 fn declaration() -> serde_json::Value {
     serde_json::json!({
-        "protocol": 4, "id": "renderer", "title": "Renderer", "command": ["run"],
+        "protocol": 1, "id": "renderer", "title": "Renderer", "command": ["run"],
         "surfaces": {"content": {"languages": ["custom"]}},
         "required_features": ["manifest.agent_instructions.v1"],
         "agent_instructions": [{"skill": "org.example/visualize", "path": "skills/visualize"}]

@@ -34,15 +34,13 @@ fn ready_batches_leave_overflow_in_fifo_order_including_barriers() {
     let mut current = Some(first);
     while let Some(batch) = current.take() {
         let before = actual.len();
-        batch.for_each(|item| {
-            match item {
-                BatchItem::Text(run) => actual.extend(
-                    run.into_events()
-                        .iter()
-                        .map(|event| serde_json::to_value(event).unwrap()),
-                ),
-                BatchItem::Barrier(item) => actual.push(wire(&item)),
-            }
+        batch.for_each(|item| match item {
+            BatchItem::Text(run) => actual.extend(
+                run.into_events()
+                    .iter()
+                    .map(|event| serde_json::to_value(event).unwrap()),
+            ),
+            BatchItem::Barrier(item) => actual.push(wire(&item)),
         });
         lengths.push(actual.len() - before);
         current = receive

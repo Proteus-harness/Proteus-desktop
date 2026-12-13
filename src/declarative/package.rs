@@ -133,7 +133,7 @@ mod tests {
 
     use super::*;
 
-    const MANIFEST_TEXT: &str = r#"{"protocol": 4, "id": "todo", "title": "Задачи", "command": ["./run"],
+    const MANIFEST_TEXT: &str = r#"{"protocol": 1, "id": "todo", "title": "Задачи", "command": ["./run"],
         "surfaces": {"panel": {"title": "Задачи"}}}"#;
 
     fn archive(files: &[(&str, &str, u32)]) -> Vec<u8> {

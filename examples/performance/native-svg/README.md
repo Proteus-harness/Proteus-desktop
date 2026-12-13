@@ -8,7 +8,7 @@
 импортируется из соседнего Core без его сборки.
 
 В изолированный каталог extensions устанавливается ровно один маленький
-Python-процесс `memory-svg`. Он реализует настоящий protocol-v4 content
+Python-процесс `memory-svg`. Он реализует настоящий protocol-v1 content
 contributor для format `text/markdown` и языка `memory-svg` и возвращает два настоящих `Node::Svg` 1280×280. Это не готовая
 картинка, подмена native renderer или тест вызова Rust helper. Нативный host
 разбирает/rasterize SVG и рисует через свой обычный GPUI atlas. Python не

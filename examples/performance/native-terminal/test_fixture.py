@@ -107,7 +107,7 @@ class FixtureTests(unittest.TestCase):
     def test_prepare_copies_only_supplied_extension_and_private_settings(self):
         package = self.root / "ready-terminal"
         package.mkdir()
-        (package / "extension.json").write_text('{"protocol":4,"id":"terminal"}')
+        (package / "extension.json").write_text('{"protocol":1,"id":"terminal"}')
         (package / "dummy-binary").write_bytes(b"not-executed")
         args = Namespace(output=self.root / "prepared", terminal=package)
         fixture, env = prepare(args)
@@ -132,7 +132,7 @@ class RunnerTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.package = self.root / "terminal"
         self.package.mkdir()
-        (self.package / "extension.json").write_text('{"protocol":4,"id":"terminal"}')
+        (self.package / "extension.json").write_text('{"protocol":1,"id":"terminal"}')
         self.native = self.root / "synthetic-native.py"
         self.native.write_text(f"#!{sys.executable}\n" + '''
 import json, os, signal, subprocess, sys, time

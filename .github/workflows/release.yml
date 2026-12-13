@@ -193,11 +193,17 @@ jobs:
           (( ${#assets[@]} > 0 ))
           (cd release && sha256sum -- "${assets[@]#release/}") | diff -u "$sums" -
           cat > release-notes.md <<'NOTES'
-          Experimental alpha-поставка Proteus для Linux x86_64.
+          Предварительный выпуск Proteus для Linux x86_64.
           Распакуйте архив и запустите `Proteus/proteus-native`.
 
-          Включены Desktop, Core, reference-модуль, профили и расширения клиента.
+          В комплекте Desktop, терминальный клиент на Rust, Core, профили, модули и расширения.
+
+          Обновляйте весь комплект вместе. Модули и расширения из альфа-сборок
+          используют прежний протокол и требуют обновления. Перед первым запуском
+          сохраните копию настроек и нужных чатов. Для истории используется Conversation.
+
           NOTES
+          printf '[Что изменилось](https://github.com/Proteus-harness/Proteus-desktop/blob/%s/CHANGELOG.md)\n\n' "$GITHUB_SHA" >> release-notes.md
           # Describe the packaged versions, not today's main branch or a second runtime pin.
           jq -ers '
             def minimum: strings | select(test("^>=[0-9]+(?:\\.[0-9]+)*\\z"));
@@ -212,10 +218,10 @@ jobs:
           Нужны графическая Linux-сессия, glibc 2.39+, библиотеки GPUI, git и ripgrep.
           Для restricted-профилей также нужны bubblewrap и рабочие user namespaces.
 
-          Манифест содержит точные commits четырёх репозиториев и платформу сборки.
+          Манифест содержит точные ревизии пяти репозиториев и платформу сборки.
           SHA256SUMS покрывает архивы, provenance и результаты синтетических проверок.
           Включены лицензии репозиториев и MIT/Apache notices заимствованного кода.
-          SDK, config, API, wire и история остаются experimental.
+          До стабильной версии форматы могут меняться.
           Headless-проверки не подтверждают работу нативного окна или качество живой модели.
           NOTES
           if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft 2>/dev/null); then

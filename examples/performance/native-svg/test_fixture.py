@@ -52,7 +52,7 @@ class CorpusTests(unittest.TestCase):
     def test_real_renderer_roundtrip_and_receipts(self):
         with TemporaryDirectory() as directory:
             receipts = Path(directory) / "rendered.jsonl"
-            messages = [{"type": "hello", "protocol": 4, "server": {"token": "not-in-receipt"}},
+            messages = [{"type": "hello", "protocol": 1, "server": {"token": "not-in-receipt"}},
                         {"type": "context", "context": "opaque"}]
             for stage in (0, 1, 15):
                 messages.append({"type": "render", "surface": "content", "view": "opaque-view",
@@ -191,7 +191,7 @@ class WireTests(unittest.TestCase):
         try:
             package = output / "extensions/memory-svg"
             config = json.loads((package / "extension.json").read_text())
-            self.assertEqual(config["protocol"], 4)
+            self.assertEqual(config["protocol"], 1)
             self.assertEqual(config["surfaces"], {"content": {"languages": [LANGUAGE], "formats": ["text/markdown"]}})
             self.assertEqual(config["required_features"], ["surfaces.content.v1", "widgets.svg.v1"])
             self.assertEqual(config["command"], [str(Path(sys.executable).resolve()), "renderer.py",

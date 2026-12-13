@@ -372,7 +372,7 @@ fn unstarted_content(
         dir: "/synthetic-readiness".into(),
         revision: 0,
         manifest: serde_json::from_value(json!({
-            "protocol":4, "id":"readiness-fixture", "title":"Fixture",
+            "protocol":1, "id":"readiness-fixture", "title":"Fixture",
             "command":["never-start"], "surfaces":{"content":{"languages":["fixture"]}}
         }))
         .unwrap(),
@@ -776,7 +776,7 @@ fn package_selection_and_content_are_from_the_same_revision() {
             dir: std::path::Path::new("/fixture").join(id),
             revision,
             manifest: serde_json::from_value(json!({
-                "protocol": 4,
+                "protocol": 1,
                 "id": id,
                 "title": id,
                 "command": ["fixture"],

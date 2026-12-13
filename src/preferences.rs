@@ -12,7 +12,9 @@ pub use crate::declarative::badge_place::BadgePlace;
 use crate::recent::RecentWorkspaces;
 use crate::sessions::SessionMarks;
 use crate::shortcuts::Shortcuts;
-use crate::tabs::{ChatSpaces, TabLayout};
+use crate::tabs::ChatSpaces;
+#[cfg(test)]
+use crate::tabs::TabLayout;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,9 +136,37 @@ pub enum Notifications {
     Off,
 }
 
+/// A file format revision, independent of the application version. Unmarked
+/// files already use the same shape. Never carry an arbitrary revision forward.
+const PREFERENCES_SCHEMA_VERSION: u64 = 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+struct PreferencesVersion;
+
+impl From<PreferencesVersion> for u64 {
+    fn from(_: PreferencesVersion) -> Self {
+        PREFERENCES_SCHEMA_VERSION
+    }
+}
+
+impl TryFrom<u64> for PreferencesVersion {
+    type Error = String;
+
+    fn try_from(version: u64) -> Result<Self, Self::Error> {
+        if version != PREFERENCES_SCHEMA_VERSION {
+            return Err(format!(
+                "Неподдерживаемая schema_version {version}, ожидается {PREFERENCES_SCHEMA_VERSION}"
+            ));
+        }
+        Ok(Self)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    schema_version: PreferencesVersion,
     // Accept older device files without letting a past experiment select a driver.
     #[serde(skip_serializing)]
     pub preferred_agent: crate::conversations::AgentKind,
@@ -582,25 +612,61 @@ fn path() -> Option<PathBuf> {
     Some(config_dir()?.join("preferences.json"))
 }
 
-/// Saved preferences; a missing file means defaults. A file that cannot be
-/// used is moved aside, so the next save does not overwrite it.
+/// Broken settings are moved aside. Unsupported file formats stay in place.
 pub fn load() -> Result<Preferences> {
     let Some(path) = path() else {
         return Ok(Preferences::default());
     };
-    match fs::read_to_string(&path) {
-        Ok(text) => parse(&text, &path).map_err(|error| match set_aside(&path) {
-            Ok(kept) => error.context(format!("the file was moved to {}", kept.display())),
-            Err(_) => error,
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+    load_at(&path)
+}
+
+fn read_existing(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("failed to read {}", path.display())),
     }
 }
 
+/// Skip the settings payload. Even when its fields are unknown to this build,
+/// an unsupported revision is never treated as a corrupt preferences file.
+fn check_schema(text: &str, path: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default, rename = "schema_version")]
+        _version: PreferencesVersion,
+    }
+    serde_json::from_str::<Header>(text).with_context(|| {
+        format!(
+            "Не удалось проверить schema_version настроек в {}. Файл оставлен без изменений",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn load_at(path: &Path) -> Result<Preferences> {
+    let Some(text) = read_existing(path)? else {
+        return Ok(Preferences::default());
+    };
+    match parse(&text, path) {
+        Ok(preferences) => Ok(preferences),
+        Err(error) => {
+            // Retain the existing recovery path for malformed JSON.
+            if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
+                check_schema(&text, path)?;
+            }
+            Err(match set_aside(path) {
+                Ok(kept) => error.context(format!("the file was moved to {}", kept.display())),
+                Err(_) => error,
+            })
+        }
+    }
+}
+
 fn parse(text: &str, path: &Path) -> Result<Preferences> {
-    let preferences =
-        decode_saved(text).with_context(|| format!("invalid preferences in {}", path.display()))?;
+    let preferences: Preferences = serde_json::from_str(text)
+        .with_context(|| format!("invalid preferences in {}", path.display()))?;
     preferences
         .tabs
         .validate()
@@ -629,45 +695,6 @@ fn parse(text: &str, path: &Path) -> Result<Preferences> {
     Ok(preferences)
 }
 
-/// Upgrade previous saved-file shapes at this boundary only. The typed format
-/// accepts current objects exclusively and writes no legacy aliases.
-fn decode_saved(text: &str) -> serde_json::Result<Preferences> {
-    let original = match serde_json::from_str(text) {
-        Ok(preferences) => return Ok(preferences),
-        Err(error) => error,
-    };
-    let mut value: serde_json::Value = serde_json::from_str(text)?;
-    let mut upgraded = false;
-    if let Some(mode) = value.get("hints").and_then(serde_json::Value::as_str) {
-        let (title, description, shortcut) = match mode {
-            "full" => (TitleHint::Clipped, true, true),
-            "description" => (TitleHint::Clipped, true, false),
-            "keys" => (TitleHint::Never, false, true),
-            "off" => (TitleHint::Never, false, false),
-            _ => return Err(original),
-        };
-        value["hints"] = serde_json::to_value(Hints {
-            title,
-            description,
-            shortcut,
-            ..Hints::default()
-        })?;
-        upgraded = true;
-    }
-    if value
-        .get("tabs")
-        .is_some_and(|tabs| tabs.get("root").is_some())
-    {
-        let layout: TabLayout = serde_json::from_value(value["tabs"].take())?;
-        value["tabs"] = serde_json::to_value(ChatSpaces::from_layout(layout))?;
-        upgraded = true;
-    }
-    if !upgraded {
-        return Err(original);
-    }
-    serde_json::from_value(value)
-}
-
 fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -687,6 +714,10 @@ pub fn save(preferences: &Preferences) -> Result<()> {
 pub(crate) fn save_at(preferences: &Preferences, path: &Path) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    }
+    // The device file may have been replaced by a newer client since startup.
+    if let Some(existing) = read_existing(path)? {
+        check_schema(&existing, path)?;
     }
     let text = serde_json::to_string_pretty(preferences)?;
     let draft = path.with_extension("json.tmp");
@@ -913,45 +944,61 @@ mod tests {
     }
 
     #[test]
-    fn saved_tooltip_modes_migrate_without_losing_other_preferences() {
-        let path = std::path::Path::new("fixture.json");
-        for (mode, title, description, shortcut) in [
-            ("full", super::TitleHint::Clipped, true, true),
-            ("description", super::TitleHint::Clipped, true, false),
-            ("keys", super::TitleHint::Never, false, true),
-            ("off", super::TitleHint::Never, false, false),
-        ] {
-            let source = serde_json::json!({
-                "hints": mode,
-                "theme": "light",
-                "fonts": {"chat": "Example font"},
-                "sidebar": {"width": 333.0},
-                "extensions": {"disabled": ["quota", "plan"]},
-            });
-            let prefs = super::parse(&source.to_string(), path).unwrap();
-            let mut expected = Preferences::default();
-            expected.hints.title = title;
-            expected.hints.description = description;
-            expected.hints.shortcut = shortcut;
-            expected.theme = super::ThemePreference::Light;
-            expected.fonts.chat = Some("Example font".into());
-            expected.sidebar.width = 333.;
-            expected.extensions.disabled = vec!["quota".into(), "plan".into()];
-            assert_eq!(prefs, expected, "{mode}");
-            let canonical = serde_json::to_value(&prefs).unwrap();
-            assert!(canonical["hints"].is_object());
-            assert_eq!(
-                super::parse(&canonical.to_string(), path).unwrap(),
-                expected
-            );
-            assert!(serde_json::from_value::<super::Hints>(source["hints"].clone()).is_err());
+    fn preferences_schema_version_is_written_only_on_save_and_protects_newer_files() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("build/verification/preference-tests")
+            .join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let source =
+            r#"{"theme":"light","hints":{"title":"always"},"extensions":{"disabled":["quota"]}}"#;
+        std::fs::write(&path, source).unwrap();
+        let prefs = super::load_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        super::save_at(&prefs, &path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 1);
+        assert_eq!(saved["theme"], "light");
+        assert_eq!(saved["hints"]["title"], "always");
+        assert_eq!(saved["extensions"]["disabled"][0], "quota");
+        assert_eq!(super::load_at(&path).unwrap(), prefs);
+
+        for version in ["2", "0", "-1", "1.0", "null", r#""1""#, "false"] {
+            let future = format!(r#"{{"future":{{}},"schema_version":{version}}}"#);
+            std::fs::write(&path, &future).unwrap();
+            let error = super::load_at(&path).unwrap_err();
+            assert!(format!("{error:#}").contains("schema_version"));
+            assert!(super::save_at(&prefs, &path).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         }
+
+        std::fs::write(&path, r#"{"schema_version":1,"unknown":"retain me"}"#).unwrap();
+        assert!(super::load_at(&path).is_err());
+        assert!(!path.exists());
+        let backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(
+            std::fs::read_to_string(backup)
+                .unwrap()
+                .contains("retain me")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn malformed_tooltips_and_unrelated_corruption_still_fail() {
         let path = std::path::Path::new("fixture.json");
         for source in [
+            r#"{"hints":"full"}"#,
+            r#"{"hints":"description"}"#,
+            r#"{"hints":"keys"}"#,
+            r#"{"hints":"off"}"#,
             r#"{"hints":"unknown"}"#,
             r#"{"hints":null}"#,
             r#"{"hints":{"title":"sometimes"}}"#,

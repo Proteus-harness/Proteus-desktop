@@ -128,8 +128,7 @@ pub fn task_status(tool: &AppTranscriptTool) -> &str {
 pub fn task_caption(tool: &AppTranscriptTool) -> (&str, Option<&str>) {
     let args = tool.effective_args.as_ref().unwrap_or(&tool.args);
     let text = |key| {
-        args
-            .get(key)
+        args.get(key)
             .and_then(|value| value.as_str())
             .filter(|text| !text.is_empty())
     };

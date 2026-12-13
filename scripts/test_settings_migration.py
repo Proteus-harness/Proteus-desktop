@@ -103,6 +103,10 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(changes(installed, bundled), {old: after})
         old.write_bytes(after)
         self.assertEqual(changes(installed, bundled), {})
+        old.write_bytes(b'schema_version = 2\n' + before)
+        (bundled / 'fragments/preset.toml').write_bytes(b'schema_version = 2\n' + after)
+        with self.assertRaisesRegex(ValueError, 'schema_version'):
+            changes(installed, bundled)
 
     def test_stock_tool_policy_marker_waits_for_the_new_bundled_policies(self):
         portable = self.root / 'portable'
@@ -480,6 +484,68 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertIn('preferences', result.stderr)
         self.assertEqual(destination.read_bytes(), b'null')
         self.assertFalse((self.target / '.config/Proteus-harness').exists())
+
+    def test_schema_version_blocks_unknown_sources_and_destinations_before_restore(self):
+        fragment = self.profile.with_name('fragment.json')
+        fragment.write_text('{"schema_version":1}')
+        self.profile.write_text('schema_version = 1\n')
+        self.preference.write_text('{"schema_version":1,"theme":"dark"}')
+        # Extension packages own their formats.
+        package = self.desktop / 'extension-preferences/test.json'
+        package.parent.mkdir()
+        package.write_text('{"schema_version":42}')
+        result = self.run_script('export')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        for source, unknown in [
+            (self.profile, b'schema_version = 2\n'),
+            (fragment, b'{"schema_version":1.0}'),
+            (self.preference, b'{"schema_version":true}'),
+        ]:
+            with self.subTest(source=source):
+                original = source.read_bytes()
+                source.write_bytes(unknown)
+                rejected = self.root / 'unsupported.tar.gz'
+                result = self.run_script('export', rejected)
+                self.assertIn('schema_version', result.stderr)
+                self.assertFalse(rejected.exists())
+                source.write_bytes(original)
+
+                destination = self.target / source.relative_to(self.source)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(unknown)
+                result = self.run_script('restore', home=self.target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('schema_version', result.stderr)
+                self.assertEqual(destination.read_bytes(), unknown)
+                self.assertFalse((self.target / '.local/state').exists())
+                self.assertFalse((self.target / package.relative_to(self.source)).exists())
+                destination.unlink()
+
+        result = self.run_script('restore', home=self.target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        restored = self.target / self.profile.relative_to(self.source)
+        self.assertEqual(tomllib.loads(restored.read_text())['schema_version'], 1)
+        prefs = self.target / self.preference.relative_to(self.source)
+        self.assertEqual(json.loads(prefs.read_bytes())['schema_version'], 1)
+
+    def test_schema_version_rejects_future_archive_members_before_relocation(self):
+        relocate = migration_helpers()['relocate']
+        with self.assertRaisesRegex(ValueError, 'schema_version'):
+            relocate(b'{"schema_version":2}', '.json', [], preferences_at=self.preference)
+        with self.assertRaisesRegex(ValueError, 'schema_version'):
+            relocate(b'schema_version = 2\n', '.toml', [], profile_at=self.profile)
+
+    def test_schema_version_blocks_startup_upgrade_of_future_profiles_and_includes(self):
+        child = self.profile.with_name('part.toml')
+        child.write_text('schema_version = 2\n')
+        for source in ('schema_version = 2\n', 'schema_version = 1\ninclude = "part.toml"\n'):
+            self.profile.write_text(source)
+            result = self.run_script('upgrade-startup', self.profile)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('schema_version', result.stderr)
+            self.assertEqual(self.profile.read_text(), source)
+            self.assertFalse((self.source / '.local/state').exists())
 
     def test_storage_upgrade_reuses_root_but_reads_current_include_and_checks_output(self):
         upgrade = migration_helpers()['with_session_storage']

@@ -74,11 +74,6 @@ def modules_release_version(root):
     match metadata:
         case {"proteus": {"release-version": str(value)}}:
             return value
-        case dict() if "proteus" not in metadata:
-            # Older pins predate suite metadata. Never mask a broken declaration.
-            legacy = root / "components/process-module/Cargo.toml"
-            if legacy.is_file():
-                return package_version(legacy)
     raise SystemExit("Missing or invalid Modules workspace.metadata.proteus.release-version")
 
 

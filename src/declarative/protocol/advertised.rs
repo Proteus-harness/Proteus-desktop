@@ -1,6 +1,6 @@
 //! Values advertised by Desktop to extension processes and checked by packaging.
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 1;
 pub const CONTENT_RENDER_ACK: &str = "surfaces.content.render_ack.v1";
 pub const PANEL_VISIBILITY: &str = "surfaces.panel.visibility.v1";
 pub const SESSION_ENTRY_TOOLS: &str = "session.entries.tools.v1";

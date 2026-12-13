@@ -187,7 +187,7 @@ mod tests {
         let window = cx.add_empty_window();
         window.update(|window, cx| {
             let manifest = crate::declarative::manifest::parse(&serde_json::json!({
-                "protocol":4,"id":"fixture","title":"Fixture","command":["unused"],"surfaces":{"page":{}}
+                "protocol":1,"id":"fixture","title":"Fixture","command":["unused"],"surfaces":{"page":{}}
             }).to_string()).unwrap();
             let installed = Box::leak(Box::new(crate::declarative::manifest::Installed { dir:"/synthetic".into(), manifest, revision:1 }));
             let host = crate::ui::extensions::host::Host::new(gpui_kit::WeakEntity::new_invalid(), "fixture");
