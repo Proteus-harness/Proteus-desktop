@@ -21,7 +21,7 @@ pub(super) fn supported(snapshot: &ConfigBuilderSnapshot, id: &str) -> bool {
             schema.fields.iter().any(|field| {
                 field.key == "new_conversations"
                     && matches!(field.value, ConfigValueSchema::Boolean {})
-                    && field.default.as_ref().and_then(|v| v.as_bool()) == Some(false)
+                    && field.default.as_ref().is_some_and(|v| v.is_boolean())
             })
         })
 }

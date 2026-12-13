@@ -395,6 +395,20 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         checks.append("restricted_profile_doctor_and_assembly")
         relocated_operations(cli, workspace, work, env)
         checks.append("standalone_operations_after_core_restart_without_chat")
+        native_task = "release smoke with the default conversation store"
+        assert "Fake final answer." in command(cli + ["--new-session", native_task])
+        [marker] = (work / "config").rglob(".conversation/prepared-conversation.json")
+        native_dir = marker.parent.parent
+        assert not list(native_dir.glob("journal.*"))
+        with relocated_http(cli, workspace, env, work / "server.log") as request:
+            opened = request("/resume", {"id": "native-resume", "session_dir": str(native_dir)})
+            assert opened["ok"] and opened["output"]["session_dir"] == str(native_dir), opened
+            history_path = "/history?" + urllib.parse.urlencode({"session_dir": str(native_dir)})
+            assert native_task in json.dumps(request(history_path))
+        checks.append("default_conversation_cold_resume")
+        # Only the hook evidence check below needs raw legacy events.
+        with config.open("a") as output:
+            output.write("\n[module_config.session_storage.jsonl]\nnew_conversations = false\n")
         first_task = "apply_patch release portable"
         # The fixture asserts that both hooks were invoked, even when
         # the compactor has no work. The normal journal omits empty passes.

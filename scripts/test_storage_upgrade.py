@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -84,7 +85,7 @@ def image_model(root):
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
 
-def profile(root, bundle, backend, *, native=False, tools=False):
+def profile(root, bundle, backend, *, preference=None, tools=False):
     def component(name, slot, export):
         binary = (bundle / "bin" / f"proteus-{name}-module").resolve(strict=True)
         return {"command": str(binary), "exports": {slot: {export: {}}}}
@@ -95,7 +96,9 @@ def profile(root, bundle, backend, *, native=False, tools=False):
         "context": component("context-pack", "context", "simple"),
         "policy": component("policy-pack", "policy", "allow_all"),
     }
-    settings = {"session_storage": {backend: {"new_conversations": True}}} if native else {}
+    settings = {}
+    if preference is not None:
+        settings["session_storage"] = {backend: {"new_conversations": preference}}
     if tools:
         components["model"] = component("model-pack", "model", "fake")
         settings["model"] = {"fake": {"implementation": "fake"}}
@@ -138,9 +141,9 @@ class Lab:
     def environment(self, bundle):
         return {**self.env, "PATH": os.pathsep.join([str(bundle / "bin"), os.defpath])}
 
-    def cli(self, bundle, native):
+    def cli(self, bundle, preference):
         config = self.root / "synthetic.json"
-        config.write_text(json.dumps(profile(self.root, bundle, self.backend, native=native, tools=self.tools)))
+        config.write_text(json.dumps(profile(self.root, bundle, self.backend, preference=preference, tools=self.tools)))
         return [bundle / "bin/proteus", "--config", config, "--cwd", self.cwd, "--new-session"]
 
     def run(self, bundle, args, *, reject=None):
@@ -152,9 +155,9 @@ class Lab:
             assert result.returncode == 0, result.stderr[-1500:]
         return result.stdout
 
-    def create(self, bundle, title, *, native=False):
+    def create(self, bundle, title, *, native=False, preference=None):
         before = set(self.root.rglob("session.json"))
-        self.run(bundle, [*self.cli(bundle, native), title])
+        self.run(bundle, [*self.cli(bundle, preference), title])
         [created] = set(self.root.rglob("session.json")) - before
         folder = created.parent
         if native:
@@ -164,9 +167,9 @@ class Lab:
             assert (folder / f"journal.{self.backend}").is_file() and not (folder / ".conversation").exists()
         return folder
 
-    def server(self, bundle, *, native=False):
+    def server(self, bundle, *, preference=None):
         from smoke_portable import relocated_http
-        return relocated_http(self.cli(bundle, native), self.cwd, self.environment(bundle), self.root / "server.log")
+        return relocated_http(self.cli(bundle, preference), self.cwd, self.environment(bundle), self.root / "server.log")
 
     def transfer(self, folder, session_id, *, rollback=False, wrong_id=False):
         operation = "--rollback-conversation" if rollback else "--activate-conversation"
@@ -280,7 +283,17 @@ def previous_probe(lab, folder, history):
                     across_versions(history, prior)
                     status = "active_history_readable"
         after = snapshot()
-        modified = [str(key) for key in before.keys() | after.keys() if before.get(key) != after.get(key)]
+        modified = []
+        for key in before.keys() | after.keys():
+            if before.get(key) == after.get(key):
+                continue
+            # A compatible reader may regenerate display pages. Only accept
+            # verified cache files in the session root after a successful read.
+            if status == "active_history_readable" and re.fullmatch(r"\.storage-cache-[a-f0-9]{64}\.json", str(key)):
+                cache = json.loads((folder / key).read_text())
+                assert cache["source"]["session"]["session_id"] == json.loads((folder / "session.json").read_text())["session_id"]
+                continue
+            modified.append(str(key))
         assert not modified, f"previous package modified the active session copy: {modified}"
         with lab.server(lab.current) as request:
             resume(request, folder)
@@ -372,7 +385,10 @@ def verify(lab):
     assert digest(legacy) == continued
 
     native = lab.create(current, "Native only", native=True)
-    with lab.server(current, native=True) as request:
+    # The packaged default must work without a profile override. Switching
+    # preferences only affects creation, never the owner of an existing chat.
+    lab.create(current, "Explicit legacy", preference=False)
+    with lab.server(current, preference=False) as request:
         resume(request, native)
         send(request, native, "Continue a native conversation", 0)
     assert not list(native.glob("journal.*"))

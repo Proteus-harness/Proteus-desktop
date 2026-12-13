@@ -294,14 +294,19 @@ fn run(root: &Path, bin: &Path) {
             "agent_control":{"surface":"none","roles":[]},
             "components":{"storage":{"command":bin.join("proteus-session-storage-module"),
                 "exports":{"session_storage":{"jsonl":{}}}}},
-            "modules":{"session_storage":"jsonl"},
-            "module_config":{"session_storage":{"jsonl":{"new_conversations":true}}}
+            "modules":{"session_storage":"jsonl"}
         })
         .to_string(),
     )
     .unwrap();
 
     let (server, api, a) = start(bin, &path);
+    let launch = api.storage_launch(&a).unwrap();
+    assert!(launch.current_new_conversations && launch.next_new_conversations);
+    assert!(crate::ui::settings::storage::supported(
+        &api.config_builder(&a).unwrap(),
+        &launch.module_id,
+    ));
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
