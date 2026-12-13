@@ -51,9 +51,13 @@ jobs:
         run: &install_linux_dependencies |
           sudo apt-get update
           packages=(build-essential binutils pkg-config clang lld libssl-dev bubblewrap ripgrep)
+          # The Core gate also compiles the Rust terminal client.
+          if [[ "$VERIFY_SECTION" == core || "$VERIFY_SECTION" == desktop ]]; then
+            packages+=(libfreetype6-dev)
+          fi
           if [[ "$VERIFY_SECTION" == desktop ]]; then
             packages+=(libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xkb-dev
-                       libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev
+                       libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev
                        libwayland-dev libvulkan-dev libegl1-mesa-dev)
           fi
           sudo apt-get install --no-install-recommends -y "${packages[@]}"

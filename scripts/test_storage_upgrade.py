@@ -30,15 +30,17 @@ def image_reply(images):
     return "Images received: " + str(len(images)) + " " + ",".join(images)
 
 
-def model_result(root, method, params):
+def model_result(root, method, params, *, alpha):
     """Minimal synchronous model/v1 fixture. Read and hash the actual provider inputs."""
     if method == "initialize":
         [export] = params["exports"]
-        assert params["protocol_version"] == "proteus.component/v1" and export["contract_version"] == "v1"
+        # Only the retired journal producer runs the alpha test peer.
+        wire, contract = ("v3", "v14") if alpha else ("proteus.component/v1", "v1")
+        assert params["protocol_version"] == wire and export["contract_version"] == contract
         return {
-            "component_id": params["component_id"], "protocol_version": "proteus.component/v1",
+            "component_id": params["component_id"], "protocol_version": wire,
             "exports": [{"slot": "model", "module_id": "vision", "composition": "select_one",
-                         "contract_version": "v1", "module_features": [], "config_schema": None}],
+                         "contract_version": contract, "module_features": [], "config_schema": None}],
         }
     if method == "describe":
         return {
@@ -72,11 +74,11 @@ def model_result(root, method, params):
     }}}
 
 
-def image_model(root):
+def image_model(root, *, alpha):
     for line in sys.stdin:
         request = json.loads(line)
         if "id" in request:
-            result = model_result(root, request["method"], request["params"])
+            result = model_result(root, request["method"], request["params"], alpha=alpha)
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
 
@@ -105,7 +107,8 @@ def profile(root, bundle, backend, *, preference=None, tools=False):
     else:
         components["vision"] = {
             "command": sys.executable,
-            "args": ["-I", "-B", str(Path(__file__).resolve()), "--image-model", str(root)],
+            "args": ["-I", "-B", str(Path(__file__).resolve()),
+                     "--image-model" if backend == "conversation" else "--alpha-image-model", str(root)],
             "exports": {"model": {"vision": {}}},
         }
         provider = "vision"
@@ -281,7 +284,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--image-model":
-        image_model(Path(sys.argv[2]).resolve(strict=True))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--image-model", "--alpha-image-model"):
+        image_model(Path(sys.argv[2]).resolve(strict=True), alpha=sys.argv[1] == "--alpha-image-model")
     else:
         main()
