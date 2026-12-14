@@ -212,6 +212,7 @@ impl Host {
                     Ok(Reply::Chats {
                         chats: backend.list()?,
                         folders: backend.supports_folders(),
+                        create_project: backend.supports_create_project(),
                     })
                 })
                 .await
@@ -219,6 +220,20 @@ impl Host {
             Request::Folders { parent } if parent.is_none_or(|id| !id.is_nil()) => {
                 self.query(send, &permit, move |backend| {
                     backend.folders(parent).map(Reply::Folders)
+                })
+                .await
+            }
+            Request::ToolDetail { chat, watch, row }
+                if valid_id(&chat) && valid_id(&row) && !watch.is_nil() =>
+            {
+                self.query(send, &permit, move |backend| {
+                    let detail = backend.tool_detail(&chat, watch, &row)?;
+                    Ok(Reply::ToolDetail {
+                        chat,
+                        watch,
+                        row,
+                        detail,
+                    })
                 })
                 .await
             }

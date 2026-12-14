@@ -2,13 +2,13 @@
 //! can be opened. Unlike chat projects, explored folders expire from a small
 //! cache and never become independent roots just because a phone inspected them.
 use super::{Chats, folder};
-use proteus_remote::{Error, Folder, Folders};
+use proteus_remote::{Error, Folder, Folders, valid_folder_name};
 use rustix::{
     fd::OwnedFd,
     fs::{self, CWD, Dir, FileType, Mode, OFlags, ResolveFlags},
 };
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -25,11 +25,16 @@ const DIRECTORY: OFlags = OFlags::DIRECTORY
 #[derive(Default)]
 pub(super) struct Browser {
     recent: VecDeque<Visited>,
+    // A project from the chat catalog has a stable UUID even when its directory
+    // is replaced. Record exactly what was open in the picker before a write.
+    opened: VecDeque<(Uuid, Identity)>,
 }
+
+type Identity = (u64, u64);
 
 struct Visited {
     folder: Selected,
-    identity: (u64, u64),
+    identity: Identity,
 }
 
 #[derive(Clone)]
@@ -55,6 +60,11 @@ fn directory(path: &Path) -> Result<OwnedFd, Error> {
     .map_err(|_| Error::NotFound)
 }
 
+fn identity(fd: &OwnedFd) -> Result<Identity, Error> {
+    let stat = fs::fstat(fd).map_err(|_| Error::NotFound)?;
+    Ok((stat.st_dev, stat.st_ino))
+}
+
 fn visible(path: &Path, home: &Path) -> bool {
     path.is_absolute()
         && !home.starts_with(path)
@@ -78,8 +88,13 @@ impl Browser {
         stat: &fs::Stat,
     ) -> Folder {
         let name = folder(&path);
+        let label = |id| Folder {
+            id,
+            name,
+            subtitle: None,
+        };
         if let Some(&id) = chats.catalog.lock().unwrap().projects.get(&path) {
-            return Folder { id, name };
+            return label(id);
         }
         let identity = (stat.st_dev, stat.st_ino);
         let id = self
@@ -96,7 +111,7 @@ impl Browser {
             folder: Selected { id, path, source },
             identity,
         });
-        Folder { id, name }
+        label(id)
     }
 
     fn roots(&mut self, chats: &Chats, home: &Path) -> Folders {
@@ -118,7 +133,7 @@ impl Browser {
                     .cloned(),
             );
         }
-        let mut seen = HashSet::<PathBuf>::new();
+        let mut seen = HashMap::<PathBuf, usize>::new();
         for (index, project) in sources.into_iter().enumerate() {
             if index == MAX_FOLDERS / 2 {
                 result.truncated = true;
@@ -129,7 +144,7 @@ impl Browser {
                 if !visible(path, home) {
                     break;
                 }
-                if seen.contains(path) {
+                if seen.contains_key(path) {
                     continue;
                 }
                 let Ok(fd) = directory(path) else { break };
@@ -142,10 +157,24 @@ impl Browser {
                 {
                     continue;
                 }
-                seen.insert(path.to_owned());
+                seen.insert(path.to_owned(), result.folders.len());
                 result
                     .folders
                     .push(self.remember(chats, path.to_owned(), source.clone(), &stat));
+            }
+        }
+        // Disambiguate identical roots only with a name already in this list.
+        let mut names = HashMap::new();
+        for item in &result.folders {
+            *names.entry(item.name.clone()).or_insert(0) += 1;
+        }
+        for (path, &index) in &seen {
+            let item = &mut result.folders[index];
+            if names[&item.name] > 1
+                && let Some(parent) = path.parent()
+                && seen.contains_key(parent)
+            {
+                item.subtitle = Some(folder(parent));
             }
         }
         result
@@ -161,6 +190,7 @@ impl Browser {
         let current = Folder {
             id: parent.id,
             name: folder(&parent.path),
+            subtitle: None,
         };
         let mut result = Folders {
             current: Some(current),
@@ -199,6 +229,12 @@ impl Browser {
                 .folders
                 .push(self.remember(chats, path, parent.source.clone(), &stat));
         }
+        let handle = (parent.id, identity(&fd)?);
+        self.opened.retain(|(id, _)| *id != parent.id);
+        if self.opened.len() == MAX_CACHED {
+            self.opened.pop_front();
+        }
+        self.opened.push_back(handle);
         Ok(result)
     }
 }
@@ -217,7 +253,7 @@ impl Chats {
                 fd,
             ));
         }
-        let (item, identity) = {
+        let (item, expected) = {
             let mut browser = self.browser.lock().unwrap();
             let index = browser
                 .recent
@@ -240,11 +276,45 @@ impl Chats {
             return Err(Error::NotFound);
         }
         let fd = directory(&item.path)?;
-        let stat = fs::fstat(&fd).map_err(|_| Error::NotFound)?;
-        if (stat.st_dev, stat.st_ino) != identity {
+        if identity(&fd)? != expected {
             return Err(Error::NotFound);
         }
         Ok((item, fd))
+    }
+
+    pub(super) fn create_folder(
+        &self,
+        parent: Uuid,
+        name: &str,
+        authorize: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<PathBuf, Error> {
+        if !self.local_files {
+            return Err(Error::Unsupported);
+        }
+        if !valid_folder_name(name) {
+            return Err(Error::InvalidFolderName);
+        }
+        let (item, fd) = self.open_folder(parent)?;
+        let handle = (parent, identity(&fd)?);
+        if !self.browser.lock().unwrap().opened.contains(&handle) {
+            return Err(Error::NotFound);
+        }
+        authorize()?;
+        fs::mkdirat(&fd, name, Mode::RWXU).map_err(|err| match err {
+            rustix::io::Errno::EXIST => Error::FolderExists,
+            _ => Error::FolderCreationFailed,
+        })?;
+
+        // Core accepts a path. Recheck it against the newly opened child of the
+        // pinned parent, without following links. Never remove anything on error.
+        let path = item.path.join(name);
+        let child =
+            fs::openat(&fd, name, DIRECTORY, Mode::empty()).map_err(|_| Error::FolderCreated)?;
+        let created = identity(&child).map_err(|_| Error::FolderCreated)?;
+        if directory(&path).and_then(|fd| identity(&fd)) != Ok(created) {
+            return Err(Error::FolderCreated);
+        }
+        Ok(path)
     }
 
     pub(super) fn browse(&self, parent: Option<Uuid>) -> Result<Folders, Error> {
@@ -366,6 +436,115 @@ mod tests {
         fs::remove_file(&sibling).unwrap();
         fs::create_dir(&sibling).unwrap();
         assert_eq!(desktop.select_project(other), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn create_requires_a_local_opened_parent_and_a_live_permit() {
+        let root = container();
+        let desktop = chats(root.path(), true);
+        let remote = chats(root.path(), false);
+        assert!(desktop.supports_create_project());
+        assert!(!remote.supports_create_project());
+        let parent = desktop.catalog.lock().unwrap().identify(root.path());
+        let create = |name| desktop.create_folder(parent, name, || Ok(()));
+        assert_eq!(
+            remote.create_folder(parent, "project", || Ok(())),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(create("project"), Err(Error::NotFound));
+        desktop.folders(Some(parent)).unwrap();
+        assert_eq!(create("../project"), Err(Error::InvalidFolderName));
+        assert_eq!(create(".hidden"), Err(Error::InvalidFolderName));
+        assert_eq!(
+            desktop.create_folder(parent, "project", || Err(Error::Unauthorized)),
+            Err(Error::Unauthorized)
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        let path = create("Новый проект").unwrap();
+        assert_eq!(path, root.path().join("Новый проект"));
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        let child = id(&desktop.folders(Some(parent)).unwrap(), "Новый проект");
+        assert_eq!(desktop.select_project(child).unwrap(), path);
+
+        fs::write(path.join("keep"), "unchanged").unwrap();
+        fs::write(root.path().join("file"), "text").unwrap();
+        symlink(&path, root.path().join("alias")).unwrap();
+        for existing in ["Новый проект", "file", "alias"] {
+            assert_eq!(create(existing), Err(Error::FolderExists));
+        }
+        assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "unchanged");
+        assert_eq!(
+            fs::read_to_string(root.path().join("file")).unwrap(),
+            "text"
+        );
+        assert_eq!(fs::read_link(root.path().join("alias")).unwrap(), path);
+    }
+
+    #[test]
+    fn replaced_parent_is_rejected_even_for_a_catalog_project() {
+        let root = container();
+        let project = root.path().join("project");
+        let old = root.path().join("old");
+        fs::create_dir(&project).unwrap();
+        let desktop = chats(&project, true);
+        let parent = desktop.catalog.lock().unwrap().identify(&project);
+        desktop.folders(Some(parent)).unwrap();
+        fs::rename(&project, &old).unwrap();
+        symlink(&old, &project).unwrap();
+        let create = || desktop.create_folder(parent, "child", || Ok(()));
+        assert_eq!(create(), Err(Error::NotFound));
+        fs::remove_file(&project).unwrap();
+        fs::create_dir(&project).unwrap();
+        assert_eq!(create(), Err(Error::NotFound));
+        assert!(!old.join("child").exists());
+        assert!(!project.join("child").exists());
+    }
+
+    #[test]
+    fn renamed_during_creation_uses_the_pinned_parent_and_keeps_the_child() {
+        let root = container();
+        let project = root.path().join("project");
+        let old = root.path().join("old");
+        fs::create_dir(&project).unwrap();
+        let desktop = chats(&project, true);
+        let parent = id(&desktop.folders(None).unwrap(), "project");
+        desktop.folders(Some(parent)).unwrap();
+        let result = desktop.create_folder(parent, "child", || {
+            fs::rename(&project, &old).unwrap();
+            fs::create_dir(&project).unwrap();
+            Ok(())
+        });
+        assert_eq!(result, Err(Error::FolderCreated));
+        assert!(old.join("child").is_dir());
+        assert!(!project.join("child").exists());
+    }
+
+    #[test]
+    fn identical_roots_only_show_parent_names_already_disclosed() {
+        let root = container();
+        let left = root.path().join("one/demo");
+        let right = root.path().join("two/demo");
+        for path in [&left, &right] {
+            fs::create_dir_all(path).unwrap();
+            fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let desktop = chats(&left, true);
+        desktop.catalog.lock().unwrap().identify(&right);
+        let subtitles = || {
+            let mut names = desktop
+                .folders(None)
+                .unwrap()
+                .folders
+                .into_iter()
+                .filter(|item| item.name == "demo")
+                .map(|item| item.subtitle)
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        assert_eq!(subtitles(), [Some("one".into()), Some("two".into())]);
+        fs::set_permissions(right.parent().unwrap(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(subtitles(), [None, Some("one".into())]);
     }
 
     #[test]

@@ -28,6 +28,7 @@ struct Turn {
 struct Fixture {
     calls: AtomicUsize,
     viewers: AtomicUsize,
+    created_project: Mutex<Option<String>>,
     turn: watch::Sender<Turn>,
 }
 
@@ -36,6 +37,7 @@ impl Default for Fixture {
         Self {
             calls: 0.into(),
             viewers: 0.into(),
+            created_project: Mutex::default(),
             turn: watch::channel(Turn::default()).0,
         }
     }
@@ -109,7 +111,22 @@ impl Turn {
 }
 
 impl Backend for Fixture {
+    fn tool_detail(&self, chat: &str, watch: Uuid, row: &str) -> Result<ToolDetail, Error> {
+        if chat != CHAT || watch != Uuid::from_u128(15) || row != "row-5" {
+            return Err(Error::NotFound);
+        }
+        Ok(ToolDetail {
+            subject: "echo demo".into(),
+            output: "demo".into(),
+            truncated: false,
+        })
+    }
+
     fn supports_folders(&self) -> bool {
+        true
+    }
+
+    fn supports_create_project(&self) -> bool {
         true
     }
 
@@ -117,10 +134,22 @@ impl Backend for Fixture {
         let project = Folder {
             id: Uuid::from_u128(42),
             name: "Proteus".into(),
+            subtitle: None,
         };
+        let child = self
+            .created_project
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|name| Folder {
+                id: Uuid::from_u128(43),
+                name,
+                subtitle: None,
+            });
         let (current, folders) = match parent {
             None => (None, vec![project]),
-            Some(id) if id == project.id => (Some(project), vec![]),
+            Some(id) if id == project.id => (Some(project), child.into_iter().collect()),
+            Some(id) if child.as_ref().is_some_and(|folder| id == folder.id) => (child, vec![]),
             _ => return Err(Error::NotFound),
         };
         Ok(Folders {
@@ -192,6 +221,17 @@ impl Backend for Fixture {
         let mut turn = *self.turn.borrow();
         match action {
             Action::New { .. } => return Ok(Ack::Created { chat: CHAT.into() }),
+            Action::CreateProject { parent, name } => {
+                if parent != Uuid::from_u128(42) {
+                    return Err(Error::NotFound);
+                }
+                let mut created = self.created_project.lock().unwrap();
+                if created.is_some() {
+                    return Err(Error::FolderExists);
+                }
+                *created = Some(name);
+                return Ok(Ack::Created { chat: CHAT.into() });
+            }
             Action::SetOption {
                 chat,
                 setting,
@@ -436,6 +476,34 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     tokio::join!(client.close(), other.close(), server.close());
 }
 
+#[test]
+fn project_names_are_single_visible_components_within_both_limits() {
+    for invalid in [
+        "",
+        " ",
+        " leading",
+        "trailing ",
+        ".",
+        "..",
+        ".hidden",
+        "/tmp",
+        "../sibling",
+        "nested/child",
+        "nested\\child",
+        "tab\tname",
+        "nul\0name",
+        "x\u{202e}y",
+        "x\u{2069}y",
+        &"a".repeat(129),
+        &"я".repeat(128),
+    ] {
+        assert!(!valid_folder_name(invalid), "{invalid:?}");
+    }
+    assert!(valid_folder_name("Проект 2.0"));
+    assert!(valid_folder_name(&"a".repeat(128)));
+    assert!(valid_folder_name(&format!("{}x", "я".repeat(127))));
+}
+
 #[tokio::test]
 async fn only_paired_clients_can_browse_folders_by_id_and_create_a_chat() {
     let phone = local().await;
@@ -445,7 +513,9 @@ async fn only_paired_clients_can_browse_folders_by_id_and_create_a_chat() {
     let folders = json!({"op":"folders"});
     assert_eq!(rpc(&peer, folders.clone()).await["code"], "unauthorized");
     assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
-    assert_eq!(rpc(&peer, json!({"op":"list"})).await["folders"], true);
+    let list = rpc(&peer, json!({"op":"list"})).await;
+    assert_eq!(list["folders"], true);
+    assert_eq!(list["create_project"], true);
     let root = rpc(&peer, folders.clone()).await;
     let project = json!({"id":Uuid::from_u128(42), "name":"Proteus"});
     assert_eq!(
@@ -462,9 +532,19 @@ async fn only_paired_clients_can_browse_folders_by_id_and_create_a_chat() {
         json!({"op":"folders","parent":".."}),
         json!({"op":"folders","parent":Uuid::nil()}),
         json!({"op":"new","id":Uuid::from_u128(1),"project":"/tmp"}),
+        json!({"op":"create_project","id":Uuid::from_u128(3),"name":"test"}),
+        json!({"op":"create_project","id":Uuid::from_u128(3),"parent":Uuid::nil(),"name":"test"}),
+        json!({"op":"create_project","id":Uuid::from_u128(3),"parent":"/tmp","name":"test"}),
+        json!({"op":"create_project","id":Uuid::nil(),"parent":project["id"],"name":"test"}),
+        json!({"op":"create_project","id":Uuid::from_u128(3),"parent":project["id"],"name":"test","path":"/tmp"}),
     ] {
         assert_eq!(rpc(&peer, invalid).await["code"], "invalid");
     }
+    let mut mkdir = json!({"op":"create_project","id":Uuid::from_u128(3),"parent":project["id"],"name":"../tmp"});
+    assert_eq!(
+        rpc(&peer, mkdir.clone()).await["code"],
+        "invalid_folder_name"
+    );
     let unknown = json!({"op":"folders","parent":Uuid::from_u128(43)});
     assert_eq!(rpc(&peer, unknown).await["code"], "not_found");
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
@@ -474,9 +554,22 @@ async fn only_paired_clients_can_browse_folders_by_id_and_create_a_chat() {
         json!({"type":"created","chat":CHAT})
     );
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    mkdir["name"] = json!("Новый проект");
+    let ack = json!({"type":"created","chat":CHAT});
+    assert_eq!(rpc(&peer, mkdir.clone()).await, ack);
+    assert_eq!(rpc(&peer, mkdir.clone()).await, ack);
+    let nested = rpc(&peer, json!({"op":"folders","parent":project["id"]})).await;
+    assert_eq!(nested["folders"][0]["name"], "Новый проект");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
+    mkdir["name"] = json!("Другое имя");
+    assert_eq!(rpc(&peer, mkdir.clone()).await["code"], "invalid");
+    mkdir["id"] = json!(Uuid::from_u128(4));
+    mkdir["name"] = json!("Новый проект");
+    assert_eq!(rpc(&peer, mkdir.clone()).await["code"], "folder_exists");
     revoke(&service, &phone).await;
     let peer = phone.connect(server.addr(), ALPN).await.unwrap();
     assert_eq!(rpc(&peer, folders).await["code"], "unauthorized");
+    assert_eq!(rpc(&peer, mkdir).await["code"], "unauthorized");
     drop(service);
     tokio::join!(phone.close(), server.close());
 }
@@ -635,7 +728,11 @@ async fn android_interop() {
     let turn = *fixture.turn.borrow();
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
     assert!(turn.other_model && turn.file_seen);
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 5);
+    let created = fixture.created_project.lock().unwrap().is_some();
+    assert_eq!(
+        fixture.calls.load(Ordering::SeqCst),
+        5 + usize::from(created)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

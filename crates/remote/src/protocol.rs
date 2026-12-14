@@ -20,6 +20,11 @@ pub(crate) enum Request {
     Folders {
         parent: Option<Uuid>,
     },
+    ToolDetail {
+        chat: String,
+        watch: Uuid,
+        row: String,
+    },
     Options {
         chat: String,
     },
@@ -41,6 +46,11 @@ pub(crate) enum Request {
     New {
         id: Uuid,
         project: Option<Uuid>,
+    },
+    CreateProject {
+        id: Uuid,
+        parent: Uuid,
+        name: String,
     },
     Send {
         id: Uuid,
@@ -70,6 +80,10 @@ pub(crate) enum Request {
 pub enum Action {
     New {
         project: Option<Uuid>,
+    },
+    CreateProject {
+        parent: Uuid,
+        name: String,
     },
     Send {
         chat: String,
@@ -101,11 +115,30 @@ pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
 }
 
+/// A single visible path component that fits the phone's folder label and NAME_MAX.
+pub fn valid_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name.chars().count() <= 128
+        && name == name.trim()
+        && !name.starts_with('.')
+        && !name.chars().any(|ch| {
+            ch.is_control()
+                || matches!(ch, '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
 impl Request {
     pub(crate) fn action(self, payload: Vec<Attachment>) -> Result<(Uuid, Action), Error> {
         let pair = match self {
             Self::New { id, project } if project.is_none_or(|id| !id.is_nil()) => {
                 (id, Action::New { project })
+            }
+            Self::CreateProject { id, parent, name } if !parent.is_nil() => {
+                if !valid_folder_name(&name) {
+                    return Err(Error::InvalidFolderName);
+                }
+                (id, Action::CreateProject { parent, name })
             }
             Self::Send { id, chat, text } if valid_id(&chat) && !text.trim().is_empty() => {
                 if text.len() > MAX_TEXT {
@@ -212,6 +245,8 @@ impl Request {
 pub struct Folder {
     pub id: Uuid,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -277,9 +312,19 @@ pub struct Message {
     pub tool_layout: Option<ToolLayout>,
 }
 
+/// Bounded display text, fetched on disclosure of one visible tool.
+#[derive(Default, Serialize)]
+pub struct ToolDetail {
+    pub subject: String,
+    pub output: String,
+    pub truncated: bool,
+}
+
 /// Local transcript row IDs, never the provider's call IDs or raw tool payloads.
 #[derive(Default, Serialize)]
 pub struct ToolLayout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -349,6 +394,10 @@ pub enum Error {
     Unsupported,
     TooLarge,
     Attachment,
+    InvalidFolderName,
+    FolderExists,
+    FolderCreationFailed,
+    FolderCreated,
     Persistence,
 }
 
@@ -364,6 +413,14 @@ impl Error {
             Self::Unavailable => "Нет связи с ядром Proteus.",
             Self::Unsupported => "Завершите действие на компьютере.",
             Self::Attachment => "Не удалось сохранить файл в папке проекта.",
+            Self::InvalidFolderName => "Укажите допустимое имя папки без пути.",
+            Self::FolderExists => "Файл или папка с таким именем уже есть.",
+            Self::FolderCreationFailed => {
+                "Не удалось создать папку. Проверьте доступ на компьютере."
+            }
+            Self::FolderCreated => {
+                "Папка создана, но чат открыть не удалось. Выберите папку заново."
+            }
             Self::Persistence => {
                 "Не удалось сохранить привязки на компьютере. Проверьте доступ к папке phones и повторите попытку."
             }
@@ -388,11 +445,18 @@ pub(crate) enum Reply<'a> {
     Chats {
         chats: Vec<Chat>,
         folders: bool,
+        create_project: bool,
     },
     Folders(Folders),
     Options {
         chat: String,
         settings: Vec<Setting>,
+    },
+    ToolDetail {
+        chat: String,
+        watch: Uuid,
+        row: String,
+        detail: ToolDetail,
     },
     State(&'a State),
     Ping,

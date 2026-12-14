@@ -1,6 +1,7 @@
 //! Mobile views use the same Core as this group of desktop windows. Only
 //! sessions advertised by that server and drafts created here can be addressed.
 //! Connection strings, arbitrary paths, config and model credentials have no RPC.
+mod details;
 mod files;
 mod options;
 mod projection;
@@ -28,6 +29,7 @@ pub(in crate::ui) struct Chats {
     local_files: bool,
     profile: [u8; 32],
     browser: Mutex<projects::Browser>,
+    tools: details::Registry,
 }
 
 #[derive(Default)]
@@ -102,6 +104,7 @@ impl Chats {
             local_files,
             profile,
             browser: Mutex::default(),
+            tools: Default::default(),
         }
     }
 
@@ -119,6 +122,33 @@ impl Chats {
     fn notify(&self) {
         // One pending refresh is enough. This never changes the desktop's focus.
         let _ = self.refresh.try_send(None);
+    }
+
+    fn new_chat(
+        &self,
+        permit: &Permit,
+        workspace: PathBuf,
+        project: Option<Uuid>,
+    ) -> Result<Ack, Error> {
+        permit.check()?;
+        let opened = self
+            .api
+            .new_session(None, Some(&workspace))
+            .map_err(|_| Error::Unavailable)?;
+        let mut catalog = self.catalog.lock().unwrap();
+        let project = *catalog
+            .projects
+            .entry(workspace.clone())
+            .or_insert_with(|| project.unwrap_or_else(Uuid::new_v4));
+        let entry = catalog
+            .sessions
+            .entry(opened.session_dir)
+            .or_insert_with_key(|dir| {
+                Address::new(true, workspace, project, chat_id(&self.profile, dir))
+            });
+        Ok(Ack::Created {
+            chat: entry.id.clone(),
+        })
     }
 }
 
@@ -139,7 +169,21 @@ fn folder(dir: &Path) -> String {
 }
 
 impl Backend for Chats {
+    fn tool_detail(
+        &self,
+        chat: &str,
+        watch: Uuid,
+        row: &str,
+    ) -> Result<proteus_remote::ToolDetail, Error> {
+        self.resolve(chat)?;
+        self.tools.read(chat, watch, row)
+    }
+
     fn supports_folders(&self) -> bool {
+        self.local_files
+    }
+
+    fn supports_create_project(&self) -> bool {
         self.local_files
     }
 
@@ -236,7 +280,8 @@ impl Backend for Chats {
         if !updates.active() {
             return Ok(());
         }
-        projection::follow(&self.api, dir, item, updates)
+        let tools = self.tools.watch(&chat);
+        projection::follow(&self.api, dir, item, updates, &tools)
     }
 
     fn execute(&self, permit: &Permit, id: ActionId, action: Action) -> Result<Ack, Error> {
@@ -247,25 +292,16 @@ impl Backend for Chats {
                     Some(id) => self.select_project(id)?,
                     None => self.project.clone(),
                 };
-                permit.check()?;
-                let opened = self
-                    .api
-                    .new_session(None, Some(&workspace))
-                    .map_err(|_| Error::Unavailable)?;
-                let mut catalog = self.catalog.lock().unwrap();
-                let project = *catalog
-                    .projects
-                    .entry(workspace.clone())
-                    .or_insert_with(|| project.unwrap_or_else(Uuid::new_v4));
-                let entry = catalog
-                    .sessions
-                    .entry(opened.session_dir)
-                    .or_insert_with_key(|dir| {
-                        Address::new(true, workspace, project, chat_id(&self.profile, dir))
+                return self.new_chat(permit, workspace, project);
+            }
+            Action::CreateProject { parent, name } => {
+                let workspace = self.create_folder(parent, &name, || permit.check())?;
+                return self
+                    .new_chat(permit, workspace, None)
+                    .map_err(|err| match err {
+                        Error::Unavailable => Error::FolderCreated,
+                        other => other,
                     });
-                return Ok(Ack::Created {
-                    chat: entry.id.clone(),
-                });
             }
             Action::SetOption {
                 chat,

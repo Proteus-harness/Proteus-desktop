@@ -20,9 +20,9 @@ use access::{Access, Shared};
 pub use access::{Device, Invitation, Permit, Phase, Route, Status};
 pub use protocol::{
     Ack, Action, Chat, Choice, Error, Folder, Folders, MAX_TEXT, Message, Prompt, Question, Role,
-    State,
+    State, valid_folder_name,
 };
-pub use protocol::{Setting, SettingChoice, ToolLayout};
+pub use protocol::{Setting, SettingChoice, ToolDetail, ToolLayout};
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;
@@ -36,7 +36,13 @@ pub trait Backend: Send + Sync + 'static {
     fn supports_folders(&self) -> bool {
         false
     }
+    fn supports_create_project(&self) -> bool {
+        false
+    }
     fn folders(&self, _parent: Option<Uuid>) -> Result<Folders, Error> {
+        Err(Error::Unsupported)
+    }
+    fn tool_detail(&self, _chat: &str, _watch: Uuid, _row: &str) -> Result<ToolDetail, Error> {
         Err(Error::Unsupported)
     }
     fn options(&self, _chat: &str) -> Result<Vec<Setting>, Error> {

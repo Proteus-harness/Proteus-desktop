@@ -151,7 +151,12 @@ impl View {
         Ok(true)
     }
 
+    #[cfg(test)]
     fn state(&self) -> State {
+        self.snapshot(None)
+    }
+
+    fn snapshot(&self, tools: Option<&super::details::Watch>) -> State {
         let session = &self.session;
         let mut state = State {
             chat: self.address.id.clone(),
@@ -229,6 +234,9 @@ impl View {
         state.messages.reverse();
         indices.reverse();
         project_tools(entries, &indices, &mut state.messages);
+        if let Some(tools) = tools {
+            tools.update(entries, &indices, &mut state.messages);
+        }
         state
     }
 }
@@ -279,6 +287,7 @@ fn project_tools(entries: &[Entry], indices: &[usize], messages: &mut [Message])
             .filter(|s| s.len() <= 128 * 1024)
             .and_then(patch_line_stats);
         message.tool_layout = Some(proteus_remote::ToolLayout {
+            watch: None,
             chain: chain.clone(),
             parent,
             patch,
@@ -348,6 +357,7 @@ pub(super) fn follow(
     dir: PathBuf,
     address: Address,
     updates: Updates,
+    tools: &super::details::Watch,
 ) -> Result<(), Error> {
     let events = connection::spawn_pump(api.clone(), dir.clone());
     let mut view = View {
@@ -372,7 +382,7 @@ pub(super) fn follow(
         );
         result?;
         if changed && view.baseline {
-            if !updates.publish(view.state()) {
+            if !updates.publish(view.snapshot(Some(tools))) {
                 break;
             }
             if view.session.running() && !updates.pause(INTERVAL) {
@@ -420,6 +430,60 @@ mod tests {
             baseline: false,
             earlier: false,
         }
+    }
+
+    #[test]
+    fn detail_is_explicit_bounded_and_tied_to_the_live_chat() {
+        use proteus_contracts::domain::{Event, ToolCall};
+        let registry = super::super::details::Registry::default();
+        let mut v = view();
+        let live = registry.watch("one");
+        for (id, name, args) in [
+            (
+                "a",
+                "exec_command",
+                serde_json::json!({"cmd":"echo demo","env":"private"}),
+            ),
+            (
+                "b",
+                "request_user_input",
+                serde_json::json!({"cmd":"secret"}),
+            ),
+            (
+                "c",
+                "apply_patch",
+                serde_json::json!({"patch":"界".repeat(12000)}),
+            ),
+        ] {
+            v.session.transcript.apply_runtime_owned(
+                Uuid::nil(),
+                Event::ToolCallRequested {
+                    call: ToolCall::new(id, name, args),
+                    parent_call_id: None,
+                },
+            );
+        }
+        let state = v.snapshot(Some(&live));
+        assert!(!serde_json::to_string(&state).unwrap().contains("echo demo"));
+        let first = &state.messages[0];
+        let token = first.tool_layout.as_ref().unwrap().watch.unwrap();
+        let detail = registry.read("one", token, &first.id).unwrap();
+        assert_eq!(detail.subject, "echo demo");
+        assert!(detail.output.is_empty());
+        assert!(
+            state.messages[1]
+                .tool_layout
+                .as_ref()
+                .unwrap()
+                .watch
+                .is_none()
+        );
+        assert!(registry.read("one", token, &state.messages[1].id).is_err());
+        let patch = registry.read("one", token, &state.messages[2].id).unwrap();
+        assert!(patch.truncated && patch.subject.len() <= 16384);
+        assert!(registry.read("other", token, &first.id).is_err());
+        drop(live);
+        assert!(registry.read("one", token, &first.id).is_err());
     }
 
     #[test]
