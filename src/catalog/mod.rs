@@ -8,6 +8,7 @@ pub mod git;
 pub mod install;
 pub mod inventory;
 pub mod open;
+pub mod prebuilt;
 pub mod schema;
 pub mod skills;
 

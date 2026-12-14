@@ -195,11 +195,15 @@ pub fn read(root: &Path, name: &str, trees: &BTreeMap<String, String>) -> Result
                 "Неизвестная категория: {}",
                 entry.category
             );
-            directory(root, &entry)?;
-            ensure!(
-                entry.kind != Kind::ProcessModule || entry.source.is_some(),
-                "Для модуля нужен source с командой сборки"
-            );
+            let package = directory(root, &entry)?;
+            // Refresh materializes the Git directory tree, not its files.
+            // The installer validates the actual manifest and executable later.
+            if entry.kind == Kind::ProcessModule && entry.source.is_none() {
+                ensure!(
+                    package.join("share/modules").join(&entry.id).is_dir(),
+                    "Нужен готовый пакет с share/modules/<id>/module.json или source с командой сборки"
+                );
+            }
             if let Some(source) = &entry.source {
                 relative(&source.path)?;
                 let workspace = root.join(&source.path).canonicalize()?;
@@ -208,7 +212,7 @@ pub fn read(root: &Path, name: &str, trees: &BTreeMap<String, String>) -> Result
                     "Папка исходников выходит за пределы каталога"
                 );
                 ensure!(
-                    directory(root, &entry)?.starts_with(&workspace),
+                    package.starts_with(&workspace),
                     "Папка записи должна находиться внутри source.path"
                 );
                 ensure!(

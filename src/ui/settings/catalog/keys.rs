@@ -136,7 +136,7 @@ impl SettingsView {
             .find(|item| {
                 item.key() == (source, id.as_str())
                     && !item.bundled
-                    && item.status != Status::Installed
+                    && !matches!(item.status, Status::Installed | Status::NewerInstalled)
             })
             .map(|item| (item.source.clone(), item.entry.clone()))
         else {

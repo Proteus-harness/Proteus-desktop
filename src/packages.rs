@@ -61,6 +61,77 @@ impl Contents {
         Ok(files)
     }
 
+    /// Read only one native package; never walk the bundle's other binaries.
+    pub(crate) fn bundled_module(root: &Path, id: &str) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let binary = PathBuf::from(format!("bin/proteus-{id}-module"));
+        let path = root.join(&binary);
+        let metadata = std::fs::symlink_metadata(&path)?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= MAX_BYTES,
+            "Неверный файл модуля"
+        );
+        let mut files = Self(BTreeMap::new());
+        files.0.insert(
+            binary,
+            File {
+                content: std::fs::read(path)?,
+                mode: Some(metadata.permissions().mode()),
+            },
+        );
+        let mut total = metadata.len();
+        files.collect(root, &Path::new("share/modules").join(id), &mut total)?;
+        Ok(files)
+    }
+
+    /// Stream only the selected files out of the verified archive, without
+    /// extracting unrelated programs or following archive links.
+    pub(crate) fn release_module(reader: impl Read, id: &str) -> Result<Self> {
+        let binary = PathBuf::from(format!("bin/proteus-{id}-module"));
+        let directory = Path::new("share/modules").join(id);
+        let stream = flate2::read::GzDecoder::new(reader).take(2 * 1024 * 1024 * 1024);
+        let mut archive = tar::Archive::new(stream);
+        let mut files = Self(BTreeMap::new());
+        let mut total = 0u64;
+        for item in archive.entries()? {
+            let mut item = item?;
+            if item.header().entry_type().is_dir() {
+                continue;
+            }
+            let path = item.path()?;
+            let Ok(path) = path.strip_prefix("Proteus") else {
+                continue;
+            };
+            if path != binary && !path.starts_with(&directory) {
+                continue;
+            }
+            let path = relative(path.to_str().context("Путь модуля не в UTF-8")?)?;
+            ensure!(
+                item.header().entry_type().is_file(),
+                "Ожидался обычный файл модуля"
+            );
+            let mode = Some(item.header().mode()?);
+            let size = item.size();
+            total = total.checked_add(size).context("Слишком большой модуль")?;
+            ensure!(
+                total <= MAX_BYTES && files.0.len() < MAX_FILES,
+                "Слишком большой пакет"
+            );
+            let mut content = Vec::new();
+            item.by_ref().take(size + 1).read_to_end(&mut content)?;
+            ensure!(content.len() as u64 == size, "Неверный размер файла");
+            ensure!(
+                files.0.insert(path, File { content, mode }).is_none(),
+                "Повтор пути модуля"
+            );
+        }
+        ensure!(
+            files.0.contains_key(&binary) && files.0.contains_key(&directory.join("module.json")),
+            "В поставке нет модуля {id}"
+        );
+        Ok(files)
+    }
+
     pub fn folder(path: &Path) -> Result<Self> {
         let mut files = Self(BTreeMap::new());
         files.collect(path, Path::new(""), &mut 0)?;

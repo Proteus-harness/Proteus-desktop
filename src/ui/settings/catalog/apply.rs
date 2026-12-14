@@ -86,6 +86,18 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        // A click can be queued on a card replaced by a refresh.
+        let current = self
+            .iter_catalog_items(&prefs::current(cx).catalogs.installed)
+            .find(|item| item.key() == (&source, entry.id.as_str()))
+            .is_some_and(|item| {
+                item.entry.kind == entry.kind
+                    && item.entry.version == entry.version
+                    && item.status != super::items::Status::NewerInstalled
+            });
+        if !current {
+            return self.catalog_failed(anyhow!("Обновите источники и заново выберите пакет"), cx);
+        }
         let profile = self
             .snapshot()
             .and_then(|snapshot| snapshot.target_path.as_deref())
@@ -141,7 +153,9 @@ impl SettingsView {
         self.catalogs.working = Some((source.clone(), entry.id.clone()));
         self.catalogs.message = Some((
             false,
-            if entry.source.is_some() {
+            if crate::catalog::prebuilt::official(&source, &entry) {
+                format!("Установка готового модуля «{}»…", entry.title)
+            } else if entry.source.is_some() {
                 format!("Сборка и установка «{}»…", entry.title)
             } else {
                 format!("Установка «{}»…", entry.title)

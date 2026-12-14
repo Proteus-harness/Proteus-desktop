@@ -18,6 +18,7 @@ pub(super) enum Status {
     /// Files and receipt exist, the profile no longer references them.
     Detached,
     Update,
+    NewerInstalled,
     Installed,
 }
 
@@ -156,8 +157,7 @@ impl SettingsView {
                         }
                         Some(old) if !install::connected(old, &self.baseline) => Status::Detached,
                         Some(old) if !self.catalog_module_connected(old) => Status::Detached,
-                        Some(old) if old.version != entry.version => Status::Update,
-                        Some(_) => Status::Installed,
+                        Some(old) => version_status(&old.version, &entry.version),
                     };
                     Item {
                         source,
@@ -203,7 +203,7 @@ impl SettingsView {
                 Show::Overview | Show::All => true,
                 Show::Installed => matches!(
                     item.status,
-                    Status::Installed | Status::Update | Status::Broken
+                    Status::Installed | Status::NewerInstalled | Status::Update | Status::Broken
                 ),
                 Show::Updates => item.status == Status::Update,
             }) && self
@@ -246,14 +246,32 @@ fn installed_elsewhere(
         })
 }
 
+// Git tree hashes and custom version labels have no ordering.
+pub(super) fn version_status(local: &str, offered: &str) -> Status {
+    if local == offered {
+        return Status::Installed;
+    }
+    if let (Ok(local), Ok(offered)) = (
+        semver::Version::parse(local),
+        semver::Version::parse(offered),
+    ) {
+        return match local.cmp_precedence(&offered) {
+            std::cmp::Ordering::Greater => Status::NewerInstalled,
+            std::cmp::Ordering::Equal => Status::Installed,
+            std::cmp::Ordering::Less => Status::Update,
+        };
+    }
+    Status::Update
+}
+
 fn presence_status(package: Option<&crate::catalog::inventory::Package>, version: &str) -> Status {
     match package {
         None => Status::Available,
         Some(package) if package.problem.is_some() => Status::Broken,
-        Some(package) if package.version.as_deref().is_some_and(|old| old != version) => {
-            Status::Update
-        }
-        Some(_) => Status::Installed,
+        Some(package) => package
+            .version
+            .as_deref()
+            .map_or(Status::Installed, |old| version_status(old, version)),
     }
 }
 
@@ -261,6 +279,21 @@ fn presence_status(package: Option<&crate::catalog::inventory::Package>, version
 mod tests {
     use super::*;
     use crate::catalog::inventory::Package;
+
+    #[test]
+    fn old_catalog_does_not_offer_a_downgrade() {
+        assert_eq!(
+            version_status("0.2.0", "0.1.0-alpha.3"),
+            Status::NewerInstalled
+        );
+        assert_eq!(
+            version_status("0.2.0", "0.2.0-rc.2"),
+            Status::NewerInstalled
+        );
+        assert_eq!(version_status("0.2.0+abc", "0.2.0+xyz"), Status::Installed);
+        assert_eq!(version_status("0.2.9", "0.2.10"), Status::Update);
+        assert_eq!(version_status("fff1111", "aaa9999"), Status::Update);
+    }
 
     #[test]
     fn overview_surfaces_broken_packages_and_search_matches_words_across_fields() {
@@ -365,8 +398,10 @@ impl<'a> Overview<'a> {
     pub(super) fn new(items: impl Iterator<Item = Item<'a>>) -> Self {
         let mut page = Self::default();
         (page.updates, page.installed) = overview_rows(items.inspect(|item| {
-            page.installed_count +=
-                usize::from(matches!(item.status, Status::Installed | Status::Broken));
+            page.installed_count += usize::from(matches!(
+                item.status,
+                Status::Installed | Status::NewerInstalled | Status::Broken
+            ));
             if let Some(index) = KINDS.iter().position(|kind| *kind == item.entry.kind) {
                 page.kinds[index] += 1;
             }
@@ -391,7 +426,9 @@ pub(super) fn overview_rows<'a>(
                 installed.truncate(OVERVIEW_ROWS);
                 repairs += 1;
             }
-            Status::Installed if installed.len() < OVERVIEW_ROWS => installed.push(item),
+            Status::Installed | Status::NewerInstalled if installed.len() < OVERVIEW_ROWS => {
+                installed.push(item)
+            }
             _ => {}
         }
     }

@@ -40,7 +40,7 @@ impl SettingsView {
             facts.push(chip(category.to_string(), Tone::Muted, cx));
         }
         match (item.status, item.installed_version()) {
-            (Status::Update, Some(old)) => facts.push(chip(
+            (Status::Update | Status::NewerInstalled, Some(old)) => facts.push(chip(
                 format!("установлена {}", version_label(old)),
                 Tone::Warning,
                 cx,
@@ -49,9 +49,16 @@ impl SettingsView {
             (Status::Broken, _) => facts.push(chip("ошибка пакета", Tone::Warning, cx)),
             _ => {}
         }
+        let ready = crate::catalog::prebuilt::official(item.source, entry);
         let notes = [
+            (item.status == Status::NewerInstalled)
+                .then_some("В каталоге более старая версия. Обновите источники."),
             if item.bundled {
                 Some("Штатные расширения обновляются вместе со сборкой Proteus.")
+            } else if ready {
+                Some(
+                    "Готовый модуль из поставки Proteus. Компилятор не нужен. Активные задачи завершатся на текущей версии.",
+                )
             } else if entry
                 .source
                 .as_ref()
@@ -209,7 +216,20 @@ impl SettingsView {
                                 this.go_to(&target, window, cx);
                             }))
                     }))
-                    .children(entry.source.as_ref().map(|source| {
+                    .children(ready.then(|| {
+                        let (source, entry) = (item.source.clone(), entry.clone());
+                        kit::button("catalog-get-source")
+                            .faded_label("Скачать исходники")
+                            .quiet(cx)
+                            .small()
+                            .disabled(
+                                !self.catalog_idle() || self.catalogs.loading.contains(&source),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.download_catalog_source(source.clone(), entry.clone(), cx)
+                            }))
+                    }))
+                    .children(entry.source.as_ref().filter(|_| !ready).map(|source| {
                         let command = source.command();
                         let copied = command.clone();
                         let key = format!("catalog-build-{}-{}", item.source.key(), entry.id);

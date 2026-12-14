@@ -56,7 +56,24 @@ impl SettingsView {
                             if !prefs::current(cx).catalogs.sources.contains(&source) {
                                 continue;
                             }
-                            if initializing {
+                            // A cached official list can predate the local bundle.
+                            // Keep it readable offline while looking for a newer index.
+                            if initializing
+                                || catalog.as_ref().is_ok_and(|catalog| {
+                                    catalog.entries.iter().any(|entry| {
+                                        crate::catalog::prebuilt::official(&source, entry)
+                                            && this
+                                                .catalogs
+                                                .inventory
+                                                .find(&source, entry.kind, &entry.id)
+                                                .and_then(|package| package.version.as_deref())
+                                                .is_some_and(|v| {
+                                                    super::items::version_status(v, &entry.version)
+                                                        == super::items::Status::NewerInstalled
+                                                })
+                                    })
+                                })
+                            {
                                 absent.push(source.clone());
                             }
                             let fresh = this.catalogs.loaded.iter().any(|(old, _)| *old == source);

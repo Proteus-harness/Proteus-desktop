@@ -160,13 +160,33 @@ fn install(
     version: &str,
     expected: Status,
 ) -> PathBuf {
-    let index = json!({
+    let mut index = json!({
         "format": 1, "title": "Synthetic",
         "categories": [{"id":"tools","title":"Tools"}],
         "entries": [{"id":PACKAGE,"kind":"process_module","title":"Gated workflow",
             "category":"tools","version":version,"path":"package",
             "source":{"path":".","build":["python3","build.py"],"artifact":"worker.zip"}}]
     });
+    if version == "2" {
+        // Updating a worker with a ready script requires no build on the user's machine.
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        index["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("source");
+        let root = repo.join("package");
+        let manifest = root.join("share/modules").join(PACKAGE);
+        fs::create_dir_all(&manifest).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let worker = include_str!("gated_workflow.py").replace("@VERSION@", version);
+        fs::write(root.join("bin/gate"), &worker).unwrap();
+        fs::set_permissions(root.join("bin/gate"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(manifest.join("module.json"), json!({
+            "id":PACKAGE, "version":version, "command":["bin/gate"],
+            "exports":{"workflow":["gate"]}, "sha256":format!("{:x}",Sha256::digest(worker.as_bytes()))
+        }).to_string()).unwrap();
+    }
     fs::write(repo.join(schema::INDEX), index.to_string()).unwrap();
     git_command(repo, &["add", "."]);
     git_command(repo, &["commit", "-qm", version]);

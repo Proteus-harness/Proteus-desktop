@@ -419,7 +419,7 @@ impl SettingsView {
             Status::Detached => "Подключить",
             Status::Update => "Обновить",
             Status::Broken => "Переустановить",
-            Status::Installed => {
+            Status::Installed | Status::NewerInstalled => {
                 let theme = cx.theme();
                 return h_flex()
                     .w(prefs::scaled(120.))
@@ -439,7 +439,11 @@ impl SettingsView {
                             .xsmall()
                             .tone(IconTone::Success),
                     )
-                    .child("Установлено")
+                    .child(if item.status == Status::NewerInstalled {
+                        "Версия новее"
+                    } else {
+                        "Установлено"
+                    })
                     .into_any_element();
             }
         };

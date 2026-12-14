@@ -73,7 +73,9 @@ pub fn prepare(
         )?;
     }
     let dir = schema::directory(&catalog.root, entry)?;
-    let files = if entry.source.is_some() {
+    let files = if super::prebuilt::official(source, entry) {
+        super::prebuilt::prepare(locations, entry)?
+    } else if entry.source.is_some() {
         super::build::prepare(locations, source, catalog, entry)?
     } else {
         Contents::folder(&dir)?
