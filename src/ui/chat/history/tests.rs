@@ -659,6 +659,103 @@ fn streaming_tail_stays_separate_and_verified_snapshots_preserve_archive() {
 }
 
 #[test]
+fn settled_snapshot_keeps_the_reading_row_and_pixel_offset_in_a_sliding_tail() {
+    use gpui_kit::{ListAlignment, ListOffset, ListState, px};
+
+    let (mut history, mut live) = fixture();
+    let mut streaming = rows(950, 1002);
+    streaming[50].message_id = None;
+    streaming[51].role = "assistant".into();
+    streaming[51].streaming = true;
+    history.apply(&mut live, streaming, Some(cursor("first", 950)));
+    let before: Vec<_> = live.entries().iter().map(|entry| entry.key).collect();
+    let mut settled = rows(952, 1002);
+    settled[49].role = "assistant".into();
+    settled[49].text.push_str(" completed");
+    let mut next = cursor("second", 952);
+    next.base = Some(AppTranscriptBase {
+        revision: "first".into(),
+        common_prefix: 1000,
+    });
+    let (change, edits) = history.apply(&mut live, settled, Some(next));
+    assert_eq!(
+        change,
+        Change::Spliced {
+            start: 0,
+            removed: 52,
+            inserted: 50
+        }
+    );
+    for item_ix in [2, 38, 51] {
+        let list = ListState::new(52, ListAlignment::Top, px(400.));
+        list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(19.),
+        });
+        for &edit in &edits {
+            if let Change::Spliced {
+                start,
+                removed,
+                inserted,
+            } = edit
+            {
+                list.splice(start..start + removed, inserted);
+            }
+        }
+        let top = list.logical_scroll_top();
+        assert_eq!(top.offset_in_item, px(19.));
+        assert_eq!(live.entries()[top.item_ix].key, before[item_ix]);
+        assert_eq!(list.item_count(), 50);
+    }
+    assert!(edits.contains(&Change::Updated(49)));
+    assert!(!live.entries()[49].streaming);
+}
+
+#[test]
+fn turn_end_can_evict_the_reading_row_before_older_page_arrives() {
+    let (mut history, mut live) = fixture();
+    let key = live.entries()[1].key;
+    let pending = history.begin_request().unwrap();
+    live.push_user(None, "pending", vec![]);
+    let mut next = cursor("second", 952);
+    for revision in ["unrelated", "first"] {
+        next.base = Some(AppTranscriptBase {
+            revision: revision.into(),
+            common_prefix: if revision == "first" { 951 } else { 1000 },
+        });
+        history.retain_evicted_reader(&live, Some(&next), 1..6);
+        assert!(!history.archived());
+    }
+    next.base = Some(AppTranscriptBase {
+        revision: "first".into(),
+        common_prefix: 1000,
+    });
+    history.retain_evicted_reader(&live, Some(&next), 2..7);
+    assert!(!history.archived(), "still in the live page");
+    assert_eq!(
+        history.retain_evicted_reader(&live, Some(&next), 1..6),
+        Some(Change::Spliced {
+            start: 50,
+            removed: 1,
+            inserted: 0
+        })
+    );
+    let (_, edits) = history.apply(&mut live, rows(952, 1002), Some(next));
+    assert!(edits.is_empty());
+    assert!(!history.finish_request(pending));
+    assert_eq!(history.displayed(&live).entries()[1].key, key);
+    assert_eq!(history.window_start(), 950);
+    assert_eq!(live.entries().len(), 50);
+    assert_eq!(
+        history.request(Direction::Older, &live).unwrap().revision,
+        "second"
+    );
+    history.latest(&live);
+    assert_eq!(history.window_start(), 952);
+    assert_eq!(&*history.displayed(&live).entries()[49].text, "row 1001");
+}
+
+#[test]
 fn returning_to_live_tail_keeps_gpui_logical_anchor_and_unique_row_keys() {
     let (mut history, mut live) = fixture();
     let requested = history.request(Direction::Older, &live).unwrap();

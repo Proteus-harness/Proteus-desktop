@@ -216,7 +216,22 @@ impl Chat {
                     .then(|| settled_error(&session.execution, &snapshot.execution))
                     .flatten();
                 let cancelled = self.history.request_pending();
-                let (change, display) = session.apply_snapshot(*snapshot, &mut self.history);
+                let scroller = self.scroller.read(cx);
+                let trim = if scroller.reading_paused()
+                    && session.durable_id() == Some(snapshot.session_id)
+                {
+                    self.history.retain_evicted_reader(
+                        &session.transcript,
+                        snapshot.history.as_ref(),
+                        scroller.visible_rows(),
+                    )
+                } else {
+                    None
+                };
+                let (change, mut display) = session.apply_snapshot(*snapshot, &mut self.history);
+                if let Some(trim) = trim {
+                    display.insert(0, trim);
+                }
                 if cancelled {
                     self.scroller
                         .update(cx, |state, cx| state.history_cancelled(cx));

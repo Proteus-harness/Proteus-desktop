@@ -202,11 +202,21 @@ pub fn window_changes(old: &[Entry], new: &[Entry]) -> Vec<Change> {
         .zip(&new[b..])
         .take_while(|(a, b)| a.key == b.key)
         .count();
+    // A provisional user row can gain its server ID between the shared
+    // history and the assistant reply. Keep the reply anchored as well.
+    let suffix = old[a + common..]
+        .iter()
+        .rev()
+        .zip(new[b + common..].iter().rev())
+        .take_while(|(a, b)| a.key == b.key)
+        .count();
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
     let mut changes = Vec::new();
-    if old.len() > a + common {
+    if old_end > a + common {
         changes.push(Change::Spliced {
             start: a + common,
-            removed: old.len() - a - common,
+            removed: old_end - a - common,
             inserted: 0,
         });
     }
@@ -217,22 +227,21 @@ pub fn window_changes(old: &[Entry], new: &[Entry]) -> Vec<Change> {
             inserted: b,
         });
     }
-    if new.len() > b + common {
+    if new_end > b + common {
         changes.push(Change::Spliced {
             start: b + common,
             removed: 0,
-            inserted: new.len() - b - common,
+            inserted: new_end - b - common,
         });
     }
-    changes.extend(
-        old[a..a + common]
-            .iter()
-            .zip(&new[b..b + common])
-            .enumerate()
-            .filter_map(|(index, (before, after))| {
-                (before.turn_metrics != after.turn_metrics).then_some(Change::Updated(b + index))
-            }),
-    );
+    // A stable key can still carry final text, a new status or a footer.
+    for (from, to, count) in [(a, b, common), (old_end, new_end, suffix)] {
+        for i in 0..count {
+            if !super::same_row(&old[from + i], &new[to + i]) {
+                changes.push(Change::Updated(to + i));
+            }
+        }
+    }
     changes
 }
 
@@ -297,7 +306,7 @@ mod tests {
         let old = rows(0..200);
         let mut new = rows(1000..1200);
         new[2].key = 75;
-        new[6].key = 65;
+        new[6] = old[65].clone();
         new[30].key = 65;
         new[31].key = 66;
         assert_eq!(first_overlap(&old, &new), Some((65, 6)));

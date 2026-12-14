@@ -88,13 +88,15 @@ impl Transcript {
     }
 
     pub fn reset(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {
-        self.reset_with_display_changes(messages).0
+        self.reset_with_display_changes(messages, false).0
     }
 
-    /// Report one change for subscribers, with in-place footer updates for the list.
+    /// Subscribers need one change. A visible list can retain the measured
+    /// overlap even when the server slides its entire page at turn end.
     pub(crate) fn reset_with_display_changes(
         &mut self,
         messages: Vec<AppTranscriptMessage>,
+        visible: bool,
     ) -> (Change, Vec<Change>) {
         let old = std::mem::take(&mut self.entries);
         // A snapshot consumes the last old duplicate once; a page can reuse
@@ -160,6 +162,9 @@ impl Transcript {
             [Change::Updated(first), ..] => splice(*first),
             _ => unreachable!("only one structural change is possible in a snapshot"),
         };
+        if visible && splice_start < old.len().min(entries.len()) {
+            display = window_changes(&old, &entries);
+        }
         self.entries = entries;
         (change, display)
     }

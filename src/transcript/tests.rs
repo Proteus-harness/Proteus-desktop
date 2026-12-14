@@ -608,7 +608,7 @@ fn repeated_snapshots_reuse_metrics_and_remeasure_only_changed_footers() {
             elapsed_ms: Some(700),
         }));
     }
-    let (change, display) = transcript.reset_with_display_changes(rows.clone());
+    let (change, display) = transcript.reset_with_display_changes(rows.clone(), true);
     assert_ne!(change, Change::None);
     assert_eq!(display, [Change::Updated(0), Change::Updated(2)]);
     let with_metrics = transcript.entries().to_vec();

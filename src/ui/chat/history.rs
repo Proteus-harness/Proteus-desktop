@@ -289,14 +289,8 @@ impl History {
         })
     }
 
-    pub(super) fn apply(
-        &mut self,
-        live: &mut Transcript,
-        messages: Vec<AppTranscriptMessage>,
-        next: Option<AppTranscriptCursor>,
-    ) -> (Change, Vec<Change>) {
-        let old_live_start = self.live_start();
-        let prefix = match (&self.cursor, &next) {
+    fn shared_prefix(&self, next: Option<&AppTranscriptCursor>) -> Option<usize> {
+        match (&self.cursor, next) {
             (Some(old), Some(next)) if old.revision == next.revision => Some(usize::MAX),
             (Some(old), Some(next)) => next
                 .base
@@ -304,7 +298,56 @@ impl History {
                 .filter(|base| base.revision == old.revision)
                 .map(|base| base.common_prefix),
             _ => None,
-        };
+        }
+    }
+
+    /// A turn can push the reading row out of the live page before the
+    /// requested older page arrives. Freeze only verified history, within
+    /// the same bounds as ordinary paging. The new live page stays separate.
+    pub(super) fn retain_evicted_reader(
+        &mut self,
+        live: &Transcript,
+        next: Option<&AppTranscriptCursor>,
+        visible: Range<usize>,
+    ) -> Option<Change> {
+        let start = self.live_start();
+        if self.archived() || visible.is_empty() || start + visible.start >= next?.before {
+            return None;
+        }
+        let rows = live.entries();
+        let verified = self
+            .shared_prefix(next)?
+            .saturating_sub(start)
+            .min(rows.len());
+        if visible.start >= verified {
+            return None;
+        }
+        let keep = trim_range(verified, Direction::Older, visible, None, |i| {
+            rows[i].retained_bytes()
+        })
+        .start;
+        let mut transcript = live.empty_window();
+        transcript.complete_history_window(live, keep);
+        self.archive = Some(HistoryWindow {
+            start,
+            transcript,
+            unseen_edit: false,
+        });
+        (keep < rows.len()).then_some(Change::Spliced {
+            start: keep,
+            removed: rows.len() - keep,
+            inserted: 0,
+        })
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        live: &mut Transcript,
+        messages: Vec<AppTranscriptMessage>,
+        next: Option<AppTranscriptCursor>,
+    ) -> (Change, Vec<Change>) {
+        let old_live_start = self.live_start();
+        let prefix = self.shared_prefix(next.as_ref());
         self.queue_height_rebase(prefix);
         // The verified prefix is independent of the incoming live rows. Drop any
         // invalid archive suffix before allocating text for the new live tail.
@@ -316,7 +359,7 @@ impl History {
             }
             _ => None,
         };
-        let (change, live_display) = live.reset_with_display_changes(messages);
+        let (change, live_display) = live.reset_with_display_changes(messages, !self.archived());
         if change != Change::None {
             let next_start = next.as_ref().map_or(0, |cursor| cursor.before);
             let start = old_live_start.min(next_start).saturating_sub(1);
