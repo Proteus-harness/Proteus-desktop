@@ -59,17 +59,6 @@ fn page_icon_name(page: &PageId) -> Lucide {
     }
 }
 
-/// Title of a page in the navigation; extensions are named by their manifests.
-pub(super) fn nav_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
-    match page {
-        PageId::Extension(id) => extensions::find(id).map_or_else(
-            || id.clone(),
-            |entry| entry.manifest.title.as_str().to_string(),
-        ),
-        page => page_title(snapshot, page),
-    }
-}
-
 // A manifest-backed row uses the same catalog entry for its label, hint and glyph.
 enum NavSource {
     Builtin(PageId),
@@ -80,7 +69,7 @@ impl NavSource {
     fn parts(self, snapshot: Option<&ConfigBuilderSnapshot>) -> (PageId, String, String, Lucide) {
         match self {
             Self::Builtin(page) => {
-                let title = nav_title(snapshot, &page);
+                let title = page_title(snapshot, &page);
                 let description = page_description(snapshot, &page);
                 let icon = page_icon_name(&page);
                 (page, title, description, icon)
@@ -108,16 +97,12 @@ impl SettingsView {
         })
     }
 
-    pub(super) fn builtin_page_list(&self) -> Vec<PageId> {
-        builtin_page_groups(self.snapshot())
-            .into_iter()
-            .flat_map(|(_, pages)| pages)
-            .collect()
-    }
-
     /// Every page of the navigation in its order.
     pub(super) fn page_list(&self, cx: &App) -> Vec<PageId> {
-        let mut pages = self.builtin_page_list();
+        let mut pages: Vec<_> = builtin_page_groups(self.snapshot())
+            .into_iter()
+            .flat_map(|(_, pages)| pages)
+            .collect();
         pages.extend(
             self.extension_page_entries(cx)
                 .map(|entry| PageId::Extension(entry.id().to_owned())),
