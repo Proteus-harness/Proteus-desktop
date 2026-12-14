@@ -108,6 +108,21 @@ class SettingsMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'schema_version'):
             changes(installed, bundled)
 
+    def test_working_context_subscriptions_only_fill_an_unmodified_profile(self):
+        changes = migration_helpers()['stock_tool_policy_updates']
+        installed = self.root / 'old'
+        bundled = self.root / 'new'
+        installed.mkdir()
+        bundled.mkdir()
+        before = b'[modules]\nhooks = ["working_context"]\n'
+        after = before + b'hook_events.working_context = ["before_context", "before_model"]\n'
+        (bundled / 'config.toml').write_bytes(after)
+        target = installed / 'config.toml'
+        target.write_bytes(before)
+        self.assertEqual(changes(installed, bundled), {target: after})
+        target.write_bytes(before.replace(b'working_context', b'codex_compact'))
+        self.assertEqual(changes(installed, bundled), {})
+
     def test_stock_tool_policy_marker_waits_for_the_new_bundled_policies(self):
         portable = self.root / 'portable'
         launcher = portable / 'proteus-native'

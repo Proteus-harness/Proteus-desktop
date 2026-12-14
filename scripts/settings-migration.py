@@ -567,7 +567,7 @@ def with_stock_hook_events(data, stock_path, *, load_stock=tomllib.loads):
 
 STOCK_TOOL_POLICY_LINE = re.compile(
     rb'(?m)^(?:(?P<discovery>release_after_discovery = true)'
-    rb'|(?P<hooks>hook_events\.(?:codex_compact|codex_base_instructions'
+    rb'|(?P<hooks>hook_events\.(?:working_context|codex_compact|codex_base_instructions'
     rb'|opencode_prompt|opencode_compact) = \[[^\n]*\]))\n'
 )
 

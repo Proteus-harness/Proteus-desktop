@@ -1,14 +1,14 @@
 {
   "harness": {
     "url": "https://github.com/Proteus-harness/Proteus-core.git",
-    "rev": "ed603d4bb4b86179c5307527c93cd9ac8d9c266e",
+    "rev": "ef797c48ce4b10e39b821d90f50b45593b26ff4d",
     "env": "PROTEUS_HARNESS_SOURCE",
     "local": "../Proteus-core",
     "marker": "crates/proteus-core/Cargo.toml"
   },
   "modules": {
     "url": "https://github.com/Proteus-harness/Proteus-modules.git",
-    "rev": "4be8c644022d7380b53a0bd39289a7d4a94056b6",
+    "rev": "f5ac48a1ead6cc7e316a0a8af64f5d9044b41860",
     "env": "PROTEUS_MODULES_SOURCE",
     "local": "../Proteus-modules",
     "marker": "Cargo.toml"
