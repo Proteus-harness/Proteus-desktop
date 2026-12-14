@@ -12,13 +12,12 @@ pub struct ClosedTab {
     pub id: String,
     pane: PaneId,
     index: usize,
-    pinned: bool,
+    pub(super) pinned: bool,
 }
 
 impl TabLayout {
     pub fn close(&mut self, id: &str) {
-        self.remember_closed(id);
-        self.extract(id);
+        self.close_tabs([id]);
     }
 
     /// The keyboard close command protects pins. Like Zed it first moves
@@ -54,24 +53,37 @@ impl TabLayout {
         self.closed.iter().map(|tab| tab.id.as_str())
     }
 
-    pub(super) fn remember_closed(&mut self, id: &str) {
-        if self.preview.as_deref() == Some(id) {
-            return;
+    pub(super) fn close_tabs(&mut self, tabs: impl IntoIterator<Item = impl AsRef<str>>) {
+        let before = self.pane_ids();
+        for id in tabs {
+            let id = id.as_ref();
+            let preview = self.preview.as_deref() == Some(id);
+            if let Some(closed) = self.detach(id)
+                && !preview
+            {
+                self.closed.retain(|tab| tab.id != closed.id);
+                if self.closed.len() == MAX_CLOSED {
+                    self.closed.remove(0);
+                }
+                self.closed.push(closed);
+            }
         }
-        let Some((pane, index)) = self.tab_position(id) else {
-            return;
-        };
-        let closed = ClosedTab {
-            id: id.to_string(),
-            pane: pane.id,
-            index,
-            pinned: index < pane.pinned,
-        };
-        self.closed.retain(|tab| tab.id != id);
-        if self.closed.len() == MAX_CLOSED {
-            self.closed.remove(0);
-        }
-        self.closed.push(closed);
+        self.settle(&before);
+    }
+
+    /// The removal itself supplies the original position, pin and owned ID.
+    pub(super) fn detach(&mut self, id: &str) -> Option<ClosedTab> {
+        self.keep(id);
+        self.root.find_map_pane_mut(&|pane| {
+            let index = pane.position(id)?;
+            let (id, pinned) = pane.remove_at(index);
+            Some(ClosedTab {
+                id,
+                pane: pane.id,
+                index,
+                pinned,
+            })
+        })
     }
 
     /// Takes the latest closed page that is still available. A tab already

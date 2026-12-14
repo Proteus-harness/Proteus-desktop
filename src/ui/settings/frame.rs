@@ -283,6 +283,8 @@ impl SettingsView {
         let theme = cx.theme();
         let snapshot = self.snapshot();
         let dirty = self.dirty();
+        // Share validation between status and button for this render only.
+        let errors = std::cell::LazyCell::new(|| self.has_errors());
         let (status, tone) = if self.saving {
             (
                 "Сохраняю и проверяю сборку…".to_string(),
@@ -295,7 +297,7 @@ impl SettingsView {
             )
         } else if let Some(conflict) = &self.catalog_conflict {
             (conflict.to_string(), crate::ui::theme::danger_text(theme))
-        } else if self.has_errors() {
+        } else if *errors {
             (
                 "Исправьте отмеченные значения".to_string(),
                 crate::ui::theme::danger_text(theme),
@@ -362,7 +364,7 @@ impl SettingsView {
                     .small()
                     .loading(self.saving)
                     .loading_icon(IconName::LoaderCircle)
-                    .disabled(!self.can_save())
+                    .disabled(!self.save_allowed(|| dirty, || *errors))
                     .hint_keys("Записать изменения в профиль", Some("Ctrl+S"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             );

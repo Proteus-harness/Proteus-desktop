@@ -26,6 +26,12 @@ pub enum ModelTarget {
     Role(String),
 }
 
+enum ModelWrite<'a> {
+    Pick(Option<ConfigBuilderModelPreset>),
+    Edit(Option<ConfigBuilderModelPreset>),
+    Id(&'a str),
+}
+
 impl ModelTarget {
     pub fn alias<'a>(&self, draft: &'a Draft) -> Option<&'a str> {
         match self {
@@ -63,36 +69,32 @@ impl ModelTarget {
         })
     }
 
-    /// Resolve a new ID within the current connection. Existing definitions
-    /// keep their settings. A new ID starts without model-specific limits.
-    pub fn preset_for_model_id(
+    // Both the ID picker and the binding prefer the saved alias, then the
+    // current root, then the first matching definition in catalog order.
+    fn preferred_alias(
         &self,
         draft: &Draft,
         baseline: &Draft,
+        matches: impl Fn(&ConfigBuilderModelPreset) -> bool,
+    ) -> Option<String> {
+        [self.alias(baseline), Self::Root.alias(draft)]
+            .into_iter()
+            .flatten()
+            .filter_map(|alias| draft.models.get_key_value(alias))
+            .chain(draft.models.iter())
+            .find_map(|(alias, preset)| matches(preset).then(|| alias.clone()))
+    }
+
+    /// Select within this connection without round-tripping the alias through
+    /// an owned preset. Reuse the same binding rules for typing and menus.
+    pub fn select_model_id(
+        &self,
+        draft: &mut Draft,
+        baseline: &Draft,
+        snapshot: &ConfigBuilderSnapshot,
         id: &str,
-    ) -> Option<ConfigBuilderModelPreset> {
-        let current = self.configured(draft)?;
-        if current.model == id {
-            return None;
-        }
-        let matches = |preset: &&ConfigBuilderModelPreset| {
-            preset.provider == current.provider && preset.model == id
-        };
-        if let Some(preset) = self
-            .alias(baseline)
-            .and_then(|alias| draft.models.get(alias))
-            .filter(matches)
-            .or_else(|| Self::Root.configured(draft).filter(matches))
-            .or_else(|| draft.models.values().find(matches))
-        {
-            return Some(preset.clone());
-        }
-        let mut preset = current.clone();
-        preset.model = id.to_owned();
-        preset.reasoning_efforts.clear();
-        preset.reasoning.effort = None;
-        preset.reasoning.budget_tokens = None;
-        Some(preset)
+    ) -> bool {
+        self.write_model(draft, baseline, snapshot, ModelWrite::Id(id))
     }
 
     pub fn set_choice(&self, draft: &mut Draft, choice: Option<String>) {
@@ -124,39 +126,7 @@ impl ModelTarget {
         snapshot: &ConfigBuilderSnapshot,
         next: Option<ConfigBuilderModelPreset>,
     ) -> bool {
-        if !snapshot.models_writable || !self.choice_writable(snapshot) {
-            return false;
-        }
-        let Some(next) = next else {
-            return self.set_model(draft, baseline, snapshot, None);
-        };
-        if self.configured(draft) == Some(&next) {
-            return false;
-        }
-        let alias = self
-            .alias(baseline)
-            .filter(|key| draft.models.get(*key) == Some(&next))
-            .or_else(|| {
-                Self::Root
-                    .alias(draft)
-                    .filter(|key| draft.models.get(*key) == Some(&next))
-            })
-            .or_else(|| {
-                draft
-                    .models
-                    .iter()
-                    .find_map(|(key, preset)| (preset == &next).then_some(key.as_str()))
-            })
-            .map(str::to_owned);
-        // Discard an uncommitted scratch preset, but retain saved definitions
-        // and anything pinned by another role.
-        self.set_model(draft, baseline, snapshot, None);
-        if let Some(alias) = alias {
-            self.set_choice(draft, Some(alias));
-        } else {
-            self.set_model(draft, baseline, snapshot, Some(next));
-        }
-        true
+        self.write_model(draft, baseline, snapshot, ModelWrite::Pick(next))
     }
 
     fn generated_alias_prefix(&self) -> String {
@@ -176,53 +146,93 @@ impl ModelTarget {
         snapshot: &ConfigBuilderSnapshot,
         model: Option<ConfigBuilderModelPreset>,
     ) -> bool {
+        self.write_model(draft, baseline, snapshot, ModelWrite::Edit(model))
+    }
+
+    fn write_model(
+        &self,
+        draft: &mut Draft,
+        baseline: &Draft,
+        snapshot: &ConfigBuilderSnapshot,
+        write: ModelWrite<'_>,
+    ) -> bool {
         if !snapshot.models_writable || !self.choice_writable(snapshot) {
             return false;
         }
         let previous = self.alias(draft);
-        let unchanged = match &model {
-            Some(model) => self.configured(draft) == Some(model),
-            // An absent preset does not mean the choice was already cleared.
-            None => previous.is_none(),
-        };
-        if unchanged {
-            return false;
-        }
-        let original = model.as_ref().and_then(|model| {
-            self.alias(baseline)
-                .filter(|alias| draft.models.get(*alias) == Some(model))
-        });
-        if let Some(model) = model
-            && original.is_none()
-        {
-            if let Some(alias) = previous.filter(|alias| !shared_model(draft, snapshot, alias)) {
-                // A private edit changes the preset, not its binding.
-                draft.models.insert(alias.to_owned(), model);
-            } else {
-                let prefix = self.generated_alias_prefix();
-                let mut alias = prefix.clone();
-                for suffix in 2.. {
-                    if !draft.models.contains_key(&alias) {
-                        break;
-                    }
-                    alias = format!("{prefix}-{suffix}");
-                }
-                draft.models.insert(alias.clone(), model);
-                self.set_choice(draft, Some(alias));
+        let edit = matches!(write, ModelWrite::Edit(_));
+        let (existing, model) = match write {
+            ModelWrite::Id(id) => {
+                let Some(current) = self.configured(draft).filter(|preset| preset.model != id)
+                else {
+                    return false;
+                };
+                let alias = self.preferred_alias(draft, baseline, |preset| {
+                    preset.provider == current.provider && preset.model == id
+                });
+                // New IDs start without limits specific to the previous model.
+                let model = alias.is_none().then(|| {
+                    let mut preset = current.clone();
+                    preset.model = id.to_owned();
+                    preset.reasoning_efforts.clear();
+                    preset.reasoning.effort = None;
+                    preset.reasoning.budget_tokens = None;
+                    preset
+                });
+                (alias, model)
             }
-            return true;
+            ModelWrite::Pick(Some(next)) | ModelWrite::Edit(Some(next)) => {
+                if self.configured(draft) == Some(&next) {
+                    return false;
+                }
+                let alias = if edit {
+                    self.alias(baseline)
+                        .filter(|alias| draft.models.get(*alias) == Some(&next))
+                        .map(str::to_owned)
+                } else {
+                    self.preferred_alias(draft, baseline, |preset| preset == &next)
+                };
+                (alias, Some(next))
+            }
+            // A dangling alias must still be cleared.
+            ModelWrite::Pick(None) | ModelWrite::Edit(None) => {
+                if previous.is_none() {
+                    return false;
+                }
+                (None, None)
+            }
+        };
+        if let Some(alias) = previous {
+            if edit && existing.is_none() && model.is_some() {
+                if !shared_model(draft, snapshot, alias)
+                    && let Some(model) = model
+                {
+                    // A private edit changes the preset, not its binding.
+                    draft.models.insert(alias.to_owned(), model);
+                    return true;
+                }
+            } else if !baseline.models.contains_key(alias)
+                && alias.starts_with(&self.generated_alias_prefix())
+                && !shared_model(draft, snapshot, alias)
+            {
+                // Remove scratch presets before allocating the replacement alias.
+                draft.models.remove(&alias.to_owned());
+            }
         }
-
-        // Clearing or restoring a binding can orphan a temporary preset.
-        // Inspect it while the current target is still one of its owners.
-        if let Some(alias) = previous
-            && !baseline.models.contains_key(alias)
-            && alias.starts_with(&self.generated_alias_prefix())
-            && !shared_model(draft, snapshot, alias)
-        {
-            draft.models.remove(&alias.to_owned());
-        }
-        self.set_choice(draft, original.map(str::to_owned));
+        let choice = existing.or_else(|| {
+            let model = model?;
+            let prefix = self.generated_alias_prefix();
+            let mut alias = prefix.clone();
+            for suffix in 2.. {
+                if !draft.models.contains_key(&alias) {
+                    break;
+                }
+                alias = format!("{prefix}-{suffix}");
+            }
+            draft.models.insert(alias.clone(), model);
+            Some(alias)
+        });
+        self.set_choice(draft, choice);
         true
     }
 }

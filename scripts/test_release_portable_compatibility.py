@@ -99,21 +99,28 @@ def shipped_protocols(base):
             for path in (base / "share/extensions").glob("*/extension.json")}
 
 
+@contextlib.contextmanager
+def recorded_reads(matches, *, relative_to=None):
+    reads = []
+    read_text = Path.read_text
+
+    def observe(path, *args, **kwargs):
+        if matches(path):
+            reads.append(path if relative_to is None else path.relative_to(relative_to).as_posix())
+        return read_text(path, *args, **kwargs)
+
+    with patch.object(Path, "read_text", observe):
+        yield reads
+
+
 class PortableCompatibilityTests(unittest.TestCase):
     def test_ready_record_checks_each_manifest_once_without_enforcing_compatibility(self):
         base = self.portable.PORTABLE
         second = base / "share/extensions/another"
         put(second / "bin/tool", executable=True)
         put(second / "extension.json", json.dumps({"command": ["bin/tool"], "protocol": 99}))
-        reads = []
-        original = Path.read_text
-
-        def observe(path, *args, **kwargs):
-            if path.name in ("extension.json", "module.json"):
-                reads.append(path.relative_to(base).as_posix())
-            return original(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", observe):
+        with recorded_reads(lambda path: path.name in ("extension.json", "module.json"),
+                            relative_to=base) as reads:
             saved = self.state.read_record(base)
         self.assertEqual(saved["desktop_protocol"], 1)
         self.assertCountEqual(reads, [
@@ -471,13 +478,6 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.features = ["old.snapshot.v1"]
         self.set_native()
         protocol_file = p.NATIVE / "src/declarative/protocol/advertised.rs"
-        original = Path.read_text
-        reads = []
-
-        def observe(path, *args, **kwargs):
-            if path == protocol_file:
-                reads.append(path)
-            return original(path, *args, **kwargs)
 
         def rebuild(stage, flags, env):
             desktop_files(stage)
@@ -485,7 +485,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             self.set_native()
 
         p.install_desktop.side_effect = rebuild
-        with patch.object(Path, "read_text", observe):
+        with recorded_reads(lambda path: path == protocol_file) as reads:
             self.run_main(["--components", "desktop"])
         self.assertEqual(reads, [protocol_file, protocol_file])
         saved = self.state.read_record(p.PORTABLE)
@@ -497,13 +497,6 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.features = [FEATURE, FEATURE]
         self.set_native()
         protocol_file = native / "src/declarative/protocol/advertised.rs"
-        original = Path.read_text
-        reads = []
-
-        def observe(path, *args, **kwargs):
-            if path == protocol_file:
-                reads.append(path)
-            return original(path, *args, **kwargs)
 
         release = load("_compatibility_metadata", "release_metadata.py")
         paths = load("_compatibility_paths", "runtime_paths.py")
@@ -513,7 +506,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         folder = self.portable.PORTABLE / "share/extensions"
         extension_files(folder, required=[FEATURE])
         with patch.dict(sys.modules, {"portable_state": self.state}), \
-             patch.object(Path, "read_text", observe):
+             recorded_reads(lambda path: path == protocol_file) as reads:
             manifest = release.manifest({"desktop": native, "core": self.root,
                                          "modules": self.root, "extensions": self.root, "tui": self.root})
             self.assertEqual(reads, [protocol_file])
@@ -597,17 +590,12 @@ class PortableCompatibilityTests(unittest.TestCase):
                 self.portable.publish.assert_called_once()
 
     def test_reuse_checks_each_staged_extension_manifest_once(self):
-        original = Path.read_text
-        staged_reads = []
-
-        def observe(path, *args, **kwargs):
-            if path.name == "extension.json" and any(
+        def staged_extension(path):
+            return path.name == "extension.json" and any(
                 part.startswith("Proteus.next-") for part in path.parts
-            ):
-                staged_reads.append(path)
-            return original(path, *args, **kwargs)
+            )
 
-        with patch.object(Path, "read_text", observe):
+        with recorded_reads(staged_extension) as staged_reads:
             self.run_main(["--reuse-binaries"])
         self.assertEqual([path.parent.name for path in staged_reads], ["sample"])
         self.portable.publish.assert_called_once()
@@ -631,17 +619,9 @@ class PortableCompatibilityTests(unittest.TestCase):
             (packaged_dir, lambda: self.state.read_record(base, verify_compatibility=True)),
             (source_dir, lambda: self.state.verify_extension_source(source, record(self.state))),
         )
-        read_text = Path.read_text
         for index, (directory, check) in enumerate(calls):
             with self.subTest(gate=index):
-                reads = []
-
-                def observe(path, *args, **kwargs):
-                    if path.name == "extension.json":
-                        reads.append(path)
-                    return read_text(path, *args, **kwargs)
-
-                with patch.object(Path, "read_text", observe):
+                with recorded_reads(lambda path: path.name == "extension.json") as reads:
                     check()
                 self.assertCountEqual(reads, [
                     directory / "sample/extension.json",
@@ -650,15 +630,7 @@ class PortableCompatibilityTests(unittest.TestCase):
 
     def test_desktop_update_reads_retained_base_extension_manifest_once(self):
         base_manifest = self.portable.PORTABLE / "share/extensions/sample/extension.json"
-        reads = []
-        read_text = Path.read_text
-
-        def observe(path, *args, **kwargs):
-            if path == base_manifest:
-                reads.append(path)
-            return read_text(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", observe):
+        with recorded_reads(lambda path: path == base_manifest) as reads:
             self.run_main(["--components", "desktop"])
         self.assertEqual(reads, [base_manifest])
         self.portable.install_desktop.assert_called_once()
@@ -1006,15 +978,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         del legacy["desktop_protocol"]
         path.write_text(json.dumps(legacy))
         base_manifest = p.PORTABLE / "share/extensions/sample/extension.json"
-        reads = []
-        read_text = Path.read_text
-
-        def observe(path, *args, **kwargs):
-            if path == base_manifest:
-                reads.append(path)
-            return read_text(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", observe):
+        with recorded_reads(lambda path: path == base_manifest) as reads:
             self.assert_rejected_unchanged(
                 ["--components", "extensions"], "protocol provenance")
         p.run.assert_not_called()

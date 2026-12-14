@@ -1,11 +1,15 @@
 """Build-commit invalidation using an offline std-only crate, not Core or GPUI."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+if __package__:
+    from ._fixture_source import fixture_git_env
+else:
+    from _fixture_source import fixture_git_env
 
 
 BUILD_SCRIPT = Path(__file__).resolve().parents[1] / "build.rs"
@@ -32,12 +36,8 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         )
         (self.checkout / ".gitignore").write_text("/target/\n")
         shutil.copyfile(BUILD_SCRIPT, self.checkout / "build.rs")
-        # Git settings/hooks must not come from the developer's real repositories.
-        self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith("GIT_")}
-        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                        GIT_CEILING_DIRECTORIES=str(self.root),
-                        CARGO_TARGET_DIR=str(self.root / "target"))
+        self.env = fixture_git_env(self.root)
+        self.env["CARGO_TARGET_DIR"] = str(self.root / "target")
 
     def git(self, *args):
         return subprocess.check_output(
@@ -81,6 +81,11 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         self.assertEqual(output, expected)
         return output
 
+    def rebuild_then_reuse(self, *, revision=None):
+        output = self.build(fresh=False, revision=revision)
+        self.build(fresh=True, revision=revision)
+        return output
+
     def loose_ref(self):
         name = self.git("symbolic-ref", "-q", "HEAD")
         path = Path(self.git("rev-parse", "--git-path", name))
@@ -98,38 +103,30 @@ class BuildCommitIntegrationTests(unittest.TestCase):
             if parent.exists():
                 parent.rmdir()
             parent = parent.parent
-        self.build(fresh=False)
-        self.build(fresh=True)
+        self.rebuild_then_reuse()
         revision = self.commit()
         self.assertTrue(loose.is_file())
-        self.build(fresh=False, revision=revision)
-        self.build(fresh=True, revision=revision)
+        self.rebuild_then_reuse(revision=revision)
 
     def test_loose_to_packed_and_packed_update_refresh_revision(self):
         self.initialize()
-        self.build(fresh=False)
-        self.build(fresh=True)
+        self.rebuild_then_reuse()
         self.git("pack-refs", "--all", "--prune")
-        self.build(fresh=False)
-        self.build(fresh=True)
+        self.rebuild_then_reuse()
         revision = self.commit()
         # The new loose ref disappears before Cargo can observe it.
         self.git("pack-refs", "--all", "--prune")
         self.assertFalse(self.loose_ref().exists())
-        self.build(fresh=False, revision=revision)
-        self.build(fresh=True, revision=revision)
+        self.rebuild_then_reuse(revision=revision)
 
     def test_detached_head_tracks_commit_not_tags_or_unrelated_dirty_files(self):
         self.initialize()
         self.git("checkout", "--detach", "HEAD")
-        revision = self.build(fresh=False)
-        self.build(fresh=True)
+        revision = self.rebuild_then_reuse()
         self.git("-c", "tag.gpgsign=false", "tag", "version-only")
         (self.checkout / "README.md").write_text("unrelated dirty documentation\n")
         self.build(fresh=True, revision=revision)
-        revision = self.commit()
-        self.build(fresh=False, revision=revision)
-        self.build(fresh=True, revision=revision)
+        self.rebuild_then_reuse(revision=self.commit())
 
     def test_packed_linked_worktree_tracks_common_ref_and_own_head(self):
         self.initialize(branch="main")
@@ -138,14 +135,10 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         self.checkout = linked
         self.git("pack-refs", "--all", "--prune")
         self.assertFalse(self.loose_ref().exists())
-        self.build(fresh=False)
-        self.build(fresh=True)
-        revision = self.commit()
-        self.build(fresh=False, revision=revision)
-        self.build(fresh=True, revision=revision)
+        self.rebuild_then_reuse()
+        self.rebuild_then_reuse(revision=self.commit())
         self.git("checkout", "--detach", "HEAD~1")
-        self.build(fresh=False)
-        self.build(fresh=True)
+        self.rebuild_then_reuse()
 
     def test_reftable_tracks_shared_refs_and_detached_worktree_head(self):
         help_text = subprocess.run(
@@ -154,19 +147,13 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         if "--ref-format" not in help_text.stdout + help_text.stderr:
             self.skipTest("installed Git has no reftable support")
         self.initialize(branch="main", ref_format="reftable")
-        self.build(fresh=False)
-        self.build(fresh=True)
-        revision = self.commit()
-        self.build(fresh=False, revision=revision)
-        self.build(fresh=True, revision=revision)
+        self.rebuild_then_reuse()
+        self.rebuild_then_reuse(revision=self.commit())
         linked = self.root / "linked"
         self.git("worktree", "add", "--detach", str(linked), "HEAD")
         self.checkout = linked
-        self.build(fresh=False)
-        self.build(fresh=True)
-        revision = self.commit()
-        self.build(fresh=False, revision=revision)
-        self.build(fresh=True, revision=revision)
+        self.rebuild_then_reuse()
+        self.rebuild_then_reuse(revision=self.commit())
 
     def test_unpacked_source_does_not_claim_an_unrelated_parent_commit(self):
         outer = self.root / "container"
@@ -181,24 +168,20 @@ class BuildCommitIntegrationTests(unittest.TestCase):
 
         self.checkout = nested
         self.git("add", "Cargo.toml", "build.rs")  # still absent from the parent's HEAD
-        self.build(fresh=False, revision="unknown")
-        self.build(fresh=True, revision="unknown")
+        self.rebuild_then_reuse(revision="unknown")
         self.write_commit("-m", "track vendored crate")
         self.build(fresh=False, revision=self.git("rev-parse", "--short=12", "HEAD"))
         self.build(fresh=True)
 
     def test_unborn_checkout_notices_its_first_commit(self):
         self.git("init", "--template=", "--initial-branch", "main")
-        self.build(fresh=False, revision="unknown")
-        self.build(fresh=True, revision="unknown")
+        self.rebuild_then_reuse(revision="unknown")
         self.git("add", ".")
         self.write_commit("-m", "first revision")
-        self.build(fresh=False)
-        self.build(fresh=True)
+        self.rebuild_then_reuse()
 
     def test_source_without_git_keeps_unknown_revision(self):
-        self.build(fresh=False, revision="unknown")
-        self.build(fresh=True, revision="unknown")
+        self.rebuild_then_reuse(revision="unknown")
 
 
 if __name__ == "__main__":

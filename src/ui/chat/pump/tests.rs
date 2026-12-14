@@ -311,9 +311,9 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
                 },
             );
             let shown = chat.apply_batch(
-                vec![PumpItem::Event(Box::new(AppServerEvent::Runtime {
+                ReadyBatch::One(PumpItem::Event(Box::new(AppServerEvent::Runtime {
                     envelope: Box::new(envelope),
-                }))],
+                }))),
                 cx,
             );
             if shown {

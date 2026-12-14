@@ -95,6 +95,27 @@ fn scalar<T: Clone + PartialEq>(local: &mut T, old: &T, saved: &T) {
     }
 }
 
+// BTreeMap and serde_json::Map have the same keyed operations but no shared
+// map trait. Visit the sorted union of the two snapshots, never local-only keys.
+macro_rules! merge_entries {
+    ($local:ident, $old:ident, $saved:ident, $merge:ident) => {
+        let keys: BTreeSet<_> = $old.keys().chain($saved.keys()).collect();
+        for key in keys {
+            let before = $old.get(key);
+            let accepted = $saved.get(key);
+            if $local.get(key) == before {
+                if let Some(value) = accepted {
+                    $local.insert(key.clone(), value.clone());
+                } else {
+                    $local.remove(key);
+                }
+            } else if let (Some(value), Some(saved)) = ($local.get_mut(key), accepted) {
+                $merge(value, before, saved);
+            }
+        }
+    };
+}
+
 /// Only retained entries need field-level merging. A local deletion or a
 /// conflicting local creation stays local; accepted additions are preserved.
 fn map<T: Clone + PartialEq>(
@@ -103,28 +124,11 @@ fn map<T: Clone + PartialEq>(
     saved: &BTreeMap<String, T>,
     merge: impl Fn(&mut T, Option<&T>, &T),
 ) {
-    let keys: BTreeSet<_> = old.keys().chain(saved.keys()).collect();
-    for key in keys {
-        if local.get(key) == old.get(key) {
-            match saved.get(key) {
-                Some(value) => {
-                    local.insert(key.clone(), value.clone());
-                }
-                None => {
-                    local.remove(key);
-                }
-            }
-        } else if let (Some(local), Some(saved)) = (local.get_mut(key), saved.get(key)) {
-            merge(local, old.get(key), saved);
-        }
-    }
+    merge_entries!(local, old, saved, merge);
 }
 
 fn json(local: &mut Value, old: Option<&Value>, saved: &Value) {
-    if Some(&*local) == old {
-        *local = saved.clone();
-        return;
-    }
+    // merge_entries! already handled unchanged values, including explicit nulls.
     let empty = serde_json::Map::new();
     let old = match old {
         Some(Value::Object(old)) => old,
@@ -132,21 +136,7 @@ fn json(local: &mut Value, old: Option<&Value>, saved: &Value) {
         _ => return,
     };
     if let (Value::Object(local), Value::Object(saved)) = (local, saved) {
-        let keys: BTreeSet<_> = old.keys().chain(saved.keys()).collect();
-        for key in keys {
-            if local.get(key) == old.get(key) {
-                match saved.get(key) {
-                    Some(value) => {
-                        local.insert(key.clone(), value.clone());
-                    }
-                    None => {
-                        local.remove(key);
-                    }
-                }
-            } else if let (Some(local), Some(saved)) = (local.get_mut(key), saved.get(key)) {
-                json(local, old.get(key), saved);
-            }
-        }
+        merge_entries!(local, old, saved, json);
     }
 }
 

@@ -378,7 +378,7 @@ pub(super) fn radio_card(
     selected: bool,
     title: impl IntoElement,
     hint: Option<SharedString>,
-    chips: Vec<Div>,
+    badge: Option<Div>,
     select: impl Fn(&mut App) + 'static,
     cx: &App,
 ) -> Stateful<Div> {
@@ -455,8 +455,8 @@ pub(super) fn radio_card(
                         .text_color(theme.muted_foreground)
                         .child(hint)
                 }))
-                .when(!chips.is_empty(), |text| {
-                    text.child(h_flex().flex_wrap().gap_1().children(chips))
+                .when_some(badge, |text, badge| {
+                    text.child(h_flex().flex_wrap().gap_1().child(badge))
                 }),
         )
         .on_click(move |_, _, cx| select(cx))

@@ -468,15 +468,14 @@ fn addons_snapshot_links_servers_tools_skills_and_packages() {
     .expect("servers");
     draft.addons.addons.disabled_skills = vec!["gone".into(), "review".into()];
 
-    let servers = mcp_servers(&draft, Some(&addons));
-    let origins: Vec<_> = servers
-        .iter()
+    let origins: Vec<_> = mcp_servers(&draft, Some(&addons))
         .map(|server| {
+            let (name, package) = server.label();
             (
-                server.name,
-                server.configured.is_some(),
-                server.state.is_some(),
-                server.package,
+                name,
+                matches!(server, super::addons::McpServer::Profile(..)),
+                server.state(Some(&addons)).is_some(),
+                package,
             )
         })
         .collect();

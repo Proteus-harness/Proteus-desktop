@@ -104,66 +104,68 @@ impl Draft {
     }
 }
 
-/// MCP server known to the profile or to the last assembly.
-pub struct McpServer<'a> {
-    pub name: &'a str,
-    /// Discovery result of the saved assembly.
-    pub state: Option<&'a AppMcpServerState>,
-    /// Position and entry in the draft's own `tools.mcp_servers`.
-    pub configured: Option<(usize, &'a ConfiguredMcpServerConfig)>,
-    /// Package that brings the server, by its `package:server` name.
-    pub package: Option<&'a str>,
+/// Exactly one source for each row. A package can report duplicate names;
+/// keep its actual state rather than resolving it again by name.
+#[derive(Clone, Copy)]
+pub enum McpServer<'a> {
+    Profile(usize, &'a ConfiguredMcpServerConfig),
+    Package(&'a AppMcpServerState, Option<&'a str>),
 }
 
-/// Profile servers of the draft in their order, then the package servers
-/// of the last assembly in its order.
+impl<'a> McpServer<'a> {
+    /// Settings search needs no state lookup in the saved assembly.
+    pub fn label(self) -> (&'a str, Option<&'a str>) {
+        match self {
+            Self::Profile(_, entry) => (&entry.name, None),
+            Self::Package(state, package) => (&state.name, package),
+        }
+    }
+
+    pub fn state(self, addons: Option<&'a AppAddonsSnapshot>) -> Option<&'a AppMcpServerState> {
+        match self {
+            Self::Package(state, _) => Some(state),
+            Self::Profile(_, entry) => {
+                let addons = addons.filter(|a| listed_server(a, &entry.name))?;
+                addons
+                    .mcp_servers
+                    .iter()
+                    .find(|state| state.name == entry.name)
+            }
+        }
+    }
+}
+
+/// Profile servers of the draft first, then packages in saved assembly order.
 pub fn mcp_servers<'a>(
     draft: &'a Draft,
     addons: Option<&'a AppAddonsSnapshot>,
-) -> Vec<McpServer<'a>> {
-    let saved = |name: &str| {
-        addons.and_then(|addons| {
-            addons
-                .settings
-                .mcp_servers
-                .iter()
-                .any(|server| server.name == name)
-                .then(|| addons.mcp_servers.iter().find(|state| state.name == name))
-                .flatten()
-        })
-    };
-    let mut servers: Vec<McpServer<'a>> = draft
+) -> impl Iterator<Item = McpServer<'a>> {
+    let profile = draft
         .addons
         .mcp_servers
         .iter()
         .enumerate()
-        .map(|(ix, server)| McpServer {
-            name: &server.name,
-            state: saved(&server.name),
-            configured: Some((ix, server)),
-            package: None,
-        })
-        .collect();
-    if let Some(addons) = addons {
-        servers.extend(package_servers(addons).map(|state| McpServer {
-            name: &state.name,
-            state: Some(state),
-            configured: None,
-            package: package_of(addons, &state.name),
-        }));
-    }
-    servers
+        .map(|(ix, entry)| McpServer::Profile(ix, entry));
+    profile.chain(addons.into_iter().flat_map(|addons| {
+        package_servers(addons)
+            .map(move |state| McpServer::Package(state, package_of(addons, &state.name)))
+    }))
+}
+
+fn listed_server(addons: &AppAddonsSnapshot, name: &str) -> bool {
+    addons
+        .settings
+        .mcp_servers
+        .iter()
+        .any(|server| server.name == name)
 }
 
 /// Servers of the last assembly that the saved profile does not list.
 pub fn package_servers(addons: &AppAddonsSnapshot) -> impl Iterator<Item = &AppMcpServerState> {
-    addons.mcp_servers.iter().filter(|state| {
-        !addons
-            .settings
-            .mcp_servers
-            .iter()
-            .any(|server| server.name == state.name)
-    })
+    addons
+        .mcp_servers
+        .iter()
+        .filter(|state| !listed_server(addons, &state.name))
 }
 
 /// Name of the loaded package whose `package:item` prefix `name` carries.

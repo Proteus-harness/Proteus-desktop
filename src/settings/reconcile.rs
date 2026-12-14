@@ -36,19 +36,20 @@ impl CatalogChange {
         let mut skip_mcp = BTreeSet::new();
         let mut conflicted_mcp = BTreeSet::new();
         let mut preserved_switches = BTreeSet::new();
-        let mut protected_mcp = edited_mcp.clone();
-        for name in current
-            .addons
-            .disabled_mcp_servers
-            .iter()
-            .chain(&self.before.addons.disabled_mcp_servers)
-        {
-            if current.addons.disabled_mcp_servers.contains(name)
-                != self.before.addons.disabled_mcp_servers.contains(name)
-            {
-                protected_mcp.insert(name.clone());
-            }
-        }
+        let disabled_mcp = &mut current.addons.disabled_mcp_servers;
+        disabled_mcp.sort_unstable();
+        disabled_mcp.dedup();
+        let previous = &self.before.addons.disabled_mcp_servers;
+        let sorted = previous.is_sorted();
+        let switch_edit = |names: &[String], key: &String| {
+            let old = if sorted {
+                previous.binary_search(key).is_ok()
+            } else {
+                previous.contains(key)
+            };
+            let disabled = names.binary_search(key).is_ok();
+            (disabled != old).then_some(disabled)
+        };
         match &self.replacement {
             Some(Replacement::Plugin { old, new }) => {
                 let before = self
@@ -118,15 +119,9 @@ impl CatalogChange {
                                 && already.is_none() =>
                         {
                             current.mcp_servers[ix] = after.clone();
-                            let disabled = current.addons.disabled_mcp_servers.contains(old);
-                            if disabled != self.before.addons.disabled_mcp_servers.contains(old) {
-                                current
-                                    .addons
-                                    .disabled_mcp_servers
-                                    .retain(|name| name != old && name != new);
-                                if disabled {
-                                    current.addons.disabled_mcp_servers.push(new.clone());
-                                }
+                            if let Some(disabled) = switch_edit(disabled_mcp, old) {
+                                super::addons::set_listed(disabled_mcp, old, false);
+                                super::addons::set_listed(disabled_mcp, new, disabled);
                                 preserved_switches.extend([old.clone(), new.clone()]);
                             }
                         }
@@ -157,12 +152,13 @@ impl CatalogChange {
                 &mut current.mcp_servers,
                 &self.before.mcp_servers,
                 &accepted.mcp_servers,
-                |entry| entry.name.as_str(),
+                |entry| &entry.name,
+                // An exact rename can move switches, but both names are skipped here.
                 |key| skip_mcp.contains(key),
-                |key| protected_mcp.contains(key),
+                |key| edited_mcp.contains(key) || switch_edit(disabled_mcp, key).is_some(),
             )
             .into_iter()
-            .map(str::to_owned),
+            .cloned(),
         );
         conflicts.extend(
             conflicted_mcp
@@ -178,7 +174,7 @@ impl CatalogChange {
             &BTreeSet::new(),
         );
         merge_switches(
-            &mut current.addons.disabled_mcp_servers,
+            disabled_mcp,
             &self.before.addons.disabled_mcp_servers,
             &accepted.addons.disabled_mcp_servers,
             &preserved_switches,
@@ -249,22 +245,21 @@ fn merge_switches(
     accepted: &[String],
     skip: &BTreeSet<String>,
 ) {
-    let keys: BTreeSet<_> = before.iter().chain(accepted).collect();
-    for key in keys {
-        if skip.contains(key) {
-            continue;
-        }
-        let (old, saved) = (before.contains(key), accepted.contains(key));
-        if old != saved && current.contains(key) == old {
-            if saved {
-                current.push(key.clone());
-            } else {
-                current.retain(|entry| entry != key);
+    current.sort_unstable();
+    current.dedup();
+    if before == accepted {
+        return;
+    }
+    // Apply only the catalog delta. A local edit to the same switch already agrees.
+    for (ids, other, listed) in [(before, accepted, false), (accepted, before, true)] {
+        let mut other: Vec<_> = other.iter().collect();
+        other.sort_unstable();
+        for id in ids {
+            if !skip.contains(id) && other.binary_search(&id).is_err() {
+                super::addons::set_listed(current, id, listed);
             }
         }
     }
-    current.sort();
-    current.dedup();
 }
 
 #[cfg(test)]

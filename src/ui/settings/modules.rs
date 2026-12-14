@@ -185,11 +185,6 @@ impl SettingsView {
             ),
         );
         trailing.push(switch.into_any_element());
-        let about = plugin
-            .exports
-            .iter()
-            .find(|export| export.slot == TOOL_SLOT && export.id == pack.id)
-            .and_then(|export| export.description.clone());
         let changed = pack
             .tools
             .iter()
@@ -202,7 +197,8 @@ impl SettingsView {
             .child(named(
                 hashed_id("pack-name", &key),
                 pack.id.clone(),
-                about.map(Into::into),
+                crate::settings::catalog::pack_description(plugin, pack)
+                    .map(|text| text.to_owned().into()),
                 None,
                 cx,
             ))

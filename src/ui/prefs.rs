@@ -206,16 +206,7 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
         return;
     }
     let effects = Effects::between(previous, &value);
-    let visual_defaults_changed = previous.theme != value.theme
-        || previous.themes != value.themes
-        || previous.fonts != value.fonts
-        || previous.motion != value.motion
-        || previous.hints != value.hints
-        || previous.label_truncation != value.label_truncation
-        || previous.view != value.view
-        || previous.extensions != value.extensions
-        || previous.sidebar != value.sidebar;
-    if visual_defaults_changed && cx.current_execution_window_id().is_none() {
+    if effects.visual_defaults && cx.current_execution_window_id().is_none() {
         visual::update_application_default(&value, cx);
     }
 
@@ -246,7 +237,8 @@ struct Effects {
     sizes: bool,
     shortcuts: bool,
     motion: bool,
-    chat_font: bool,
+    /// Device edits that also update the application defaults outside a window.
+    visual_defaults: bool,
     renderers: bool,
     refresh: bool,
 }
@@ -258,38 +250,38 @@ impl Effects {
             sizes: true,
             shortcuts: true,
             motion: true,
-            chat_font: true,
+            visual_defaults: true,
             renderers: true,
             refresh: true,
         }
     }
 
     fn between(previous: &Preferences, value: &Preferences) -> Self {
+        let palette = previous.theme != value.theme || previous.themes != value.themes;
+        let motion = previous.motion != value.motion;
+        let shortcuts = previous.shortcuts != value.shortcuts;
+        let visual_defaults = palette
+            || previous.fonts != value.fonts
+            || motion
+            || previous.hints != value.hints
+            || previous.label_truncation != value.label_truncation
+            || previous.view != value.view
+            || previous.extensions != value.extensions
+            || previous.sidebar != value.sidebar;
         Self {
-            theme: previous.theme != value.theme
-                || previous.themes != value.themes
-                || previous.fonts.interface != value.fonts.interface,
+            theme: palette || previous.fonts.interface != value.fonts.interface,
             sizes: previous.view.scale != value.view.scale
                 || previous.view.interface_text != value.view.interface_text
                 || previous.view.surface_radius != value.view.surface_radius,
-            shortcuts: previous.shortcuts != value.shortcuts,
-            motion: previous.motion != value.motion,
-            chat_font: previous.fonts.chat != value.fonts.chat
-                || previous.fonts.user_chat != value.fonts.user_chat,
+            shortcuts,
+            motion,
+            visual_defaults,
             renderers: previous.extensions.disabled != value.extensions.disabled
                 || previous.extensions.order != value.extensions.order,
-            refresh: previous.theme != value.theme
-                || previous.themes != value.themes
-                || previous.fonts != value.fonts
-                || previous.motion != value.motion
-                || previous.view != value.view
-                || previous.shortcuts != value.shortcuts
-                || previous.hints != value.hints
-                || previous.label_truncation != value.label_truncation
-                || previous.extensions != value.extensions
+            refresh: visual_defaults
+                || shortcuts
                 || previous.catalogs != value.catalogs
                 || previous.visual_configs != value.visual_configs
-                || previous.sidebar != value.sidebar
                 || previous.send != value.send
                 || previous.show_frame_meter != value.show_frame_meter
                 || previous.notifications != value.notifications,
@@ -369,7 +361,7 @@ mod tests {
         assert!(!effects.sizes);
         assert!(!effects.shortcuts);
         assert!(!effects.motion);
-        assert!(!effects.chat_font);
+        assert!(!effects.visual_defaults);
         assert!(!effects.renderers);
     }
 
@@ -380,7 +372,7 @@ mod tests {
         after.visual_configs.default_config = Some("/fixture/desktop.json".into());
         let effects = Effects::between(&before, &after);
         assert!(effects.refresh);
-        assert!(!effects.theme && !effects.sizes && !effects.motion && !effects.chat_font);
+        assert!(!effects.theme && !effects.sizes && !effects.motion && !effects.visual_defaults);
         assert!(!effects.shortcuts && !effects.renderers);
         after
             .visual_configs
@@ -409,12 +401,13 @@ mod tests {
         for change in changes {
             let mut after = before.clone();
             change(&mut after);
-            assert!(Effects::between(&before, &after).refresh);
+            let effects = Effects::between(&before, &after);
+            assert!(effects.visual_defaults && effects.refresh);
         }
         let mut after = before.clone();
         after.fonts.chat = Some("Fixture Chat".into());
         let effects = Effects::between(&before, &after);
-        assert!(effects.chat_font);
+        assert!(effects.visual_defaults);
         assert!(!effects.theme);
         after.fonts.interface = Some("Fixture UI".into());
         assert!(Effects::between(&before, &after).theme);

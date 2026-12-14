@@ -2,7 +2,7 @@
 // (open tool rows within the page's scroll container).
 //! Canonical Tools controls, pack parameters and residual origin groups.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -57,17 +57,7 @@ impl SettingsView {
         let mut bodies = Vec::new();
         for plugin in &snapshot.plugins {
             for pack in &plugin.tool_packs {
-                if self.tool_query.is_empty()
-                    || pack.tools.iter().any(|name| {
-                        find_tool(snapshot, name)
-                            .is_some_and(|tool| self.tool_query.matches_tool(tool))
-                            && tool_pack(snapshot, name).is_some_and(|(owner, group)| {
-                                owner.id == plugin.id && group.id == pack.id
-                            })
-                    })
-                {
-                    bodies.push(self.tool_pack_group(plugin, pack, cx));
-                }
+                bodies.extend(self.tool_pack_group(plugin, pack, cx));
             }
         }
         bodies.extend(self.tool_groups(cx));
@@ -99,8 +89,24 @@ impl SettingsView {
         plugin: &ConfigBuilderPlugin,
         pack: &ConfigBuilderToolPack,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let snapshot = self.snapshot().expect("tools page needs a snapshot");
+        let pick = |name| {
+            let tool = find_tool(snapshot, name);
+            let visible = tool.map_or(self.tool_query.is_empty(), |tool| {
+                self.tool_query.matches_tool(tool)
+                    && tool_pack(snapshot, name)
+                        .is_some_and(|(owner, group)| owner.id == plugin.id && group.id == pack.id)
+            });
+            visible.then_some((name, tool))
+        };
+        let mut names = pack.tools.iter().map(String::as_str);
+        // A search consumes the first match. Keep it and continue with the remaining names.
+        let first = if self.tool_query.is_empty() {
+            None
+        } else {
+            Some(names.find_map(pick)?)
+        };
         let key = pack_key(&plugin.id, &pack.id);
         let source = self.settings_link(
             hashed_id("pack-source", &key),
@@ -108,10 +114,6 @@ impl SettingsView {
             Destination::new(PageId::Modules).spot(key.clone()),
             cx,
         );
-        let export = plugin
-            .exports
-            .iter()
-            .find(|export| export.slot == TOOL_SLOT && export.id == pack.id);
         let changed = self.draft.module_config(TOOL_SLOT, &pack.id)
             != self.baseline.module_config(TOOL_SLOT, &pack.id);
         let title = h_flex()
@@ -121,32 +123,24 @@ impl SettingsView {
             .child(named(
                 hashed_id("tool-pack-title", &key),
                 format!("{} / {}", plugin.id, pack.id),
-                export
-                    .and_then(|export| export.description.clone())
-                    .map(Into::into),
+                crate::settings::catalog::pack_description(plugin, pack)
+                    .map(|text| text.to_owned().into()),
                 None,
                 cx,
             ))
             .when(changed, |line| line.child(changed_dot(cx)));
         let mut rows = vec![self.spotted(&key, item_row(title, [source]), cx)];
-        let mut shown = std::collections::HashSet::new();
-        for name in &pack.tools {
-            if !shown.insert(name) {
-                continue;
-            }
-            if let Some(tool) = find_tool(snapshot, name) {
-                if tool_pack(snapshot, name)
-                    .is_some_and(|(owner, group)| owner.id == plugin.id && group.id == pack.id)
-                    && self.tool_query.matches_tool(tool)
-                {
-                    rows.push(self.tool_row(tool, cx));
-                }
-            } else if self.tool_query.is_empty() {
+        let mut shown: HashSet<_> = first.iter().map(|(name, _)| *name).collect();
+        let rest = names.filter(|name| shown.insert(*name)).filter_map(pick);
+        for (name, tool) in first.into_iter().chain(rest) {
+            if let Some(tool) = tool {
+                rows.push(self.tool_row(tool, cx));
+            } else {
                 rows.push(
                     item_row(
                         named(
                             hashed_id("pack-missing-name", &(&plugin.id, &pack.id, name)),
-                            name.clone(),
+                            name.to_owned(),
                             None,
                             None,
                             cx,
@@ -161,7 +155,7 @@ impl SettingsView {
             rows.push(note("Пакет не сообщил инструментов.", cx).into_any_element());
         }
         rows.extend(self.params_disclosure(TOOL_SLOT, &pack.id, cx));
-        card(rows, cx)
+        Some(card(rows, cx))
     }
 
     /// Tools not actually placed in a process pack keep their reported origin.

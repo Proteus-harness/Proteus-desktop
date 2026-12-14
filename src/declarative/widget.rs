@@ -600,25 +600,36 @@ impl Node {
 
     /// Test the root first, then children in stored order, stopping on the first match.
     pub(crate) fn any<'a>(&'a self, matches: &mut impl FnMut(&'a Node) -> bool) -> bool {
-        if matches(self) {
-            return true;
+        self.find_map(0, &mut |node, _| matches(node).then_some(()))
+            .is_some()
+    }
+
+    /// Visitors and validation share the same pre-order walk.
+    /// Stop at the first match or validation error, including inside a tab or item.
+    fn find_map<'a, T>(
+        &'a self,
+        depth: usize,
+        visit: &mut impl FnMut(&'a Node, usize) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(found) = visit(self, depth) {
+            return Some(found);
         }
+        let mut descend = |child: &'a Node| child.find_map(depth + 1, visit);
         match self {
-            Node::SettingRow { control, .. } => control.any(matches),
+            Node::SettingRow { control, .. } => descend(control),
             Node::Stack { children, .. }
             | Node::Card { children, .. }
             | Node::Fill { children }
             | Node::Disclosure { children, .. }
             | Node::Bar { children, .. }
             | Node::PanelEditor { children }
-            | Node::Split { children, .. } => children.iter().any(|child| child.any(matches)),
+            | Node::Split { children, .. } => children.iter().find_map(descend),
             Node::Sortable { items, .. } => items
                 .iter()
-                .any(|item| item.children.iter().any(|child| child.any(matches))),
-            Node::Tabs { tabs, .. } => tabs
-                .iter()
-                .any(|tab| tab.children.iter().any(|child| child.any(matches))),
-            _ => false,
+                .flat_map(|item| &item.children)
+                .find_map(descend),
+            Node::Tabs { tabs, .. } => tabs.iter().flat_map(|tab| &tab.children).find_map(descend),
+            _ => None,
         }
     }
 
@@ -626,10 +637,13 @@ impl Node {
     /// that do not match the columns, non-finite numbers.
     pub fn validate(&self) -> Result<()> {
         let mut count = 0;
-        self.check(0, &mut count)
+        self.find_map(0, &mut |node, depth| {
+            node.check_node(depth, &mut count).err()
+        })
+        .map_or(Ok(()), Err)
     }
 
-    fn check(&self, depth: usize, count: &mut usize) -> Result<()> {
+    fn check_node(&self, depth: usize, count: &mut usize) -> Result<()> {
         *count += 1;
         if depth > MAX_DEPTH {
             bail!("widget tree is deeper than {MAX_DEPTH}");
@@ -637,10 +651,8 @@ impl Node {
         if *count > MAX_NODES {
             bail!("widget tree has more than {MAX_NODES} nodes");
         }
-        let children: &[Node] = match self {
-            Node::SettingRow {
-                id, control, reset, ..
-            } => {
+        match self {
+            Node::SettingRow { id, reset, .. } => {
                 if id.is_empty() {
                     bail!("setting_row requires a non-empty id");
                 }
@@ -653,7 +665,6 @@ impl Node {
                         "setting_row reset requires a non-empty action up to 256 bytes and hint up to 4096 bytes"
                     );
                 }
-                std::slice::from_ref(control.as_ref())
             }
             Node::RichText { inlines, .. } => {
                 let ids: std::collections::HashSet<_> =
@@ -669,11 +680,9 @@ impl Node {
                 {
                     bail!("rich_text requires at most 256 bounded, unique inline content slots");
                 }
-                &[]
             }
             Node::BadgePreview { face } => {
                 face.validate()?;
-                &[]
             }
             Node::Svg {
                 source,
@@ -697,7 +706,6 @@ impl Node {
                     bail!("svg dimensions must be finite and within 1..=4096");
                 }
                 super::svg::validate(source)?;
-                &[]
             }
             Node::Code {
                 height: Some(height),
@@ -724,7 +732,6 @@ impl Node {
                 {
                     bail!("graph edge references an unknown node");
                 }
-                &[]
             }
             Node::Sortable { items, .. } => {
                 let ids: std::collections::HashSet<_> = items.iter().map(|item| &item.id).collect();
@@ -735,12 +742,6 @@ impl Node {
                 if *count > MAX_NODES {
                     bail!("sortable has too many items");
                 }
-                for item in items {
-                    for child in &item.children {
-                        child.check(depth + 1, count)?;
-                    }
-                }
-                &[]
             }
             Node::Picker { options, .. } => {
                 // JSON strings are a disjoint encoding from all other values.
@@ -765,7 +766,6 @@ impl Node {
                         "picker requires unique values, at most one selected option and at most {MAX_NODES} options"
                     );
                 }
-                &[]
             }
             Node::Steps {
                 options, selected, ..
@@ -773,17 +773,9 @@ impl Node {
                 if options.is_empty() || selected.is_some_and(|index| index >= options.len()) {
                     bail!("steps require options and a valid selection if present");
                 }
-                &[]
             }
-            Node::Stack { children, .. }
-            | Node::Card { children, .. }
-            | Node::Bar { children, .. }
-            | Node::PanelEditor { children }
-            | Node::Fill { children } => children,
-            Node::Disclosure { children, .. } => children,
             Node::Icon { name, .. } => {
                 super::icons::known_icon(Some(name))?;
-                &[]
             }
             Node::Split { children, widths } => {
                 if widths.len() > children.len()
@@ -794,21 +786,11 @@ impl Node {
                 {
                     bail!("split widths must be positive and match the columns");
                 }
-                children
-            }
-            Node::Tabs { tabs, .. } => {
-                for tab in tabs {
-                    for child in &tab.children {
-                        child.check(depth + 1, count)?;
-                    }
-                }
-                &[]
             }
             Node::Progress { value, max, .. } => {
                 if !value.is_finite() || !max.is_finite() || *max <= 0. {
                     bail!("progress needs a finite value and a positive max");
                 }
-                &[]
             }
             Node::Table { columns, rows, .. } => {
                 if let Some(row) = rows.iter().find(|row| row.len() != columns.len()) {
@@ -818,7 +800,6 @@ impl Node {
                         columns.len()
                     );
                 }
-                &[]
             }
             Node::Cells {
                 columns, segments, ..
@@ -836,7 +817,6 @@ impl Node {
                 {
                     bail!("cell color {color:?} is not #rrggbb");
                 }
-                &[]
             }
             Node::Button {
                 icon,
@@ -848,7 +828,6 @@ impl Node {
                 super::icons::known_icon(icon.as_deref())?;
                 super::control::check_ask(confirm.as_ref(), prompt.as_ref())?;
                 super::control::check_items(menu)?;
-                &[]
             }
             Node::Menu { icon, items, .. } => {
                 super::icons::known_icon(icon.as_deref())?;
@@ -856,7 +835,6 @@ impl Node {
                     bail!("menu needs at least one item");
                 }
                 super::control::check_items(items)?;
-                &[]
             }
             Node::Tree { rows, indent, .. } => {
                 if !indent.is_finite() || !(0. ..=64.).contains(indent) {
@@ -868,15 +846,12 @@ impl Node {
                         super::control::check_items(items)?;
                     }
                 }
-                &[]
             }
             Node::Lanes { columns, rows, .. } => {
                 super::lanes::check(columns, rows)?;
-                &[]
             }
             Node::List { rows, .. } => {
                 super::list::check(rows)?;
-                &[]
             }
             Node::Input {
                 search: true,
@@ -895,12 +870,8 @@ impl Node {
                 {
                     bail!("bar values must be finite and non-negative");
                 }
-                &[]
             }
-            _ => &[],
-        };
-        for child in children {
-            child.check(depth + 1, count)?;
+            _ => {}
         }
         Ok(())
     }

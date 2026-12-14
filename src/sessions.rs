@@ -173,10 +173,12 @@ impl SessionMarks {
         let Some((group, at)) = sibling_group(&listing, source, target) else {
             return;
         };
-        let mut order: Vec<_> = group.iter().map(|row| row.summary.key.clone()).collect();
-        let before = order.get(at + usize::from(after)).cloned();
-        if crate::order::move_before(&mut order, source, before.as_ref()) {
-            for (rank, key) in order.iter().enumerate() {
+        // Keep only catalog references while writing the new ranks.
+        let mut order: Vec<_> = group.iter().map(|row| &sessions[row.index].key).collect();
+        drop(listing);
+        let before = order.get(at + usize::from(after)).copied();
+        if crate::order::move_before(&mut order, &source, before.as_ref()) {
+            for (rank, key) in order.into_iter().enumerate() {
                 self.change(key, |mark| mark.order = Some(rank));
             }
         }
@@ -283,53 +285,44 @@ impl SessionMarks {
                 None => roots.push(i),
             }
         }
-        let mut rows: Vec<Option<Row<'a>>> = sessions
-            .iter()
-            .zip(marks)
-            .enumerate()
-            .map(|(index, (summary, mark))| {
-                (included[index] != Inclusion::Hidden).then(|| Row {
-                    direct_match: included[index] == Inclusion::Direct,
-                    index,
-                    summary,
-                    mark,
-                    on_active_path: view.active == Some(&summary.key),
-                    children: Vec::new(),
-                })
-            })
-            .collect();
+        let make_row = |index: usize| Row {
+            index,
+            summary: &sessions[index],
+            mark: marks[index],
+            direct_match: included[index] == Inclusion::Direct,
+            on_active_path: view.active == Some(&sessions[index].key),
+            children: Vec::with_capacity(children.get(index).map_or(0, Vec::len)),
+        };
         let mut listing = Listing {
             archived_count,
             ..Listing::default()
         };
         // Keep the Vec in first-seen order: equal activity dates must stay stable.
         let mut project_indices = HashMap::new();
-        let mut order = Vec::new();
         let mut pending = Vec::new();
         for root in roots {
-            // An iterative postorder keeps very deep imports stack-safe. Find
-            // the latest included activity while walking this root to build it.
-            let mut latest = sessions[root].updated_at_ms.unwrap_or(0);
-            if let Some(direct) = children.get(root).filter(|children| !children.is_empty()) {
-                order.push(root);
-                pending.extend_from_slice(direct);
-                while let Some(i) = pending.pop() {
-                    latest = latest.max(sessions[i].updated_at_ms.unwrap_or(0));
-                    order.push(i);
-                    pending.extend_from_slice(&children[i]);
+            // Only unfinished ancestors need a stack. Build each row in sibling
+            // order, using its completed children as the cursor until sorting.
+            let mut row = make_row(root);
+            let mut latest = 0;
+            loop {
+                if let Some(&child) = children
+                    .get(row.index)
+                    .and_then(|ids| ids.get(row.children.len()))
+                {
+                    pending.push(row);
+                    row = make_row(child);
+                    continue;
                 }
-                for i in order.drain(..).rev() {
-                    let mut descendants: Vec<_> = children[i]
-                        .iter()
-                        .filter_map(|child| rows[*child].take())
-                        .collect();
-                    sort_siblings(&mut descendants);
-                    let row = rows[i].as_mut().unwrap();
-                    row.on_active_path |= descendants.iter().any(|child| child.on_active_path);
-                    row.children = descendants;
-                }
+                latest = latest.max(row.summary.updated_at_ms.unwrap_or(0));
+                sort_siblings(&mut row.children);
+                let Some(mut parent) = pending.pop() else {
+                    break;
+                };
+                parent.on_active_path |= row.on_active_path;
+                parent.children.push(row);
+                row = parent;
             }
-            let row = rows[root].take().unwrap();
             if row.mark.archived {
                 listing.archived.push(row);
             } else if row.mark.pinned {

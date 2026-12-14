@@ -42,7 +42,7 @@ impl Node {
     /// Panes in reading order: left to right, top to bottom.
     pub fn panes(&self) -> Vec<&Pane> {
         let mut panes = Vec::new();
-        self.collect(&mut panes);
+        self.for_each_pane(&mut |pane| panes.push(pane));
         panes
     }
 
@@ -51,12 +51,12 @@ impl Node {
         self.find_pane(&|_| true).expect("subtree has a pane").id
     }
 
-    fn collect<'a>(&'a self, panes: &mut Vec<&'a Pane>) {
+    pub(super) fn for_each_pane<'a>(&'a self, visit: &mut impl FnMut(&'a Pane)) {
         match self {
-            Node::Pane(pane) => panes.push(pane),
+            Node::Pane(pane) => visit(pane),
             Node::Split(split) => {
                 for child in &split.children {
-                    child.node.collect(panes);
+                    child.node.for_each_pane(visit);
                 }
             }
         }
@@ -64,12 +64,12 @@ impl Node {
 
     /// The first matching pane in reading order, without collecting the rest.
     pub(super) fn find_pane(&self, matches: &impl Fn(&Pane) -> bool) -> Option<&Pane> {
-        self.find_map_pane(&|pane| matches(pane).then_some(pane))
+        self.find_map_pane(&mut |pane| matches(pane).then_some(pane))
     }
 
     pub(super) fn find_map_pane<'a, R>(
         &'a self,
-        visit: &impl Fn(&'a Pane) -> Option<R>,
+        visit: &mut impl FnMut(&'a Pane) -> Option<R>,
     ) -> Option<R> {
         match self {
             Node::Pane(pane) => visit(pane),
@@ -81,12 +81,19 @@ impl Node {
     }
 
     pub(super) fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        self.find_map_pane_mut(&|pane| (pane.id == id).then_some(pane))
+    }
+
+    pub(super) fn find_map_pane_mut<'a, R>(
+        &'a mut self,
+        visit: &impl Fn(&'a mut Pane) -> Option<R>,
+    ) -> Option<R> {
         match self {
-            Node::Pane(pane) => (pane.id == id).then_some(pane),
+            Node::Pane(pane) => visit(pane),
             Node::Split(split) => split
                 .children
                 .iter_mut()
-                .find_map(|child| child.node.pane_mut(id)),
+                .find_map(|child| child.node.find_map_pane_mut(visit)),
         }
     }
 

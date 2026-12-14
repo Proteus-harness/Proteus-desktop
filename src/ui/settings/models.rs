@@ -20,6 +20,41 @@ use proteus_contracts::app_protocol::config_builder::{
 };
 use std::collections::HashSet;
 
+#[derive(Clone, Copy)]
+pub(super) enum ModelSelector<'a> {
+    Provider,
+    Profile,
+    Locked(&'a str),
+}
+
+impl ModelSelector<'_> {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Profile => "Модель профиля",
+            _ => "Провайдер",
+        }
+    }
+}
+
+pub(super) const ADVANCED_FIELDS: [ModelText; 2] = [ModelText::Budget, ModelText::Efforts];
+
+// Search and the page must agree on which controls exist. A writable alias
+// into a read-only catalog replaces the ID field, not the effort label.
+pub(super) fn model_fields<'a>(
+    target: &ModelTarget,
+    model: Option<&'a ConfigBuilderModelPreset>,
+    snapshot: &ConfigBuilderSnapshot,
+) -> (Option<ModelSelector<'a>>, &'static [ModelText]) {
+    let basic = &[ModelText::Model, ModelText::Effort];
+    if !target.choice_writable(snapshot) {
+        (model.map(|m| ModelSelector::Locked(&m.provider)), basic)
+    } else if snapshot.models_writable {
+        (Some(ModelSelector::Provider), basic)
+    } else {
+        (Some(ModelSelector::Profile), &[ModelText::Effort])
+    }
+}
+
 impl SettingsView {
     pub(super) fn models_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(snapshot) = self.snapshot() else {
@@ -147,8 +182,8 @@ impl SettingsView {
         snapshot: &ConfigBuilderSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let choice_writable = target.choice_writable(snapshot);
-        let editable = choice_writable && snapshot.models_writable;
+        let (selector, basic) = model_fields(target, model, snapshot);
+        let editable = matches!(selector, Some(ModelSelector::Provider));
         let mut rows = Vec::new();
         if *target == ModelTarget::Root
             && let Some(active) = self.chat_models.active()
@@ -168,45 +203,16 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if editable {
-            rows.push(
-                row(
-                    "Провайдер",
-                    None,
-                    self.model_connection(target, model, snapshot, cx),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        } else if choice_writable {
-            rows.push(
-                row(
-                    "Модель профиля",
-                    None,
-                    self.readonly_model_choice(target, model, cx),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        } else if let Some(model) = model {
-            rows.push(
-                row(
-                    "Провайдер",
-                    None,
-                    mono_line(model.provider.clone(), cx),
-                    false,
-                    cx,
-                )
-                .into_any_element(),
-            );
+        if let Some(selector) = selector {
+            let control = match selector {
+                ModelSelector::Provider => self.model_connection(target, model, snapshot, cx),
+                ModelSelector::Profile => self.readonly_model_choice(target, model, cx),
+                ModelSelector::Locked(id) => mono_line(id.to_owned(), cx).into_any_element(),
+            };
+            rows.push(row(selector.title(), None, control, false, cx).into_any_element());
         }
         if let Some(model) = model {
-            for field in [ModelText::Model, ModelText::Effort] {
-                if field == ModelText::Model && choice_writable && !editable {
-                    continue;
-                }
+            for &field in basic {
                 let control = if editable {
                     self.picker(target, model, field, cx)
                 } else {
@@ -231,7 +237,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        if !choice_writable {
+        if matches!(selector, None | Some(ModelSelector::Locked(_))) {
             rows.push(
                 div()
                     .px_4()
@@ -353,30 +359,28 @@ impl SettingsView {
             cx,
         );
         let content = self.reveal(&key, cx, || {
-            let fields = [ModelText::Budget, ModelText::Efforts]
-                .into_iter()
-                .map(|field| {
-                    let control = if editable {
-                        let description = match field {
-                            ModelText::Budget => {
-                                "Пустое поле оставляет лимит на усмотрение провайдера."
-                            }
-                            _ => "Уровни через запятую. Пустое поле использует каталог модели.",
-                        };
-                        let label = super::widgets::described(
-                            hashed_id("model-advanced-label", &(target, field)),
-                            field.title().into(),
-                            Some(description.into()),
-                            None,
-                            cx,
-                        );
-                        field_row(label, self.model_input(target, field, cx), Fit::Fill)
-                            .into_any_element()
-                    } else {
-                        readonly_field(model, field, cx)
+            let fields = ADVANCED_FIELDS.into_iter().map(|field| {
+                let control = if editable {
+                    let description = match field {
+                        ModelText::Budget => {
+                            "Пустое поле оставляет лимит на усмотрение провайдера."
+                        }
+                        _ => "Уровни через запятую. Пустое поле использует каталог модели.",
                     };
-                    self.spotted(&spot::model_row(target, field.title()), control, cx)
-                });
+                    let label = super::widgets::described(
+                        hashed_id("model-advanced-label", &(target, field)),
+                        field.title().into(),
+                        Some(description.into()),
+                        None,
+                        cx,
+                    );
+                    field_row(label, self.model_input(target, field, cx), Fit::Fill)
+                        .into_any_element()
+                } else {
+                    readonly_field(model, field, cx)
+                };
+                self.spotted(&spot::model_row(target, field.title()), control, cx)
+            });
             v_flex()
                 .children(fields)
                 .child(self.model_switch(target, model, editable, false, cx))

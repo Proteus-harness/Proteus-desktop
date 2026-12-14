@@ -42,33 +42,13 @@ def enable_subreaper():
 
 
 def reap_adopted():
-    """After Native exits, stop/reap only children adopted by this fixture."""
-    reaped, deadline = [], time.monotonic() + 4
-    while True:
-        while True:
-            try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                return reaped
-            if not pid:
-                break
-            reaped.append({"pid": pid, "wait_status": status})
-        children = Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children").read_text().split()
-        for value in children:
-            try:
-                os.kill(int(value), signal.SIGKILL if time.monotonic() > deadline - 2 else signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        if time.monotonic() > deadline:
-            raise RuntimeError("Owned terminal children did not reap")
-        time.sleep(.02)
+    return helpers.reap_adopted("terminal", parse_all=False)
 
 
 def run(args):
     enable_subreaper()
     fixture, env = prepare(args)
     process = None
-    interrupted = False
     started = time.monotonic()
     state = {"status": "starting", "origin": fixture.origin,
              "launcher": str(args.native), "launcher_sha256": digest(args.native),
@@ -91,11 +71,7 @@ def run(args):
                 trace_size = size
         save(args.output / "state.json", state)
 
-    def on_signal(_sig, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    signals = helpers.StopSignals()
     try:
         fixture.start()
         argv = [str(args.native), fixture.workspace, "--origin", fixture.origin, "--token", fixture.token]
@@ -106,7 +82,7 @@ def run(args):
         state["pid"] = process.pid
         record()
         print("STARTED " + json.dumps({"pid": process.pid, "output": str(args.output)}), flush=True)
-        while not interrupted and not (args.output / "control/stop").exists():
+        while not signals.requested and not (args.output / "control/stop").exists():
             if fixture.errors:
                 raise RuntimeError("; ".join(fixture.errors))
             if process.poll() is not None:
@@ -129,8 +105,7 @@ def run(args):
             ("stop_native", lambda: helpers.stop_native(process) if process else None),
             ("reap_children", lambda: state.update(reaped_children=reap_adopted())),
             ("fixture_close", lambda: helpers.close_fixture(fixture)),
-            *[(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
-              for sig, handler in previous.items()],
+            *signals.restore_steps(),
             ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
             ("state_receipt", lambda: record(force_trace=True)),
             ("report_receipt", lambda: save(args.output / "report.json", state)),

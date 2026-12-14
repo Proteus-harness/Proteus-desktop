@@ -25,6 +25,11 @@ pub(super) struct ModelEditors {
 }
 
 impl ModelEditors {
+    pub(super) fn forget(&mut self, target: &ModelTarget) {
+        self.manual.retain(|(key, _)| key != target);
+        self.fields.retain(|(key, _), _| key != target);
+    }
+
     pub(super) fn registered(&mut self, previous: &Draft, current: &Draft, submitted: u64) {
         self.fields.retain(|(target, field), input| {
             let old = target
@@ -109,11 +114,7 @@ impl SettingsView {
         if let LoadState::Ready(snapshot) = &self.state
             && target.select_model(&mut self.draft, &self.baseline, snapshot, model)
         {
-            self.editors.models.manual.retain(|(key, _)| key != target);
-            self.editors
-                .models
-                .fields
-                .retain(|(key, _), _| key != target);
+            self.editors.models.forget(target);
             self.draft_changed(cx);
         }
     }
@@ -135,11 +136,7 @@ impl SettingsView {
             .is_some_and(|(previous, next)| previous.provider != next.provider);
         let changed = target.set_model(&mut self.draft, &self.baseline, snapshot, model);
         if (changed && switching_provider) || target.configured(&self.draft).is_none() {
-            self.editors.models.manual.retain(|(key, _)| key != target);
-            self.editors
-                .models
-                .fields
-                .retain(|(key, _), _| key != target);
+            self.editors.models.forget(target);
         }
         self.draft_changed(cx);
     }
@@ -176,6 +173,13 @@ impl SettingsView {
         }
     }
 
+    pub(super) fn bind_model_id(&mut self, target: &ModelTarget, id: &str) -> bool {
+        let LoadState::Ready(snapshot) = &self.state else {
+            return false;
+        };
+        target.select_model_id(&mut self.draft, &self.baseline, snapshot, id)
+    }
+
     fn manual_model_id_changed(&mut self, target: &ModelTarget, id: &str, cx: &mut Context<Self>) {
         if let Some(input) = self
             .editors
@@ -185,10 +189,7 @@ impl SettingsView {
         {
             input.revision.edited(self.edit_revision.wrapping_add(1));
         }
-        if let LoadState::Ready(snapshot) = &self.state
-            && let Some(preset) = target.preset_for_model_id(&self.draft, &self.baseline, id)
-            && target.select_model(&mut self.draft, &self.baseline, snapshot, Some(preset))
-        {
+        if self.bind_model_id(target, id) {
             // Rebuild model-specific controls, while keeping the typed ID,
             // selection, focus and undo history in the same input.
             self.editors

@@ -6,25 +6,17 @@ import shutil
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
+from _fixture_source import isolated_git_root
 import portable
 import portable_modules
 
 
 class TrackedSourcesTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="portable tracked sources ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        # The real installer calls git ls-files itself. Isolate it as well as
-        # fixture setup from the caller's index, repository and Git configuration.
-        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                       GIT_CEILING_DIRECTORIES=str(self.root))
-        self.enterContext(patch.dict(os.environ, git_env, clear=True))
+        self.root = isolated_git_root(self, "portable tracked sources ")
         self.core = self.root / "core"
         self.modules = self.root / "modules"
         self.stage = self.root / "stage"

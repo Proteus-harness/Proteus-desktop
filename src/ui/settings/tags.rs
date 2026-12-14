@@ -6,11 +6,11 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
+use proteus_contracts::domain::{ConfigChoice, ConfigField};
 use serde_json::Value;
 
 use super::{SettingsView, editors::TextInput};
-use crate::settings::{FieldPath, choice_title};
+use crate::settings::{FieldKind, FieldPath, choice_title, field_kind};
 
 pub(super) mod editor;
 mod suggest;
@@ -18,19 +18,10 @@ mod suggest;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn is_tag_field(field: &ConfigField) -> bool {
-    match &field.value {
-        ConfigValueSchema::Array { items } => match items.as_ref() {
-            ConfigValueSchema::String {
-                multiline: false,
-                secret: false,
-            } => true,
-            ConfigValueSchema::Enum { options } => {
-                options.iter().all(|option| option.value.is_string())
-            }
-            _ => false,
-        },
-        _ => false,
+fn tag_options(field: &ConfigField) -> &[ConfigChoice] {
+    match field_kind(field) {
+        FieldKind::MultiChoice(options) => options,
+        _ => &[],
     }
 }
 
@@ -44,9 +35,7 @@ fn array(value: Option<&Value>) -> Option<&[Value]> {
 
 fn tag_label(field: &ConfigField, value: &Value) -> String {
     if value.is_string()
-        && let ConfigValueSchema::Array { items } = &field.value
-        && let ConfigValueSchema::Enum { options } = items.as_ref()
-        && let Some(title) = choice_title(options, value)
+        && let Some(title) = choice_title(tag_options(field), value)
     {
         return title.to_owned();
     }
@@ -138,19 +127,14 @@ fn added_value(field: &ConfigField, text: &str) -> Option<Value> {
     if text.is_empty() {
         return None;
     }
-    if let ConfigValueSchema::Array { items } = &field.value
-        && let ConfigValueSchema::Enum { options } = items.as_ref()
-    {
-        if let Some(value) = options
+    let options = tag_options(field);
+    Some(
+        options
             .iter()
             .find(|option| option.value.as_str() == Some(text))
             .or_else(|| options.iter().find(|option| option.title == text))
-            .map(|option| option.value.clone())
-        {
-            return Some(value);
-        }
-    }
-    Some(Value::String(text.into()))
+            .map_or_else(|| Value::String(text.into()), |option| option.value.clone()),
+    )
 }
 
 impl SettingsView {
@@ -162,15 +146,20 @@ impl SettingsView {
         &mut self,
         path: &FieldPath,
         field: &ConfigField,
-        expected: &[Value],
+        expected: Option<&[Value]>,
         edit: Edit,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !is_tag_field(field) || !self.snapshot().is_some_and(|snapshot| snapshot.writable) {
+        if !field_kind(field).is_tag_list()
+            || !self.snapshot().is_some_and(|snapshot| snapshot.writable)
+        {
             return false;
         }
         let current = self.draft.value(path).or(field.default.as_ref());
-        let Some(current) = array(current).filter(|current| *current == expected) else {
+        let Some(current) = array(current) else {
+            return false;
+        };
+        if expected.is_some_and(|old| old != current) {
             return false;
         };
         let Some(next) = edited(current, edit) else {
@@ -199,11 +188,8 @@ impl SettingsView {
         let Some(value) = added_value(field, &text) else {
             return;
         };
-        let expected =
-            array(self.draft.value(path).or(field.default.as_ref())).map(<[Value]>::to_vec);
-        if let Some(expected) = expected
-            && self.apply_tag_edit(path, field, &expected, Edit::Add(value), cx)
-        {
+        // Enter appends to the live draft; only retained controls have a snapshot to check.
+        if self.apply_tag_edit(path, field, None, Edit::Add(value), cx) {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
@@ -243,7 +229,7 @@ impl SettingsView {
                 apply: Rc::new(move |field, expected, edit, cx| {
                     view.update(cx, |this, cx| {
                         this.tag_revision() == revision
-                            && this.apply_tag_edit(&path, field, expected, edit, cx)
+                            && this.apply_tag_edit(&path, field, Some(expected), edit, cx)
                     })
                     .unwrap_or(false)
                 }),

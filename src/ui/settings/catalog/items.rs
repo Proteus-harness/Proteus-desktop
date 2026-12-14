@@ -21,12 +21,7 @@ pub(super) enum Status {
     Installed,
 }
 
-impl Status {
-    pub(super) fn in_overview_installed(self) -> bool {
-        matches!(self, Self::Installed | Self::Broken)
-    }
-}
-
+#[derive(Clone, Copy)]
 pub(super) struct Item<'a> {
     pub source: &'a Source,
     pub catalog: &'a Catalog,
@@ -119,6 +114,7 @@ pub(super) fn kind_filter(kind: Kind) -> &'static str {
 
 impl SettingsView {
     /// Every entry of the loaded catalogs; `installed` are the receipts.
+    #[cfg(all(test, unix))]
     pub(super) fn catalog_items<'a>(&'a self, installed: &'a [Installed]) -> Vec<Item<'a>> {
         self.iter_catalog_items(installed).collect()
     }
@@ -197,27 +193,32 @@ impl SettingsView {
         })
     }
 
-    /// Whether the toolbar and the search leave the entry visible.
-    pub(super) fn catalog_item_shown(&self, item: &Item) -> bool {
-        (match self.catalogs.show {
-            Show::Overview | Show::All => true,
-            Show::Installed => matches!(
-                item.status,
-                Status::Installed | Status::Update | Status::Broken
-            ),
-            Show::Updates => item.status == Status::Update,
-        }) && self
-            .catalogs
-            .kind
-            .is_none_or(|kind| item.entry.kind == kind)
-            && self.catalogs.scope.as_ref().is_none_or(|scope| {
-                *item.source == scope.source
-                    && scope
-                        .category
-                        .as_ref()
-                        .is_none_or(|category| item.entry.category == *category)
-            })
-            && item.matches(self.catalogs.query.trim())
+    /// The count, visible rows and keyboard navigation share the same filter.
+    pub(super) fn filter_catalog_items<'a>(
+        &self,
+        items: impl Iterator<Item = Item<'a>>,
+    ) -> impl Iterator<Item = Item<'a>> {
+        items.filter(move |item| {
+            (match self.catalogs.show {
+                Show::Overview | Show::All => true,
+                Show::Installed => matches!(
+                    item.status,
+                    Status::Installed | Status::Update | Status::Broken
+                ),
+                Show::Updates => item.status == Status::Update,
+            }) && self
+                .catalogs
+                .kind
+                .is_none_or(|kind| item.entry.kind == kind)
+                && self.catalogs.scope.as_ref().is_none_or(|scope| {
+                    *item.source == scope.source
+                        && scope
+                            .category
+                            .as_ref()
+                            .is_none_or(|category| item.entry.category == *category)
+                })
+                && item.matches(self.catalogs.query.trim())
+        })
     }
 
     /// The overview stands in for the list until something narrows it.
@@ -226,18 +227,6 @@ impl SettingsView {
             || self.catalogs.kind.is_some()
             || self.catalogs.scope.is_some()
             || !self.catalogs.query.trim().is_empty()
-    }
-
-    /// Rows the arrows walk: the list, or the rows of the overview.
-    pub(super) fn catalog_listed<'a, 'b>(&self, items: &'b [Item<'a>]) -> Vec<&'b Item<'a>> {
-        if self.catalog_browsing() {
-            return items
-                .iter()
-                .filter(|item| self.catalog_item_shown(item))
-                .collect();
-        }
-        let (updates, installed) = overview_rows(items);
-        updates.into_iter().chain(installed).collect()
     }
 }
 
@@ -306,7 +295,7 @@ mod tests {
             bundled: false,
             status: Status::Broken,
         }];
-        let (updates, installed) = overview_rows(&items);
+        let (updates, installed) = overview_rows(items);
         assert!(updates.is_empty());
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].status, Status::Broken);
@@ -364,22 +353,47 @@ mod tests {
 /// Rows the overview lists in full before linking to the rest.
 pub(super) const OVERVIEW_ROWS: usize = 5;
 
-/// Surface packages needing repair even when the rest of the list is healthy.
-pub(super) fn overview_rows<'a, 'b>(
-    items: &'b [Item<'a>],
-) -> (Vec<&'b Item<'a>>, Vec<&'b Item<'a>>) {
-    let pick = |status| {
-        items
-            .iter()
-            .filter(|item| item.status == status)
-            .take(OVERVIEW_ROWS)
-            .collect()
-    };
-    let installed = items
-        .iter()
-        .filter(|item| item.status == Status::Broken)
-        .chain(items.iter().filter(|item| item.status == Status::Installed))
-        .take(OVERVIEW_ROWS)
-        .collect();
-    (pick(Status::Update), installed)
+#[derive(Default)]
+pub(super) struct Overview<'a> {
+    pub updates: Vec<Item<'a>>,
+    pub installed: Vec<Item<'a>>,
+    pub installed_count: usize,
+    pub kinds: [usize; KINDS.len()],
+}
+
+impl<'a> Overview<'a> {
+    pub(super) fn new(items: impl Iterator<Item = Item<'a>>) -> Self {
+        let mut page = Self::default();
+        (page.updates, page.installed) = overview_rows(items.inspect(|item| {
+            page.installed_count +=
+                usize::from(matches!(item.status, Status::Installed | Status::Broken));
+            if let Some(index) = KINDS.iter().position(|kind| *kind == item.entry.kind) {
+                page.kinds[index] += 1;
+            }
+        }));
+        page
+    }
+}
+
+/// Keep both groups in display order for the page and the arrow keys.
+/// A late broken package displaces the last healthy one, never another repair.
+pub(super) fn overview_rows<'a>(
+    items: impl IntoIterator<Item = Item<'a>>,
+) -> (Vec<Item<'a>>, Vec<Item<'a>>) {
+    let mut updates = Vec::new();
+    let mut installed = Vec::new();
+    let mut repairs = 0;
+    for item in items {
+        match item.status {
+            Status::Update if updates.len() < OVERVIEW_ROWS => updates.push(item),
+            Status::Broken if repairs < OVERVIEW_ROWS => {
+                installed.insert(repairs, item);
+                installed.truncate(OVERVIEW_ROWS);
+                repairs += 1;
+            }
+            Status::Installed if installed.len() < OVERVIEW_ROWS => installed.push(item),
+            _ => {}
+        }
+    }
+    (updates, installed)
 }

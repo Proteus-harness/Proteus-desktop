@@ -49,23 +49,20 @@ impl TabLayout {
     }
 
     fn open_target(&self, id: &str, can_split: impl Fn(PaneId) -> bool) -> Target {
-        // Keep the pane data in reading order, with the focused pane first.
-        let mut panes = self.panes();
-        if let Some(ix) = panes.iter().position(|pane| pane.id == self.focused) {
-            panes[..=ix].rotate_right(1);
-        }
-        let base = panes[0].id;
-        if let Some(pane) = panes.iter().find(|pane| pane.tabs.is_empty()) {
-            return Target::Pane(pane.id);
-        }
+        // Empty beats matching content, then focus breaks ties within a class.
+        // Keep the first pane in reading order on equal ranks.
         let opens_chat = is_chat(id);
-        if let Some(pane) = panes
-            .iter()
-            .find(|pane| pane.active.as_deref().is_some_and(is_chat) == opens_chat)
-        {
-            return Target::Pane(pane.id);
-        }
-        if opens_chat {
+        let mut best = None;
+        self.root.for_each_pane(&mut |pane| {
+            let empty = pane.tabs.is_empty();
+            let matches = empty || pane.active.as_deref().is_some_and(is_chat) == opens_chat;
+            let rank = (empty, matches, pane.id == self.focused);
+            if best.is_none_or(|(current, _)| rank > current) {
+                best = Some((rank, pane.id));
+            }
+        });
+        let ((_, matches, _), base) = best.expect("layout has a pane");
+        if matches || opens_chat {
             return Target::Pane(base);
         }
         // All directions query the same immutable geometry.

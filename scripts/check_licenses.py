@@ -49,15 +49,6 @@ def check_vendor_mit(crate):
     return None
 
 
-def license_of(manifest, package, workspace):
-    value = package.get("license")
-    if isinstance(value, dict) and value.get("workspace") is True:
-        value = workspace.get("license")
-    if "license-file" in package:
-        return None, f"{manifest}: use `license`, not `license-file`"
-    return value, None
-
-
 def walk_sources(root, excluded):
     # An incomplete checkout must never produce "licenses ok". Both glob
     # and walk's default callback can silently skip unreadable directories.
@@ -104,12 +95,14 @@ def check(root):
         package = cargo.get("package")
         if package is None:
             continue
-        value, error = license_of(manifest, package, workspace)
-        if error:
-            errors.append(error)
+        declared = package.get("license")
+        inherited = isinstance(declared, dict) and declared.get("workspace") is True
+        value = workspace.get("license") if inherited else declared
+        if "license-file" in package:
+            errors.append(f"{manifest}: use `license`, not `license-file`")
             continue
-        if (value == "MIT" and "vendor" in crate_parts
-                and package.get("license") == "MIT"):
+        # The vendor exception requires literal MIT, never an inherited value.
+        if declared == "MIT" and "vendor" in crate_parts:
             error = check_vendor_mit(crate)
             if error:
                 errors.append(error)

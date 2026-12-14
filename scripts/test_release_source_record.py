@@ -1,23 +1,14 @@
 """Compare source records with the prior exact Git checkout checks."""
-import os
-from pathlib import Path
 import subprocess
-import tempfile
 import unittest
-from unittest.mock import patch
 
+from _fixture_source import isolated_git_root
 from release_metadata import source_record
 
 
 class SourceRecordTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="proteus-provenance-")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                       GIT_CEILING_DIRECTORIES=str(self.root))
-        self.enterContext(patch.dict(os.environ, git_env, clear=True))
+        self.root = isolated_git_root(self, "proteus-provenance-")
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root).strip()

@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import signal
 import sys
 import time
 
@@ -82,27 +81,7 @@ def enable_subreaper():
 
 
 def reap_adopted():
-    reaped = []
-    deadline = time.monotonic() + 4
-    while True:
-        while True:
-            try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                return reaped
-            if not pid:
-                break
-            reaped.append({"pid": pid, "wait_status": status})
-        children_file = Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children")
-        children = [int(pid) for pid in children_file.read_text().split()]
-        for pid in children:
-            try:
-                os.kill(pid, signal.SIGKILL if time.monotonic() > deadline - 2 else signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        if time.monotonic() > deadline:
-            raise RuntimeError("Owned renderer children did not reap")
-        time.sleep(.02)
+    return helpers.reap_adopted("renderer", parse_all=True)
 
 
 def run(args):

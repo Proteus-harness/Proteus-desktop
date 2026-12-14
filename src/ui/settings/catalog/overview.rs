@@ -15,7 +15,7 @@ use super::super::{
     SettingsView,
     widgets::{hashed_id, package_heading},
 };
-use super::items::{Item, KINDS, OVERVIEW_ROWS, Status, kind_filter, kind_icon, overview_rows};
+use super::items::{Item, KINDS, OVERVIEW_ROWS, Overview, kind_filter, kind_icon};
 use super::{Scope, Show};
 use crate::catalog::{Source, schema::Catalog};
 use crate::settings::catalog::plural;
@@ -26,40 +26,31 @@ use crate::ui::prefs;
 impl SettingsView {
     pub(super) fn catalog_overview(
         &self,
-        items: &[Item],
+        page: Overview,
+        update_count: usize,
         narrow: bool,
         width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (updates, installed) = overview_rows(items);
-        let count = |status| items.iter().filter(|item| item.status == status).count();
         let profile = self.profile_blocked();
-        let rows = |rows: Vec<&Item>| {
+        let rows = |rows: Vec<Item>| {
             rows.into_iter()
-                .map(|item| self.catalog_row(item, narrow, profile, cx))
+                .map(|item| self.catalog_row(&item, narrow, profile, cx))
                 .collect::<Vec<_>>()
         };
         let mut sections = Vec::new();
-        if !updates.is_empty() {
+        if !page.updates.is_empty() {
             sections.push(
-                section("Обновления", count(Status::Update), Show::Updates, cx)
-                    .children(rows(updates))
+                section("Обновления", update_count, Show::Updates, cx)
+                    .children(rows(page.updates))
                     .into_any_element(),
             );
         }
-        if !installed.is_empty() {
+        if !page.installed.is_empty() {
             sections.push(
-                section(
-                    "Установленные",
-                    items
-                        .iter()
-                        .filter(|item| item.status.in_overview_installed())
-                        .count(),
-                    Show::Installed,
-                    cx,
-                )
-                .children(rows(installed))
-                .into_any_element(),
+                section("Установленные", page.installed_count, Show::Installed, cx)
+                    .children(rows(page.installed))
+                    .into_any_element(),
             );
         }
         if sections.is_empty() {
@@ -79,7 +70,7 @@ impl SettingsView {
             // Two equal 24px gutters and the 12px card gap share this width.
             ((width - 48. + 12.) / (least + 12.)).clamp(1., most as f32) as u16
         };
-        sections.extend(self.overview_kinds(items, columns(200., 4), cx));
+        sections.extend(self.overview_kinds(page.kinds, columns(200., 4), cx));
         sections.push(
             self.overview_sources(columns(280., 3), cx)
                 .into_any_element(),
@@ -114,16 +105,13 @@ impl SettingsView {
 
     fn overview_kinds(
         &self,
-        items: &[Item],
+        counts: [usize; KINDS.len()],
         columns: u16,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let kinds = KINDS
             .into_iter()
-            .map(|kind| {
-                let count = items.iter().filter(|item| item.entry.kind == kind).count();
-                (kind, count)
-            })
+            .zip(counts)
             .filter(|(_, count)| *count > 0)
             .collect::<Vec<_>>();
         // A single type narrows nothing; «Все» already lists it.

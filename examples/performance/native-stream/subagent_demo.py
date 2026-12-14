@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Synthetic readonly subagent panes: exact identities, lazy pages, no child runtime."""
-import argparse
 import copy
 import json
-import os
-from pathlib import Path
 import secrets
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import hold_demo, prepare_output, run_cli, save
+from run import hold_demo, hold_parser, prepare_hold, run_cli, save
 
 CHILD_IDS = {"A": "00000000-0000-0000-0000-0000000000a1",
              "B": "00000000-0000-0000-0000-0000000000b1"}
@@ -287,22 +284,10 @@ def hold(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", type=Path, help="Ready Native; omitted for server-only hold")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--timeout", type=float, default=600)
-    parser.add_argument("--check-fixture", action="store_true")
+    parser = hold_parser(__doc__, "Ready Native; omitted for server-only hold")
     parser.add_argument("--deferred-a", action="store_true",
                         help="Publish running A only after control/bindA; appendA writes without parent events")
-    args = parser.parse_args()
-    if not 10 <= args.timeout <= 600:
-        parser.error("--timeout must be between 10 and 600 seconds")
-    if args.native:
-        args.native = args.native.resolve(strict=True)
-        if not os.access(args.native, os.X_OK):
-            parser.error("--native must be executable")
-    args.output = args.output.resolve()
-    prepare_output(args.output, scenario_dirs=("session", "child-A", "child-B"))
+    args = prepare_hold(parser, max_timeout=600, scenario_dirs=("session", "child-A", "child-B"))
     check_fixture(args.output) if args.check_fixture else hold(args)
 
 

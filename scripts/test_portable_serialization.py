@@ -104,37 +104,28 @@ class PortableSerializationTests(unittest.TestCase):
                 raise AssertionError('Fixture barrier timed out')
 
         first.assemble = hold_first
-        original_read = second.read_record
+        original_lock = second.update_lock
 
-        def signal_read(base, **kwargs):
+        @contextmanager
+        def signal_lock(destination):
+            # Observe the real lock attempt, not the base read that follows it.
             second_attempt.set()
-            return original_read(base, **kwargs)
+            self.assertEqual(destination, first.PORTABLE)
+            with original_lock(destination):
+                # The first update must have published before the second takes its snapshot.
+                self.assertEqual((destination / 'core.txt').read_text(), 'new')
+                self.assertTrue(is_locked(destination), 'second update entered without a lock')
+                yield
 
-        second.read_record = signal_read
-        # Candidate announces its attempt before the real blocking lock;
-        # unchanged baseline announces it at its ordinary initial base read.
-        if hasattr(second, 'update_lock'):
-            original_lock = second.update_lock
-
-            @contextmanager
-            def signal_lock(destination):
-                second_attempt.set()
-                with original_lock(destination):
-                    yield
-
-            second.update_lock = signal_lock
+        second.update_lock = signal_lock
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(first.main, ['--components', 'core', '--no-archive'])
             try:
                 self.assertTrue(first_staged.wait(5), 'first stage not reached')
-                held = is_locked(first.PORTABLE)
+                self.assertTrue(is_locked(first.PORTABLE), 'first update unlocked during assembly')
                 b = pool.submit(second.main, ['--components', 'extensions', '--no-archive'])
                 self.assertTrue(second_attempt.wait(5), 'second invocation did not start')
-                if not held:
-                    # Deterministic old behavior: publish the second complete
-                    # update before allowing the first stale stage to publish.
-                    b.result(timeout=5)
             finally:
                 release_first.set()
             a.result(timeout=5)

@@ -146,25 +146,21 @@ fn merge_metadata(files: &mut Vec<File>, info: &[FileInfo]) {
         } else {
             files.iter_mut().find(|file| file.path == meta.path)
         };
-        if let Some(file) = existing {
-            if !meta.status.is_empty() {
-                file.status.clone_from(&meta.status);
-            }
-            if let Some(message) = &meta.message
-                && file.lines.is_empty()
-            {
-                file.note(message);
-            }
-        } else {
-            let mut file = File {
+        let file = match existing {
+            Some(file) => file,
+            None => files.push_mut(File {
                 path: meta.path.clone(),
-                status: meta.status.clone(),
+                status: String::with_capacity(meta.status.len()),
                 ..File::default()
-            };
-            if let Some(message) = &meta.message {
-                file.note(message);
-            }
-            files.push(file);
+            }),
+        };
+        if !meta.status.is_empty() {
+            file.status.clone_from(&meta.status);
+        }
+        if let Some(message) = &meta.message
+            && file.lines.is_empty()
+        {
+            file.note(message);
         }
     }
 }

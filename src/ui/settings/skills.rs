@@ -1,8 +1,6 @@
 //! Skills page: the providers' skill catalogs, switched by
 //! `addons.disabled_skills` of the draft.
 
-use std::collections::BTreeSet;
-
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -41,18 +39,20 @@ impl SettingsView {
         if !problems.is_empty() {
             parts.push(card(problems, cx).into_any_element());
         }
-        let skills: Vec<_> = skills(addons).collect();
-        let providers: BTreeSet<&str> = skills.iter().map(|(provider, _)| *provider).collect();
-        let enabled = skills
-            .iter()
-            .filter(|(_, skill)| self.draft.skill_enabled(&skill.id))
-            .count();
-        let mut rows: Vec<AnyElement> = skills
-            .iter()
-            .map(|(provider, skill)| {
-                self.skill_row(skill, (providers.len() > 1).then_some(*provider), cx)
-            })
-            .collect();
+        let mut first_provider = None;
+        let mut multiple = false;
+        let mut count = 0;
+        for (provider, _) in skills(addons) {
+            count += 1;
+            multiple |= *first_provider.get_or_insert(provider) != provider;
+        }
+        let mut rows = Vec::with_capacity(count);
+        let mut enabled = 0;
+        for (provider, skill) in skills(addons) {
+            let on = self.draft.skill_enabled(&skill.id);
+            enabled += usize::from(on);
+            rows.push(self.skill_row(skill, multiple.then_some(provider), on, cx));
+        }
         if rows.is_empty() {
             let text = if skill_catalogs_reported(addons) {
                 "Поставщики контекста не нашли навыков."
@@ -63,8 +63,8 @@ impl SettingsView {
         }
         parts.push(
             section(
-                if skills.len() > 1 {
-                    format!("Навыки · {enabled} из {}", skills.len())
+                if count > 1 {
+                    format!("Навыки · {enabled} из {count}")
                 } else {
                     "Навыки".into()
                 },
@@ -82,14 +82,15 @@ impl SettingsView {
         &self,
         skill: &SkillDescriptor,
         provider: Option<&str>,
+        on: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let on = self.draft.skill_enabled(&skill.id);
-        let changed = on != self.baseline.skill_enabled(&skill.id);
+        let saved = self.baseline.skill_enabled(&skill.id);
+        let changed = on != saved;
         let mut chips = vec![chip(skill.source.clone(), Tone::Muted, cx)];
         chips.extend(provider.map(|provider| chip(provider.to_string(), Tone::Muted, cx)));
         // Off in the saved catalog though the list allows it: its package is off.
-        if !skill.enabled && self.baseline.skill_enabled(&skill.id) {
+        if !skill.enabled && saved {
             let package = self
                 .addons()
                 .and_then(|addons| package_of(addons, &skill.id));

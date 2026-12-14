@@ -161,15 +161,21 @@ fn manual_selection_survives_late_binding_and_two_windows_are_independent() {
     save(&manual, &VisualConfig::default(), Some(&agent)).unwrap();
     let mut registry = VisualConfigRegistry::default();
     registry.bind(&agent, &bound).unwrap();
-    let mut first = registry.resolve(Some(&agent)).unwrap();
+    let mut first = WindowSelection::default();
+    assert!(first.apply_agent_binding(&registry, Some(&agent)).unwrap());
     let second = first.clone();
-    first.select_manual(&manual, Some(&agent)).unwrap();
+    first = WindowSelection {
+        path: Some(select_path(&manual, Some(&agent)).unwrap()),
+        origin: SelectionOrigin::Manual,
+    };
     assert!(!first.apply_agent_binding(&registry, Some(&agent)).unwrap());
     assert_eq!(first.path, Some(manual));
     assert_eq!(first.origin, SelectionOrigin::Manual);
     assert_eq!(second.path, Some(bound.clone()));
     assert_eq!(second.origin, SelectionOrigin::Binding);
-    first.reset_to_auto(&registry, Some(&agent)).unwrap();
+    first = registry.resolve(Some(&agent)).unwrap();
+    assert_eq!(first, second);
+    assert!(!first.apply_agent_binding(&registry, Some(&agent)).unwrap());
     assert_eq!(first.path, Some(bound));
 }
 

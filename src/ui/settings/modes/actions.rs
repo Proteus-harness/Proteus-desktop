@@ -105,8 +105,14 @@ impl SettingsView {
         let Some(mode) = self.draft.modes.get_mut(id) else {
             return;
         };
-        kind.set(mode, inherited);
+        *kind.slot_mut(mode) = inherited;
         self.draft_changed(cx);
+    }
+    fn writable_behavior_list(&mut self, id: &str, kind: ModeList) -> Option<&mut Vec<String>> {
+        if !self.modes_writable() {
+            return None;
+        }
+        kind.slot_mut(self.draft.modes.get_mut(id)?).as_mut()
     }
     pub(in crate::ui::settings) fn apply_behavior_tag_edit(
         &mut self,
@@ -116,13 +122,7 @@ impl SettingsView {
         edit: Edit,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.modes_writable() {
-            return false;
-        }
-        let Some(mode) = self.draft.modes.get_mut(id) else {
-            return false;
-        };
-        let Some(current) = kind.values(mode) else {
+        let Some(current) = self.writable_behavior_list(id, kind) else {
             return false;
         };
         if current.len() != expected.len()
@@ -143,7 +143,7 @@ impl SettingsView {
             };
             values.push(text);
         }
-        kind.set(mode, Some(values));
+        *current = values;
         self.draft_changed(cx);
         true
     }
@@ -168,16 +168,13 @@ impl SettingsView {
         if text.is_empty() {
             return;
         }
-        let Some(values) = self.draft.modes.get(id).and_then(|mode| kind.values(mode)) else {
+        let Some(values) = self.writable_behavior_list(id, kind) else {
             return;
         };
-        let expected = values
-            .iter()
-            .cloned()
-            .map(Value::String)
-            .collect::<Vec<_>>();
-        if self.apply_behavior_tag_edit(id, kind, &expected, Edit::Add(Value::String(text)), cx) {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
+        // Enter adds a single literal to the live list, not a retained tag snapshot.
+        values.reserve_exact(1);
+        values.push(text);
+        self.draft_changed(cx);
+        input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 }

@@ -11,8 +11,8 @@ use super::widgets::{
 };
 use super::{SettingsView, spot};
 use crate::settings::catalog::{
-    CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, POLICY_SLOT, SESSION_STORAGE_SLOT, exports, find_slot,
-    permission_description, selected_module,
+    CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, POLICY_SLOT, SESSION_STORAGE_SLOT, editable_field,
+    editable_params, exports, find_slot, permission_description, selected_module,
 };
 use crate::ui::kit::{self, ButtonLabel as _};
 
@@ -126,7 +126,7 @@ impl SettingsView {
                 self.draft.mode == *mode,
                 crate::settings::catalog::permission_title(mode).to_owned(),
                 Some(description.into()),
-                Vec::new(),
+                None,
                 move |cx| {
                     let value = value.clone();
                     let _ = view.update(cx, |this, cx| {
@@ -202,29 +202,20 @@ impl SettingsView {
                 .into_any_element(),
             ];
         }
-        let selected = selected_module(snapshot, &self.draft, slot).map(str::to_string);
+        let selected = selected_module(snapshot, &self.draft, slot);
         let view = cx.weak_entity();
         let cards = info.modules.iter().map(|module| {
-            let mut chips = Vec::new();
-            for label in [&module.version] {
-                if !label.is_empty()
-                    && label != "external"
-                    && !chips.iter().any(|(text, _)| text == label)
-                {
-                    chips.push((label.clone(), chip(label.clone(), Tone::Muted, cx)));
-                }
-            }
-            if info.modules.len() == 1 && selected.as_deref() == Some(module.id.as_str()) {
+            let version = (!module.version.is_empty() && module.version != "external")
+                .then(|| chip(module.version.clone(), Tone::Muted, cx));
+            let active = selected == Some(module.id.as_str());
+            if info.modules.len() == 1 && active {
                 return self.spotted(
                     &spot::module(slot, &module.id),
                     card(
                         [row(
                             module.id.clone(),
                             module.description.clone().map(Into::into),
-                            h_flex()
-                                .min_w_0()
-                                .gap_2()
-                                .children(chips.into_iter().map(|(_, chip)| chip)),
+                            h_flex().min_w_0().gap_2().children(version),
                             false,
                             cx,
                         )
@@ -237,10 +228,10 @@ impl SettingsView {
             let (view, slot_id, id) = (view.clone(), slot.to_string(), module.id.clone());
             let card = radio_card(
                 hashed_id("module", &(slot, &module.id)),
-                selected.as_deref() == Some(module.id.as_str()),
+                active,
                 mono(module.id.clone(), cx),
                 module.description.clone().map(Into::into),
-                chips.into_iter().map(|(_, chip)| chip).collect(),
+                version,
                 move |cx| {
                     let (slot, id) = (slot_id.clone(), id.clone());
                     let _ = view.update(cx, |this, cx| {
@@ -262,7 +253,7 @@ impl SettingsView {
             .into_any_element(),
         ];
         if let Some(module) = selected {
-            parts.extend(self.params_section(slot, &module, cx));
+            parts.extend(self.params_section(slot, module, cx));
         }
         parts
     }
@@ -339,7 +330,8 @@ impl SettingsView {
     ) -> Option<AnyElement> {
         let key = spot::params(slot, module);
         let open = self.is_open(&key);
-        if !self.has_params(slot, module) {
+        let schema = self.parameter_schema(slot, module);
+        if !editable_params(schema, self.draft.module_config(slot, module)) {
             return None;
         }
         let body = || {
@@ -347,19 +339,15 @@ impl SettingsView {
                 .w_full()
                 .into_any_element()
         };
-        if self
-            .snapshot()
-            .and_then(|snapshot| crate::settings::catalog::module_info(snapshot, slot, module))
-            .and_then(|info| info.schema)
-            .is_some_and(|schema| {
-                schema
-                    .fields
-                    .iter()
-                    .filter(|field| crate::settings::catalog::editable_field(field))
-                    .count()
-                    == 1
-            })
-        {
+        if schema.is_some_and(|schema| {
+            schema
+                .fields
+                .iter()
+                .filter(|field| editable_field(field))
+                .take(2)
+                .count()
+                == 1
+        }) {
             return Some(body());
         }
         let changed =

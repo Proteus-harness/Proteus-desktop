@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use crate::agents::codex::{CodexService, Model, Opened};
 use crate::api::Api;
 use crate::connection::{self, BackendGuard};
-use crate::conversations::{AgentKind, ConversationSummary};
+use crate::conversations::AgentKind;
 use crate::launch::{LaunchOptions, StartupIntent};
 use crate::tabs::{self, ChatKey, ChatSpaces, TabLayout};
 
@@ -78,7 +78,6 @@ impl Preparation {
 pub(super) struct Boot {
     pub api: Option<Api>,
     pub backend: Option<BackendGuard>,
-    pub sessions: Vec<ConversationSummary>,
     pub projects: HashMap<PathBuf, PathBuf>,
     pub restored: Vec<PathBuf>,
     pub resumed: Vec<PathBuf>,

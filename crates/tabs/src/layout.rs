@@ -47,40 +47,41 @@ impl TabLayout {
         self.root.validate()?;
         let mut ids = HashSet::new();
         let mut seen = HashSet::new();
-        let panes = self.panes();
-        for pane in &panes {
+        let mut empty = Vec::new();
+        if let Some(error) = self.root.find_map_pane(&mut |pane| {
             if !ids.insert(pane.id) {
-                return Err(format!("pane {} appears twice", pane.id.0));
+                return Some(format!("pane {} appears twice", pane.id.0));
             }
             if pane.id.0 >= self.next_id {
-                return Err(format!("pane {} is not below next_id", pane.id.0));
+                return Some(format!("pane {} is not below next_id", pane.id.0));
             }
             if pane.pinned > pane.tabs.len() {
-                return Err(format!("pane {} pins more tabs than it has", pane.id.0));
+                return Some(format!("pane {} pins more tabs than it has", pane.id.0));
             }
             for tab in &pane.tabs {
                 if !seen.insert(tab.as_str()) {
-                    return Err(format!("tab `{tab}` is open twice"));
+                    return Some(format!("tab `{tab}` is open twice"));
                 }
             }
             match &pane.active {
                 Some(active) if !pane.has(active) => {
-                    return Err(format!("active tab `{active}` is not open in its pane"));
+                    return Some(format!("active tab `{active}` is not open in its pane"));
                 }
                 None if !pane.tabs.is_empty() => {
-                    return Err("a pane with tabs has no active tab".into());
+                    return Some("a pane with tabs has no active tab".into());
                 }
+                None => empty.push(pane.id),
                 _ => {}
             }
+            None
+        }) {
+            return Err(error);
         }
-        let loose = panes
-            .iter()
-            .filter(|pane| pane.tabs.is_empty() && !self.holds_room(pane.id))
-            .count();
+        let loose = empty.into_iter().filter(|&id| !self.holds_room(id)).count();
         if loose > 1 {
             return Err("more than one pane is empty".into());
         }
-        if loose == 1 && panes.iter().any(|pane| !pane.tabs.is_empty()) {
+        if loose == 1 && !seen.is_empty() {
             return Err("an empty pane is next to chats or documents".into());
         }
         if !ids.contains(&self.focused) {
@@ -138,7 +139,7 @@ impl TabLayout {
     /// The pane and strip index of an open tab, found together in reading order.
     pub fn tab_position(&self, tab: &str) -> Option<(&Pane, usize)> {
         self.root
-            .find_map_pane(&|pane| Some((pane, pane.position(tab)?)))
+            .find_map_pane(&mut |pane| Some((pane, pane.position(tab)?)))
     }
 
     pub fn pane_of(&self, tab: &str) -> Option<PaneId> {
@@ -187,23 +188,19 @@ impl TabLayout {
 
     /// Open chat tabs, pane by pane.
     pub fn chats(&self) -> impl Iterator<Item = &str> {
-        self.panes()
-            .into_iter()
-            .flat_map(|pane| pane.tabs.iter())
-            .map(String::as_str)
-            .filter(|id| is_chat(id))
+        self.panes().into_iter().flat_map(Pane::chats)
     }
 
     /// The chat that commands and extensions address: the chat shown in the
     /// focused pane, else the last focused chat, else `current` while it is
     /// open, else a chat in view, else any open chat.
     pub fn active_chat(&self, current: Option<&str>) -> Option<String> {
-        self.active(self.focused)
-            .filter(|id| is_chat(id))
+        self.pane(self.focused)
+            .and_then(Pane::visible_chat)
             .or_else(|| self.last_chat.as_deref().filter(|id| self.contains(id)))
             .or_else(|| current.filter(|id| is_chat(id) && self.contains(id)))
-            .or_else(|| self.visible().find(|id| is_chat(id)))
-            .or_else(|| self.chats().next())
+            .or_else(|| self.root.find_map_pane(&mut Pane::visible_chat))
+            .or_else(|| self.root.find_map_pane(&mut |pane| pane.chats().next()))
             .map(str::to_string)
     }
 
@@ -217,5 +214,18 @@ impl TabLayout {
     /// command target whose tab has left this window.
     pub(super) fn sync_chat_context(&mut self) {
         self.last_chat = self.active_chat(None);
+    }
+}
+
+impl Pane {
+    fn visible_chat(&self) -> Option<&str> {
+        self.active.as_deref().filter(|id| is_chat(id))
+    }
+
+    fn chats(&self) -> impl Iterator<Item = &str> {
+        self.tabs
+            .iter()
+            .map(String::as_str)
+            .filter(|id| is_chat(id))
     }
 }

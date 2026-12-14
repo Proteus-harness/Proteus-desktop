@@ -52,7 +52,7 @@ impl TabLayout {
             return;
         }
         let ids = self.pane_ids();
-        let pinned = self.detach(id);
+        let pinned = self.detach(id).is_some_and(|tab| tab.pinned);
         self.put(id, pane, before, pinned);
         self.settle(&ids);
     }
@@ -63,7 +63,7 @@ impl TabLayout {
             return;
         }
         let ids = self.pane_ids();
-        let pinned = self.detach(id);
+        let pinned = self.detach(id).is_some_and(|tab| tab.pinned);
         let new = self.new_pane(id, pinned);
         self.root.insert_beside(pane, edge, new);
         self.settle(&ids);
@@ -248,15 +248,6 @@ impl TabLayout {
         target.show(id);
         self.focused = pane;
         self.remember_chat(id);
-    }
-
-    /// Takes a tab out of its pane; returns whether it was pinned.
-    pub(super) fn detach(&mut self, id: &str) -> bool {
-        self.keep(id);
-        match self.pane_of(id) {
-            Some(pane) => self.root.pane_mut(pane).expect("pane exists").remove(id),
-            None => false,
-        }
     }
 
     /// Normalizes the tree; when the focused pane is gone, the focus goes

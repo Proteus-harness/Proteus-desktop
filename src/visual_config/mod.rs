@@ -1,10 +1,9 @@
 //! Visual documents contain no agent configuration or device/session metadata.
 
 mod registry;
-mod selection;
 mod storage;
 
-pub use selection::{SelectionOrigin, WindowSelection};
+pub use registry::{SelectionOrigin, WindowSelection};
 pub use storage::{load, save, select_path};
 
 use std::collections::BTreeMap;

@@ -12,17 +12,26 @@ def offline_shell_env(root):
     tools = root / "tools"
     tools.mkdir()
     # Keep optional desktop services out of these fixture processes.
-    for name in ("sh", "dirname", "readlink", "mkdir", "basename", "cp", "python3", "cat", "rm", "sed"):
+    for name in ("sh", "dirname", "readlink", "mkdir", "basename", "cp", "python3",
+                 "cat", "rm", "sed", "mktemp", "chmod", "mv"):
         executable = sys.executable if name == "python3" else shutil.which(name)
         if executable is None:
             raise FileNotFoundError(f"Missing shell fixture tool: {name}")
         (tools / name).symlink_to(Path(executable).resolve())
-    for name in ("mktemp", "chmod", "mv"):
-        executable = shutil.which(name)
-        if executable is None:
-            raise FileNotFoundError(f"Missing shell fixture tool: {name}")
-        (tools / name).symlink_to(Path(executable).resolve())
     return {"HOME": str(root), "PATH": str(tools), "LC_ALL": "C"}
+
+
+def shortcut_bundle(folder, *, copy=shutil.copy2):
+    installer = folder / "install-shortcut"
+    icon = folder / "share/icons/proteus-native.svg"
+    icon.parent.mkdir(parents=True)
+    copy(Path(__file__).with_name("portable") / installer.name, installer)
+    return installer, icon
+
+
+def installed_shortcut(data):
+    return (data / "applications/dev.proteus.native.desktop",
+            data / "icons/hicolor/scalable/apps/dev.proteus.native.svg")
 
 
 class ShortcutTests(unittest.TestCase):
@@ -37,20 +46,14 @@ class ShortcutTests(unittest.TestCase):
         self.check_install(r'portable\name', r'"{base}/portable\\\\name/proteus-native"')
 
     def check_install(self, folder, expected_exec):
-        source = Path(__file__).parent / "portable" / "install-shortcut"
         with tempfile.TemporaryDirectory(prefix="proteus-shortcut-test-") as temporary:
             base = Path(temporary)
             portable = base / folder
-            portable.mkdir()
-            installer = portable / "install-shortcut"
-            installer.write_bytes(source.read_bytes())
-            icon = portable / "share/icons/proteus-native.svg"
-            icon.parent.mkdir(parents=True)
+            installer, icon = shortcut_bundle(portable, copy=shutil.copyfile)
             icon.write_text("<svg/>")
             env = {**offline_shell_env(base), "XDG_DATA_HOME": str(base / "data")}
             subprocess.run(["sh", str(installer)], check=True, env=env, capture_output=True)
-            entry = base / "data/applications/dev.proteus.native.desktop"
-            installed_icon = base / "data/icons/hicolor/scalable/apps" / f"{entry.stem}.svg"
+            entry, installed_icon = installed_shortcut(base / "data")
             text = entry.read_text()
             self.assertIn(f"Icon={entry.stem}\n", text)
             self.assertEqual(installed_icon.read_bytes(), icon.read_bytes())
@@ -63,14 +66,9 @@ class ShortcutTests(unittest.TestCase):
             self.assertFalse(installed_icon.exists())
 
     def test_help_and_invalid_arguments_never_install_or_remove_a_shortcut(self):
-        source = Path(__file__).with_name("portable") / "install-shortcut"
         with tempfile.TemporaryDirectory(prefix="portable shortcut usage ") as temporary:
             root = Path(temporary)
-            installer = root / "relocated bundle/install-shortcut"
-            installer.parent.mkdir()
-            shutil.copy2(source, installer)
-            bundled_icon = installer.parent / "share/icons/proteus-native.svg"
-            bundled_icon.parent.mkdir(parents=True)
+            installer, bundled_icon = shortcut_bundle(root / "relocated bundle")
             bundled_icon.write_text("<svg/>")
             env = offline_shell_env(root)
             for installed in (False, True):
@@ -78,8 +76,7 @@ class ShortcutTests(unittest.TestCase):
                                                     (["--remove", "extra"], 2), ([""], 2))):
                     with self.subTest(installed=installed, args=args):
                         data = root / f"data-{installed}-{i}"
-                        entry = data / "applications/dev.proteus.native.desktop"
-                        icon = data / "icons/hicolor/scalable/apps/dev.proteus.native.svg"
+                        entry, icon = installed_shortcut(data)
                         if installed:
                             for path in (entry, icon):
                                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,21 +158,16 @@ class ShortcutTests(unittest.TestCase):
                 resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
             return apply
 
-        source = Path(__file__).with_name("portable") / "install-shortcut"
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             env = offline_shell_env(base)
             data = base / ".local/share"
-            entry = data / "applications/dev.proteus.native.desktop"
-            icon = data / "icons/hicolor/scalable/apps/dev.proteus.native.svg"
+            entry, icon = installed_shortcut(data)
             entry.parent.mkdir(parents=True)
             icon.parent.mkdir(parents=True)
             entry.write_bytes(b"prior menu entry")
             icon.write_bytes(b"prior icon")
-            bundled = base / "bundle/share/icons/proteus-native.svg"
-            bundled.parent.mkdir(parents=True)
-            installer = base / "bundle/install-shortcut"
-            shutil.copy2(source, installer)
+            installer, bundled = shortcut_bundle(base / "bundle")
             for payload in (b"x" * 2000, b"small icon"):
                 bundled.write_bytes(payload)
                 result = subprocess.run(["sh", str(installer)], env=env, capture_output=True,
@@ -188,18 +180,12 @@ class ShortcutTests(unittest.TestCase):
     def test_reinstall_preserves_link_targets_modes_and_entry_text(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
-            bundle = base / "portable folder"
-            source = Path(__file__).with_name("portable") / "install-shortcut"
-            installer = bundle / source.name
-            bundled = bundle / "share/icons/proteus-native.svg"
-            bundled.parent.mkdir(parents=True)
+            installer, bundled = shortcut_bundle(base / "portable folder")
             bundled.write_bytes(b"<svg/>")
-            shutil.copy2(source, installer)
             env = offline_shell_env(base)
             command = ["sh", str(installer)]
             subprocess.run(command, check=True, env=env, capture_output=True)
-            entry = base / ".local/share/applications/dev.proteus.native.desktop"
-            icon = base / ".local/share/icons/hicolor/scalable/apps/dev.proteus.native.svg"
+            entry, icon = installed_shortcut(base / ".local/share")
             initial_entry = entry.read_bytes()
             for dest, mode in ((entry, 0o640), (icon, 0o600)):
                 target = base / (dest.name + ".custom")

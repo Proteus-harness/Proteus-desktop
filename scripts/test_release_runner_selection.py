@@ -1,17 +1,15 @@
 """Pure Python runner controls: subprocesses and source resolvers are all fakes."""
 import contextlib
-import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import DEFAULT, Mock, patch
 
-from _fixture_source import fixture_code
+from _fixture_source import load_file, stub_module
 from runtime_paths import require_extensions
 
 
@@ -21,35 +19,24 @@ EXTENSIONS = Path("/synthetic/extensions")
 
 
 def load_runner():
-    sources = types.ModuleType("sources")
-    sources.ROOT = ROOT
-    sources.resolve = Mock(return_value=EXTENSIONS)
-    limits = types.ModuleType("limits")
-    limits.limit = Mock()
-    licenses = types.ModuleType("check_licenses")
-    licenses.check = Mock(return_value=[])
-    subprocess = types.ModuleType("subprocess")
-    subprocess.run = Mock()
     def cargo_fixture(command, **kwargs):
         if command[-1] == "--exact" and (marker := kwargs.get("env", {}).get("PROTEUS_TEST_WIRE_COMPLETED")):
             Path(marker).touch(exist_ok=False)
         return DEFAULT
 
-    subprocess.call = Mock(return_value=0, side_effect=cargo_fixture)
-    runtime = types.ModuleType("runtime_paths")
-    runtime.require_extensions = Mock()
-    toolchain = types.ModuleType("desktop_toolchain")
-    toolchain.prepare_desktop = Mock(side_effect=lambda root, args, env: dict(env, ZIG="/prepared/zig"))
-    stubs = {"runtime_paths": runtime, "sources": sources, "limits": limits,
-             "check_licenses": licenses, "subprocess": subprocess,
-             "desktop_toolchain": toolchain}
-    spec = importlib.util.spec_from_file_location("candidate_runner", RUNNER_PATH)
-    module = importlib.util.module_from_spec(spec)
+    stubs = {
+        "sources": stub_module("sources", ROOT=ROOT, resolve=Mock(return_value=EXTENSIONS)),
+        "limits": stub_module("limits", limit=Mock()),
+        "check_licenses": stub_module("check_licenses", check=Mock(return_value=[])),
+        "subprocess": stub_module("subprocess", run=Mock(), call=Mock(return_value=0, side_effect=cargo_fixture)),
+        "runtime_paths": stub_module("runtime_paths", require_extensions=Mock()),
+        "desktop_toolchain": stub_module("desktop_toolchain", prepare_desktop=Mock(
+            side_effect=lambda root, args, env: dict(env, ZIG="/prepared/zig"))),
+    }
     with patch.dict(sys.modules, stubs):
         # Bind the real dev-package handshake to this runner's fake process boundary.
         sys.modules.pop("extension_packages", None)
-        exec(fixture_code(RUNNER_PATH), vars(module))
-    return module
+        return load_file("candidate_runner", RUNNER_PATH)
 
 
 class SelectionTests(unittest.TestCase):
@@ -247,14 +234,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(env["PROTEUS_EXTENSIONS_DIR"], str(EXTENSIONS / "packages"))
         self.assertEqual([c.args[0] for c in self.runner.check.call_args_list], [ROOT, EXTENSIONS])
 
-    def test_short_release_flag_preserves_extension_conformance(self):
-        self.runner.subprocess.call.side_effect = [0, 102]
-        self.assertEqual(self.runner.main(["--extensions", "-r"]), 102)
-        self.assertEqual([call.args[0] for call in self.runner.subprocess.call.call_args_list], [
-            ["cargo", "test", "--locked", "--workspace", "-r"],
-            ["cargo", "test", "--locked", "-r", "-p", "proteus-native", "--bin",
-             "proteus-native", self.runner.CONFORMANCE, "--", "--ignored", "--exact"],
+    def assert_wire_failure(self, runner, extension, flags, *, status):
+        runner.subprocess.call.side_effect = [0, status]
+        self.assertEqual(runner.main([extension, *flags]), status)
+        self.assertEqual([call.args[0] for call in runner.subprocess.call.call_args_list], [
+            ["cargo", "test", "--locked", "--workspace", *flags],
+            ["cargo", "test", "--locked", *flags, "-p", "proteus-native", "--bin",
+             "proteus-native", runner.CONFORMANCE, "--", "--ignored", "--exact"],
         ])
+
+    def test_short_release_flag_preserves_extension_conformance(self):
+        self.assert_wire_failure(self.runner, "--extensions", ["-r"], status=102)
 
     def test_explicit_lock_is_not_inserted_twice(self):
         args = ["-p", "proteus-tabs", "--locked", "--lib"]
@@ -314,15 +304,8 @@ class RunnerTests(unittest.TestCase):
                      ["-j-1"], ["-j=-3"], ["-j+2"]):
             for extension in ("--extensions", "--build-extensions"):
                 with self.subTest(jobs=jobs, extension=extension):
-                    runner = load_runner()
-                    runner.subprocess.call.side_effect = [0, 102]
                     flags = ["--release", *jobs, "--offline"]
-                    self.assertEqual(runner.main([extension, *flags]), 102)
-                    self.assertEqual([call.args[0] for call in runner.subprocess.call.call_args_list], [
-                        ["cargo", "test", "--locked", "--workspace", *flags],
-                        ["cargo", "test", "--locked", *flags, "-p", "proteus-native", "--bin",
-                         "proteus-native", runner.CONFORMANCE, "--", "--ignored", "--exact"],
-                    ])
+                    self.assert_wire_failure(load_runner(), extension, flags, status=102)
 
     def test_job_cap_does_not_widen_explicit_or_ambiguous_test_scope(self):
         for args in (["-j"], ["--jobs", "--release"], ["--jobs=foreign"],
@@ -341,14 +324,7 @@ class RunnerTests(unittest.TestCase):
                       ["--color", "never"], ["--message-format=json"], [
                           "--profile", "release", "--target-dir=temp", "--message-format", "human", "--color=auto"]):
             with self.subTest(flags=flags):
-                runner = load_runner()
-                runner.subprocess.call.side_effect = [0, 101]
-                self.assertEqual(runner.main(["--extensions", *flags]), 101)
-                self.assertEqual([item.args[0] for item in runner.subprocess.call.call_args_list], [
-                    ["cargo", "test", "--locked", "--workspace", *flags],
-                    ["cargo", "test", "--locked", *flags, "-p", "proteus-native", "--bin", "proteus-native",
-                     runner.CONFORMANCE, "--", "--ignored", "--exact"],
-                ])
+                self.assert_wire_failure(load_runner(), "--extensions", flags, status=101)
 
         for flags in (["--target-dir"], ["--target-dir="], ["--profile", "--lib"],
                       ["--profile=dev", "-p", "proteus-tabs"], ["--color=auto", "some_test"],

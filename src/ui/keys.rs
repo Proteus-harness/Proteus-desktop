@@ -2,32 +2,17 @@
 
 use gpui_kit::*;
 
-use super::*;
 use crate::shortcuts::{Command, Shortcuts};
 
 fn action(command: Command) -> Box<dyn Action> {
-    match command {
-        Command::NewSession => Box::new(NewSession),
-        Command::NewTerminal => Box::new(NewTerminal),
-        Command::ToggleSettings => Box::new(ToggleSettings),
-        Command::ToggleSessions => Box::new(ToggleSessions),
-        Command::ToggleFiles => Box::new(ToggleFiles),
-        Command::NextTab => Box::new(NextTab),
-        Command::PreviousTab => Box::new(PreviousTab),
-        Command::NavigateBack => Box::new(NavigateBack),
-        Command::NavigateForward => Box::new(NavigateForward),
-        Command::CloseTab => Box::new(CloseTab),
-        Command::ReopenClosedTab => Box::new(ReopenClosedTab),
-        Command::SplitRight => Box::new(SplitRight),
-        Command::SplitDown => Box::new(SplitDown),
-        Command::FocusPaneLeft => Box::new(FocusPaneLeft),
-        Command::FocusPaneRight => Box::new(FocusPaneRight),
-        Command::FocusPaneUp => Box::new(FocusPaneUp),
-        Command::FocusPaneDown => Box::new(FocusPaneDown),
-        Command::ZoomIn => Box::new(ZoomIn),
-        Command::ZoomOut => Box::new(ZoomOut),
-        Command::ZoomReset => Box::new(ZoomReset),
+    macro_rules! box_actions {
+        ($($name:ident),+) => {
+            match command {
+                $(Command::$name => Box::new(super::$name)),+
+            }
+        };
     }
+    crate::shortcuts::with_commands!(box_actions)
 }
 
 fn command_of(bound: &dyn Action) -> Option<Command> {

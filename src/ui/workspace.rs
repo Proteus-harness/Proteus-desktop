@@ -401,9 +401,9 @@ impl Workspace {
                     self.windows.set_codex(service, cx);
                 }
                 self.startup_streams = boot.streams;
-                self.sessions = boot.sessions;
+                self.sessions = Vec::new();
                 self.session_projects = boot.projects;
-                self.sessions_arrived = (!self.sessions.is_empty()).then(Instant::now);
+                self.sessions_arrived = None;
                 self.status = Status::Ready;
                 self.restore_chats(boot.restored, boot.resumed, window, cx);
                 for opened in boot.codex_opened {

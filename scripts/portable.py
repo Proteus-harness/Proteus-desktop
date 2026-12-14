@@ -99,15 +99,17 @@ def install_tui(stage, source, flags, build_env):
                      stage / "share/licenses" / name / "opentui" / notice)
 
 
+def _binary_outputs(component):
+    # Legacy ready bases can lack TUI, but every new Core install replaces both.
+    primary = COMPONENT_BINARIES[component]
+    return (primary, TUI_BINARY) if component == "core" else (primary,)
+
+
 def split_packaged_symbols(stage, selected, debug_root):
     """Update only rebuilt programs and record their final shipped digests."""
     root = stage.resolve()
-    programs = set()
-    for component, binary in COMPONENT_BINARIES.items():
-        if component in selected:
-            programs.add(stage / "bin" / binary)
-    if "core" in selected:
-        programs.add(stage / "bin" / TUI_BINARY)
+    programs = {stage / "bin" / name for component in COMPONENT_BINARIES if component in selected
+                for name in _binary_outputs(component)}
     module_programs = {}
     if "modules" in selected:
         for manifest in (stage / "share/modules").glob("*/module.json"):
@@ -316,12 +318,9 @@ def _ignore_replaced_binaries(base, selected):
     # Only leading binary installers replace files before a package can read the stage.
     replaced = set()
     for component in selected:
-        name = COMPONENT_BINARIES.get(component)
-        if name is None:
+        if component not in COMPONENT_BINARIES:
             break
-        replaced.add(name)
-        if component == "core":
-            replaced.add(TUI_BINARY)
+        replaced.update(_binary_outputs(component))
     omitted = {name for name in replaced if ordinary(bin_dir / name)}
     return _ignore_children(bin_dir, omitted) if omitted else None
 

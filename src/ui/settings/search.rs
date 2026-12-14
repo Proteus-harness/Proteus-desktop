@@ -16,15 +16,15 @@ use super::SettingsView;
 use super::client::{APPEARANCE_ROWS, CHAT_ROWS, TURN_INFO_ROWS, TURN_INFO_SECTION};
 use super::mcp::{mcp_advanced_key, mcp_key};
 use super::mcp_form;
+use super::models::{ADVANCED_FIELDS, ModelSelector, model_fields};
 use super::spot;
 use super::tools::pack_key;
 use crate::declarative::manifest::Installed;
 use crate::settings::addons;
 use crate::settings::catalog::{
-    CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId,
-    SESSION_STORAGE_SLOT, TOOL_SLOT, builtin_page_groups, editable_field, exports, find_slot,
-    missing_tools, module_info, page_description, page_title, selected_module, slot_page,
-    slot_pages,
+    CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, PageId, SESSION_STORAGE_SLOT,
+    TOOL_SLOT, builtin_page_groups, editable_field, exports, find_slot, missing_tools, module_info,
+    ordered_page_slots, page_description, page_title, selected_module, slot_page,
 };
 use crate::settings::mcp::McpText;
 use crate::settings::models::{ModelTarget, ModelText};
@@ -317,12 +317,14 @@ impl SettingsView {
                 hit(title),
                 &[description, model.map_or("", |model| &model.model)],
             );
-            let writable = target.choice_writable(snapshot);
-            let provider = model.map_or("", |model| model.provider.as_str());
-            if writable && !snapshot.models_writable {
-                finder.add_named(hit("Модель профиля"), &["модель", "ID модели"], &[provider]);
-            } else if writable || model.is_some() {
-                finder.add_named(hit("Провайдер"), &["подключение"], &[provider]);
+            let (selector, basic) = model_fields(&target, model, snapshot);
+            if let Some(selector) = selector {
+                let provider = model.map_or("", |model| model.provider.as_str());
+                let names: &[&str] = match selector {
+                    ModelSelector::Profile => &["модель", "ID модели"],
+                    _ => &["подключение"],
+                };
+                finder.add_named(hit(selector.title()), names, &[provider]);
             }
             if let Some(model) = model {
                 let row = |title: &str, advanced: bool| {
@@ -332,24 +334,15 @@ impl SettingsView {
                     }
                     entry
                 };
-                for field in ModelText::ALL {
-                    if field == ModelText::Model && writable && !snapshot.models_writable {
-                        continue;
-                    }
+                for &field in basic.iter().chain(&ADVANCED_FIELDS) {
                     let names: &[&str] = match field {
                         ModelText::Model => &["model", "ID модели"],
                         ModelText::Effort => &["reasoning.effort", "effort", "уровень рассуждений"],
                         ModelText::Budget => &["reasoning.budget_tokens", "бюджет рассуждения"],
                         ModelText::Efforts => &["reasoning_efforts", "доступные уровни effort"],
                     };
-                    finder.add_named(
-                        row(
-                            field.title(),
-                            matches!(field, ModelText::Budget | ModelText::Efforts),
-                        ),
-                        names,
-                        &[&model.model],
-                    );
+                    let advanced = ADVANCED_FIELDS.contains(&field);
+                    finder.add_named(row(field.title(), advanced), names, &[&model.model]);
                 }
                 finder.add_named(
                     row("Потоковый ответ", true),
@@ -378,12 +371,12 @@ impl SettingsView {
             );
             self.search_params(snapshot, finder, MODEL_SLOT, &module.id, &providers);
         }
-        for page in slot_pages(Some(snapshot)) {
-            let slot = match &page {
-                PageId::Modes => POLICY_SLOT,
-                PageId::Slot(slot) => slot.as_str(),
-                _ => continue,
-            };
+        for slot in ordered_page_slots(Some(snapshot)) {
+            // Hooks are indexed below from their dedicated module list.
+            if slot == HOOK_SLOT {
+                continue;
+            }
+            let page = slot_page(slot);
             let name = page_title(Some(snapshot), &page);
             if slot == SESSION_STORAGE_SLOT {
                 // Only the active export can expose the separate startup control.
@@ -448,21 +441,15 @@ impl SettingsView {
                 &[plugin.description.as_deref().unwrap_or_default()],
             );
             for pack in &plugin.tool_packs {
-                let key = pack_key(&plugin.id, &pack.id);
-                let about = plugin
-                    .exports
-                    .iter()
-                    .find(|export| export.slot == TOOL_SLOT && export.id == pack.id)
-                    .and_then(|export| export.description.as_deref())
-                    .unwrap_or_default();
+                let about = crate::settings::catalog::pack_description(plugin, pack);
                 finder.add(
                     Hit::new(
                         &pack.id,
                         format!("{modules} · {} · пакет инструментов", plugin.id),
                         PageId::Modules,
                     )
-                    .spot(key.clone()),
-                    &[about],
+                    .spot(pack_key(&plugin.id, &pack.id)),
+                    &[about.unwrap_or_default()],
                 );
                 self.search_params(snapshot, finder, TOOL_SLOT, &pack.id, &tools);
             }
@@ -520,14 +507,15 @@ fn search_addons(draft: &Draft, addons: Option<&AppAddonsSnapshot>, finder: &mut
     }
     let mcp = page_title(None, &PageId::Mcp);
     for server in addons::mcp_servers(draft, addons) {
+        let (name, package) = server.label();
         finder.add(
-            Hit::new(server.name, &mcp, PageId::Mcp)
-                .open(vec![mcp_key(server.name)])
-                .spot(spot::mcp(server.name)),
-            &[server.package.unwrap_or_default()],
+            Hit::new(name, &mcp, PageId::Mcp)
+                .open(vec![mcp_key(name)])
+                .spot(spot::mcp(name)),
+            &[package.unwrap_or_default()],
         );
-        if server.configured.is_some() {
-            search_mcp_fields(finder, server.name, &format!("{mcp} · {}", server.name));
+        if matches!(server, addons::McpServer::Profile(..)) {
+            search_mcp_fields(finder, name, &format!("{mcp} · {name}"));
         }
     }
     let packages = page_title(None, &PageId::Packages);

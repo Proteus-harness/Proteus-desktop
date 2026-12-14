@@ -8,11 +8,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import Mock, patch
 
-from _fixture_source import load_file
+from _fixture_source import load_file, stub_module
 
 HERE = Path(__file__).parent
 
@@ -111,30 +110,35 @@ class ReadyTests(unittest.TestCase):
         binary(self.root / "bin/module")
         runtime.require_modules(self.root)
 
-    def test_incompatible_extension_protocol_fails_before_a_desktop_build(self):
+    def write_desktop_protocol(self, protocol):
         native = self.root / "native"
         source = native / "src/declarative/protocol/advertised.rs"
         source.parent.mkdir(parents=True)
-        source.write_text('pub const PROTOCOL: u32 = 5;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        source.write_text(f'pub const PROTOCOL: u32 = {protocol};\n'
+                          'pub const FEATURES: &[&str] = &["supported.v1"];')
+        return native
+
+    @staticmethod
+    def write_feature_manifest(folder, feature):
+        (folder / "extension.json").write_text(json.dumps({
+            "id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": [feature],
+        }))
+
+    def test_incompatible_extension_protocol_fails_before_a_desktop_build(self):
+        native = self.write_desktop_protocol(5)
         folder = package(self.root)
         (folder / "extension.json").write_text(json.dumps({"command": ["bin/sample"], "protocol": 4}))
         with self.assertRaisesRegex(SystemExit, "protocol differs"):
             runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
 
     def test_equal_protocol_still_rejects_missing_additive_features(self):
-        native = self.root / "native"
-        source = native / "src/declarative/protocol/advertised.rs"
-        source.parent.mkdir(parents=True)
-        source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        native = self.write_desktop_protocol(4)
         folder = package(self.root)
         binary(folder / "bin/sample")
-        manifest = folder / "extension.json"
-        spec = {"id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"]}
-        manifest.write_text(json.dumps(spec))
+        self.write_feature_manifest(folder, "future.v1")
         with self.assertRaisesRegex(SystemExit, "unsupported.*future.v1"):
             runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
-        spec["required_features"] = ["supported.v1"]
-        manifest.write_text(json.dumps(spec))
+        self.write_feature_manifest(folder, "supported.v1")
         runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
 
     def test_ready_preflight_accepts_named_features_in_the_protocol(self):
@@ -155,27 +159,19 @@ class ReadyTests(unittest.TestCase):
         )
         folder = package(self.root)
         binary(folder / "bin/sample")
-        (folder / "extension.json").write_text(json.dumps({
-            "id": folder.name, "command": ["bin/sample"], "protocol": 4,
-            "required_features": ["surfaces.panel.visibility.v1"],
-        }))
+        self.write_feature_manifest(folder, "surfaces.panel.visibility.v1")
         runtime.require_extensions(folder.parent, hint="explicit setup", native=native)
         self.assertEqual(runtime.desktop_compatibility(native)["desktop_features"],
                          ["supported.v1", "surfaces.panel.visibility.v1"])
 
 
     def test_ready_preflight_reuses_each_manifest_and_keeps_feature_precedence(self):
-        native = self.root / "native"
-        source = native / "src/declarative/protocol/advertised.rs"
-        source.parent.mkdir(parents=True)
-        source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        native = self.write_desktop_protocol(4)
         first = package(self.root)
         second = first.with_name("z-last")
         second.mkdir()
         for folder in (first, second):
-            (folder / "extension.json").write_text(json.dumps({
-                "id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"],
-            }))
+            self.write_feature_manifest(folder, "supported.v1")
             binary(folder / "bin/sample")
         expected = [first / "extension.json", second / "extension.json"]
         reads = []
@@ -193,43 +189,32 @@ class ReadyTests(unittest.TestCase):
             runtime.require_extensions(first.parent, hint="fixture")
             self.assertEqual(reads, expected)
         (first / "bin/sample").unlink()
-        (second / "extension.json").write_text(json.dumps({
-            "id": second.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["future.v1"],
-        }))
+        self.write_feature_manifest(second, "future.v1")
         with self.assertRaisesRegex(SystemExit, "z-last.*unsupported.*future.v1"):
             runtime.require_extensions(first.parent, hint="fixture", native=native)
 
     def test_ready_preflight_does_not_import_the_portable_publisher(self):
-        native = self.root / "native"
-        source = native / "src/declarative/protocol/advertised.rs"
-        source.parent.mkdir(parents=True)
-        source.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["supported.v1"];')
+        native = self.write_desktop_protocol(4)
         folder = package(self.root)
         binary(folder / "bin/sample")
-        manifest = folder / "extension.json"
-        spec = {"id": folder.name, "command": ["bin/sample"], "protocol": 4, "required_features": ["supported.v1"]}
-        manifest.write_text(json.dumps(spec))
+        self.write_feature_manifest(folder, "supported.v1")
         with patch.dict(sys.modules, {"portable_state": None}):
             self.assertEqual(
                 runtime.require_extensions(folder.parent, hint="fixture", native=native),
                 folder.parent,
             )
-            spec["required_features"] = ["future.v1"]
-            manifest.write_text(json.dumps(spec))
+            self.write_feature_manifest(folder, "future.v1")
             with self.assertRaisesRegex(SystemExit, "unsupported.*future.v1"):
                 runtime.require_extensions(folder.parent, hint="fixture", native=native)
 
 
 class RunTests(unittest.TestCase):
     def setUp(self):
-        self.sources = types.ModuleType("sources")
-        self.sources.ROOT = Path("/synthetic/desktop")
-        self.sources.resolve = Mock(return_value=Path("/synthetic/extensions"))
-        self.runtime = types.ModuleType("runtime_paths")
-        self.runtime.portable_destination = runtime.portable_destination
-        self.runtime.executable = Mock(return_value=Path("/ready/proteus"))
-        self.runtime.require_extensions = Mock()
-        self.runtime.require_modules = Mock()
+        self.sources = stub_module("sources", ROOT=Path("/synthetic/desktop"),
+                                   resolve=Mock(return_value=Path("/synthetic/extensions")))
+        self.runtime = stub_module("runtime_paths", portable_destination=runtime.portable_destination,
+                                   executable=Mock(return_value=Path("/ready/proteus")),
+                                   require_extensions=Mock(), require_modules=Mock())
         with patch.dict(sys.modules, {"sources": self.sources, "runtime_paths": self.runtime}):
             self.runner = load("run")
         self.prepare = patch.object(self.runner, "prepare_desktop",

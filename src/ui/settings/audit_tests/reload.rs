@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::settings::reconcile::CatalogChange;
+use crate::ui::settings::save::ProfileChange;
 use serde_json::json;
 
 fn new_view(
@@ -98,7 +99,7 @@ fn catalog_ack_invalidates_old_reads_without_reclassifying_local_edits() {
             "addons": {"plugins": [{"path": "catalog"}]}, "mcp_servers": []
         }))
         .unwrap();
-        view.accept_catalog_save(accepted, edit_revision, &change);
+        view.accept_catalog_save(accepted, edit_revision, ProfileChange::Catalog(&change));
         assert_eq!(view.edit_revision, edit_revision);
         assert_ne!(view.profile_revision, profile_revision);
 

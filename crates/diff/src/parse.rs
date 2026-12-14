@@ -62,9 +62,7 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             })
         };
         if let Some(file) = start {
-            if let Some(previous) = files.last_mut() {
-                previous.patch = clipboard(block, kept);
-            }
+            finish_block(&mut files, block, kept);
             block_start = line_start;
             block = raw;
             kept = raw.len();
@@ -177,14 +175,7 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             file.note(line);
         }
     }
-    if let Some(last) = files.last_mut() {
-        last.patch = clipboard(block, kept);
-    }
-    for file in &mut files {
-        if file.old_path.as_ref() == Some(&file.path) {
-            file.old_path = None;
-        }
-    }
+    finish_block(&mut files, block, kept);
     files
 }
 
@@ -192,6 +183,15 @@ fn content_line(raw: &str) -> Option<&str> {
     match raw.trim_end_matches(['\r', '\n']) {
         "*** Begin Patch" | "*** End Patch" | "*** End of File" => None,
         line => Some(line),
+    }
+}
+
+fn finish_block(files: &mut [File], block: &str, kept: usize) {
+    if let Some(file) = files.last_mut() {
+        if file.old_path.as_ref() == Some(&file.path) {
+            file.old_path = None;
+        }
+        file.patch = clipboard(block, kept);
     }
 }
 

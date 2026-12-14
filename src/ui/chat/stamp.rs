@@ -74,48 +74,27 @@ pub(super) fn turn_end(
         .iter()
         .rev()
         .find_map(|row| row.turn_metrics.clone());
-    // Once either fact is known, continue from that row for just the other.
-    let mut tail = entries[..end].iter().rev();
-    while let Some(entry) = tail.next() {
-        if entry.role == Role::User {
-            return Some(TurnEnd {
-                metrics,
-                time: None,
-                copyable: false,
-            });
+    // The nearest time and the last nonblank answer may belong to different rows.
+    let mut footer = TurnEnd {
+        metrics,
+        time: None,
+        copyable: false,
+    };
+    for row in entries[..end].iter().rev() {
+        if row.role == Role::User {
+            return Some(footer);
         }
-        if entry.role == Role::Assistant && !entry.text.trim().is_empty() {
-            let time = entry.time.or_else(|| {
-                tail.take_while(|entry| entry.role != Role::User)
-                    .find_map(|entry| entry.time)
-            });
-            return Some(TurnEnd {
-                metrics,
-                time,
-                copyable: true,
-            });
+        footer.time = footer.time.or(row.time);
+        if !footer.copyable && row.role == Role::Assistant {
+            footer.copyable = !row.text.trim().is_empty();
         }
-        if let Some(time) = entry.time {
-            let copyable = tail
-                .find_map(|entry| match entry.role {
-                    Role::User => Some(false),
-                    Role::Assistant if !entry.text.trim().is_empty() => Some(true),
-                    _ => None,
-                })
-                .unwrap_or(true);
-            return Some(TurnEnd {
-                metrics,
-                time: Some(time),
-                copyable,
-            });
+        if footer.copyable && footer.time.is_some() {
+            return Some(footer);
         }
     }
     // A clipped window may not contain the answer; copying can load it.
-    Some(TurnEnd {
-        metrics,
-        time: None,
-        copyable: true,
-    })
+    footer.copyable = true;
+    Some(footer)
 }
 
 pub(super) fn time_text(time: Option<i64>, include_today_date: bool) -> Option<String> {

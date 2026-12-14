@@ -222,6 +222,23 @@ class TerminalToolchainTests(unittest.TestCase):
                     self.assertEqual(prepared["ZIG"], str(zig))
                 self.assertEqual([call.args[0] for call in version.call_args_list], [str(zig)])
 
+    def mock_zig_fetch(self, cache, member):
+        def run(args, **_):
+            if args[1] == "version":
+                return SimpleNamespace(stdout=tools.ZIG_VERSION)
+            if args[1] == "env":
+                return SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(cache))},")
+            self.assertEqual(args[1], "fetch")
+            with tarfile.open(args[2]) as archive:
+                payload = archive.extractfile(member).read()
+            tag = hashlib.sha256(payload).hexdigest()
+            cached = cache / "p" / f"{tag}.tar.gz"
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(payload)
+            return SimpleNamespace(stdout=tag)
+
+        return patch.object(tools.subprocess, "run", side_effect=run)
+
     def test_restored_raw_archive_cannot_inherit_an_old_flat_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -239,22 +256,9 @@ class TerminalToolchainTests(unittest.TestCase):
 
             pack(source, b"first")
             expected = hashlib.sha256(b"first").hexdigest()
-            def run(args, **_):
-                if args[1] == "version":
-                    return SimpleNamespace(stdout=tools.ZIG_VERSION)
-                if args[1] == "env":
-                    return SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(cache))},")
-                self.assertEqual(args[1], "fetch")
-                with tarfile.open(args[2]) as archive:
-                    payload = archive.extractfile("input").read()
-                tag = hashlib.sha256(payload).hexdigest()
-                cached = cache / "p" / (tag + ".tar.gz")
-                cached.parent.mkdir(parents=True, exist_ok=True)
-                cached.write_bytes(payload)
-                return SimpleNamespace(stdout=tag)
 
             with (patch.object(tools, "PACKAGES", [("fixture", source.as_uri(), expected)]),
-                  patch.object(tools.subprocess, "run", side_effect=run)):
+                  self.mock_zig_fetch(cache, "input")):
                 tools.prepare(root, env)
                 report = root / "build/tools/ghostty-toolchain.json"
                 original = report.read_bytes()
@@ -393,21 +397,7 @@ class TerminalToolchainTests(unittest.TestCase):
                 digests[source.as_uri()] = hashlib.sha256(source.read_bytes()).hexdigest()
                 pins.append((package, source.as_uri(), hashlib.sha256(version).hexdigest()))
 
-            def run(args, **_):
-                if args[1] == "version":
-                    return SimpleNamespace(stdout=tools.ZIG_VERSION)
-                if args[1] == "env":
-                    return SimpleNamespace(stdout=f".global_cache_dir = {json.dumps(str(cache))},")
-                self.assertEqual(args[1], "fetch")
-                with tarfile.open(args[2]) as archive:
-                    payload = archive.extractfile("file").read()
-                tag = hashlib.sha256(payload).hexdigest()
-                cached = cache / "p" / f"{tag}.tar.gz"
-                cached.parent.mkdir(parents=True, exist_ok=True)
-                cached.write_bytes(payload)
-                return SimpleNamespace(stdout=tag)
-
-            with patch.object(tools.subprocess, "run", side_effect=run):
+            with self.mock_zig_fetch(cache, "file"):
                 for pin in [*pins, pins[0]]:
                     with patch.object(tools, "PACKAGES", [pin]):
                         tools.prepare(root, env)

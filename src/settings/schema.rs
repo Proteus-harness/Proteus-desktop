@@ -105,6 +105,16 @@ pub enum FieldKind<'a> {
     Group(&'a [ConfigField]),
 }
 
+impl FieldKind<'_> {
+    pub fn is_tag_list(self) -> bool {
+        match self {
+            Self::Text(TextFormat::Lines) => true,
+            Self::MultiChoice(options) => options.iter().all(|option| option.value.is_string()),
+            _ => false,
+        }
+    }
+}
+
 /// JSON fields with a number or text default take the one-line `Value`
 /// format: such values are short.
 pub fn field_kind(field: &ConfigField) -> FieldKind<'_> {

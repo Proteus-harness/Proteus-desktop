@@ -331,7 +331,7 @@ impl Chat {
         let events = prepared_stream.unwrap_or_else(|| {
             crate::connection::spawn_pump(api.clone(), self.session.dir.clone())
         });
-        let initial = crate::connection::take_initial_events(&events);
+        let initial = stream_batch::initial_batch(&events);
         self.api = Some(api);
         self._pump = Some(pump::start(events, cx));
         self.apply_batch(initial, cx);

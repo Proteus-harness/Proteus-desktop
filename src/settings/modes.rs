@@ -42,10 +42,10 @@ impl ModeList {
             Self::Hooks => mode.hooks.as_ref(),
         }
     }
-    pub fn set(self, mode: &mut BehaviorModeDefinition, value: Option<Vec<String>>) {
+    pub fn slot_mut(self, mode: &mut BehaviorModeDefinition) -> &mut Option<Vec<String>> {
         match self {
-            Self::Tools => mode.tools = value,
-            Self::Hooks => mode.hooks = value,
+            Self::Tools => &mut mode.tools,
+            Self::Hooks => &mut mode.hooks,
         }
     }
     pub fn baseline(self, draft: &Draft) -> Vec<String> {

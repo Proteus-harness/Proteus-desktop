@@ -8,20 +8,17 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use super::SettingsView;
-use super::editors::{ParameterMode, module_key};
+use super::editors::{ParameterMode, form_fields, module_key};
 use super::widgets::{MenuOption, card, card_cell, hashed_id, section, select_menu};
 use crate::settings::FieldPath;
-use crate::settings::catalog::{editable_fields, editable_params, module_info};
+use crate::settings::catalog::{editable_params, module_info};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
+use proteus_contracts::domain::ModuleConfigSchema;
 
 impl SettingsView {
-    pub(super) fn has_params(&self, slot: &str, module: &str) -> bool {
-        let schema = self
-            .snapshot()
-            .and_then(|snapshot| module_info(snapshot, slot, module))
-            .and_then(|info| info.schema);
-        editable_params(schema, self.draft.module_config(slot, module))
+    pub(super) fn parameter_schema(&self, slot: &str, module: &str) -> Option<&ModuleConfigSchema> {
+        module_info(self.snapshot()?, slot, module)?.schema
     }
 
     /// Parameters as a titled section of a page.
@@ -41,7 +38,8 @@ impl SettingsView {
         title: &str,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.has_params(slot, module) {
+        let schema = self.parameter_schema(slot, module);
+        if !editable_params(schema, self.draft.module_config(slot, module)) {
             return None;
         }
         Some(
@@ -91,11 +89,11 @@ impl SettingsView {
                 )
                 .on_click(move |_, _, cx| cx.open_with_system(Path::new(&path)))
         });
-        let mode = module_info(snapshot, slot, module)
-            .and_then(|info| info.schema)
-            .filter(|schema| editable_fields(&schema.fields))
+        let mode = self
+            .parameter_schema(slot, module)
+            .and_then(form_fields)
             .map(|_| {
-                let json = self.is_json(slot, module);
+                let json = self.json.contains(&module_key(slot, module));
                 let (slot, module) = (slot.to_string(), module.to_string());
                 let id = hashed_id("params-mode", &(&slot, &module));
                 if !json && self.editors.form_error(&slot, &module) {
@@ -176,8 +174,12 @@ impl SettingsView {
             return div().into_any_element();
         };
         let schema = module_info(snapshot, slot, module).and_then(|info| info.schema);
-        if self.is_json(slot, module) {
-            let field = self.editors.json.get(&module_key(slot, module));
+        let key = module_key(slot, module);
+        let Some(fields) = schema
+            .filter(|_| !self.json.contains(&key))
+            .and_then(form_fields)
+        else {
+            let field = self.editors.json.get(&key);
             let hint = schema
                 .is_none()
                 .then_some("Описание параметров недоступно. Настройки можно изменить в JSON.");
@@ -198,10 +200,9 @@ impl SettingsView {
                         .child(hint)
                 }));
             return self.spotted(&super::spot::params_json(slot, module), editor, cx);
-        }
-        let schema = schema.expect("form mode needs a schema");
+        };
         let rows = self.field_rows(
-            &schema.fields,
+            fields,
             |key| FieldPath::new(slot, module, key),
             self.draft.module_config(slot, module),
             &crate::settings::form_scope(slot, module, &[]),

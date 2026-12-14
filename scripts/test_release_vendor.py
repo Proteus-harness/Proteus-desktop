@@ -23,10 +23,14 @@ class VendorHarnessTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         return Path(temporary.name)
 
+    def vendor_checkout(self, package, *, subdir="", with_src=False):
+        root = self.temporary() / subdir
+        source = root / "vendor" / package
+        (source / "src" if with_src else source).mkdir(parents=True)
+        return root, source
+
     def test_nonstandard_lib_path_and_private_lock_are_preserved(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-fast-wgpu"
-        source.mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-fast-wgpu")
         original = '[package]\nname="gpui-fast-wgpu"\nversion="0.1.12"\nbuild=false\n[lib]\npath = "src/gpui_wgpu.rs"\n'
         (source / "Cargo.toml").write_text(original)
         (root / "Cargo.toml").write_text('[patch.crates-io]\ngpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }\ngpui-base = { path = "vendor/gpui-base" }\n')
@@ -57,9 +61,7 @@ class VendorHarnessTests(unittest.TestCase):
         self.assertEqual(private_lock.read_text(), "new resolved dev graph")
 
     def test_local_patch_uses_its_cargo_package_not_its_table_key(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-fast-wgpu"
-        source.mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-fast-wgpu")
         (source / "Cargo.toml").write_text('[package]\nname="gpui-fast-wgpu"\nversion="2.0.0"\n')
         (root / "Cargo.toml").write_text(
             '[patch.crates-io]\n'
@@ -75,9 +77,7 @@ class VendorHarnessTests(unittest.TestCase):
         })
 
     def test_projected_cargo_paths_round_trip_non_bmp_checkout_name(self):
-        root = self.temporary() / "Проверка 🦀"
-        source = root / "vendor/gpui-fast-wgpu"
-        source.mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-fast-wgpu", subdir="Проверка 🦀")
         (source / "Cargo.toml").write_text(
             '[package]\nname = "gpui-fast-wgpu"\nversion = "0.1.0"\nbuild = "build.rs"\n'
             '[lib]\npath = "src/lib.rs"\n'
@@ -90,9 +90,7 @@ class VendorHarnessTests(unittest.TestCase):
         self.assertEqual(parsed["patch"]["crates-io"]["gpui-base"]["path"], str(root / "vendor/gpui-base"))
 
     def test_projected_manifest_preserves_profile_examples_in_descriptions(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-fast-wgpu"
-        source.mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-fast-wgpu")
         description = "Example settings:\n[profile.test]\ndebug = true\n[not a table]"
         (source / "Cargo.toml").write_text(
             '[package]\nname = "gpui-fast-wgpu"\nversion = "0.1.0"\n'
@@ -106,9 +104,7 @@ class VendorHarnessTests(unittest.TestCase):
         self.assertEqual(projected["profile"], {"test": {"debug": False}, "release": {"lto": True}})
 
     def test_source_inputs_and_host_development_profiles_remain_stable(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-component"
-        (source / "src").mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-component", with_src=True)
         original = '''[package]
 name = "gpui-component"
 version = "0.0.0"
@@ -161,9 +157,7 @@ lto = "thin"
         self.assertFalse(links["GHOSTTY.lock"].is_symlink())
 
     def test_implicit_library_keeps_default_source_and_unrelated_path(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-fast-wgpu"
-        (source / "src").mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-fast-wgpu", with_src=True)
         (source / "src/lib.rs").touch()
         (root / "Cargo.toml").write_text("[patch.crates-io]\n")
         (root / "Cargo.lock").write_text("version = 4\n")
@@ -179,9 +173,7 @@ lto = "thin"
                 self.assertTrue((target.parent / "src/lib.rs").samefile(source / "src/lib.rs"))
 
     def test_reordering_host_tables_keeps_the_private_manifest_untouched(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-fast-wgpu"
-        source.mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-fast-wgpu")
         (source / "Cargo.toml").write_text('''[package]
 name = "gpui-fast-wgpu"
 version = "0.1.12"
@@ -301,9 +293,7 @@ path = "src/lib.rs"
             self.assertIs(cargo.call_args.kwargs["env"], supplied)
 
     def test_offline_cargo_reuses_warm_build_and_observes_original_inputs(self):
-        root = self.temporary()
-        source = root / "vendor/gpui-component"
-        (source / "src").mkdir(parents=True)
+        root, source = self.vendor_checkout("gpui-component", with_src=True)
         (source / "Cargo.toml").write_text('''[package]
 name = "gpui-component"
 version = "0.0.0"

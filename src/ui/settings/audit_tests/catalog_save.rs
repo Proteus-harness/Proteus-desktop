@@ -1,6 +1,7 @@
 use super::*;
 use crate::settings::mcp::McpText;
 use crate::settings::reconcile::CatalogChange;
+use crate::ui::settings::save::ProfileChange;
 use gpui_kit::component::input::InputEvent;
 use serde_json::json;
 
@@ -55,7 +56,7 @@ fn delayed_catalog_install_and_remove_preserve_late_edits_through_next_save() {
             view.finish_catalog_profile_write(
                 Ok(accepted),
                 submitted_revision,
-                &change,
+                ProfileChange::Catalog(&change),
                 |_| {},
                 "done",
                 cx,
@@ -112,7 +113,7 @@ fn catalog_failure_keeps_the_draft_and_receipt_retry_acknowledges_only_success()
         view.finish_catalog_profile_write(
             Err(anyhow::anyhow!("synthetic validation error")),
             revision,
-            &change,
+            ProfileChange::Catalog(&change),
             |_| panic!("failed save must not keep a receipt"),
             "done",
             cx,
@@ -137,7 +138,7 @@ fn catalog_failure_keeps_the_draft_and_receipt_retry_acknowledges_only_success()
                 json!({"addons":{"plugins":[{"path":"catalog"}]},"mcp_servers":[]}),
             )),
             view.edit_revision,
-            &change,
+            ProfileChange::Catalog(&change),
             move |_| kept.set(kept.get() + 1),
             "done",
             cx,
@@ -191,7 +192,7 @@ fn catalog_ack_keeps_invalid_module_editor_and_the_installed_binding() {
                     json!({"addons":{"plugins":[{"path":"catalog"}]},"mcp_servers":[]}),
                 )),
                 revision,
-                &change,
+                ProfileChange::Catalog(&change),
                 |_| {},
                 "done",
                 cx,
@@ -232,7 +233,7 @@ fn catalog_removal_rebinds_retained_mcp_editor_and_reports_raw_overlap() {
                     json!({"addons":{},"mcp_servers":[{"name":"keep","command":"two"}]}),
                 )),
                 revision,
-                &change,
+                ProfileChange::Catalog(&change),
                 |_| {},
                 "done",
                 cx,
@@ -268,7 +269,7 @@ fn catalog_removal_rebinds_retained_mcp_editor_and_reports_raw_overlap() {
         view.finish_catalog_profile_write(
             Ok(with_addons(json!({"addons":{},"mcp_servers":[]}))),
             revision,
-            &change,
+            ProfileChange::Catalog(&change),
             |_| {},
             "done",
             cx,
@@ -346,7 +347,7 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
                 view.finish_catalog_profile_write(
                     Ok(accepted),
                     revision,
-                    &change,
+                    ProfileChange::Catalog(&change),
                     |_| {},
                     "done",
                     cx,

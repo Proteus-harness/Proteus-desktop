@@ -101,9 +101,9 @@ fn mode_text_undo_preserves_omitted_or_explicit_empty_and_unknown_ordered_lists(
         let mut draft = Draft::default();
         draft.modes.insert("x".into(), edited);
         assert!(modes::problems(&draft).is_empty());
-        ModeList::Tools.set(draft.modes.get_mut("x").unwrap(), Some(vec![]));
+        *ModeList::Tools.slot_mut(draft.modes.get_mut("x").unwrap()) = Some(vec![]);
         assert_eq!(draft.modes["x"].tools, Some(vec![]));
-        ModeList::Tools.set(draft.modes.get_mut("x").unwrap(), None);
+        *ModeList::Tools.slot_mut(draft.modes.get_mut("x").unwrap()) = None;
         assert_eq!(draft.modes["x"].tools, None);
         draft.modes.get_mut("x").unwrap().hooks =
             Some(vec!["duplicate".into(), "duplicate".into()]);

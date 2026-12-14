@@ -34,46 +34,55 @@ impl ChatModels {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Choice {
-    Value(String),
+    Value(SharedString),
     Default,
     Manual,
 }
 
-fn ids(catalog: &[ModelOption], draft: &Draft, saved: &Draft, provider: &str) -> Vec<String> {
+// Hidden IDs must claim their place before a saved preset can suggest them.
+fn suggestions<'a>(
+    items: impl Iterator<Item = (&'a String, bool)>,
+) -> impl Iterator<Item = &'a str> {
     let mut seen = HashSet::new();
-    let mut choices = Vec::new();
-    // Hidden rows also suppress a stale suggestion from a saved preset.
-    for entry in catalog.iter().filter(|entry| entry.provider == provider) {
-        if !entry.name.trim().is_empty() && seen.insert(&entry.name) && !entry.hidden {
-            choices.push(entry.name.clone());
-        }
-    }
-    for preset in draft.models.values().chain(saved.models.values()) {
-        if preset.provider == provider
-            && !preset.model.trim().is_empty()
-            && seen.insert(&preset.model)
-        {
-            choices.push(preset.model.clone());
-        }
-    }
-    choices
+    items.filter_map(move |(id, hidden)| {
+        (!id.trim().is_empty() && seen.insert(id) && !hidden).then_some(id.as_str())
+    })
 }
 
-fn levels(catalog: &[ModelOption], model: &ConfigBuilderModelPreset) -> Vec<String> {
-    let entry = catalog.iter().find(|option| {
-        option.provider == model.provider && option.name == model.model && !option.hidden
-    });
+fn ids<'a>(
+    catalog: &'a [ModelOption],
+    draft: &'a Draft,
+    saved: &'a Draft,
+    provider: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    let live = catalog
+        .iter()
+        .filter(move |entry| entry.provider == provider)
+        .map(|entry| (&entry.name, entry.hidden));
+    let presets = draft
+        .models
+        .values()
+        .chain(saved.models.values())
+        .filter(move |preset| preset.provider == provider)
+        .map(|preset| (&preset.model, false));
+    suggestions(live.chain(presets))
+}
+
+fn levels<'a>(
+    catalog: &'a [ModelOption],
+    model: &'a ConfigBuilderModelPreset,
+) -> impl Iterator<Item = &'a str> {
     let options = if model.reasoning_efforts.is_empty() {
-        entry.map_or(&[][..], |item| &item.reasoning_efforts)
+        catalog
+            .iter()
+            .find(|option| {
+                option.provider == model.provider && option.name == model.model && !option.hidden
+            })
+            .map_or(&[][..], |item| &item.reasoning_efforts)
     } else {
         &model.reasoning_efforts
     };
-    let mut seen = HashSet::new();
-    options
-        .iter()
-        .filter(|id| !id.trim().is_empty() && seen.insert(*id))
-        .cloned()
-        .collect()
+    suggestions(options.iter().map(|id| (id, false)))
 }
 
 impl SettingsView {
@@ -112,7 +121,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(before) = target.configured(&self.draft).cloned() else {
+        let Some(before) = target.configured(&self.draft) else {
             return;
         };
         if !self
@@ -121,8 +130,7 @@ impl SettingsView {
         {
             return;
         }
-        let mut next = before.clone();
-        match (field, choice) {
+        let effort = match (field, choice) {
             (_, Choice::Manual) => {
                 let key = (target.clone(), field);
                 if let Some(input) = self.editors.models.fields.get(&key) {
@@ -136,16 +144,19 @@ impl SettingsView {
                 return;
             }
             (ModelText::Model, Choice::Value(id)) => {
-                if let Some(preset) = target.preset_for_model_id(&self.draft, &self.baseline, &id) {
-                    self.select_target_model(target, Some(preset), cx);
+                if self.bind_model_id(target, &id) {
+                    self.editors.models.forget(target);
+                    self.draft_changed(cx);
                 }
                 return;
             }
-            (ModelText::Effort, Choice::Value(level)) => next.reasoning.effort = Some(level),
-            (ModelText::Effort, Choice::Default) => next.reasoning.effort = None,
+            (ModelText::Effort, Choice::Value(level)) => Some(level.to_string()),
+            (ModelText::Effort, Choice::Default) => None,
             _ => return,
-        }
-        if next != before {
+        };
+        if before.reasoning.effort != effort {
+            let mut next = before.clone();
+            next.reasoning.effort = effort;
             self.set_target_model(target, Some(next), cx);
             self.editors.models.fields.remove(&(target.clone(), field));
         }
@@ -159,20 +170,10 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let key = (target.clone(), field);
-        let selected = model_text(model, field);
         let effort = field == ModelText::Effort;
-        let choices = if effort {
-            levels(self.chat_models.options(), model)
-        } else {
-            ids(
-                self.chat_models.options(),
-                &self.draft,
-                &self.baseline,
-                &model.provider,
-            )
-        };
-        let manual = self.editors.models.manual.contains(&key);
-        if manual {
+        let catalog = self.chat_models.options();
+        let model_ids = || ids(catalog, &self.draft, &self.baseline, &model.provider);
+        if self.editors.models.manual.contains(&key) {
             let input = self.model_input(target, field, cx);
             let content = h_flex()
                 .gap_2()
@@ -189,11 +190,20 @@ impl SettingsView {
                 }));
             return field_row(
                 field.title(),
-                content.children((!choices.is_empty() || effort).then_some(back)),
+                content.children((effort || model_ids().next().is_some()).then_some(back)),
                 Fit::Fill,
             )
             .into_any_element();
         }
+        let selected = model_text(model, field);
+        let option = |id: &str| {
+            let label = SharedString::from(id);
+            MenuOption {
+                checked: id == selected,
+                value: Choice::Value(label.clone()),
+                label,
+            }
+        };
         let mut options = Vec::new();
         if effort {
             options.push(MenuOption {
@@ -201,12 +211,10 @@ impl SettingsView {
                 value: Choice::Default,
                 checked: selected.is_empty(),
             });
+            options.extend(levels(catalog, model).map(option));
+        } else {
+            options.extend(model_ids().map(option));
         }
-        options.extend(choices.into_iter().map(|id| MenuOption {
-            checked: id == selected,
-            label: id.clone().into(),
-            value: Choice::Value(id),
-        }));
         options.push(MenuOption {
             label: if effort {
                 "Указать вручную…"
@@ -285,12 +293,15 @@ mod tests {
             .insert("visible-alias".into(), model("saved", "local", "low"));
         let mut selected = model("same", "local", "medium");
         assert_eq!(
-            ids(&catalog, &saved, &saved, "local"),
+            ids(&catalog, &saved, &saved, "local").collect::<Vec<_>>(),
             ["same", "more", "saved"]
         );
-        assert_eq!(levels(&catalog, &selected), ["medium"]);
+        assert_eq!(levels(&catalog, &selected).collect::<Vec<_>>(), ["medium"]);
         selected.reasoning_efforts = vec!["opaque,custom".into(), "opaque,custom".into()];
-        assert_eq!(levels(&catalog, &selected), ["opaque,custom"]);
+        assert_eq!(
+            levels(&catalog, &selected).collect::<Vec<_>>(),
+            ["opaque,custom"]
+        );
     }
 
     #[::core::prelude::v1::test]

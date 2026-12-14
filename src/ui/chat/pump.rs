@@ -70,13 +70,9 @@ pub(super) fn start(events: async_channel::Receiver<PumpItem>, cx: &mut Context<
 
 impl Chat {
     /// Partition only the already-ready batch; no timer delays incoming text.
-    pub(super) fn apply_batch(
-        &mut self,
-        batch: impl Into<ReadyBatch>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn apply_batch(&mut self, batch: ReadyBatch, cx: &mut Context<Self>) -> bool {
         let mut shown = false;
-        batch.into().for_each(|item| match item {
+        batch.for_each(|item| match item {
             BatchItem::Barrier(item) => shown |= self.apply(item, cx),
             BatchItem::Text(run) => {
                 let was_streaming = self

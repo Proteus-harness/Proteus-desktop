@@ -1,6 +1,11 @@
 use super::*;
 use crate::settings::reconcile::CatalogChange;
 
+pub(super) enum ProfileChange<'a> {
+    Catalog(&'a CatalogChange),
+    Connection(&'a Draft),
+}
+
 impl SettingsView {
     /// Acknowledge only the saved revision; retain any newer editor buffers.
     /// Адаптировано из Zed: crates/language/src/buffer.rs (did_save).
@@ -20,13 +25,26 @@ impl SettingsView {
         &mut self,
         snapshot: ConfigBuilderSnapshot,
         submitted_revision: u64,
-        change: &CatalogChange,
+        change: ProfileChange<'_>,
     ) {
         let newer_edits = self.edit_revision != submitted_revision;
         self.accept_save(snapshot, submitted_revision);
         if !newer_edits {
             return;
         }
+        // Connection writes also merge non-addon fields, using the same accepted baseline.
+        let change = match change {
+            ProfileChange::Catalog(change) => change,
+            ProfileChange::Connection(previous) => {
+                self.draft.rebase_registration(previous, &self.baseline);
+                self.editors
+                    .registered(previous, &self.draft, submitted_revision);
+                &CatalogChange {
+                    before: previous.addons.clone(),
+                    replacement: None,
+                }
+            }
+        };
         let before = self.draft.addons.mcp_servers.clone();
         let edited = self
             .editors

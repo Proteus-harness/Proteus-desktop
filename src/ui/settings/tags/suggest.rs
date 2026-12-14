@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
-use proteus_contracts::domain::{ConfigField, ConfigSuggestions, ConfigValueSchema};
+use proteus_contracts::domain::{ConfigField, ConfigSuggestions};
 use serde_json::Value;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,14 +46,7 @@ fn candidates<'a>(
     field: &'a ConfigField,
     snapshot: Option<&'a ConfigBuilderSnapshot>,
 ) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let options = match &field.value {
-        ConfigValueSchema::Array { items } => match items.as_ref() {
-            ConfigValueSchema::Enum { options } => options.as_slice(),
-            _ => &[],
-        },
-        _ => &[],
-    };
-    let options = options
+    let options = super::tag_options(field)
         .iter()
         .filter_map(|option| Some((option.value.as_str()?, option.title.as_str())));
     // Defaults include module-owned values not exposed as exports.
@@ -97,6 +90,7 @@ fn candidates<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proteus_contracts::domain::ConfigValueSchema;
 
     #[test]
     fn first_title_wins_before_filtering_and_only_eight_rows_are_returned() {

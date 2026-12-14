@@ -15,6 +15,14 @@ macro_rules! commands {
             $($name),+
         }
 
+        // Reuse just the variant names for typed mappings outside this module.
+        macro_rules! with_commands {
+            ($use_names:ident) => {
+                $use_names!($($name),+)
+            };
+        }
+        pub(crate) use with_commands;
+
         impl Command {
             pub const ALL: [Self; [$($id),+].len()] = [$(Self::$name),+];
 

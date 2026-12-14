@@ -14,9 +14,11 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
 
+from _fixture_source import fixture_git_env
 import portable
 import release
 from release_symbols import build_id, debug_file
+import release_metadata
 import smoke_portable
 import sources
 from release_metadata import NOTICE_README, VERSION_PATTERN
@@ -40,13 +42,9 @@ class ReleaseCommandTests(unittest.TestCase):
 class ReleaseSourcesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # These synthetic repos must not inherit a worktree, signing policy or hash format.
-        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-        cls.enterClassContext(patch.dict(os.environ, git_env, clear=True))
-        template = tempfile.TemporaryDirectory(prefix="proteus-release-template-")
-        cls.addClassCleanup(template.cleanup)
-        cls.template = Path(template.name)
+        cls.enterClassContext(patch.dict(os.environ, fixture_git_env(), clear=True))
+        cls.template = Path(cls.enterClassContext(
+            tempfile.TemporaryDirectory(prefix="proteus-release-template-")))
         cls.components = ("harness", "modules", "extensions", "tui")
         roots = {name: cls.template / name for name in ("desktop", *cls.components)}
         for path in roots.values():
@@ -55,6 +53,9 @@ class ReleaseSourcesTests(unittest.TestCase):
             (path / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0-alpha.2"\n')
             (path / "LICENSE").write_text("synthetic MIT notice\n")
             subprocess.run(["git", "init", "--template=", "-q", path], check=True)
+        protocol = roots["desktop"] / "src/declarative/protocol/advertised.rs"
+        protocol.parent.mkdir(parents=True)
+        protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["fixture"];\n')
         package = roots["harness"] / "crates/proteus-core"
         package.mkdir(parents=True)
         shutil.copyfile(roots["harness"] / "Cargo.toml", package / "Cargo.toml")
@@ -71,9 +72,8 @@ class ReleaseSourcesTests(unittest.TestCase):
     def debug_fixture(cls):
         """Only the release-assets cases need a real ELF and its debug file."""
         if cls._debug_fixture is None:
-            directory = tempfile.TemporaryDirectory(prefix="proteus-release-symbols-")
-            cls.addClassCleanup(directory.cleanup)
-            elf = Path(directory.name) / "test-elf"
+            directory = cls.enterClassContext(tempfile.TemporaryDirectory(prefix="proteus-release-symbols-"))
+            elf = Path(directory) / "test-elf"
             symbols = elf.with_suffix(".debug")
             subprocess.run(["cc", "-g", "-Wl,--build-id=sha1", "-x", "c", "-o", elf, "-"],
                            input="int main(void) { return 0; }\n", text=True, check=True)
@@ -83,11 +83,10 @@ class ReleaseSourcesTests(unittest.TestCase):
         return cls._debug_fixture
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="proteus-release-test-")
-        self.addCleanup(temporary.cleanup)
+        temporary = self.enterContext(tempfile.TemporaryDirectory(prefix="proteus-release-test-"))
         # Each test still owns its worktrees and Git history, including dirty
         # files, branch changes and new commit objects. Never use hard links.
-        base = shutil.copytree(self.template, Path(temporary.name) / "sources", symlinks=True)
+        base = shutil.copytree(self.template, Path(temporary) / "sources", symlinks=True)
         self.desktop = base / "desktop"
         self.source = {name: base / name for name in self.components}
         self.specs = {}
@@ -97,12 +96,8 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.env[key] = str(path)
             self.specs[name] = {"env": key, "marker": "Cargo.toml", "rev": self.revisions[name]}
         for target, value in (("ROOT", self.desktop), ("BUILD", self.desktop / "build"), ("SPECS", self.specs)):
-            patcher = patch.object(release, target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        patcher = patch.dict(os.environ, self.env)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(release, target, value))
+        self.enterContext(patch.dict(os.environ, self.env))
 
     @staticmethod
     def commit(root):
@@ -147,14 +142,17 @@ class ReleaseSourcesTests(unittest.TestCase):
             for name, spec in self.specs.items():
                 self.assertEqual(release.git(build / "sources" / name, "rev-parse", "HEAD"), spec["rev"])
 
-    def initial_source_records(self):
-        # These fixtures describe the committed template each test starts from.
-        return {
-            release.SOURCE_NAMES["core" if name == "harness" else name]: {
-                "dirty": False, "commit": revision,
-            }
-            for name, revision in self.revisions.items()
-        }
+    def stub_tool_versions(self):
+        # Exercise real Git provenance, Cargo.toml and protocol reads without requiring Rust or Node.
+        run = release_metadata.command
+
+        def command(args, cwd):
+            if args[0] == "git":
+                return run(args, cwd)
+            self.assertIn(args, (["rustc", "--version"], ["cargo", "--version"], ["node", "--version"]))
+            return "fixture"
+
+        self.enterContext(patch.object(release_metadata, "command", command))
 
     def test_prepare_fetches_exact_historical_and_non_default_branch_pins(self):
         build = self.desktop / "build"
@@ -459,8 +457,6 @@ class ReleaseSourcesTests(unittest.TestCase):
                 release.check_sources()
 
     def test_source_archive_uses_commits_and_excludes_ignored_local_data(self):
-        import release_metadata
-
         expected_roots = {
             "Proteus-desktop": self.desktop,
             "Proteus-core": self.source["harness"],
@@ -468,9 +464,6 @@ class ReleaseSourcesTests(unittest.TestCase):
             "Proteus-desktop-extensions": self.source["extensions"],
             "Proteus-tui": self.source["tui"],
         }
-        protocol = self.desktop / "src/declarative/protocol/advertised.rs"
-        protocol.parent.mkdir(parents=True)
-        protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["fixture"];\n')
         for name, root in expected_roots.items():
             (root / "LICENSE").write_text(name + " synthetic license")
             content = root / "fixture.bin"
@@ -480,11 +473,9 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.commit(root)
             content.write_bytes(b"uncommitted bytes")
 
-        command = release_metadata.command
-        with patch.object(release_metadata, "command",
-                          side_effect=lambda args, cwd: command(args, cwd) if args[0] == "git" else "fixture"):
-            roots = release.component_roots(self.source)
-            record = release_metadata.manifest(roots)
+        self.stub_tool_versions()
+        roots = release.component_roots(self.source)
+        record = release.manifest(roots)
         self.assertEqual(list(record["sources"]), list(expected_roots))
 
         for name, root in expected_roots.items():
@@ -540,6 +531,8 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertFalse(any("ignored-secret" in name or "/.git/" in name for name in names))
 
     def test_source_archive_failure_does_not_replace_previous_archive(self):
+        self.stub_tool_versions()
+        records = release.manifest(release.component_roots(self.source))["sources"]
         missing_head = self.desktop / "unborn"
         missing_head.mkdir()
         subprocess.run(["git", "init", "--template=", "-q", missing_head], check=True)
@@ -548,7 +541,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         target.write_bytes(b"existing archive")
         with self.assertRaises(subprocess.CalledProcessError):
             roots = release.component_roots({**self.source, "extensions": missing_head})
-            release.source_archive(roots, target, self.initial_source_records())
+            release.source_archive(roots, target, records)
         self.assertEqual(target.read_bytes(), b"existing archive")
         self.assertEqual(list(target.parent.glob(".source-archive.*")), [])
 
@@ -556,8 +549,8 @@ class ReleaseSourcesTests(unittest.TestCase):
         self.symbols, self.symbol_id = self.debug_fixture()
         build = self.desktop / "build"
         (build / "Proteus/share/licenses").mkdir(parents=True)
-        record = {"sources": self.initial_source_records(), "version": "0.1.0-alpha.2"}
-        (build / "Proteus/share/release-sources.json").write_text(json.dumps(record))
+        self.stub_tool_versions()
+        record = release_metadata.write_manifest(build / "Proteus", release.component_roots(self.source))
         (build / "Proteus/share/licenses/README.txt").write_text("licenses")
         archive = build / f"Proteus-0.1.0-alpha.2-linux-{os.uname().machine}.tar.gz"
         archive.write_bytes(b"smoked archive")
@@ -574,7 +567,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         return archive, record
 
     def test_source_edit_while_packaging_preserves_the_previous_release(self):
-        archive, record = self.release_assets_fixture()
+        archive, _ = self.release_assets_fixture()
         previous = archive.parent / "release/SHA256SUMS"
         previous.parent.mkdir()
         previous.write_text("previous release")
@@ -584,8 +577,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             original(*args)
             (self.source["modules"] / "LICENSE").write_text("concurrent edit")
 
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release, "source_archive", side_effect=export_then_edit), \
+        with patch.object(release, "source_archive", side_effect=export_then_edit), \
              self.assertRaisesRegex(SystemExit, "dirty: modules"):
             release.assets()
         self.assertEqual(previous.read_text(), "previous release")
@@ -593,11 +585,13 @@ class ReleaseSourcesTests(unittest.TestCase):
 
     def test_release_assets_use_the_validated_version_and_smoke_bytes(self):
         archive, record = self.release_assets_fixture()
+        self.assertEqual(record["schema_version"], 1)
+        self.assertEqual(record["desktop_protocol"], 4)
+        self.assertEqual(record["desktop_features"], ["fixture"])
         stale = debug_file(archive.parent / "debug", "0" * 40)
         stale.parent.mkdir(exist_ok=True)
         stale.write_bytes(b"another build")
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release, "version", wraps=release.version) as read_version:
+        with patch.object(release, "version", wraps=release.version) as read_version:
             release.assets()
         self.assertEqual(read_version.call_count, 2)  # entry and immediately before publish
         self.assertTrue(all(args == (self.desktop,) for args, _ in read_version.call_args_list))
@@ -644,7 +638,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertEqual(archive.extractfile(member).read(), reference.read_bytes())
 
     def test_missing_or_mismatched_symbols_leave_the_previous_release_alone(self):
-        archive, record = self.release_assets_fixture()
+        archive, _ = self.release_assets_fixture()
         build = archive.parent
         previous = build / "release/SHA256SUMS"
         previous.parent.mkdir()
@@ -653,8 +647,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         symbol.unlink()
         smoke = build / "verification/release-smoke.json"
         proof = json.loads(smoke.read_bytes())
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release, "source_archive") as export:
+        with patch.object(release, "source_archive") as export:
             with self.assertRaisesRegex(SystemExit, "Missing or mismatched symbols"):
                 release.assets()
             shutil.copy2(self.symbols, symbol)
@@ -678,29 +671,27 @@ class ReleaseSourcesTests(unittest.TestCase):
         self.assertEqual(previous.read_bytes(), b"previous release checksums")
 
     def test_stale_archive_cannot_reuse_smoke_evidence(self):
-        archive, record = self.release_assets_fixture()
+        archive, _ = self.release_assets_fixture()
         archive.write_bytes(b"new archive")
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release, "source_archive") as export:
+        with patch.object(release, "source_archive") as export:
             with self.assertRaisesRegex(SystemExit, "differs from"):
                 release.assets()
         export.assert_not_called()
 
     def test_missing_smoke_leaves_the_previous_release_alone(self):
-        archive, record = self.release_assets_fixture()
+        archive, _ = self.release_assets_fixture()
         (archive.parent / "verification/release-smoke.json").unlink()
         previous = archive.parent / "release/SHA256SUMS"
         previous.parent.mkdir()
         previous.write_bytes(b"previous release checksums")
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release, "source_archive") as export:
+        with patch.object(release, "source_archive") as export:
             with self.assertRaisesRegex(SystemExit, "Run scripts/smoke_portable.py"):
                 release.assets()
         export.assert_not_called()
         self.assertEqual(previous.read_bytes(), b"previous release checksums")
 
     def test_release_assets_ship_the_smoke_record_read_for_this_run(self):
-        archive, record = self.release_assets_fixture()
+        archive, _ = self.release_assets_fixture()
         smoke = archive.parent / "verification/release-smoke.json"
         original = smoke.read_bytes()
 
@@ -708,13 +699,12 @@ class ReleaseSourcesTests(unittest.TestCase):
             target.write_bytes(b"synthetic source archive")
             smoke.write_bytes(b'{"status":"another run"}')
 
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release, "source_archive", side_effect=replace_smoke_during_export):
+        with patch.object(release, "source_archive", side_effect=replace_smoke_during_export):
             release.assets()
         self.assertEqual((archive.parent / "release/release-smoke.json").read_bytes(), original)
 
     def test_corrupt_staged_archive_cannot_reuse_smoke_evidence(self):
-        archive, record = self.release_assets_fixture()
+        archive, _ = self.release_assets_fixture()
         copy2 = release.shutil.copy2
 
         def corrupt_staged_copy(source, target):
@@ -723,8 +713,7 @@ class ReleaseSourcesTests(unittest.TestCase):
                 target.write_bytes(b"corrupt copy")
             return result
 
-        with patch.object(release, "manifest", return_value=record), \
-             patch.object(release.shutil, "copy2", side_effect=corrupt_staged_copy):
+        with patch.object(release.shutil, "copy2", side_effect=corrupt_staged_copy):
             with self.assertRaisesRegex(SystemExit, "differs from"):
                 release.assets()
         self.assertEqual(archive.read_bytes(), b"smoked archive")

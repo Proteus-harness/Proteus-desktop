@@ -2,13 +2,15 @@
 //! package registrar as the catalog. No provider ids or credentials live here.
 
 use super::{
-    SettingsView, spot,
+    SettingsView,
+    save::ProfileChange,
+    spot,
     widgets::{card, hashed_id, note, row, section},
 };
 use crate::ui::kit::ButtonLabel as _;
 use crate::{
     catalog::connections::{self, Discovery},
-    settings::{catalog::PageId, reconcile::CatalogChange},
+    settings::catalog::PageId,
     ui::{kit, prefs},
 };
 use gpui_kit::component::button::ButtonVariant;
@@ -329,42 +331,18 @@ impl SettingsView {
         {
             state.error = Some(format!("Не удалось добавить подключение. {error:#}"));
         }
-        self.finish_provider_write(
+        self.finish_catalog_profile_write(
             result,
             submitted_revision,
-            previous,
+            ProfileChange::Connection(previous),
+            |_| {},
             "Подключение добавлено",
             cx,
         );
+        cx.notify();
         if accepted {
             self.provider_creation = None;
         }
-    }
-
-    fn finish_provider_write(
-        &mut self,
-        result: anyhow::Result<
-            proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot,
-        >,
-        submitted_revision: u64,
-        previous: &crate::settings::Draft,
-        message: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Ok(snapshot) = &result
-            && self.edit_revision != submitted_revision
-        {
-            self.draft
-                .rebase_registration(previous, &crate::settings::Draft::from_snapshot(snapshot));
-            self.editors
-                .registered(previous, &self.draft, submitted_revision);
-        }
-        let change = CatalogChange {
-            before: previous.addons.clone(),
-            replacement: None,
-        };
-        self.finish_catalog_profile_write(result, submitted_revision, &change, |_| {}, message, cx);
-        cx.notify();
     }
 
     pub(super) fn provider_models(&self, id: &str) -> Vec<String> {
@@ -462,13 +440,15 @@ impl SettingsView {
                 .retain(|path, _| path.slot != "model" || path.module != id);
             self.editors.json.remove(&("model".into(), id.to_owned()));
         }
-        self.finish_provider_write(
+        self.finish_catalog_profile_write(
             result,
             submitted_revision,
-            previous,
+            ProfileChange::Connection(previous),
+            |_| {},
             "Подключение удалено",
             cx,
         );
+        cx.notify();
     }
 }
 

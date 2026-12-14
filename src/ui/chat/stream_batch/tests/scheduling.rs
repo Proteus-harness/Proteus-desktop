@@ -7,6 +7,37 @@ use std::sync::{
 use std::task::{Context, Poll, Wake, Waker};
 
 #[test]
+fn initial_snapshot_batch_is_bounded_and_never_consumes_or_reorders_overflow() {
+    let (send, receive) = async_channel::unbounded();
+    for number in 0..300 {
+        assert!(
+            send.try_send(PumpItem::Event(Box::new(
+                AppServerEvent::UserMessageSubmitted {
+                    text: number.to_string(),
+                    images: Vec::new(),
+                },
+            )))
+            .is_ok()
+        );
+    }
+    let mut seen = 0;
+    for expected in [256, 44, 0] {
+        let before = seen;
+        initial_batch(&receive).for_each(|item| {
+            let BatchItem::Barrier(PumpItem::Event(event)) = item else {
+                panic!("expected event")
+            };
+            let AppServerEvent::UserMessageSubmitted { text, .. } = *event else {
+                panic!("expected message")
+            };
+            assert_eq!(text, seen.to_string());
+            seen += 1;
+        });
+        assert_eq!(seen - before, expected);
+    }
+}
+
+#[test]
 fn ready_batches_leave_overflow_in_fifo_order_including_barriers() {
     let (send, receive) = async_channel::unbounded();
     let mut expected = Vec::new();

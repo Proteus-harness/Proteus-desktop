@@ -337,11 +337,20 @@ impl SettingsView {
     }
 
     fn can_save(&self) -> bool {
+        // An action must always verify the current draft, even after a redraw.
+        self.save_allowed(|| self.dirty(), || self.has_errors())
+    }
+
+    fn save_allowed(
+        &self,
+        dirty: impl FnOnce() -> bool,
+        has_errors: impl FnOnce() -> bool,
+    ) -> bool {
         self.snapshot().is_some_and(|snapshot| snapshot.writable)
             && !self.saving
             && !self.catalogs.busy
-            && self.dirty()
-            && !self.has_errors()
+            && dirty()
+            && !has_errors()
     }
 
     /// Text that does not parse, or profile MCP servers that cannot be saved.

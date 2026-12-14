@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Hold a synthetic sidebar tree; assert browsing never opens child sessions."""
-import argparse
 import copy
 import json
-import os
-from pathlib import Path
 import secrets
 import uuid
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import hold_demo, prepare_output, run_cli, save
+from run import hold_demo, hold_parser, prepare_hold, run_cli, save
 
 
 def session_id(number):
@@ -125,20 +122,8 @@ def hold(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", type=Path, help="Already built Native; omitted for server-only hold")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--timeout", type=float, default=600)
-    parser.add_argument("--check-fixture", action="store_true")
-    args = parser.parse_args()
-    if not 10 <= args.timeout <= 1800:
-        parser.error("--timeout must be between 10 and 1800 seconds")
-    if args.native:
-        args.native = args.native.resolve(strict=True)
-        if not os.access(args.native, os.X_OK):
-            parser.error("--native must be executable")
-    args.output = args.output.resolve()
-    prepare_output(args.output, scenario_dirs=("other-project", "session"))
+    parser = hold_parser(__doc__, "Already built Native; omitted for server-only hold")
+    args = prepare_hold(parser, max_timeout=1800, scenario_dirs=("other-project", "session"))
     check_fixture(args.output) if args.check_fixture else hold(args)
 
 

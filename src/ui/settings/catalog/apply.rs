@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::http::SetConfigBuilderRequest;
 
-use super::super::{SettingsEvent, SettingsView};
+use super::super::{SettingsEvent, SettingsView, save::ProfileChange};
 use super::{component::MODEL_TEMPLATE_UPGRADE_HOLD, in_profile};
 use crate::catalog::{
     Installed, Locations, Source, git, install,
@@ -19,6 +19,11 @@ use crate::settings::{
     reconcile::{CatalogChange, Replacement},
 };
 use crate::ui::{extensions, prefs};
+
+enum Binding<'a> {
+    Connect(Option<&'a Installed>),
+    Disconnect,
+}
 
 impl SettingsView {
     /// Why entries of this kind cannot change now.
@@ -193,12 +198,10 @@ impl SettingsView {
                     return this.connect_catalog_component(installed, previous.as_ref(), cx);
                 }
                 if in_profile(installed.kind) {
-                    let receipt = installed.clone();
-                    let replacement = replacement(&installed, previous.as_ref());
                     return this.write_catalog_profile(
-                        move |draft| install::connect(draft, &installed, previous.as_ref()),
-                        replacement,
-                        move |cx| prefs::update(cx, |prefs| prefs.catalogs.remember(receipt)),
+                        installed,
+                        Binding::Connect(previous.as_ref()),
+                        |receipt, cx| prefs::update(cx, |prefs| prefs.catalogs.remember(receipt)),
                         "Установлено · профиль сохранён",
                         cx,
                     );
@@ -256,11 +259,10 @@ impl SettingsView {
                     return this.catalog_failed(error, cx);
                 }
                 if in_profile(installed.kind) {
-                    let receipt = installed.clone();
                     return this.write_catalog_profile(
-                        move |draft| install::disconnect(draft, &installed),
-                        None,
-                        move |cx| {
+                        installed,
+                        Binding::Disconnect,
+                        |receipt, cx| {
                             prefs::update(cx, |prefs| {
                                 prefs.catalogs.installed.retain(|old| *old != receipt)
                             })
@@ -293,32 +295,48 @@ impl SettingsView {
         .detach();
     }
 
-    /// Saves `change` applied to the saved profile, not to the draft, and
-    /// keeps the receipt only when the profile accepted it.
-    pub(in crate::ui::settings) fn write_catalog_profile(
+    /// Plugin and MCP bindings only change saved addons. Component packages
+    /// submit their own request; neither operation saves the editable draft.
+    fn write_catalog_profile(
         &mut self,
-        change: impl FnOnce(&mut Draft) -> Result<()>,
-        replacement: Option<Replacement>,
-        saved: impl FnOnce(&mut App) + 'static,
+        installed: Installed,
+        binding: Binding<'_>,
+        saved: impl FnOnce(Installed, &mut App) + 'static,
         done: &'static str,
         cx: &mut Context<Self>,
     ) {
-        let mut draft = self.baseline.clone();
-        let check = match self.profile_blocked() {
-            Some(reason) => Err(anyhow!(reason)),
-            None => change(&mut draft),
-        };
-        if let Err(error) = check {
-            return self.catalog_failed(error, cx);
+        if let Some(reason) = self.profile_blocked() {
+            return self.catalog_failed(anyhow!(reason), cx);
         }
-        if draft == self.baseline {
+        let mut draft = Draft {
+            addons: self.baseline.addons.clone(),
+            ..Default::default()
+        };
+        let change = match binding {
+            Binding::Connect(previous) => install::connect(&mut draft, &installed, previous)
+                .map(|()| replacement(&installed, previous)),
+            Binding::Disconnect => install::disconnect(&mut draft, &installed).map(|()| None),
+        };
+        let replacement = match change {
+            Ok(replacement) => replacement,
+            Err(error) => return self.catalog_failed(error, cx),
+        };
+        let saved = move |cx: &mut App| saved(installed, cx);
+        if draft.addons == self.baseline.addons {
             self.catalogs.busy = false;
             saved(cx);
             self.catalog_message(Ok(done));
             cx.notify();
             return;
         }
-        let request = draft.changes(&self.baseline);
+        // The request can outlive this view while waiting for the server.
+        draft.addons.addons.plugins.shrink_to_fit();
+        draft.addons.mcp_servers.shrink_to_fit();
+        draft.addons.addons.disabled_mcp_servers.shrink_to_fit();
+        let request = SetConfigBuilderRequest {
+            addon_settings: Some(draft.addons),
+            ..Default::default()
+        };
         self.submit_catalog_profile(request, replacement, saved, done, cx);
     }
 
@@ -348,7 +366,7 @@ impl SettingsView {
                 this.finish_catalog_profile_write(
                     result,
                     submitted_revision,
-                    &change,
+                    ProfileChange::Catalog(&change),
                     saved,
                     done,
                     cx,
@@ -363,7 +381,7 @@ impl SettingsView {
         &mut self,
         result: Result<proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot>,
         submitted_revision: u64,
-        change: &CatalogChange,
+        change: ProfileChange<'_>,
         saved: impl FnOnce(&mut App),
         done: &'static str,
         cx: &mut Context<Self>,

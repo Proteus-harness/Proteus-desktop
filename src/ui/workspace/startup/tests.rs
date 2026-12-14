@@ -131,7 +131,7 @@ fn initial_launch_uses_suggested_session_without_reading_the_catalog() {
     let server = Server::start(&["/sessions/suggested", "/sessions/unrelated"]);
     let boot = restore(server.api(), None, TabLayout::default()).unwrap();
     assert_eq!(boot.startup, Some(PathBuf::from("/sessions/suggested")));
-    assert!(boot.sessions.is_empty());
+    assert!(boot.projects.keys().eq(boot.startup.iter()));
     assert_eq!(
         server.calls(),
         [
@@ -148,7 +148,7 @@ fn launch_without_a_bootstrap_session_starts_a_new_chat_without_waiting_for_cata
 
     assert_eq!(boot.startup, Some("/sessions/fresh-config".into()));
     assert!(boot.resumed.is_empty());
-    assert!(boot.sessions.is_empty());
+    assert!(boot.projects.keys().eq(boot.startup.iter()));
     assert_eq!(
         server.calls(),
         [
@@ -193,7 +193,7 @@ fn opening_another_config_creates_fresh_history_without_restoring_saved_tabs_or_
     assert_eq!(boot.startup, Some(PathBuf::from("/sessions/fresh-config")));
     assert!(boot.restored.is_empty());
     assert!(boot.resumed.is_empty());
-    assert!(boot.sessions.is_empty());
+    assert!(boot.projects.keys().eq(boot.startup.iter()));
     assert_eq!(
         boot.projects.get(Path::new("/sessions/fresh-config")),
         Some(&PathBuf::from("/chosen-project"))
@@ -215,7 +215,7 @@ fn restored_document_knows_command_targets_workspace_before_catalog_discovery() 
     saved.open("chat:/sessions/b", |_| false);
     saved.open("files:src/main.rs", |_| false);
     let boot = restore(server.api(), None, saved).unwrap();
-    assert!(boot.sessions.is_empty());
+    assert!(boot.projects.keys().eq(boot.resumed.iter()));
     assert_eq!(
         boot.projects.get(Path::new("/sessions/b")),
         Some(&PathBuf::from("/project-b"))

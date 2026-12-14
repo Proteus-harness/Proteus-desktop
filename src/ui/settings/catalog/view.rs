@@ -18,7 +18,7 @@ use super::super::{
     widgets::{Tone, chip, hashed_id, operation_status, package_heading, package_icon},
 };
 use super::details::DETAILS_WIDTH;
-use super::items::{Item, Status, kind_icon, version_label};
+use super::items::{Item, Overview, Status, kind_icon, version_label};
 use crate::catalog::open::OPEN;
 use crate::ui::fade::faded;
 use crate::ui::kit;
@@ -58,31 +58,34 @@ impl SettingsView {
         let theme = cx.theme();
         let sources = &prefs::current(cx).catalogs.sources;
         let installed = &prefs::current(cx).catalogs.installed;
-        let items = self.catalog_items(installed);
-        let updates = items
-            .iter()
-            .filter(|item| item.status == Status::Update)
-            .count();
         let browsing = self.catalog_browsing();
-        let shown = if browsing {
-            items
-                .iter()
-                .filter(|item| self.catalog_item_shown(item))
-                .count()
-        } else {
-            0
-        };
-        let selected = self
+        let target = self
             .catalogs
             .selected
             .as_ref()
             .or(self.catalogs.closing.as_ref())
-            .filter(|_| phase > 0.)
-            .and_then(|(source, id)| {
-                items
-                    .iter()
-                    .find(|item| item.source == source && item.entry.id == *id)
-            });
+            .filter(|_| phase > 0.);
+        // Details may refer to a hidden item. Count all updates even when
+        // the filter or the overview does not show them.
+        let mut empty = true;
+        let mut updates = 0;
+        let mut selected = None;
+        let items = self.iter_catalog_items(installed).inspect(|item| {
+            empty = false;
+            updates += usize::from(item.status == Status::Update);
+            if selected.is_none()
+                && target.is_some_and(|(source, id)| item.key() == (source, id.as_str()))
+            {
+                selected = Some(*item);
+            }
+        });
+        let (overview, shown) = if browsing {
+            let shown = self.filter_catalog_items(items).count();
+            (Overview::default(), shown)
+        } else {
+            (Overview::new(items), 0)
+        };
+        let selected = selected.as_ref();
         let loading = &self.catalogs.loading;
         let width = self.catalogs.width.clone();
         // Until the first layout the page is taken for wide.
@@ -107,23 +110,23 @@ impl SettingsView {
                 true,
                 cx,
             )
-        } else if items.is_empty() && !loading.is_empty() {
+        } else if empty && !loading.is_empty() {
             self.catalog_empty(
                 "Скачиваю каталоги…",
                 "Записи появятся, как только скачается первый источник.",
                 false,
                 cx,
             )
-        } else if !browsing && !items.is_empty() {
-            self.catalog_overview(&items, selected.is_some(), list_width, cx)
+        } else if !browsing && !empty {
+            self.catalog_overview(overview, updates, selected.is_some(), list_width, cx)
         } else if shown == 0 {
             self.catalog_empty(
-                if items.is_empty() {
+                if empty {
                     "Каталоги пусты"
                 } else {
                     "Ничего не найдено"
                 },
-                if items.is_empty() {
+                if empty {
                     "Обновите источники или проверьте их в окне «Источники»."
                 } else {
                     "Измените поиск или фильтры."
@@ -148,8 +151,7 @@ impl SettingsView {
                         cx.processor(move |this, range: Range<usize>, _, cx| {
                             let installed = &prefs::current(cx).catalogs.installed;
                             let profile = this.profile_blocked();
-                            this.iter_catalog_items(installed)
-                                .filter(|item| this.catalog_item_shown(item))
+                            this.filter_catalog_items(this.iter_catalog_items(installed))
                                 .skip(range.start)
                                 .take(range.len())
                                 .map(|item| this.catalog_row(&item, narrow, profile, cx))
@@ -184,7 +186,7 @@ impl SettingsView {
                 .and_then(|scope| scope.category.as_deref())
                 .unwrap_or_default(),
             self.catalogs.query.is_empty(),
-            items.is_empty()
+            empty
         );
         let body = motion::switch_in(
             div().size_full().min_w_0().child(body),

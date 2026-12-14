@@ -21,26 +21,30 @@ use crate::ui::kit;
 #[path = "audit_tests/field_edits.rs"]
 mod audit_tests;
 
-/// Everything one field control needs inside its event handlers.
-pub(super) struct FieldSpec {
-    pub(super) path: FieldPath,
-    pub(super) field: ConfigField,
-    pub(super) value: Option<Value>,
-    pub(super) view: WeakEntity<SettingsView>,
+/// Retained handlers share the address, not a copy of the draft or schema.
+struct FieldSpec {
+    path: FieldPath,
+    view: WeakEntity<SettingsView>,
 }
 
 impl FieldSpec {
     /// Stores an effective value while preserving the saved representation
     /// when the control returns to its original value.
-    fn set(&self, value: Option<Value>, cx: &mut App) {
+    fn set(&self, value: Option<Value>, default: Option<&Value>, cx: &mut App) {
         let _ = self.view.update(cx, |this, cx| {
-            this.edit_field(&self.path, value, self.field.default.as_ref(), cx)
+            this.edit_field(&self.path, value, default, cx)
         });
     }
 
-    fn set_choice(&self, options: &[Value], index: usize, checked: bool, cx: &mut App) {
+    fn set_choice(
+        &self,
+        options: &[Value],
+        default: Option<&Value>,
+        index: usize,
+        checked: bool,
+        cx: &mut App,
+    ) {
         let _ = self.view.update(cx, |this, cx| {
-            let default = self.field.default.as_ref();
             // Several retained checkboxes can report changes before a redraw.
             // Keep the other selections from the live draft, not this frame.
             let selected = this
@@ -67,15 +71,12 @@ impl FieldSpec {
     }
 
     fn reset(&self, cx: &mut App) {
-        let path = self.path.clone();
-        let _ = self.view.update(cx, |this, cx| this.reset_field(&path, cx));
+        let _ = self
+            .view
+            .update(cx, |this, cx| this.reset_field(&self.path, cx));
     }
 
-    pub(super) fn effective(&self) -> Option<&Value> {
-        self.value.as_ref().or(self.field.default.as_ref())
-    }
-
-    pub(super) fn id(&self, name: &'static str) -> ElementId {
+    fn id(&self, name: &'static str) -> ElementId {
         hashed_id(name, &self.path)
     }
 }
@@ -117,13 +118,11 @@ impl SettingsView {
         let theme = cx.theme();
         let kind = field_kind(field);
         let text = self.editors.fields.get(path);
-        // Groups own their handlers. Do not clone their entire schema and
-        // draft subtree, or a text editor's value, just to draw the row.
+        let raw = LazyCell::new(|| self.draft.value(path));
+        let effective = || raw.or(field.default.as_ref());
         let spec = LazyCell::new(|| {
             Rc::new(FieldSpec {
                 path: path.clone(),
-                field: field.clone(),
-                value: self.draft.value(path).cloned(),
                 view: cx.weak_entity(),
             })
         });
@@ -131,35 +130,38 @@ impl SettingsView {
             kind,
             FieldKind::Text(TextFormat::Integer { .. } | TextFormat::Number | TextFormat::Value)
         );
-        let tagged = super::tags::is_tag_field(field);
-        let fit = if tagged {
-            Fit::Below
-        } else {
-            match kind {
-                FieldKind::MultiChoice(_) => Fit::Below,
-                FieldKind::Text(format) if format.is_multiline() => Fit::Below,
-                FieldKind::Text(_) if !short => Fit::Fill,
-                _ => Fit::Fixed,
-            }
+        let fit = match kind {
+            FieldKind::MultiChoice(_) => Fit::Below,
+            FieldKind::Text(format) if format.is_multiline() => Fit::Below,
+            FieldKind::Text(_) if !short => Fit::Fill,
+            _ => Fit::Fixed,
         };
         let vertical = matches!(fit, Fit::Below);
         let stretch = !matches!(fit, Fit::Fixed);
-        let control = if tagged {
+        let control = if kind.is_tag_list() {
             self.string_tags(path, field, cx)
         } else {
             match kind {
                 FieldKind::Switch => {
-                    let checked = spec.effective().and_then(Value::as_bool).unwrap_or(false);
+                    let default = field.default.clone();
+                    let checked = effective().and_then(Value::as_bool).unwrap_or(false);
                     let handler = spec.clone();
                     kit::switch(spec.id("switch"))
                         .checked(checked)
                         .on_click(move |checked, _, cx| {
-                            handler.set(Some(Value::Bool(*checked)), cx)
+                            handler.set(Some(Value::Bool(*checked)), default.as_ref(), cx)
                         })
                         .into_any_element()
                 }
-                FieldKind::Choice(options) => choice_menu(&spec, options),
-                FieldKind::MultiChoice(options) => multi_choice(&spec, options),
+                FieldKind::Choice(options) => choice_menu(
+                    &spec,
+                    options,
+                    effective(),
+                    !field.required && field.default.is_none(),
+                ),
+                FieldKind::MultiChoice(options) => {
+                    multi_choice(&spec, options, effective(), field.default.as_ref())
+                }
                 FieldKind::Group(fields) => return self.render_group(path, field, fields, cx),
                 FieldKind::Text(_) => self.text_control(text.map(|text| &text.input), short, cx),
             }
@@ -200,7 +202,7 @@ impl SettingsView {
             )
             .children(error);
 
-        let value = self.draft.value(path);
+        let value = *raw;
         let changed = value != self.baseline.value(path);
         let reset = (changed || text.is_some_and(|editor| editor.error.is_some())).then(|| {
             let handler = spec.clone();
@@ -278,36 +280,39 @@ fn choice_owner<'a>(
 
 /// Shows the value in effect; with a module default there is nothing like
 /// "default" to pick: choosing the default option drops the key.
-fn choice_menu(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
-    let label = match spec.effective() {
+fn choice_menu(
+    spec: &Rc<FieldSpec>,
+    options: &[ConfigChoice],
+    value: Option<&Value>,
+    clearable: bool,
+) -> AnyElement {
+    let label = match value {
         Some(value) => choice_title(options, value)
             .map(str::to_string)
             .unwrap_or_else(|| format!("Неизвестное значение: {value}")),
         None => "Не задано".to_string(),
     };
     let mut items = Vec::with_capacity(options.len() + 1);
-    if !spec.field.required && spec.field.default.is_none() {
+    if clearable {
         items.push(MenuOption {
             label: "Не задано".into(),
             value: None,
-            checked: spec.value.is_none(),
+            checked: value.is_none(),
         });
     }
     for (index, choice) in options.iter().enumerate() {
         items.push(MenuOption {
             label: choice.title.clone().into(),
             value: Some(index),
-            checked: spec.effective() == Some(&choice.value),
+            checked: value == Some(&choice.value),
         });
     }
+    let values: Vec<_> = options.iter().map(|choice| choice.value.clone()).collect();
     let handler = spec.clone();
     select_menu(spec.id("choice"), label, items, move |index, cx| {
         // Resolve the index in this menu's snapshot, never the live schema.
         // select_choice still checks the value against the current options.
-        let FieldKind::Choice(options) = field_kind(&handler.field) else {
-            return;
-        };
-        handler.select_choice(index.map(|ix| options[ix].value.clone()), cx)
+        handler.select_choice(index.map(|ix| values[ix].clone()), cx)
     })
 }
 
@@ -326,18 +331,23 @@ fn checkbox_value(next: Vec<Value>, saved: Option<&Value>) -> Value {
     Value::Array(next)
 }
 
-fn multi_choice(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
-    let selected = spec
-        .effective()
+fn multi_choice(
+    spec: &Rc<FieldSpec>,
+    options: &[ConfigChoice],
+    value: Option<&Value>,
+    default: Option<&Value>,
+) -> AnyElement {
+    let selected = value
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
     // All checkboxes use the same immutable inputs. Titles belong to the labels,
     // not to each retained click handler.
-    let values: Rc<[Value]> = options.iter().map(|choice| choice.value.clone()).collect();
+    let values: Vec<_> = options.iter().map(|choice| choice.value.clone()).collect();
+    let inputs = Rc::new((values, default.cloned()));
     let boxes = options.iter().enumerate().map(|(ix, choice)| {
         let checked = selected.contains(&choice.value);
-        let (handler, values) = (spec.clone(), values.clone());
+        let (handler, inputs) = (spec.clone(), inputs.clone());
         div().min_w_0().max_w_full().child(
             kit::checkbox(hashed_id("multi", &(&spec.path, ix)))
                 .checked(checked)
@@ -345,7 +355,7 @@ fn multi_choice(spec: &Rc<FieldSpec>, options: &[ConfigChoice]) -> AnyElement {
                 .max_w_full()
                 .label(choice.title.clone())
                 .on_click(move |checked, _, cx| {
-                    handler.set_choice(&values, ix, *checked, cx);
+                    handler.set_choice(&inputs.0, inputs.1.as_ref(), ix, *checked, cx);
                 }),
         )
     });

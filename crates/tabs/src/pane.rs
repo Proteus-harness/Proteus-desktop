@@ -66,15 +66,8 @@ impl Pane {
     }
 
     /// Takes a tab out; the previously shown one, else its left neighbor,
-    /// becomes active. Returns whether the tab was pinned.
-    pub(super) fn remove(&mut self, id: &str) -> bool {
-        let Some(ix) = self.position(id) else {
-            return false;
-        };
-        self.remove_at(ix)
-    }
-
-    pub(super) fn remove_at(&mut self, ix: usize) -> bool {
+    /// becomes active. Returns the removed ID and whether it was pinned.
+    pub(super) fn remove_at(&mut self, ix: usize) -> (String, bool) {
         let id = self.tabs.remove(ix);
         let pinned = ix < self.pinned;
         if pinned {
@@ -92,7 +85,7 @@ impl Pane {
                 self.show(&next);
             }
         }
-        pinned
+        (id, pinned)
     }
 
     /// Moves a tab to the end of the pinned tabs, or to the start of the

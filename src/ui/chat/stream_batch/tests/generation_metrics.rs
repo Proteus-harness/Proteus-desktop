@@ -204,14 +204,14 @@ fn burst_updates_are_coalesced_without_delaying_the_transcript() {
     });
     chat.update(&mut app, |chat, cx| {
         chat.apply_batch(
-            vec![
+            ReadyBatch::Many(vec![
                 PumpItem::Event(event(prepare("main"), 100)),
                 PumpItem::Event(output(200, 0, "a")),
                 PumpItem::Event(output(700, 1, "b")),
-            ],
+            ]),
             cx,
         );
-        chat.apply_batch(vec![PumpItem::Event(output(1200, 2, "cd"))], cx);
+        chat.apply_batch(ReadyBatch::One(PumpItem::Event(output(1200, 2, "cd"))), cx);
         assert_eq!(&*chat.session.transcript.entries()[0].text, "abcd");
         assert_eq!(
             chat.session.generation_metrics().unwrap().live_tps,
@@ -227,12 +227,12 @@ fn burst_updates_are_coalesced_without_delaying_the_transcript() {
     assert_eq!(states.get(), 1);
     chat.update(&mut app, |chat, cx| {
         chat.apply_batch(
-            vec![PumpItem::Event(event(
+            ReadyBatch::One(PumpItem::Event(event(
                 Event::ModelResponseReceived {
                     finish_reason: FinishReason::Stop,
                 },
                 1300,
-            ))],
+            ))),
             cx,
         );
         assert_eq!(chat.session.generation_metrics().unwrap().live_tps, None);

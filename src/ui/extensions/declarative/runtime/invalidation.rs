@@ -7,58 +7,37 @@ use crate::declarative::protocol::SurfaceKind;
 use gpui_kit::*;
 
 pub(super) fn broadcast(extension: &str, cx: &mut App) {
-    broadcast_kind(extension, false, cx);
+    broadcast_matching(extension, cx, |surface| surface == SurfaceKind::Content);
 }
 
 pub(super) fn broadcast_surfaces(extension: &str, cx: &mut App) {
-    broadcast_kind(extension, true, cx);
+    broadcast_matching(extension, cx, |surface| {
+        matches!(
+            surface,
+            SurfaceKind::Content
+                | SurfaceKind::Preview
+                | SurfaceKind::Badge
+                | SurfaceKind::Popup
+                | SurfaceKind::Panel
+        )
+    });
 }
 
 pub(super) fn runtimes(extension: &str, cx: &App) -> Vec<Entity<Runtime>> {
     super::super::live_runtimes(Some(extension), cx)
 }
 
-fn broadcast_kind(extension: &str, all: bool, cx: &mut App) {
+fn broadcast_matching(extension: &str, cx: &mut App, include: impl Fn(SurfaceKind) -> bool) {
     // Settings can affect a previously visited row whose content surface is
     // currently unloaded. Active-runtime notifications alone cannot reach it.
     crate::ui::extensions::bump_render_generation(cx);
     crate::ui::chat::invalidate_height_cache();
     for runtime in runtimes(extension, cx) {
-        runtime.update(cx, |runtime, cx| {
-            if all {
-                runtime.invalidate_surfaces(cx)
-            } else {
-                runtime.invalidate_content(cx)
-            }
-        });
+        runtime.update(cx, |runtime, cx| runtime.invalidate_matching(&include, cx));
     }
 }
 
 impl Runtime {
-    pub(super) fn invalidate_content(&mut self, cx: &mut Context<Self>) {
-        self.invalidate_matching(|surface| surface == SurfaceKind::Content, cx);
-    }
-
-    pub(super) fn invalidate_surfaces(&mut self, cx: &mut Context<Self>) {
-        self.invalidate_matching(
-            |surface| {
-                matches!(
-                    surface,
-                    SurfaceKind::Content
-                        | SurfaceKind::Preview
-                        | SurfaceKind::Badge
-                        | SurfaceKind::Popup
-                        | SurfaceKind::Panel
-                )
-            },
-            cx,
-        );
-    }
-
-    pub(super) fn invalidate_preview(&mut self, cx: &mut Context<Self>) {
-        self.invalidate_matching(|surface| surface == SurfaceKind::Preview, cx);
-    }
-
     fn invalidate_matching(
         &mut self,
         include: impl Fn(SurfaceKind) -> bool,

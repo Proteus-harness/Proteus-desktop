@@ -38,14 +38,6 @@ fn with_view(config: Value, run: impl FnOnce(Entity<SettingsView>, &mut App)) {
 fn switch(view: &Entity<SettingsView>, path: FieldPath) -> FieldSpec {
     FieldSpec {
         path,
-        field: ConfigField::new(
-            "freeform",
-            "Свободный формат Codex",
-            "",
-            ConfigValueSchema::Boolean {},
-        )
-        .with_default(false),
-        value: None,
         view: view.downgrade(),
     }
 }
@@ -92,14 +84,11 @@ fn checkbox_membership_revert_restores_the_saved_order_and_omission() {
         with_view(config, |view, cx| {
             let spec = FieldSpec {
                 path: FieldPath::new("tool", "codex_patch", "choices"),
-                field: ConfigField::new("choices", "Choices", "", ConfigValueSchema::Json {})
-                    .with_default(original.clone()),
-                value: None,
                 view: view.downgrade(),
             };
             let options = [json!("x"), json!(4), json!(false)];
-            spec.set_choice(&options, 2, false, cx);
-            spec.set_choice(&options, 2, true, cx);
+            spec.set_choice(&options, Some(&original), 2, false, cx);
+            spec.set_choice(&options, Some(&original), 2, true, cx);
             view.update(cx, |view, _| assert_clean(view));
         });
     }
@@ -130,16 +119,14 @@ fn checkbox_edits_from_the_same_frame_keep_each_others_values() {
                 }),
             },
         );
-        assert!(!crate::ui::settings::tags::is_tag_field(&field));
+        assert!(!field_kind(&field).is_tag_list());
         let spec = FieldSpec {
             path: path.clone(),
-            field,
-            value: Some(json!([1])),
             view: view.downgrade(),
         };
-        spec.set_choice(&options, 1, true, cx);
-        spec.set_choice(&options, 2, true, cx);
-        spec.set_choice(&options, 0, false, cx);
+        spec.set_choice(&options, None, 1, true, cx);
+        spec.set_choice(&options, None, 2, true, cx);
+        spec.set_choice(&options, None, 0, false, cx);
         view.update(cx, |view, _| {
             assert_eq!(view.draft.value(&path), Some(&json!([2, 3])));
             let other = FieldPath::new("tool", "codex_patch", "other");
@@ -158,18 +145,18 @@ fn switch_revert_restores_explicit_and_omitted_defaults_without_reverting_siblin
         with_view(config, |view, cx| {
             let spec = switch(&view, FieldPath::new("tool", "codex_patch", "freeform"));
             let sibling = FieldPath::new("tool", "codex_patch", "reject_self_move");
-            spec.set(Some(json!(true)), cx);
+            spec.set(Some(json!(true)), Some(&json!(false)), cx);
             view.update(cx, |view, _| {
                 assert!(view.dirty());
                 assert_eq!(view.draft.value(&sibling), Some(&json!(false)));
             });
-            spec.set(Some(json!(false)), cx);
+            spec.set(Some(json!(false)), Some(&json!(false)), cx);
             view.update(cx, |view, cx| {
                 assert_clean(view);
                 view.update_draft(cx, |draft| draft.set_value(&sibling, Some(json!(true))));
             });
-            spec.set(Some(json!(true)), cx);
-            spec.set(Some(json!(false)), cx);
+            spec.set(Some(json!(true)), Some(&json!(false)), cx);
+            spec.set(Some(json!(false)), Some(&json!(false)), cx);
             view.update(cx, |view, _| {
                 assert_eq!(
                     view.draft.value(&spec.path),
@@ -202,8 +189,8 @@ fn switch_revert_preserves_saved_empty_ancestors_and_prunes_new_ones() {
                     .child("nested")
                     .child("freeform"),
             );
-            spec.set(Some(json!(true)), cx);
-            spec.set(Some(json!(false)), cx);
+            spec.set(Some(json!(true)), Some(&json!(false)), cx);
+            spec.set(Some(json!(false)), Some(&json!(false)), cx);
             view.update(cx, |view, _| assert_clean(view));
         });
     }
@@ -265,8 +252,6 @@ fn retained_enum_menu_uses_the_current_schema_after_a_save_ack() {
         let path = FieldPath::new("context", "fixture", "group").child("strategy");
         let old_menu = FieldSpec {
             path: path.clone(),
-            field: make_field(&[1, 2, 3], 1),
-            value: Some(json!(2)),
             view: view.downgrade(),
         };
         view.update(cx, |view, cx| {

@@ -5,7 +5,7 @@
 use gpui_kit::*;
 
 use super::super::SettingsView;
-use super::items::Status;
+use super::items::{Status, overview_rows};
 use crate::ui::prefs;
 
 /// The whole page, the search included.
@@ -92,8 +92,14 @@ impl SettingsView {
     /// Moves the selection by `offset` rows; `isize::MIN`/`MAX` jump to the ends.
     /// Zero keeps the current row, or picks the first if focus is entering the list.
     fn step_catalog(&mut self, offset: isize, cx: &mut Context<Self>) {
-        let items = self.catalog_items(&prefs::current(cx).catalogs.installed);
-        let shown = self.catalog_listed(&items);
+        let installed = &prefs::current(cx).catalogs.installed;
+        let shown: Vec<_> = if self.catalog_browsing() {
+            self.filter_catalog_items(self.iter_catalog_items(installed))
+                .collect()
+        } else {
+            let (updates, installed) = overview_rows(self.iter_catalog_items(installed));
+            updates.into_iter().chain(installed).collect()
+        };
         let Some(last) = shown.len().checked_sub(1) else {
             return;
         };

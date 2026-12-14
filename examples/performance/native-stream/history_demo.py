@@ -6,13 +6,12 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
 import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import digest, launched_executable, prepare_output, private_environment, stop_native
+from run import StopSignals, digest, launched_executable, prepare_output, private_environment, stop_native
 from status_demo import delivered, record
 
 REVISION = "synthetic-history-v1"
@@ -112,7 +111,6 @@ def run(args):
     fixture = HistoryFixture(args.output / "workspace", args.output / "session", secrets.token_hex(24),
                              long_tools=args.long_tools, unpaged=args.unpaged, transcript=transcript).start()
     process = None
-    interrupted = False
     state = {"status": "starting", "rows": len(fixture.transcript), "page_rows": PAGE,
              "long_tools": args.long_tools,
              "unpaged": fixture.unpaged,
@@ -120,11 +118,7 @@ def run(args):
              "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
                                ("history_demo.py", "fixture_server.py", "run.py", "status_demo.py")}}
 
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    signals = StopSignals()
     try:
         env = os.environ.copy()
         env.update(private_environment(args.output))
@@ -146,7 +140,7 @@ def run(args):
             state["pid"] = process.pid
             started = time.monotonic()
             last_report = None
-            while not interrupted and not (args.output / "control/stop").exists():
+            while not signals.requested and not (args.output / "control/stop").exists():
                 if fixture.errors:
                     raise RuntimeError("; ".join(fixture.errors))
                 if process.poll() is not None:
@@ -176,8 +170,7 @@ def run(args):
         fixture.close()
         state["fixture_errors"] = fixture.errors
         record(args.output, fixture, state)
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        signals.restore()
 
 
 def main():

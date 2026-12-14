@@ -6,14 +6,14 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
 import subprocess
 import time
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, MESSAGE_ID, SESSION_ID, THREAD_ID, TURN_ID, message
-from run import digest, launched_executable, prepare_output, private_environment, run_cli, save, stop_native
+from run import (StopSignals, digest, launched_executable, prepare_output, private_environment,
+                 run_cli, save, stop_native)
 
 ANSWER = "\n\n".join(
     f"FINISH DEMO · абзац {index + 1}.\n"
@@ -163,13 +163,8 @@ def check_fixture(output, *, completed_plan=False):
 def run_stages(args, fixture, state, started, *, initial_stage, advance, deadline, on_ready=None, renderer=None):
     """Launch once; publish READY and each stage only after its last event reaches the wire."""
     process = None
-    interrupted = False
 
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    signals = StopSignals()
     try:
         env = os.environ.copy()
         env.update(private_environment(args.output))
@@ -183,7 +178,7 @@ def run_stages(args, fixture, state, started, *, initial_stage, advance, deadlin
                                        env=env, stdout=log, stderr=log, start_new_session=True)
             state["pid"] = process.pid
             record(args.output, fixture, state)
-            while not interrupted:
+            while not signals.requested:
                 if fixture.errors:
                     raise RuntimeError("; ".join(fixture.errors))
                 if process.poll() is not None:
@@ -222,8 +217,7 @@ def run_stages(args, fixture, state, started, *, initial_stage, advance, deadlin
             finally:
                 state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
                 record(args.output, fixture, state)
-                for sig, handler in previous.items():
-                    signal.signal(sig, handler)
+                signals.restore()
 
 
 def run(args):

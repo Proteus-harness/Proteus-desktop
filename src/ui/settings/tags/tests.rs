@@ -5,6 +5,7 @@ use gpui_kit::component::input::InputState;
 use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderPlugin, ConfigBuilderPluginExport, ConfigBuilderSnapshot, ConfigBuilderTool,
 };
+use proteus_contracts::domain::ConfigValueSchema;
 use serde_json::json;
 
 #[::core::prelude::v1::test]
@@ -20,7 +21,7 @@ fn multiline_string_array_uses_the_json_editor_instead_of_single_line_tags() {
             }),
         },
     );
-    assert!(!is_tag_field(&field));
+    assert!(!field_kind(&field).is_tag_list());
     assert!(matches!(
         crate::settings::field_kind(&field),
         crate::settings::FieldKind::Text(crate::settings::TextFormat::StringArrayJson)
@@ -106,7 +107,7 @@ fn current(view: &SettingsView, field: &ConfigField) -> Vec<Value> {
 }
 fn apply(view: &mut SettingsView, field: &ConfigField, edit: Edit, cx: &mut Context<SettingsView>) {
     let expected = current(view, field);
-    assert!(view.apply_tag_edit(&path(), field, &expected, edit, cx));
+    assert!(view.apply_tag_edit(&path(), field, Some(&expected), edit, cx));
 }
 fn clean(view: &SettingsView) {
     assert_eq!(view.draft, view.baseline);
@@ -192,7 +193,7 @@ fn default_tag_undo_restores_omission_and_stale_reorder_never_overwrites_newer_e
             let field = field().with_default(json!(["inherited"]));
             let expected = current(view, &field);
             apply(view, &field, Edit::Add(json!("new")), cx);
-            assert!(!view.apply_tag_edit(&path(), &field, &expected, Edit::Remove(0), cx));
+            assert!(!view.apply_tag_edit(&path(), &field, Some(&expected), Edit::Remove(0), cx));
             assert_eq!(
                 current(view, &field),
                 json!(["inherited", "new"]).as_array().unwrap().clone()
@@ -265,7 +266,7 @@ fn suggestions_are_schema_owned_and_never_rewrite_unknown_saved_values() {
             ])),
         },
     );
-    assert!(is_tag_field(&choices));
+    assert!(field_kind(&choices).is_tag_list());
     assert_eq!(values(&choices), ["a", "b"]);
     assert_eq!(added_value(&choices, "Second"), Some(json!("b")));
     assert_eq!(added_value(&choices, "unknown"), Some(json!("unknown")));
@@ -292,7 +293,7 @@ fn suggestions_are_schema_owned_and_never_rewrite_unknown_saved_values() {
             assert!(!view.apply_tag_edit(
                 &path(),
                 &field(),
-                &[],
+                Some(&[]),
                 Edit::Add(json!("replacement")),
                 cx
             ));

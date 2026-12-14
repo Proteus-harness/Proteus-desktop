@@ -108,37 +108,13 @@ impl Draft {
             .try_fold(module, |value, key| value.as_object()?.get(key))
     }
 
-    /// Sets a value, creating the objects on its way; `None` removes it and
-    /// then the nested objects it leaves empty.
+    #[cfg(test)]
     pub fn set_value(&mut self, path: &FieldPath, value: Option<Value>) {
-        let Some((leaf, parents)) = path.keys.split_last() else {
-            return;
-        };
-        match value {
-            Some(value) => {
-                let mut object = self
-                    .config
-                    .entry(path.slot.clone())
-                    .or_default()
-                    .entry(path.module.clone())
-                    .or_insert_with(|| Value::Object(Map::new()));
-                for key in parents {
-                    object = ensure_object(object)
-                        .entry(key.clone())
-                        .or_insert_with(|| Value::Object(Map::new()));
-                }
-                ensure_object(object).insert(leaf.clone(), value);
-            }
-            None => {
-                if let Some(module) = self
-                    .config
-                    .get_mut(&path.slot)
-                    .and_then(|modules| modules.get_mut(&path.module))
-                {
-                    remove_nested(module, &path.keys, None);
-                }
-            }
-        }
+        self.write_value(path, value, &Self::default());
+    }
+
+    pub fn reset_value(&mut self, path: &FieldPath, baseline: &Draft) {
+        self.write_value(path, baseline.value(path).cloned(), baseline);
     }
 
     /// Schema controls compare effective values, but returning to the saved
@@ -157,8 +133,27 @@ impl Draft {
         } else {
             value.filter(|value| Some(value) != default)
         };
-        if value.is_some() {
-            self.set_value(path, value);
+        self.write_value(path, value, baseline);
+    }
+
+    /// Edits and resets prune empty ancestors unless saved explicitly as empty.
+    fn write_value(&mut self, path: &FieldPath, value: Option<Value>, baseline: &Draft) {
+        let Some((leaf, parents)) = path.keys.split_last() else {
+            return;
+        };
+        if let Some(value) = value {
+            let mut object = self
+                .config
+                .entry(path.slot.clone())
+                .or_default()
+                .entry(path.module.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+            for key in parents {
+                object = ensure_object(object)
+                    .entry(key.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
+            }
+            ensure_object(object).insert(leaf.clone(), value);
         } else if let Some(module) = self
             .config
             .get_mut(&path.slot)
@@ -375,22 +370,15 @@ fn ensure_object(value: &mut Value) -> &mut Map<String, Value> {
 /// Removes `keys` under `value`; returns whether the caller should prune the
 /// empty object. Schema edits and their undo retain empty saved ancestors.
 fn remove_nested(value: &mut Value, keys: &[String], baseline: Option<&Value>) -> bool {
-    let Some(object) = value.as_object_mut() else {
+    let (Some(object), Some((key, rest))) = (value.as_object_mut(), keys.split_first()) else {
         return false;
     };
-    match keys {
-        [] => false,
-        [leaf] => {
-            object.remove(leaf);
-            object.is_empty() && !baseline.is_some_and(is_empty_object)
-        }
-        [key, rest @ ..] => {
-            if object.get_mut(key).is_some_and(|child| {
-                remove_nested(child, rest, baseline.and_then(|value| value.get(key)))
-            }) {
-                object.remove(key);
-            }
-            object.is_empty() && !baseline.is_some_and(is_empty_object)
-        }
+    if rest.is_empty()
+        || object.get_mut(key).is_some_and(|child| {
+            remove_nested(child, rest, baseline.and_then(|value| value.get(key)))
+        })
+    {
+        object.remove(key);
     }
+    object.is_empty() && !baseline.is_some_and(is_empty_object)
 }

@@ -10,6 +10,7 @@ use proteus_contracts::domain::{ConfigField, ConfigValueSchema, ModuleConfigSche
 use serde_json::Value;
 
 use super::draft::{Area, Draft};
+use super::models::ModelTarget;
 
 pub const MODEL_SLOT: &str = "model";
 pub const HOOK_SLOT: &str = "hook";
@@ -18,18 +19,6 @@ pub const CONTEXT_SLOT: &str = "context";
 pub const CONTEXT_PROVIDER_SLOT: &str = "context_provider";
 pub const POLICY_SLOT: &str = "policy";
 pub const SESSION_STORAGE_SLOT: &str = "session_storage";
-
-/// Select-one slots accounted for by the fixed page list.
-const KNOWN_SLOTS: [&str; 8] = [
-    "workflow",
-    CONTEXT_SLOT,
-    CONTEXT_PROVIDER_SLOT,
-    MODEL_SLOT,
-    POLICY_SLOT,
-    HOOK_SLOT,
-    TOOL_SLOT,
-    SESSION_STORAGE_SLOT,
-];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PageId {
@@ -113,30 +102,35 @@ pub fn slot_title(snapshot: &ConfigBuilderSnapshot, slot: &str) -> String {
         .unwrap_or_else(|| slot.to_string())
 }
 
-/// Core slots with dedicated settings pages. Search must still visit the
-/// policy implementation even though its page belongs to the profile group.
-pub fn slot_pages(snapshot: Option<&ConfigBuilderSnapshot>) -> Vec<PageId> {
-    let mut pages = [
+/// Slot IDs underlying the fixed pages, then any additional implementations
+/// in the order supplied by the profile. The other three slots are displayed
+/// by Providers, Context and Tools instead of creating new pages here.
+pub(crate) fn ordered_page_slots(
+    snapshot: Option<&ConfigBuilderSnapshot>,
+) -> impl Iterator<Item = &str> {
+    let fixed = [
         "workflow",
         CONTEXT_SLOT,
         POLICY_SLOT,
         HOOK_SLOT,
         SESSION_STORAGE_SLOT,
-    ]
-    .map(slot_page)
-    .to_vec();
-    let mut unknown: Vec<&ConfigBuilderSlot> = snapshot
+    ];
+    let mut extra: Vec<_> = snapshot
         .into_iter()
         .flat_map(|snapshot| &snapshot.slots)
-        .filter(|slot| !KNOWN_SLOTS.contains(&slot.id.as_str()))
+        .filter(|slot| {
+            let id = slot.id.as_str();
+            !fixed.contains(&id) && !matches!(id, MODEL_SLOT | CONTEXT_PROVIDER_SLOT | TOOL_SLOT)
+        })
         .collect();
-    unknown.sort_by_key(|slot| slot.order);
-    pages.extend(
-        unknown
-            .into_iter()
-            .map(|slot| PageId::Slot(slot.id.clone())),
-    );
-    pages
+    extra.sort_by_key(|slot| slot.order);
+    fixed
+        .into_iter()
+        .chain(extra.into_iter().map(|slot| slot.id.as_str()))
+}
+
+pub fn slot_pages(snapshot: Option<&ConfigBuilderSnapshot>) -> Vec<PageId> {
+    ordered_page_slots(snapshot).map(slot_page).collect()
 }
 
 /// Shared display order for the sidebar, keyboard navigation and search.
@@ -284,8 +278,6 @@ pub fn area_page(area: &Area) -> PageId {
         Area::Mcp => PageId::Mcp,
         Area::Skills => PageId::Skills,
         Area::Packages => PageId::Packages,
-        // Tool pack parameters are edited with their packs.
-        Area::Slot(slot) if slot == TOOL_SLOT => PageId::Tools,
         Area::Slot(slot) => slot_page(slot),
     }
 }
@@ -410,22 +402,6 @@ pub fn module_info<'a>(
         })
 }
 
-/// Connection used by the selected named preset; aliases are not providers.
-pub fn model_module(snapshot: &ConfigBuilderSnapshot, draft: &Draft) -> Option<String> {
-    draft
-        .model
-        .as_ref()
-        .and_then(|name| draft.models.get(name))
-        .map(|model| model.provider.clone())
-        .or_else(|| {
-            snapshot
-                .model_modules
-                .iter()
-                .find(|module| module.active)
-                .map(|module| module.id.clone())
-        })
-}
-
 pub fn selected_module<'a>(
     snapshot: &'a ConfigBuilderSnapshot,
     draft: &'a Draft,
@@ -445,7 +421,15 @@ pub fn export_selected(
     export: &ConfigBuilderPluginExport,
 ) -> bool {
     match export.slot.as_str() {
-        MODEL_SLOT => model_module(snapshot, draft).as_deref() == Some(export.id.as_str()),
+        // A preset selects its provider, not the preset name or the live chat model.
+        MODEL_SLOT => match ModelTarget::Root.configured(draft) {
+            Some(model) => model.provider == export.id,
+            None => snapshot
+                .model_modules
+                .iter()
+                .find(|module| module.active)
+                .is_some_and(|module| module.id == export.id),
+        },
         HOOK_SLOT => draft.hooks.contains(&export.id),
         TOOL_SLOT | CONTEXT_PROVIDER_SLOT => export.active,
         slot => selected_module(snapshot, draft, slot) == Some(export.id.as_str()),
@@ -457,6 +441,18 @@ pub fn find_tool<'a>(
     name: &str,
 ) -> Option<&'a ConfigBuilderTool> {
     snapshot.tools.iter().find(|tool| tool.name == name)
+}
+
+/// Use this component's first matching export, even when its description is absent.
+pub fn pack_description<'a>(
+    plugin: &'a ConfigBuilderPlugin,
+    pack: &ConfigBuilderToolPack,
+) -> Option<&'a str> {
+    plugin
+        .exports
+        .iter()
+        .find(|export| export.slot == TOOL_SLOT && export.id == pack.id)
+        .and_then(|export| export.description.as_deref())
 }
 
 /// The single pack that actually displays a known tool. Explicit ownership

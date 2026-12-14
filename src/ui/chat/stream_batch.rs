@@ -2,8 +2,17 @@
 use crate::connection::PumpItem;
 use crate::transcript::TextRun;
 
-// Match the startup fold's event-count budget. This is not a payload-byte budget.
+// One event-count budget for startup and live feeds. This is not a payload-byte budget.
 const MAX_READY_EVENTS: usize = 256;
+
+/// Fold a ready baseline before first paint, without waiting for the first
+/// item. Leave overflow in the same receiver for the live pump.
+pub(super) fn initial_batch(events: &async_channel::Receiver<PumpItem>) -> ReadyBatch {
+    match events.try_recv() {
+        Ok(first) => ready_batch(first, events),
+        Err(_) => ReadyBatch::Many(Vec::new()),
+    }
+}
 
 pub(super) fn ready_batch(
     first: PumpItem,
@@ -47,12 +56,6 @@ pub(super) enum BatchItem {
 pub(super) enum ReadyBatch {
     One(PumpItem),
     Many(Vec<PumpItem>),
-}
-
-impl From<Vec<PumpItem>> for ReadyBatch {
-    fn from(items: Vec<PumpItem>) -> Self {
-        Self::Many(items)
-    }
 }
 
 impl ReadyBatch {

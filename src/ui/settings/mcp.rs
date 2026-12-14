@@ -6,6 +6,7 @@ use crate::ui::kit::ButtonLabel as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use proteus_contracts::app_protocol::addons::AppMcpServerState;
 
 use super::addons::AddonsState;
 use super::mcp_editors::McpForm;
@@ -33,19 +34,21 @@ pub(super) fn mcp_advanced_key(server: &str) -> String {
 impl SettingsView {
     pub(super) fn mcp_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut parts: Vec<AnyElement> = self.addons_notice(cx).into_iter().collect();
-        let servers = mcp_servers(&self.draft, self.addons());
-        if servers.is_empty() && matches!(self.addons, AddonsState::Loading { .. }) {
-            return parts;
-        }
         let problems = std::cell::OnceCell::new();
         let mut enabled = 0;
-        let mut rows = Vec::with_capacity(servers.len().max(1));
-        for server in &servers {
-            let on = self.draft.mcp_enabled(server.name);
+        let servers = mcp_servers(&self.draft, self.addons());
+        let mut rows = Vec::with_capacity(servers.size_hint().0.max(1));
+        for server in servers {
+            let (name, _) = server.label();
+            let on = self.draft.mcp_enabled(name);
             enabled += usize::from(on);
             rows.push(self.mcp_row(server, on, &problems, cx));
         }
+        let count = rows.len();
         if rows.is_empty() {
+            if matches!(self.addons, AddonsState::Loading { .. }) {
+                return parts;
+            }
             rows.push(
                 note(
                     "Серверов нет. Добавьте свой сервер или подключите пакет в разделе «Пакеты».",
@@ -63,7 +66,7 @@ impl SettingsView {
             .on_click(cx.listener(|this, _, _, cx| this.add_mcp_server(cx)));
         parts.push(
             section(
-                if servers.len() > 1 {format!("Серверы · {enabled} из {}", servers.len())} else {"Серверы".into()},
+                if count > 1 {format!("Серверы · {enabled} из {count}")} else {"Серверы".into()},
                 Some(
                     "Включённый сервер запускается при сборке агента и отдаёт ему свои инструменты."
                         .into(),
@@ -92,31 +95,37 @@ impl SettingsView {
 
     fn mcp_row(
         &self,
-        server: &McpServer,
+        server: McpServer,
         on: bool,
         diagnostics: &std::cell::OnceCell<Vec<McpProblem>>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let key = mcp_key(server.name);
+        let (server_name, package) = server.label();
+        let state = server.state(self.addons());
+        let configured = match server {
+            McpServer::Profile(ix, entry) => Some((ix, entry)),
+            McpServer::Package(..) => None,
+        };
+        let key = mcp_key(server_name);
         let open = self.is_open(&key);
         let problems = || diagnostics.get_or_init(|| mcp_problems(&self.draft, self.addons()));
-        let changed = on != self.baseline.mcp_enabled(server.name)
-            || server.configured.is_some_and(|(ix, configured)| {
+        let changed = on != self.baseline.mcp_enabled(server_name)
+            || configured.is_some_and(|(ix, configured)| {
                 self.draft.mcp_baseline(&self.baseline, ix) != Some(configured)
             });
-        let origin = match (server.configured, server.package) {
+        let origin = match (configured, package) {
             (Some(_), _) => "профиль".to_string(),
             (None, Some(package)) => format!("пакет {package}"),
             (None, None) => "пакет".to_string(),
         };
         let mut chips = vec![chip(origin, Tone::Muted, cx)];
-        if server.configured.is_some_and(|(ix, _)| {
+        if configured.is_some_and(|(ix, _)| {
             self.editors.mcp.get(&ix).is_some_and(McpForm::has_errors)
                 || problems().iter().any(|problem| problem.index == ix)
         }) {
             chips.push(chip("нужно исправить", Tone::Danger, cx));
         }
-        match server.state {
+        match state {
             Some(state) if state.error.is_some() => chips.push(chip("ошибка", Tone::Danger, cx)),
             Some(state) if state.enabled => chips.push(chip(
                 plural(
@@ -129,8 +138,8 @@ impl SettingsView {
                 cx,
             )),
             // Off in the saved assembly though the profile allows it.
-            Some(_) if self.baseline.mcp_enabled(server.name) => chips.push(chip(
-                server.package.map_or("не запущен".to_string(), |package| {
+            Some(_) if self.baseline.mcp_enabled(server_name) => chips.push(chip(
+                package.map_or("не запущен".to_string(), |package| {
                     format!("пакет {package} выключен")
                 }),
                 Tone::Warning,
@@ -143,13 +152,13 @@ impl SettingsView {
             open,
             div().flex_1().min_w_0().child(crate::ui::fade::caption(
                 hashed_id("mcp-name", &key),
-                server.name.to_string(),
+                server_name.to_string(),
             )),
             changed,
             Self::toggler(key.clone(), cx),
             cx,
         );
-        let name = server.name.to_string();
+        let name = server_name.to_string();
         let switch = kit::switch(hashed_id("mcp-switch", &key))
             .checked(on)
             .hint(
@@ -168,21 +177,25 @@ impl SettingsView {
         // The whole row is one hover target, so the switch sits inside it.
         let header = line.children(chips).child(switch);
         let content = self.reveal(&key, cx, || {
-            let form = server
-                .configured
-                .map(|(ix, entry)| self.mcp_form(ix, entry, problems(), cx));
-            self.mcp_details(server, v_flex().children(form), cx)
+            let form = configured.map(|(ix, entry)| self.mcp_form(ix, entry, problems(), cx));
+            self.mcp_details(state, configured.is_some(), v_flex().children(form), cx)
         });
         nested_group(
-            self.spotted(&spot::mcp(server.name), header.into_any_element(), cx),
+            self.spotted(&spot::mcp(server_name), header.into_any_element(), cx),
             content,
             cx,
         )
     }
 
-    fn mcp_details(&self, server: &McpServer, mut content: Div, cx: &Context<Self>) -> AnyElement {
+    fn mcp_details(
+        &self,
+        state: Option<&AppMcpServerState>,
+        configured: bool,
+        mut content: Div,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
-        let Some(state) = server.state else {
+        let Some(state) = state else {
             return content.into_any_element();
         };
         if let Some(error) = &state.error {
@@ -201,7 +214,7 @@ impl SettingsView {
             ));
         } else if state.tools.is_empty() {
             content = content.child(note("Сервер не сообщил инструментов.", cx));
-        } else if server.configured.is_some() {
+        } else if configured {
             content = content.child(
                 div()
                     .px_4()

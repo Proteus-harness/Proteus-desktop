@@ -110,6 +110,27 @@ def launched_executable(pid):
             "executable_verified_at_ns": time.monotonic_ns()}
 
 
+class StopSignals:
+    """Request a stop per run; let each runner keep its own teardown order."""
+
+    def __init__(self):
+        self.requested = False
+
+        def request(_signum, _frame):
+            self.requested = True
+
+        self._previous = {sig: signal.signal(sig, request) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def restore_steps(self):
+        # Sampled runs record both errors independently and still publish receipts.
+        return [(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
+                for sig, handler in self._previous.items()]
+
+    def restore(self):
+        for _, restore in self.restore_steps():
+            restore()
+
+
 def stop_native(process):
     # Attach mode with an empty extension directory launches no backend/worker.
     for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -125,11 +146,33 @@ def stop_native(process):
     raise RuntimeError("Native process did not exit")
 
 
+def hold_parser(description, native_help):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--native", type=Path, help=native_help)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument("--check-fixture", action="store_true")
+    return parser
+
+
+def prepare_hold(parser, *, max_timeout, scenario_dirs):
+    """Validate even smoke runs before reserving their output directory."""
+    args = parser.parse_args()
+    if not 10 <= args.timeout <= max_timeout:
+        parser.error(f"--timeout must be between 10 and {max_timeout} seconds")
+    if args.native:
+        args.native = args.native.resolve(strict=True)
+        if not os.access(args.native, os.X_OK):
+            parser.error("--native must be executable")
+    args.output = args.output.resolve()
+    prepare_output(args.output, scenario_dirs=scenario_dirs)
+    return args
+
+
 def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructions=None):
     """Serve a readonly demo, optionally launch Native, and keep its audit on failure."""
     process = None
     started = time.monotonic()
-    interrupted = False
     env = private_environment(args.output)
     argv = ([str(args.native), fixture.workspace, "--origin", fixture.origin,
              "--token", fixture.token] if args.native else None)
@@ -141,11 +184,7 @@ def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructi
              "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in
                                (script, "fixture_server.py", "run.py")}}
 
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    signals = StopSignals()
     try:
         if argv:
             with (args.output / "native.log").open("w") as log:
@@ -157,7 +196,7 @@ def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructi
         if instructions is not None:
             serving["instructions"] = instructions
         print("SERVING " + json.dumps(serving), flush=True)
-        while not interrupted and not (args.output / "control/stop").exists():
+        while not signals.requested and not (args.output / "control/stop").exists():
             if process and process.poll() is not None:
                 raise RuntimeError(f"Native exited early ({process.returncode}); see native.log")
             if time.monotonic() - started > args.timeout:
@@ -184,8 +223,7 @@ def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructi
             save(args.output / "trace.json", fixture.trace)
             state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
             save(args.output / "state.json", state)
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+            signals.restore()
 
 
 def close_fixture(fixture):
@@ -193,6 +231,33 @@ def close_fixture(fixture):
         fixture.server.server_close()
     else:
         fixture.close()
+
+
+def reap_adopted(owner, *, parse_all):
+    """After Native exits, stop/reap only children adopted by this fixture."""
+    reaped, deadline = [], time.monotonic() + 4
+    while True:
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return reaped
+            if not pid:
+                break
+            reaped.append({"pid": pid, "wait_status": status})
+        children = Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children").read_text().split()
+        pids = map(int, children)
+        # SVG parses the whole list first; Terminal handles one child at a time.
+        if parse_all:
+            pids = list(pids)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL if time.monotonic() > deadline - 2 else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Owned {owner} children did not reap")
+        time.sleep(.02)
 
 
 def teardown(state, steps):
@@ -211,7 +276,6 @@ def teardown(state, steps):
 def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_receipts=None, reaper=None):
     """Own the sampled child from launch to final report, even on partial startup."""
     process = tree = recorder = None
-    interrupted = False
 
     def record(*, strict=True):
         with fixture.lock:
@@ -221,11 +285,7 @@ def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_rec
             update_receipts(strict)
         save(args.output / "state.json", state)
 
-    def on_signal(_signal, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    signals = StopSignals()
     try:
         if reaper is not None:
             enable, reap = reaper
@@ -244,7 +304,7 @@ def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_rec
         recorder.mark("startup")
         record()
         print("STARTED " + json.dumps({"pid": process.pid, "output": str(args.output)}), flush=True)
-        while not interrupted and not (args.output / "control/stop").exists():
+        while not signals.requested and not (args.output / "control/stop").exists():
             if fixture.errors:
                 raise RuntimeError("; ".join(fixture.errors))
             tick(process, recorder)
@@ -266,8 +326,7 @@ def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_rec
                           ("tree_totals", lambda: state.update(tree_totals=tree.totals()))])
         teardown(state, steps + [
             ("fixture_close", lambda: close_fixture(fixture)),
-            *[(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
-              for sig, handler in previous.items()],
+            *signals.restore_steps(),
             ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
             ("state_receipt", lambda: record(strict=False)),
             ("report_receipt", lambda: save(args.output / "report.json", state)),
@@ -348,14 +407,8 @@ def run(args):
                                Path(__file__).parent.glob("*.py")},
              "timeout_s": args.timeout, "events_written": 0}
     started = time.monotonic()
-    interrupted = False
 
-    def on_signal(_signum, _frame):
-        nonlocal interrupted
-        interrupted = True
-
-    previous_handlers = {sig: signal.signal(sig, on_signal)
-                         for sig in (signal.SIGINT, signal.SIGTERM)}
+    signals = StopSignals()
     try:
         env = os.environ.copy()
         env.update(private)
@@ -367,7 +420,7 @@ def run(args):
             state["pid"] = process.pid
             save(args.output / "state.json", state)
             next_stage = 0
-            while not interrupted:
+            while not signals.requested:
                 if fixture.errors:
                     raise RuntimeError("; ".join(fixture.errors))
                 if process.poll() is not None:
@@ -398,7 +451,7 @@ def run(args):
                                               for row in fixture.trace)
                             if written:
                                 break
-                            if interrupted or fixture.errors or time.monotonic() > until:
+                            if signals.requested or fixture.errors or time.monotonic() > until:
                                 raise TimeoutError("Stage SSE delivery did not finish")
                             time.sleep(.02)
                         state["stage"] = stage
@@ -427,8 +480,7 @@ def run(args):
             with fixture.lock:
                 save(args.output / "trace.json", fixture.trace)
             save(args.output / "state.json", state)
-            for sig, handler in previous_handlers.items():
-                signal.signal(sig, handler)
+            signals.restore()
 
 
 def main():

@@ -10,7 +10,7 @@ use std::{
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use proteus_contracts::domain::ConfigField;
+use proteus_contracts::domain::{ConfigField, ModuleConfigSchema};
 use serde_json::Value;
 
 use super::mcp_editors::McpForm;
@@ -18,7 +18,7 @@ use super::widgets::{SHORT_INPUT_WIDTH, disclosure, hashed_id};
 use super::{LoadState, SettingsView};
 use crate::settings::catalog::{
     self, CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PageId,
-    TOOL_SLOT, editable_field, editable_fields, module_info,
+    TOOL_SLOT, editable_field, editable_fields, editable_params, module_info,
 };
 use crate::settings::{
     Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text,
@@ -375,10 +375,9 @@ impl SettingsView {
     pub(super) fn is_json(&self, slot: &str, module: &str) -> bool {
         self.json.contains(&module_key(slot, module))
             || self
-                .snapshot()
-                .and_then(|snapshot| module_info(snapshot, slot, module))
-                .and_then(|info| info.schema)
-                .is_none_or(|schema| !editable_fields(&schema.fields))
+                .parameter_schema(slot, module)
+                .and_then(form_fields)
+                .is_none()
     }
 
     pub(super) fn prepare_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -392,19 +391,18 @@ impl SettingsView {
         if self.page == PageId::Mcp {
             self.prepare_mcp_forms(window, cx);
         }
-        for (slot, module) in self.visible_modules() {
-            if !self.has_params(&slot, &module) {
-                continue;
-            }
-            if self.is_json(&slot, &module) {
-                self.ensure_json(&slot, &module, window, cx);
-                continue;
-            }
+        for key in self.visible_modules() {
+            let (slot, module) = &key;
             let LoadState::Ready(snapshot) = &self.state else {
                 continue;
             };
-            let Some(schema) = module_info(snapshot, &slot, &module).and_then(|info| info.schema)
-            else {
+            let form = module_info(snapshot, slot, module)
+                .and_then(|info| info.schema)
+                .and_then(form_fields);
+            let Some(fields) = form.filter(|_| !self.json.contains(&key)) else {
+                if form.is_some() || editable_params(None, self.draft.module_config(slot, module)) {
+                    self.ensure_json(slot, module, window, cx);
+                }
                 continue;
             };
             let mut prepare = |path, format, field, tags: bool| {
@@ -419,9 +417,9 @@ impl SettingsView {
                     Self::create_field(&self.draft, entry.key(), field, format, tags, window, cx);
                 entry.insert_entry(field);
             };
-            for field in &schema.fields {
+            for field in fields {
                 text_leaves(
-                    FieldPath::new(&slot, &module, &field.key),
+                    FieldPath::new(slot, module, &field.key),
                     field,
                     &mut prepare,
                 );
@@ -636,14 +634,13 @@ impl SettingsView {
         self.editors
             .fields
             .retain(|editor, _| !editor.starts_with(path));
-        self.draft.edit_value(
-            path,
-            self.baseline.value(path).cloned(),
-            None,
-            &self.baseline,
-        );
+        self.draft.reset_value(path, &self.baseline);
         self.draft_changed(cx);
     }
+}
+
+pub(super) fn form_fields(schema: &ModuleConfigSchema) -> Option<&[ConfigField]> {
+    editable_fields(&schema.fields).then_some(&schema.fields)
 }
 
 /// Visit the text controls in display order without preparing their values.
@@ -655,11 +652,8 @@ fn text_leaves<'a>(
     if !editable_field(field) {
         return;
     }
-    if super::tags::is_tag_field(field) {
-        visit(path, TextFormat::Lines, field, true);
-        return;
-    }
     match field_kind(field) {
+        kind if kind.is_tag_list() => visit(path, TextFormat::Lines, field, true),
         FieldKind::Text(format) => visit(path, format, field, false),
         FieldKind::Group(fields) => {
             for child in fields {
