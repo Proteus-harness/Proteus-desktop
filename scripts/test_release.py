@@ -546,6 +546,8 @@ class ReleaseSourcesTests(unittest.TestCase):
         self.assertEqual(list(target.parent.glob(".source-archive.*")), [])
 
     def release_assets_fixture(self):
+        # This fixture deliberately represents the portable as opaque bytes.
+        self.split_release = self.enterContext(patch.object(release, "split_release"))
         self.symbols, self.symbol_id = self.debug_fixture()
         build = self.desktop / "build"
         (build / "Proteus/share/licenses").mkdir(parents=True)
@@ -596,6 +598,11 @@ class ReleaseSourcesTests(unittest.TestCase):
         self.assertEqual(read_version.call_count, 2)  # entry and immediately before publish
         self.assertTrue(all(args == (self.desktop,) for args, _ in read_version.call_args_list))
         distribution = archive.parent / "release"
+        self.split_release.assert_called_once()
+        staged, parent, version = self.split_release.call_args.args
+        self.assertEqual((staged, version), (parent / archive.name, record["version"]))
+        self.assertEqual((distribution / "install.py").read_bytes(),
+                         Path(__file__).with_name("install.py").read_bytes())
         source_archive = distribution / f"Proteus-{record['version']}-sources.tar.gz"
         with tarfile.open(source_archive) as sources:
             self.assertIn("sources/Proteus-core/LICENSE", sources.getnames())

@@ -147,6 +147,8 @@ jobs:
         run: python3 scripts/release.py smoke
       - name: Package exact sources, debug symbols, provenance, notices and checksums
         run: python3 scripts/release.py assets
+      - name: Install Desktop and CLI from the staged release in clean homes
+        run: python3 scripts/smoke_install.py build/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x86_64-release
@@ -192,9 +194,16 @@ jobs:
           (cd release && sha256sum -- "${assets[@]#release/}") | diff -u "$sums" -
           cat > release-notes.md <<'NOTES'
           Предварительный выпуск Proteus для Linux x86_64.
-          Распакуйте архив и запустите `Proteus/proteus-native`.
+          Скачайте `install.py`, `SHA256SUMS` и один архив Linux x86_64.
+          Для Desktop выберите `Proteus-<версия>-linux-x86_64.tar.gz`, для терминала —
+          `Proteus-cli-<версия>-linux-x86_64.tar.gz`.
 
-          В комплекте Desktop, терминальный клиент на Rust, Core, профили, модули и расширения.
+          В папке загрузки выполните `python3 install.py --archive <архив>`.
+          Для терминального архива добавьте `--cli`.
+          Дальше доступны `proteus update --check`, `proteus update` и `proteus rollback`.
+          Архивы `Proteus-module-*` скачивает каталог, вручную устанавливать их не нужно.
+
+          Полная поставка включает Desktop, терминальный клиент на Rust, Core, профили, модули и расширения.
 
           Обновляйте весь комплект вместе. Модули и расширения из альфа-сборок
           используют прежний протокол и требуют обновления. Перед первым запуском

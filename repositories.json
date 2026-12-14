@@ -15,7 +15,7 @@
   },
   "extensions": {
     "url": "https://github.com/Proteus-harness/Proteus-desktop-extensions.git",
-    "rev": "87f3d1b3aa4a4e35d20f67c2383dace8fb9aaa79",
+    "rev": "a9a1b478530104319ee2ade4dd09c912d23bab68",
     "env": "PROTEUS_EXTENSIONS_SOURCE",
     "local": "../Proteus-desktop-extensions",
     "marker": "package.py"

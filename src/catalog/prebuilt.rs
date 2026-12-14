@@ -1,5 +1,5 @@
-//! Official modules travel inside one Linux release. Reuse the installed
-//! bundle first. A different release is downloaded once for all its modules.
+//! Prefer the installed bundle, then the matching standalone release asset.
+//! Older releases only published the complete Linux archive.
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -44,7 +44,7 @@ pub fn prepare(locations: &Locations, entry: &Entry) -> Result<Contents> {
         "Для этой системы нет готовой сборки. Исходники доступны в карточке модуля."
     );
     let cache = locations.cache.join("releases");
-    let file = release(&cache, &version.to_string())
+    let file = release(&cache, &version.to_string(), &entry.id)
         .with_context(|| format!("Не удалось получить готовую поставку {version}. Обновите источники или скачайте исходники из карточки."))?;
     Contents::release_module(file, &entry.id)
 }
@@ -67,14 +67,29 @@ fn bundled(root: &Path, entry: &Entry) -> Result<Option<Contents>> {
 
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 
-fn checksum(text: &str, name: &str) -> Result<String> {
-    text.lines()
-        .find_map(|line| {
-            let (digest, file) = line.split_once("  ")?;
-            (file == name && digest.len() == 64 && digest.bytes().all(|ch| ch.is_ascii_hexdigit()))
-                .then(|| digest.to_ascii_lowercase())
-        })
-        .context("В SHA256SUMS нет нужного архива")
+fn asset(sums: &str, version: &str, id: &str) -> Result<(String, String)> {
+    // Only legacy releases may use the full archive. A missing module or
+    // invalid checksum in a split release must fail without a second download.
+    let prefix = if sums.contains("Proteus-module-") {
+        format!("Proteus-module-{id}")
+    } else {
+        "Proteus".into()
+    };
+    let name = format!("{prefix}-{version}-linux-x86_64.tar.gz");
+    let mut entries = sums.lines().filter_map(|line| {
+        let (digest, file) = line.split_once("  ")?;
+        (file == name).then_some(digest)
+    });
+    let digest = entries
+        .next()
+        .with_context(|| format!("В SHA256SUMS нет {name}"))?;
+    ensure!(
+        entries.next().is_none()
+            && digest.len() == 64
+            && digest.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Неверная контрольная сумма {name} в SHA256SUMS"
+    );
+    Ok((name, digest.to_ascii_lowercase()))
 }
 
 fn verified(file: &mut fs::File, expected: &str) -> Result<bool> {
@@ -89,8 +104,7 @@ fn verified(file: &mut fs::File, expected: &str) -> Result<bool> {
     Ok(format!("{:x}", hash.finalize()) == expected)
 }
 
-fn release(cache: &Path, version: &str) -> Result<fs::File> {
-    let name = format!("Proteus-{version}-linux-x86_64.tar.gz");
+fn release(cache: &Path, version: &str, id: &str) -> Result<fs::File> {
     let base =
         format!("https://github.com/Proteus-harness/Proteus-desktop/releases/download/v{version}");
     let client: ureq::Agent = ureq::Agent::config_builder()
@@ -106,26 +120,37 @@ fn release(cache: &Path, version: &str) -> Result<fs::File> {
         .into_with_config()
         .limit(64 * 1024)
         .read_to_string()?;
-    let expected = checksum(&sums, &name)?;
+    let (name, expected) = asset(&sums, version, id)?;
+    cached(cache, &name, &expected, || {
+        Ok(client
+            .get(format!("{base}/{name}"))
+            .call()?
+            .into_body()
+            .into_reader())
+    })
+}
+
+fn cached<R: Read>(
+    cache: &Path,
+    name: &str,
+    expected: &str,
+    fetch: impl FnOnce() -> Result<R>,
+) -> Result<fs::File> {
     fs::create_dir_all(cache)?;
-    let archive = cache.join(&name);
+    let archive = cache.join(name);
     if let Ok(mut file) = fs::File::open(&archive)
-        && verified(&mut file, &expected)?
+        && verified(&mut file, expected)?
     {
         return Ok(file);
     }
     let mut download = tempfile::NamedTempFile::new_in(cache)?;
-    let mut body = client
-        .get(format!("{base}/{name}"))
-        .call()?
-        .into_body()
-        .into_reader();
+    let mut body = fetch()?;
     let len = io::copy(
         &mut body.by_ref().take(MAX_DOWNLOAD + 1),
         download.as_file_mut(),
     )?;
     ensure!(
-        len <= MAX_DOWNLOAD && verified(download.as_file_mut(), &expected)?,
+        len <= MAX_DOWNLOAD && verified(download.as_file_mut(), expected)?,
         "Контрольная сумма архива Proteus не совпала с SHA256SUMS"
     );
     Ok(download.persist(archive)?)
@@ -134,7 +159,6 @@ fn release(cache: &Path, version: &str) -> Result<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn index_entry() -> Entry {
         serde_json::from_value(serde_json::json!({
@@ -155,15 +179,39 @@ mod tests {
     }
 
     #[test]
-    fn checksum_is_for_the_exact_archive_and_cache_bytes() {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"test").unwrap();
+    fn matching_module_takes_priority_over_legacy_archive() {
+        let full = "Proteus-0.2.0-linux-x86_64.tar.gz";
+        let module = "Proteus-module-hook-pack-0.2.0-linux-x86_64.tar.gz";
+        let digest = "a".repeat(64);
+        let legacy = format!("{}  {full}\n", "0".repeat(64));
+        let select = |list: &str| asset(list, "0.2.0", "hook-pack");
+        assert_eq!(select(&legacy).unwrap().0, full);
+        assert!(select(&legacy.replace(full, "debug.tar.gz")).is_err());
+        let sums = format!("{legacy}{digest}  {module}\n");
+        assert_eq!(select(&sums).unwrap(), (module.into(), digest));
+        assert!(select(&format!("{legacy}bad  {module}")).is_err());
+        assert!(select(&sums.repeat(2)).is_err());
+        assert!(asset(&sums, "0.2.1", "hook-pack").is_err());
+        assert!(asset(&sums, "0.2.0", "missing").is_err());
+    }
+
+    #[test]
+    fn module_cache_verifies_downloads_and_rechecks_existing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = "Proteus-module-hook-pack-0.2.0-linux-x86_64.tar.gz";
         let digest = format!("{:x}", Sha256::digest(b"test"));
-        let list = format!("{}  debug.tar.gz\n{digest}  linux.tar.gz\n", "0".repeat(64));
-        assert!(checksum(&list, "unknown").is_err());
-        assert!(verified(&mut file, &checksum(&list, "linux.tar.gz").unwrap()).unwrap());
-        file.write_all(b"changed").unwrap();
-        assert!(!verified(&mut file, &digest).unwrap());
+        let path = temp.path().join(name);
+        let get = |bytes: &'static [u8]| cached(temp.path(), name, &digest, || Ok(bytes));
+        assert!(get(b"wrong").is_err());
+        assert!(!path.exists());
+        get(b"test").unwrap();
+        let mut hit = cached::<&[u8]>(temp.path(), name, &digest, || panic!("cache miss")).unwrap();
+        let mut data = String::new();
+        hit.read_to_string(&mut data).unwrap();
+        assert_eq!(data, "test");
+        fs::write(&path, b"changed").unwrap();
+        get(b"test").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"test");
     }
 
     #[test]
@@ -207,7 +255,7 @@ mod tests {
 #[ignore = "downloads the public Linux 0.2.0 release in an isolated directory"]
 fn published_archive_supplies_a_module_without_compiling() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let file = release(temp.path(), "0.2.0")?;
+    let file = release(temp.path(), "0.2.0", "hook-pack")?;
     let files = Contents::release_module(file, "hook-pack")?;
     let manifest: super::connections::ModuleManifest =
         serde_json::from_str(files.text("share/modules/hook-pack/module.json")?)?;

@@ -54,6 +54,7 @@ class ReleaseAssetMetadataTests(unittest.TestCase):
 
         with (
             self.pinned_sources,
+            patch.object(release, "split_release"),
             patch.object(release, "source_archive", side_effect=export) as export_sources,
             patch.object(release_symbols, "build_id", return_value=identifier),
             patch("subprocess.Popen", side_effect=AssertionError("unexpected subprocess")),

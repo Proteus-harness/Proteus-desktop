@@ -20,6 +20,7 @@ from package_publication import publish, update_lock
 from portable_tui import prepare_tui
 from release_archive import linux_archive_stem, normalize_member, open_archive
 from release_metadata import manifest, package_version, version, worktree_status
+from release_modules import split_release
 from sources import run_logged as run
 from release_symbols import release_symbol_files
 from sources import ROOT, checkout_path, fetch_revision, release_source_path, require_source_pin, source_checkout
@@ -281,6 +282,8 @@ def assets():
         archive_digest = package_record.file_sha256(staged_archive)
         if expected_digest != archive_digest:
             raise SystemExit("Release archive differs from the successfully relocated archive")
+        split_release(staged_archive, stage, release_version)
+        shutil.copyfile(Path(__file__).with_name("install.py"), stage / "install.py")
         # Export the committed sources only for a portable that passed smoke.
         source_archive(roots, stage / f"{portable.name}-{release_version}-sources.tar.gz", embedded["sources"])
         symbol_archive(debug_root, stage / f"{bundle}-debug.tar.gz", symbols)

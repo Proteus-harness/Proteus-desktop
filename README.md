@@ -7,6 +7,29 @@
 Перед обновлением прочитайте [что изменилось](CHANGELOG.md) и сохраните копию профилей.
 Версия 0.2.0 использует новый протокол. Обновляйте приложение, модули и расширения вместе.
 
+## Установка и обновление
+
+Linux x86_64, glibc 2.39+, Python 3.11+ и curl. Установка для текущего пользователя
+из [выпусков GitHub](https://github.com/Proteus-harness/Proteus-desktop/releases)
+включает предварительные версии. Компилятор и sudo не нужны.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Proteus-harness/Proteus-desktop/main/install.sh | sh
+proteus-native
+```
+
+Для одного терминала замените `| sh` на `| sh -s -- --cli`. Запуск — `proteus tui`.
+Команды устанавливаются в `~/.local/bin`. Добавьте эту папку в PATH, если требуется.
+
+```sh
+proteus update --check
+proteus update
+proteus rollback
+```
+
+[Локальная установка, версии и откат](docs/distribution.md) ·
+[Код установщика](scripts/install.py)
+
 ## Portable
 
 Скачайте из [релизов](https://github.com/Proteus-harness/Proteus-desktop/releases)
@@ -35,10 +58,10 @@ GPUI. Git, ripgrep, bubblewrap и Node.js для соответствующих 
 чата можно менять над полем ввода.
 
 - [Проекты, профили, клавиши и терминал](docs/usage.md)
-- [Управление с Android](docs/usage.md#управление-с-android)
+- [Управление с Android](docs/usage.md#управление-с-android) · [Скачать APK](https://github.com/Proteus-harness/Proteus-android/releases)
 - [Задачи вне чата](docs/usage.md#задачи-вне-чата)
 
-[Один архив, совместимость и обновление отдельных пакетов](docs/distribution.md)
+[Варианты установки, совместимость и обновление отдельных пакетов](docs/distribution.md)
 
 ## Расширения без пересборки
 
