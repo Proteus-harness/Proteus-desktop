@@ -215,6 +215,8 @@ pub struct Setting {
 
 #[derive(Serialize)]
 pub struct SettingChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub value: String,
     pub name: String,
     pub description: Option<String>,

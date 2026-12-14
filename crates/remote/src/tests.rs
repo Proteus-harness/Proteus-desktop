@@ -136,6 +136,7 @@ impl Backend for Fixture {
             options: ["Atlas", "Orion"]
                 .into_iter()
                 .map(|name| SettingChoice {
+                    group: Some("Demo".into()),
                     value: name.into(),
                     name: name.into(),
                     description: None,
@@ -441,10 +442,9 @@ async fn settings_and_uploads_respect_limits_and_deduplicate_the_entire_body() {
     assert_eq!(rpc(&peer, options.clone()).await["code"], "unauthorized");
     assert_eq!(upload(&peer, &header, &[]).await["code"], "unauthorized");
     assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
-    assert_eq!(
-        rpc(&peer, options.clone()).await["settings"][0]["value"],
-        "Atlas"
-    );
+    let response = rpc(&peer, options.clone()).await;
+    assert_eq!(response["settings"][0]["value"], "Atlas");
+    assert_eq!(response["settings"][0]["options"][1]["group"], "Demo");
     assert_eq!(rpc(&peer, change.clone()).await["code"], "invalid");
     change["setting"] = "model".into();
     assert_eq!(rpc(&peer, change).await["settings"][0]["value"], "Orion");
