@@ -243,16 +243,20 @@ impl WindowGroup {
                     return;
                 }
                 let registry = result.and_then(|ready| {
+                    let profile = Sha256::digest(&ready.scope.binding).into();
                     group.phone.scope = Some(ready.scope);
-                    ready.registry
+                    ready
+                        .registry
+                        .map(|registry| registry.map(|registry| (registry, profile)))
                 });
                 match registry {
                     Ok(None) => {}
                     Err(message) => group.phone.error = Some(message),
-                    Ok(Some(registry)) => {
+                    Ok(Some((registry, profile))) => {
                         let (notify, changes) = async_channel::bounded(8);
-                        let backend =
-                            crate::ui::chat::mobile::Chats::new(api, project, notify, true);
+                        let backend = crate::ui::chat::mobile::Chats::new(
+                            api, project, notify, true, profile,
+                        );
                         match Service::with_registry(Arc::new(backend), registry) {
                             Ok(service) => {
                                 group.phone.service = Some(Rc::new(service));

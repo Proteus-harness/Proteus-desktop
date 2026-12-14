@@ -17,6 +17,9 @@ pub(crate) enum Request {
         name: String,
     },
     List {},
+    Folders {
+        parent: Option<Uuid>,
+    },
     Options {
         chat: String,
     },
@@ -206,6 +209,19 @@ impl Request {
 }
 
 #[derive(Serialize)]
+pub struct Folder {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+pub struct Folders {
+    pub current: Option<Folder>,
+    pub folders: Vec<Folder>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
 pub struct Setting {
     pub id: String,
     pub name: String,
@@ -257,6 +273,23 @@ pub struct Message {
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_layout: Option<ToolLayout>,
+}
+
+/// Local transcript row IDs, never the provider's call IDs or raw tool payloads.
+#[derive(Default, Serialize)]
+pub struct ToolLayout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calls: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<(usize, usize)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -354,7 +387,9 @@ pub(crate) enum Reply<'a> {
     },
     Chats {
         chats: Vec<Chat>,
+        folders: bool,
     },
+    Folders(Folders),
     Options {
         chat: String,
         settings: Vec<Setting>,

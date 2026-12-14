@@ -4,13 +4,15 @@
 mod files;
 mod options;
 mod projection;
+mod projects;
 
 use crate::api::Api;
 use proteus_contracts::{
     app_protocol::http::SendRequest,
     contracts::{ApprovalCacheScope, UserInputAnswer, UserInputRequest, UserInputResponse},
 };
-use proteus_remote::{Ack, Action, ActionId, Backend, Chat, Error, Permit, Updates};
+use proteus_remote::{Ack, Action, ActionId, Backend, Chat, Error, Folders, Permit, Updates};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -24,6 +26,8 @@ pub(in crate::ui) struct Chats {
     catalog: Mutex<Catalog>,
     refresh: async_channel::Sender<Option<PathBuf>>,
     local_files: bool,
+    profile: [u8; 32],
+    browser: Mutex<projects::Browser>,
 }
 
 #[derive(Default)]
@@ -58,15 +62,28 @@ struct Address {
 }
 
 impl Address {
-    fn new(draft: bool, workspace: PathBuf, project: Uuid) -> Self {
+    fn new(draft: bool, workspace: PathBuf, project: Uuid, id: String) -> Self {
         Self {
             workspace,
             project,
-            id: Uuid::new_v4().to_string(),
+            id,
             title: "Новый чат".into(),
             draft,
         }
     }
+}
+
+// A reconnect can match a persisted selection after a Desktop restart. The
+// digest is never used to grant access: resolve() still requires a live entry.
+fn chat_id(profile: &[u8; 32], session_dir: &Path) -> String {
+    let hash = Sha256::new()
+        .chain_update(b"proteus-phone-chat-v1\0")
+        .chain_update(profile)
+        .chain_update(session_dir.as_os_str().as_encoded_bytes())
+        .finalize();
+    uuid::Builder::from_custom_bytes(hash[..16].try_into().unwrap())
+        .into_uuid()
+        .to_string()
 }
 
 impl Chats {
@@ -75,6 +92,7 @@ impl Chats {
         project: PathBuf,
         refresh: async_channel::Sender<Option<PathBuf>>,
         local_files: bool,
+        profile: [u8; 32],
     ) -> Self {
         Self {
             api,
@@ -82,6 +100,8 @@ impl Chats {
             catalog: Mutex::default(),
             refresh,
             local_files,
+            profile,
+            browser: Mutex::default(),
         }
     }
 
@@ -119,6 +139,14 @@ fn folder(dir: &Path) -> String {
 }
 
 impl Backend for Chats {
+    fn supports_folders(&self) -> bool {
+        self.local_files
+    }
+
+    fn folders(&self, parent: Option<Uuid>) -> Result<Folders, Error> {
+        self.browse(parent)
+    }
+
     fn options(&self, chat: &str) -> Result<Vec<proteus_remote::Setting>, Error> {
         self.read_options(chat)
     }
@@ -137,7 +165,14 @@ impl Backend for Chats {
             let item = items
                 .sessions
                 .entry(session.session_dir)
-                .or_insert_with(|| Address::new(false, session.workspace_path.clone(), project));
+                .or_insert_with_key(|dir| {
+                    Address::new(
+                        false,
+                        session.workspace_path.clone(),
+                        project,
+                        chat_id(&self.profile, dir),
+                    )
+                });
             if !seen.insert(item.id.clone()) {
                 continue;
             }
@@ -208,10 +243,8 @@ impl Backend for Chats {
         permit.check()?;
         match action {
             Action::New { project } => {
-                // Clients can select only a project already advertised by this
-                // group. No directory path is ever accepted over the wire.
                 let workspace = match project {
-                    Some(id) => self.catalog.lock().unwrap().workspace(id)?,
+                    Some(id) => self.select_project(id)?,
                     None => self.project.clone(),
                 };
                 permit.check()?;
@@ -220,11 +253,16 @@ impl Backend for Chats {
                     .new_session(None, Some(&workspace))
                     .map_err(|_| Error::Unavailable)?;
                 let mut catalog = self.catalog.lock().unwrap();
-                let project = catalog.identify(&workspace);
+                let project = *catalog
+                    .projects
+                    .entry(workspace.clone())
+                    .or_insert_with(|| project.unwrap_or_else(Uuid::new_v4));
                 let entry = catalog
                     .sessions
                     .entry(opened.session_dir)
-                    .or_insert_with(|| Address::new(true, workspace, project));
+                    .or_insert_with_key(|dir| {
+                        Address::new(true, workspace, project, chat_id(&self.profile, dir))
+                    });
                 return Ok(Ack::Created {
                     chat: entry.id.clone(),
                 });
@@ -341,6 +379,16 @@ fn validate_answers(
 #[cfg(test)]
 mod project_tests {
     use super::*;
+
+    #[test]
+    fn same_session_retains_its_opaque_id_only_within_the_profile() {
+        let session = Path::new("/private/draft/session");
+        let id = chat_id(&[1; 32], session);
+        assert!(Uuid::parse_str(&id).is_ok());
+        assert_eq!(id, chat_id(&[1; 32], session));
+        assert_ne!(id, chat_id(&[2; 32], session));
+        assert_ne!(id, chat_id(&[1; 32], Path::new("/other/session")));
+    }
 
     #[test]
     fn same_name_projects_have_distinct_ids_bound_to_one_service() {

@@ -19,9 +19,10 @@ use uuid::Uuid;
 use access::{Access, Shared};
 pub use access::{Device, Invitation, Permit, Phase, Route, Status};
 pub use protocol::{
-    Ack, Action, Chat, Choice, Error, MAX_TEXT, Message, Prompt, Question, Role, State,
+    Ack, Action, Chat, Choice, Error, Folder, Folders, MAX_TEXT, Message, Prompt, Question, Role,
+    State,
 };
-pub use protocol::{Setting, SettingChoice};
+pub use protocol::{Setting, SettingChoice, ToolLayout};
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;
@@ -32,6 +33,12 @@ pub const ALPN: &[u8] = b"proteus/remote/1";
 /// supply only the narrow chat operations and recheck the permit before writes.
 pub trait Backend: Send + Sync + 'static {
     fn list(&self) -> Result<Vec<Chat>, Error>;
+    fn supports_folders(&self) -> bool {
+        false
+    }
+    fn folders(&self, _parent: Option<Uuid>) -> Result<Folders, Error> {
+        Err(Error::Unsupported)
+    }
     fn options(&self, _chat: &str) -> Result<Vec<Setting>, Error> {
         Err(Error::Unsupported)
     }

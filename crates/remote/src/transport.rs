@@ -191,7 +191,6 @@ impl Host {
             Vec::new()
         };
         match header.request {
-            Request::Options { chat } if valid_id(&chat) => self.options(chat, send, &permit).await,
             Request::Watch { chat } if valid_id(&chat) => self.watch(chat, send, permit).await,
             Request::Forget {} => {
                 let access = self.access.clone();
@@ -209,22 +208,21 @@ impl Host {
                 send_frame(send, &Ack::Ok).await
             }
             Request::List {} => {
-                let slot = self
-                    .requests
-                    .clone()
-                    .try_acquire_owned()
-                    .map_err(|_| Error::Busy)?;
-                let token = permit.clone();
-                let chats = task::spawn_blocking(move || {
-                    let _slot = slot;
-                    token.check()?;
-                    backend.list()
+                self.query(send, &permit, |backend| {
+                    Ok(Reply::Chats {
+                        chats: backend.list()?,
+                        folders: backend.supports_folders(),
+                    })
                 })
                 .await
-                .map_err(|_| Error::Unavailable)??;
-                permit.check()?;
-                send_frame(send, &Reply::Chats { chats }).await
             }
+            Request::Folders { parent } if parent.is_none_or(|id| !id.is_nil()) => {
+                self.query(send, &permit, move |backend| {
+                    backend.folders(parent).map(Reply::Folders)
+                })
+                .await
+            }
+            Request::Options { chat } if valid_id(&chat) => self.options(chat, send, &permit).await,
             action => {
                 let (id, action) = action.action(files)?;
                 let refresh = match &action {
@@ -275,6 +273,19 @@ impl Host {
         send: &mut SendStream,
         permit: &Permit,
     ) -> Result<(), Error> {
+        self.query(send, permit, move |backend| {
+            let settings = backend.options(&chat)?;
+            Ok(Reply::Options { chat, settings })
+        })
+        .await
+    }
+
+    async fn query(
+        &self,
+        send: &mut SendStream,
+        permit: &Permit,
+        read: impl FnOnce(&dyn Backend) -> Result<Reply<'static>, Error> + Send + 'static,
+    ) -> Result<(), Error> {
         let slot = self
             .requests
             .clone()
@@ -285,8 +296,7 @@ impl Host {
         let reply = task::spawn_blocking(move || {
             let _slot = slot;
             token.check()?;
-            let settings = backend.options(&chat)?;
-            Ok::<_, Error>(Reply::Options { chat, settings })
+            read(backend.as_ref())
         })
         .await
         .map_err(|_| Error::Unavailable)??;

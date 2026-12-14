@@ -78,6 +78,7 @@ impl Turn {
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
+                tool_layout: None,
                 streaming: false,
             });
             messages.push(Message {
@@ -86,6 +87,7 @@ impl Turn {
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
+                tool_layout: None,
                 streaming: active,
                 text: if active {
                     "Отвечаю…"
@@ -107,6 +109,27 @@ impl Turn {
 }
 
 impl Backend for Fixture {
+    fn supports_folders(&self) -> bool {
+        true
+    }
+
+    fn folders(&self, parent: Option<Uuid>) -> Result<Folders, Error> {
+        let project = Folder {
+            id: Uuid::from_u128(42),
+            name: "Proteus".into(),
+        };
+        let (current, folders) = match parent {
+            None => (None, vec![project]),
+            Some(id) if id == project.id => (Some(project), vec![]),
+            _ => return Err(Error::NotFound),
+        };
+        Ok(Folders {
+            current,
+            folders,
+            truncated: false,
+        })
+    }
+
     fn list(&self) -> Result<Vec<Chat>, Error> {
         Ok(vec![Chat {
             id: CHAT.into(),
@@ -411,6 +434,51 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(rpc(&denied, list).await["code"], "unauthorized");
     drop(service);
     tokio::join!(client.close(), other.close(), server.close());
+}
+
+#[tokio::test]
+async fn only_paired_clients_can_browse_folders_by_id_and_create_a_chat() {
+    let phone = local().await;
+    let fixture = Arc::new(Fixture::default());
+    let (_base, server, service) = start(fixture.clone(), true).await;
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    let folders = json!({"op":"folders"});
+    assert_eq!(rpc(&peer, folders.clone()).await["code"], "unauthorized");
+    assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
+    assert_eq!(rpc(&peer, json!({"op":"list"})).await["folders"], true);
+    let root = rpc(&peer, folders.clone()).await;
+    let project = json!({"id":Uuid::from_u128(42), "name":"Proteus"});
+    assert_eq!(
+        root,
+        json!({"type":"folders", "current":null,"folders":[project],"truncated":false})
+    );
+    let nested = rpc(&peer, json!({"op":"folders","parent":project["id"]})).await;
+    assert_eq!(
+        nested,
+        json!({"type":"folders","current":project,"folders":[],"truncated":false})
+    );
+    for invalid in [
+        json!({"op":"folders","path":"/home"}),
+        json!({"op":"folders","parent":".."}),
+        json!({"op":"folders","parent":Uuid::nil()}),
+        json!({"op":"new","id":Uuid::from_u128(1),"project":"/tmp"}),
+    ] {
+        assert_eq!(rpc(&peer, invalid).await["code"], "invalid");
+    }
+    let unknown = json!({"op":"folders","parent":Uuid::from_u128(43)});
+    assert_eq!(rpc(&peer, unknown).await["code"], "not_found");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    let create = json!({"op":"new","id":Uuid::from_u128(2),"project":project["id"]});
+    assert_eq!(
+        rpc(&peer, create).await,
+        json!({"type":"created","chat":CHAT})
+    );
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    revoke(&service, &phone).await;
+    let peer = phone.connect(server.addr(), ALPN).await.unwrap();
+    assert_eq!(rpc(&peer, folders).await["code"], "unauthorized");
+    drop(service);
+    tokio::join!(phone.close(), server.close());
 }
 
 #[tokio::test]

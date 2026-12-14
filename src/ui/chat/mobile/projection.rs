@@ -209,10 +209,13 @@ impl View {
                     timestamp_ms: None,
                     tool_name: None,
                     tool_status: None,
+                    tool_layout: None,
                 });
             }
         }
-        for row in session.transcript.entries().iter().rev() {
+        let entries = session.transcript.entries();
+        let mut indices = Vec::new();
+        for (index, row) in entries.iter().enumerate().rev() {
             if state.messages.len() >= ROWS || remaining == 0 {
                 state.truncated = true;
                 break;
@@ -220,10 +223,70 @@ impl View {
             let Some(msg) = message(row, &mut remaining, &mut state.truncated) else {
                 continue;
             };
+            indices.push(index);
             state.messages.push(msg);
         }
         state.messages.reverse();
+        indices.reverse();
+        project_tools(entries, &indices, &mut state.messages);
         state
+    }
+}
+
+// Project the same fold decisions as Desktop. Only link visible parents so
+// that a child remains accessible if its parent has left the mobile window.
+fn project_tools(entries: &[Entry], indices: &[usize], messages: &mut [Message]) {
+    use crate::tool_display::{CODE_MODE, patch_line_stats};
+    use crate::transcript::{ToolGroup, tool_chain_key, tool_group};
+    use std::collections::HashMap;
+    let mut calls = HashMap::new();
+    let mut end = 0;
+    let mut chain = None;
+    for (&ix, message) in indices.iter().zip(messages) {
+        let entry = &entries[ix];
+        if entry.role == LocalRole::User {
+            calls.clear();
+        }
+        let Some(tool) = entry
+            .tool
+            .as_deref()
+            .filter(|_| message.tool_name.is_some())
+        else {
+            continue;
+        };
+        if ix >= end {
+            chain = match tool_group(entries, ix) {
+                Some(ToolGroup::Folded(rows)) => {
+                    end = rows.end;
+                    Some(format!("row-{}", tool_chain_key(entries, &rows)))
+                }
+                _ => None,
+            };
+        }
+        let parent = tool
+            .parent_call_id
+            .as_deref()
+            .and_then(|id| calls.get(id))
+            .cloned();
+        calls.insert(tool.call_id.as_str(), message.id.clone());
+        // Don't rescan multi-megabyte output on every streaming delta.
+        let lines = tool
+            .result
+            .as_deref()
+            .filter(|s| !s.is_empty() && s.len() <= 64 * 1024)
+            .map(|s| s.lines().count());
+        let patch = super::super::tool_row::displayed_patch(tool)
+            .filter(|s| s.len() <= 128 * 1024)
+            .and_then(patch_line_stats);
+        message.tool_layout = Some(proteus_remote::ToolLayout {
+            chain: chain.clone(),
+            parent,
+            patch,
+            lines,
+            calls: (tool.name == CODE_MODE)
+                .then(|| tool.metadata["tool_calls"].as_u64())
+                .flatten(),
+        });
     }
 }
 
@@ -276,6 +339,7 @@ fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option
         timestamp_ms: entry.time,
         tool_name: tool.map(|t| t.name.clone()),
         tool_status: tool.map(|t| t.status.clone()),
+        tool_layout: None,
     })
 }
 
@@ -350,12 +414,54 @@ mod tests {
         let mut session = Session::new("/private/fixture".into());
         session.stream_connected();
         View {
-            address: Address::new(false, "/mock".into(), Uuid::from_u128(42)),
+            address: Address::new(false, "/mock".into(), Uuid::from_u128(42), "test".into()),
             session,
             history: History::default(),
             baseline: false,
             earlier: false,
         }
+    }
+
+    #[test]
+    fn chain_uses_desktop_groups_and_links_only_visible_calls() {
+        use proteus_contracts::domain::{Event, ToolCall};
+        let mut v = view();
+        for (id, name, parent) in [
+            ("private-root", "code_mode", None),
+            ("private-peer", "search", None),
+            ("private-child", "read_file", Some("private-root")),
+        ] {
+            v.session.transcript.apply_runtime_owned(
+                Uuid::nil(),
+                Event::ToolCallRequested {
+                    call: ToolCall::new(id, name, serde_json::json!({"path":"private-arg"})),
+                    parent_call_id: parent.map(str::to_owned),
+                },
+            );
+        }
+        let state = v.state();
+        let rows = &state.messages;
+        assert_eq!(rows.len(), 3);
+        let layout = |n: usize| rows[n].tool_layout.as_ref().unwrap();
+        assert_eq!(layout(0).chain.as_ref(), Some(&rows[0].id));
+        assert_eq!(layout(2).chain, layout(0).chain);
+        assert_eq!(layout(2).parent.as_ref(), Some(&rows[0].id));
+        assert!(layout(1).parent.is_none());
+        assert!(!serde_json::to_string(&state).unwrap().contains("private-"));
+        let mut clipped = v.state();
+        project_tools(
+            v.session.transcript.entries(),
+            &[2],
+            &mut clipped.messages[2..],
+        );
+        assert!(
+            clipped.messages[2]
+                .tool_layout
+                .as_ref()
+                .unwrap()
+                .parent
+                .is_none()
+        );
     }
 
     #[test]
