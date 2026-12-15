@@ -223,6 +223,54 @@ fn short_wheel_reversals_at_the_live_tail_do_not_fetch_an_archive() {
 }
 
 #[test]
+fn a_wheel_turn_inside_the_last_few_tall_rows_stays_local() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 49_950,
+            rows: 50,
+            total: 50_000,
+        },
+        ListOffset {
+            item_ix: 49,
+            offset_in_item: px(0.),
+        },
+        |_| 240.,
+    );
+    cx.update(|_, cx| state.update(cx, |state, _| state.archived = false));
+    // The last fast step has just 21 pixels left. It should not swap
+    // in a hundred archived messages right before the wheel reverses.
+    for delta in [165., 165., 165., 165., 221.] {
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| {
+                state.user_scroll(point(px(0.), px(delta)));
+            });
+        });
+        draw(cx, &view);
+    }
+    cx.update(|_, cx| {
+        state.update(cx, |state, _| {
+            assert!(state.list.logical_scroll_top().item_ix >= 42);
+            assert!(state.gap(None) > OVERDRAW * 2.);
+            assert_eq!(state.wheel.pending(), px(-21.));
+            assert_eq!(state.page_edges(), (false, false));
+            // The same position needs the full lead when the queue grows.
+            state.user_scroll(point(px(0.), px(240.)));
+            assert_eq!(state.page_edges(), (true, false));
+            state.user_scroll(point(px(0.), px(-120.)));
+        });
+    });
+    draw(cx, &view);
+    cx.update(|_, cx| {
+        let state = state.read(cx);
+        assert_eq!(state.wheel.last_step, px(120.));
+        assert_eq!(state.page_edges(), (false, false));
+    });
+}
+
+#[test]
 fn the_live_tail_keeps_early_paging_for_sustained_motion_and_folded_heads() {
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();

@@ -603,8 +603,14 @@ impl ChatScroller {
                     && leading == 0
                     && self.middle.origin().is_none()
                     && bounds_for_row(count).is_some_and(|tail| {
-                        tail.bottom() - viewport.bottom() + EDGE * 2. + pending.abs()
-                            <= OVERDRAW * 2.
+                        let travel = tail.bottom() - viewport.bottom() + EDGE * 2. + pending.abs();
+                        // A few tall messages can fill a screen before the
+                        // wheel turns around. If the queue fits one ordinary
+                        // step, keep that screen and its overdraw local too.
+                        travel <= OVERDRAW * 2.
+                            || (count - start <= PREFETCH_ROWS
+                                && pending.abs() <= OVERDRAW / 2.
+                                && travel <= viewport.size.height + OVERDRAW)
                     });
                 let older = !self.following
                     && (!document || (more && self.scroll_direction == Some(Direction::Older)))
