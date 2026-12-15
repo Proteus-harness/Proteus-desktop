@@ -1,5 +1,15 @@
 # Local gpui-base patch
 
+An editor layout shares the shaped space and tab markers across its lines.
+Each line keeps its own marker positions. With whitespace hidden each line
+needs only an empty optional pointer for those glyphs.
+Line shaping borrows contiguous rope slices and copies each visible fragment
+directly into its shared display string.
+
+Only enabled inline tokens with hover listeners track the pointer. A delayed
+exit from a disabled token could otherwise cancel the hover of the newly
+enabled token at the same position.
+
 Literal HTML text can preserve whitespace through `white-space: pre-wrap`.
 This lets the plain-message contributor add URL links without interpreting
 the remaining user text as Markdown. Rich text inherits its surrounding body

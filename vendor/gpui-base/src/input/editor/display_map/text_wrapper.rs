@@ -951,7 +951,9 @@ pub(crate) struct LineLayout {
     /// indentation when [`WrappingIndent::Same`] is used.
     pub(crate) wrap_indent: Pixels,
     pub(crate) longest_width: Pixels,
-    pub(crate) whitespace_indicators: Option<WhitespaceIndicators>,
+    // The glyphs share a font and color across this layout. Only their
+    // positions in whitespace_chars depend on the individual line.
+    pub(crate) whitespace_indicators: Option<Rc<WhitespaceIndicators>>,
     /// Whitespace indicators: (line_index, x_position, is_tab)
     pub(crate) whitespace_chars: Vec<(usize, Pixels, bool)>,
     /// Whether any run of this line carries a background color, so [`Self::paint_background`]
@@ -1022,7 +1024,7 @@ impl LineLayout {
         self
     }
 
-    pub(crate) fn with_whitespaces(mut self, indicators: Option<WhitespaceIndicators>) -> Self {
+    pub(crate) fn with_whitespaces(mut self, indicators: Option<Rc<WhitespaceIndicators>>) -> Self {
         self.whitespace_indicators = indicators;
         let Some(indicators) = self.whitespace_indicators.as_ref() else {
             return self;
@@ -1279,9 +1281,9 @@ impl LineLayout {
         if let Some(indicators) = self.whitespace_indicators.as_ref() {
             for (line_index, x_position, is_tab) in &self.whitespace_chars {
                 let invisible = if *is_tab {
-                    indicators.tab.clone()
+                    &indicators.tab
                 } else {
-                    indicators.space.clone()
+                    &indicators.space
                 };
 
                 let origin = point(

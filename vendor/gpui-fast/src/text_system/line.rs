@@ -39,6 +39,10 @@ pub struct DecorationRun {
     pub strikethrough: Option<StrikethroughStyle>,
 }
 
+// Plain text needs one run. Extra styles can spill to the heap without
+// reserving their full size in every label, editor line and cursor.
+pub(crate) type LineDecorations = SmallVec<[DecorationRun; 1]>;
+
 /// A line of text that has been shaped and decorated.
 #[derive(Clone, Default, Debug, Deref, DerefMut)]
 pub struct ShapedLine {
@@ -47,7 +51,7 @@ pub struct ShapedLine {
     pub(crate) layout: Arc<LineLayout>,
     /// The text that was shaped for this line.
     pub text: SharedString,
-    pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
+    pub(crate) decoration_runs: LineDecorations,
 }
 
 impl ShapedLine {
@@ -1660,6 +1664,40 @@ mod tests {
             first.width() + second.width() + final_part.width(),
             line.width()
         );
+    }
+
+    #[test]
+    fn plain_runs_merge_inline_and_highlighting_can_span_many_utf8_runs() {
+        let fonts = Arc::new(crate::TextSystem::new(Arc::new(
+            crate::NoopTextSystem::new(),
+        )));
+        let system = crate::WindowTextSystem::new(fonts);
+        let text = SharedString::new("Я".repeat(65));
+        let mut runs = vec![
+            TextRun {
+                font: font(".ZedMono"),
+                len: "Я".len(),
+                color: black(),
+                ..Default::default()
+            };
+            65
+        ];
+        let plain = system.shape_line(text.clone(), px(16.), &runs, None);
+        assert!(!plain.decoration_runs.spilled());
+        assert_eq!(plain.decoration_runs.len(), 1);
+        assert_eq!(plain.decoration_runs[0].len as usize, text.len());
+
+        for run in runs.iter_mut().skip(1).step_by(2) {
+            run.color = hsla(0.5, 1., 0.5, 1.);
+        }
+        let line = system.shape_line(text, px(16.), &runs, None);
+        let mut cursor = line.cursor();
+        for (i, run) in runs.iter().enumerate() {
+            let part = cursor.take_until((i + 1) * "Я".len());
+            assert_eq!(part.text.as_ref(), "Я");
+            assert_eq!(part.decoration_runs.len(), 1);
+            assert_eq!(part.decoration_runs[0].color, run.color);
+        }
     }
 
     #[test]

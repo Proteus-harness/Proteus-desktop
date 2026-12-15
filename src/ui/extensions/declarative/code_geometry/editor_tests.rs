@@ -26,6 +26,46 @@ impl Render for Document {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[::core::prelude::v1::test]
+fn whitespace_glyphs_can_be_shared_without_sharing_line_positions() {
+    // The mock text system returns empty raster bounds for every glyph.
+    let platform = gpui_kit::platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(
+        ::gpui::TestDispatcher::new(0),
+        None,
+        platform.text_system(),
+    );
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let (document, cx) = app.add_window_view(|window, cx| {
+        Document(cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx).rows(4).soft_wrap(false);
+            editor.set_readonly(true, cx);
+            editor.set_value("Я а\nб\tв\nдва  слова\nтекст", window, cx);
+            editor
+        }))
+    });
+    let editor = document.read_with(cx, |document, _| document.0.clone());
+    let mut draw = |show| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_show_whitespaces(show, window, cx)
+            });
+            window.draw(cx).clear(cx);
+            let scene = window.painted_scene();
+            scene.monochrome_sprites.len() + scene.subpixel_sprites.len()
+        })
+    };
+    let plain = draw(false);
+    assert!(plain > 0);
+    assert_eq!(draw(true), plain + 4);
+    assert_eq!(draw(false), plain);
+}
+
 #[::core::prelude::v1::test]
 fn scroll_fades_in_the_file_view_count_source_rows_and_ignore_the_editor_margin() {
     let mut app = TestAppContext::single();

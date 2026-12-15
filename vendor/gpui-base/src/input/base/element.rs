@@ -14,7 +14,7 @@ use gpui::{
 };
 use ropey::Rope;
 use smallvec::SmallVec;
-use std::{ops::Range, rc::Rc};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use crate::{
     Scrollbar, TextSelectionRegistration,
@@ -1470,7 +1470,7 @@ impl<M: InputModeKind> TextElement<M> {
         style: &TextStyle,
         window: &mut Window,
         _cx: &App,
-    ) -> Option<WhitespaceIndicators> {
+    ) -> Option<Rc<WhitespaceIndicators>> {
         if !state.show_whitespaces {
             return None;
         }
@@ -1513,7 +1513,7 @@ impl<M: InputModeKind> TextElement<M> {
             None,
         );
 
-        Some(WhitespaceIndicators { space, tab })
+        Some(Rc::new(WhitespaceIndicators { space, tab }))
     }
 
     /// Compute inline completion ghost lines for rendering.
@@ -1557,7 +1557,7 @@ impl<M: InputModeKind> TextElement<M> {
         }
 
         // Shape first line (goes after cursor)
-        let first_text: SharedString = lines[0].to_string().into();
+        let first_text = SharedString::new(lines[0]);
         let first_line = if !first_text.is_empty() {
             let first_run = TextRun {
                 len: first_text.len(),
@@ -1580,7 +1580,7 @@ impl<M: InputModeKind> TextElement<M> {
         let ghost_lines: Vec<ShapedLine> = lines[1..]
             .iter()
             .map(|line_text| {
-                let text: SharedString = line_text.to_string().into();
+                let text = SharedString::new(line_text);
                 let len = text.len().max(1); // Ensure at least 1 for empty lines
                 let run = TextRun {
                     len,
@@ -1883,8 +1883,6 @@ impl<M: InputModeKind> TextElement<M> {
         let down_state = self.state.clone();
         let click_state = self.state.clone();
         let move_state = self.state.clone();
-        let hover_state = self.state.clone();
-        let hover_token = token.token().clone();
         let disabled = token.is_disabled();
         let hover_enabled = presentation.has_hover_listener() && !disabled;
         let id = gpui::ElementId::from(("inline-token", start));
@@ -2011,27 +2009,31 @@ impl<M: InputModeKind> TextElement<M> {
                     listener(&event, window, cx);
                 }
             })
-            .on_hover(move |hovered, window, cx| {
-                // Hover never selects or edits; it only reports presence so the
-                // application can show a tooltip or run custom logic.
-                let hovered = *hovered;
-                let activation = hover_state.update(cx, |state, _| {
-                    // Anchor to the real laid-out token rect, not the
-                    // range-to-bounds guess: a token at a soft-wrap boundary
-                    // would otherwise report a zero/negative width or a
-                    // two-row height.
-                    let bounds = if hovered {
-                        state.token_bounds.get(&start).copied()?
-                    } else {
-                        // Exits use entry geometry even if an earlier callback
-                        // removed the token and its current bounds.
-                        Bounds::default()
-                    };
-                    state.token_hover(start, bounds, hovered, Some(&hover_token))
-                });
-                if let Some((listener, event)) = activation {
-                    listener(&event, window, cx);
-                }
+            // The disabled instance can exit after its replacement entered
+            // at the same offset. It never owned a hover to end.
+            .when(hover_enabled, |this| {
+                let hover_state = self.state.clone();
+                let hover_token = token.token().clone();
+                this.on_hover(move |hovered, window, cx| {
+                    let hovered = *hovered;
+                    let activation = hover_state.update(cx, |state, _| {
+                        // Anchor to the real laid-out token rect, not the
+                        // range-to-bounds guess: a token at a soft-wrap boundary
+                        // would otherwise report a zero/negative width or a
+                        // two-row height.
+                        let bounds = if hovered {
+                            state.token_bounds.get(&start).copied()?
+                        } else {
+                            // Exits use entry geometry even if an earlier callback
+                            // removed the token and its current bounds.
+                            Bounds::default()
+                        };
+                        state.token_hover(start, bounds, hovered, Some(&hover_token))
+                    });
+                    if let Some((listener, event)) = activation {
+                        listener(&event, window, cx);
+                    }
+                })
             })
             .child(child)
             .into_any_element()
@@ -2240,7 +2242,7 @@ impl<M: InputModeKind> TextElement<M> {
             .iter()
             .map(|&row| {
                 let line_start = state.text.line_start_offset(row);
-                let text: String = state.text.slice_line(row).into();
+                let text: Cow<'_, str> = state.text.slice_line(row).into();
                 let ranges = if state.is_single_line() {
                     smallvec::smallvec![0..text.len()]
                 } else {
@@ -2266,7 +2268,7 @@ impl<M: InputModeKind> TextElement<M> {
                         if offset < local.start {
                             let part = offset..local.start;
                             let shaped = window.text_system().shape_line(
-                                text[part.clone()].to_owned().into(),
+                                SharedString::new(&text[part.clone()]),
                                 font_size,
                                 &run_cursor.for_range(run_offset, &part),
                                 None,
@@ -2293,7 +2295,7 @@ impl<M: InputModeKind> TextElement<M> {
                     if offset < range.end {
                         let part = offset..range.end;
                         let shaped = window.text_system().shape_line(
-                            text[part.clone()].to_owned().into(),
+                            SharedString::new(&text[part.clone()]),
                             font_size,
                             &run_cursor.for_range(run_offset, &part),
                             None,
@@ -2306,7 +2308,10 @@ impl<M: InputModeKind> TextElement<M> {
                             text: Some(shaped),
                         });
                     }
-                    lines.push(InputLine::inline(text[range].to_owned().into(), fragments));
+                    lines.push(InputLine::inline(
+                        SharedString::new(&text[range]),
+                        fragments,
+                    ));
                 }
                 let indent = state.display_map.line(row).map_or(0, |line| line.indent);
                 let wrap_indent = if indent > 0 && lines.len() > 1 {
@@ -2470,7 +2475,7 @@ impl<M: InputModeKind> TextElement<M> {
         font_size: Pixels,
         runs: &[TextRun],
         bg_segments: &[(Range<usize>, Hsla)],
-        whitespace_indicators: Option<WhitespaceIndicators>,
+        whitespace_indicators: Option<Rc<WhitespaceIndicators>>,
         window: &mut Window,
     ) -> Vec<LineLayout> {
         let is_single_line = state.is_single_line();
@@ -2486,7 +2491,7 @@ impl<M: InputModeKind> TextElement<M> {
         );
 
         if is_single_line {
-            let text: SharedString = display_text.to_string().into();
+            let text = SharedString::new(Cow::<str>::from(display_text.slice(..)));
             let aligned_runs = align_runs_to_char_boundaries(&text, runs);
             let line_runs = aligned_runs.as_deref().unwrap_or(runs);
             let mut shaped_line = window
@@ -2503,13 +2508,13 @@ impl<M: InputModeKind> TextElement<M> {
 
         // Empty to use placeholder, the placeholder is not in the wrapper map.
         if state.text.len() == 0 {
-            let placeholder_text = display_text.to_string();
+            let placeholder_text: Cow<'_, str> = display_text.slice(..).into();
             let mut placeholder_lines = SmallVec::new();
             let mut line_has_background = false;
 
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
                 let shaped_line = window.text_system().shape_line(
-                    line.to_string().into(),
+                    SharedString::new(line),
                     font_size,
                     &line_runs,
                     None,
@@ -2534,7 +2539,9 @@ impl<M: InputModeKind> TextElement<M> {
         let mut run_cursor = RunCursor::new(runs);
 
         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
-            let line_text: String = display_text.slice_line(buffer_line).into();
+            // Borrow contiguous lines. Only a line spanning multiple rope
+            // chunks needs a temporary buffer before shaping its fragments.
+            let line_text: Cow<'_, str> = display_text.slice_line(buffer_line).into();
             let line_item = state
                 .display_map
                 .line(buffer_line)
@@ -2557,7 +2564,7 @@ impl<M: InputModeKind> TextElement<M> {
                     )
                 };
 
-                let sub_line: SharedString = line_text[range.clone()].to_string().into();
+                let sub_line = SharedString::new(&line_text[range.clone()]);
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
                 let mut shaped_line = window
