@@ -530,11 +530,18 @@ impl ChatScroller {
         }
     }
 
-    /// A hidden tab no longer receives the button release. Do not invalidate
-    /// every inactive scroller on tab changes when no gesture was running.
+    /// A hidden tab no longer receives the button release. A fast wheel
+    /// burst can also have unspent travel, including at an unloaded page.
+    /// Keep the last displayed position when the reader comes back.
     pub(super) fn on_hidden(state: &Entity<Self>, cx: &mut App) {
-        if state.read(cx).middle.origin().is_some() {
-            state.update(cx, |scroller, cx| scroller.stop_middle(cx));
+        let current = state.read(cx);
+        if current.middle.origin().is_some() || current.wheel.pending() != px(0.) {
+            state.update(cx, |scroller, cx| {
+                scroller.frame_step_window = None;
+                if !scroller.stop_middle(cx) {
+                    scroller.wheel.discard_pending();
+                }
+            });
         }
     }
 

@@ -599,6 +599,51 @@ fn the_first_document_row_does_not_emit_older_page_events_on_repeated_input() {
 }
 
 #[test]
+fn hiding_a_moving_chat_discards_only_unspent_wheel_travel() {
+    for direction in [-1., 1.] {
+        let mut app = TestAppContext::single();
+        let cx = app.add_empty_window();
+        let (state, view) = fixture(
+            cx,
+            HistoryRange {
+                start: 50,
+                rows: 50,
+                total: 150,
+            },
+            ListOffset {
+                item_ix: 24,
+                offset_in_item: px(21.),
+            },
+            |_| 100.,
+        );
+        cx.update(|window, cx| {
+            state.update(cx, |scroller, cx| {
+                scroller.user_scroll(point(px(0.), px(3_240. * direction)));
+                scroller.step_frame(Instant::now(), window, cx);
+                assert_ne!(scroller.wheel.pending(), px(0.));
+            })
+        });
+        draw(cx, &view);
+        let anchor = cx.update(|_, cx| {
+            let anchor = state.read(cx).list.logical_scroll_top();
+            assert_ne!(anchor.item_ix, 24);
+            ChatScroller::on_hidden(&state, cx);
+            ChatScroller::on_hidden(&state, cx);
+            assert_eq!(state.read(cx).wheel.pending(), px(0.));
+            anchor
+        });
+        for _ in 0..3 {
+            draw(cx, &view);
+            cx.update(|_, cx| {
+                let scroller = state.read(cx);
+                assert_eq!(scroller.list.logical_scroll_top(), anchor);
+                assert!(scroller.reading_paused());
+            });
+        }
+    }
+}
+
+#[test]
 fn hiding_a_held_chat_cancels_motion_even_if_release_is_delivered_elsewhere() {
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();
