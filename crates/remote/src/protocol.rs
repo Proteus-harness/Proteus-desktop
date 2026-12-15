@@ -270,7 +270,6 @@ pub struct Chat {
     pub workspace: String,
     /// An opaque, service-local ID distinguishes folders with the same name.
     pub project: Uuid,
-    pub hue: u16,
     pub running: bool,
     pub pending: usize,
     pub updated_at_ms: u64,

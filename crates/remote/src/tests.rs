@@ -165,7 +165,6 @@ impl Backend for Fixture {
             title: "Привет".into(),
             workspace: "Proteus".into(),
             project: Uuid::from_u128(42),
-            hue: 218,
             updated_at_ms: 1,
             running: false,
             pending: 0,
@@ -433,7 +432,11 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert!(service.status().invitation.is_none());
     assert_eq!(rpc(&stranger, pair).await["code"], "expired");
     assert_eq!(rpc(&stranger, list.clone()).await["code"], "unauthorized");
-    assert_eq!(rpc(&peer, list.clone()).await["chats"][0]["id"], CHAT);
+    let listed = rpc(&peer, list.clone()).await;
+    let chat = &listed["chats"][0];
+    assert_eq!(chat["id"], CHAT);
+    assert_eq!(chat["project"], json!(Uuid::from_u128(42)));
+    assert!(chat.get("hue").is_none());
     assert_eq!(
         rpc(&peer, json!({"op":"list","path":"/"})).await["code"],
         "invalid"

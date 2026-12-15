@@ -91,7 +91,6 @@ impl Address {
             title: self.title.clone(),
             workspace: folder(workspace),
             project: self.project,
-            hue: crate::ui::panels::project_hue(workspace),
             running: activity.is_some_and(|a| a.running_runs > 0),
             pending: activity.map_or(0, |a| a.pending_approvals + a.pending_user_inputs),
             updated_at_ms: updated.unwrap_or_default(),
