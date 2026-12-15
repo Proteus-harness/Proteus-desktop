@@ -53,6 +53,30 @@ impl Glide {
         }
         self.remaining += delta;
     }
+
+    fn take_step(&mut self, now: Instant) -> Point<Pixels> {
+        let dt = self.last_frame.map_or(1. / 60., |at| {
+            now.duration_since(at).as_secs_f32().min(0.05)
+        });
+        // A notch can arrive just before the frame callback. Give that one
+        // frame a visible share even then, without adding travel or imposing
+        // a rate on subsequent frames or direct touchpad input.
+        let dt = if self.moved { dt } else { dt.max(1. / 240.) };
+        self.last_frame = Some(now);
+        let share = 1. - (-dt / GLIDE_SECONDS).exp();
+        let mut delta = point(self.remaining.x * share, self.remaining.y * share);
+        let left = self.remaining - delta;
+        if left.x.abs() < SETTLED && left.y.abs() < SETTLED {
+            delta = self.remaining;
+            self.remaining = Point::default();
+            self.running = false;
+            self.moved = false;
+        } else {
+            self.remaining = left;
+            self.moved = true;
+        }
+        delta
+    }
 }
 
 fn stop_glide(window: &Window) {
@@ -228,22 +252,7 @@ fn step(window: &mut Window, cx: &mut App, generation: u64) {
     }
     let now = Instant::now();
     let (delta, modifiers, more) = GLIDE.with_borrow_mut(|glide| {
-        let dt = glide.last_frame.map_or(1. / 60., |at| {
-            now.duration_since(at).as_secs_f32().min(0.05)
-        });
-        glide.last_frame = Some(now);
-        let share = 1. - (-dt / GLIDE_SECONDS).exp();
-        let mut delta = point(glide.remaining.x * share, glide.remaining.y * share);
-        let left = glide.remaining - delta;
-        if left.x.abs() < SETTLED && left.y.abs() < SETTLED {
-            delta = glide.remaining;
-            glide.remaining = Point::default();
-            glide.running = false;
-            glide.moved = false;
-        } else {
-            glide.remaining = left;
-            glide.moved = true;
-        }
+        let delta = glide.take_step(now);
         (delta, glide.modifiers, glide.running)
     });
     replay_as(
@@ -266,6 +275,32 @@ fn step(window: &mut Window, cx: &mut App, generation: u64) {
 #[cfg(test)]
 mod window_tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn immediate_notch_starts_visibly_and_preserves_exact_travel() {
+        let start = Instant::now();
+        let mut glide = Glide {
+            last_frame: Some(start),
+            running: true,
+            ..Default::default()
+        };
+        let requested = point(px(-24.), px(48.));
+        glide.push(requested);
+        let mut moved = glide.take_step(start);
+        assert!(moved.y >= px(1.) && moved.y < px(4.));
+        assert_eq!(glide.take_step(start), Point::default());
+        for i in 1..=100 {
+            if !glide.running {
+                break;
+            }
+            let step = glide.take_step(start + std::time::Duration::from_millis(i * 7));
+            assert!(step.x <= px(0.) && step.y >= px(0.));
+            moved += step;
+        }
+        assert!(!glide.running);
+        assert!((moved.x - requested.x).abs() < px(0.001));
+        assert!((moved.y - requested.y).abs() < px(0.001));
+    }
+
     #[::core::prelude::v1::test]
     fn notch_reversal_brakes_only_the_moving_axis() {
         let mut glide = Glide::default();

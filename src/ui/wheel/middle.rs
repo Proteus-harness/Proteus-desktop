@@ -70,6 +70,8 @@ impl MiddleScroll {
         self.gesture.as_ref().map(|g| (g.origin, g.arrow()))
     }
 
+    /// Always sample velocity, but only invalidate the owner when its marker
+    /// changes. The running scroll frame already consumes the latest distance.
     pub(in crate::ui) fn moved(&mut self, pointer_y: Pixels, button: Option<MouseButton>) -> bool {
         if button != Some(MouseButton::Middle) {
             return self.stop();
@@ -77,7 +79,9 @@ impl MiddleScroll {
         let Some(gesture) = &mut self.gesture else {
             return false;
         };
-        std::mem::replace(&mut gesture.pointer_y, pointer_y) != pointer_y
+        let arrow = gesture.arrow();
+        gesture.pointer_y = pointer_y;
+        arrow != gesture.arrow()
     }
 
     pub(in crate::ui) fn stop(&mut self) -> bool {
@@ -463,7 +467,7 @@ mod tests {
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(100.), px(100.)), px(12.), now);
         assert!(!middle.moved(px(100.), Some(MouseButton::Middle)));
-        assert!(middle.moved(px(110.), Some(MouseButton::Middle)));
+        assert!(!middle.moved(px(110.), Some(MouseButton::Middle)));
         assert_eq!(
             middle.step(now + Duration::from_millis(16), true),
             Some(px(0.))
@@ -477,13 +481,15 @@ mod tests {
         let now = Instant::now();
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(0.), px(0.)), px(12.), now);
-        middle.moved(px(50.), Some(MouseButton::Middle));
+        assert!(middle.moved(px(50.), Some(MouseButton::Middle)));
         let near = middle.step(now + Duration::from_millis(16), true).unwrap();
-        middle.moved(px(100.), Some(MouseButton::Middle));
+        for y in 51..=100 {
+            assert!(!middle.moved(px(y as f32), Some(MouseButton::Middle)));
+        }
         let far = middle.step(now + Duration::from_millis(32), true).unwrap();
         assert!((near - px(12.67)).abs() < px(0.01));
         assert!((far - px(42.01)).abs() < px(0.01));
-        middle.moved(px(-10000.), Some(MouseButton::Middle));
+        assert!(middle.moved(px(-10000.), Some(MouseButton::Middle)));
         let delayed = middle.step(now + Duration::from_secs(60), true).unwrap();
         assert!((delayed + px(300.)).abs() < px(0.01));
     }
@@ -493,7 +499,7 @@ mod tests {
         let now = Instant::now();
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(0.), px(0.)), px(12.), now);
-        middle.moved(px(100.), None);
+        assert!(middle.moved(px(100.), None));
         assert!(middle.origin().is_none());
         middle.begin(point(px(0.), px(0.)), px(12.), now);
         assert_eq!(middle.step(now + Duration::from_millis(16), false), None);
