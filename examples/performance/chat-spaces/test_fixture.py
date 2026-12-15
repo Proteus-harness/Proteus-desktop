@@ -77,12 +77,17 @@ class FixtureTests(unittest.TestCase):
             result = self.read("/resume", {"id": state.name, "session_dir": state.session})
             self.assertTrue(result["ok"])
             self.assertEqual(result["output"], state.opened())
+            finished = self.read("/resume/stream", {"id": state.name, "session_dir": state.session})
+            self.assertEqual(finished, {"type": "finished", "response": result})
             config = self.read(self.scoped("/config/local", state))
             self.assertEqual(config["session_dir"], state.session)
             self.assertEqual(config["cwd"], state.workspace)
+            self.assertEqual(self.read(self.scoped("/config", state) + "&catalog=active"), config)
             context = self.read(self.scoped("/context", state))
             self.assertEqual(context["session_id"], state.session_id)
             self.assertEqual(context["workspace_path"], state.workspace)
+            usage = self.read(self.scoped("/context", state) + "&view=usage")
+            self.assertEqual(usage, {"latest_usage": context["latest_usage"]})
 
     def test_create_independent_c_then_delete_without_mutating_other_histories(self):
         before = self.fixture.main.snapshot()
@@ -170,6 +175,8 @@ class FixtureTests(unittest.TestCase):
             self.assertTrue(all(row["workspace_path"] == state.workspace for row in catalog))
             self.assertIn(state.session, [row["session_dir"] for row in catalog])
             self.assertFalse(self.read(self.scoped("/workspace/changes", state))["repository"])
+            self.assertEqual(self.read(self.scoped("/workspace/changes/paths", state)),
+                             {"repository": False, "entries": [], "truncated": False})
         with self.assertRaises(HTTPError) as caught:
             self.request(self.scoped("/workspace/file", child) + "&path=main.txt")
         caught.exception.close()
@@ -181,7 +188,17 @@ class FixtureTests(unittest.TestCase):
             plan = self.read(self.scoped("/history/tool-state", state) + "&name=update_plan")
             self.assertIsNone(plan["tool"])
             self.assertIn(state.session_id, plan["revision"])
+            latest = self.scoped("/usage/latest", state) + "&source=cache"
+            self.assertEqual(self.read(latest), {"requests": []})
+            self.assertEqual(self.read(latest + "&provider=fake&model=test"), {"requests": []})
         self.assertFalse(self.fixture.errors)
+
+    def test_incomplete_usage_filter_is_rejected(self):
+        path = self.scoped("/usage/latest", self.fixture.main) + "&source=cache&provider=fake"
+        with self.assertRaises(HTTPError) as caught:
+            self.request(path)
+        self.assertEqual(caught.exception.code, 400)
+        caught.exception.close()
 
     def test_unknown_query_stays_rejected_and_its_path_is_recorded(self):
         path = self.scoped("/model/quota", self.fixture.main) + "&unexpected=1"

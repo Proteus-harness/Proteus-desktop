@@ -113,18 +113,28 @@ class ChatSpacesFixture(base.Fixture):
         path = parsed.path
         self.record("http_received", method=method, path=path, query=query)
         workspace_path = path in ("/workspace/list", "/workspace/file", "/workspace/changes")
-        scoped = workspace_path or path in ("/events", "/snapshot", "/config", "/config/local",
-                                           "/context", "/sessions/current", "/model/quota",
-                                           "/history/tool-state")
+        extra = {
+            "/events": (), "/snapshot": (), "/sessions/current": (), "/model/quota": (),
+            "/config": ("catalog",), "/config/local": (), "/context": ("view",),
+            "/history/tool-state": ("name",), "/usage/latest": ("source", "provider", "model"),
+            "/workspace/list": ("path",), "/workspace/file": ("path",),
+            "/workspace/changes": ("view",), "/workspace/changes/paths": (),
+        }
         state = None
-        if scoped:
-            allowed = ({"session_dir", "view"} if path == "/workspace/changes"
-                       else {"session_dir", "path"} if workspace_path
-                       else {"session_dir", "name"} if path == "/history/tool-state"
-                       else {"session_dir"})
+        if path in extra:
+            allowed = {"session_dir", *extra[path]}
             base.require("session_dir" in query and set(query) <= allowed
                          and all(len(values) == 1 for values in query.values()),
                          f"Unexpected query for {path}; keys={sorted(query)}")
+            if path == "/context" and "view" in query:
+                base.require(query["view"] == ["usage"], "Unknown context view")
+            if path == "/config" and "catalog" in query:
+                base.require(query["catalog"] == ["active"], "Unknown configuration catalog")
+            if path == "/usage/latest":
+                base.require(query.get("source") == ["cache"] and
+                             ("provider" in query) == ("model" in query)
+                             and all(query[key][0].strip() for key in ("provider", "model") if key in query),
+                             "Expected cached usage and a complete model selection")
             if path == "/workspace/changes" and "view" in query:
                 base.require(query["view"] == ["summary"], "Unknown Git changes view")
             if path == "/history/tool-state":
@@ -157,6 +167,12 @@ class ChatSpacesFixture(base.Fixture):
                 result = {"session_dir": self.main.session, "cwd": self.main.workspace}
             elif path == "/sessions":
                 result = self.session_summaries()
+            elif path == "/usage/latest":
+                result = {"requests": []}
+            elif path == "/workspace/changes/paths":
+                result = {"repository": False, "entries": [], "truncated": False}
+            elif path == "/context" and "view" in query:
+                result = {"latest_usage": None}
             elif path == "/model/quota":
                 result = None  # Current provider reports no model limits.
             elif path == "/history/tool-state":
@@ -183,7 +199,7 @@ class ChatSpacesFixture(base.Fixture):
                 raise ValueError("Unsupported synthetic GET " + path)
             h.reply(200, result)
             return
-        if path == "/resume":
+        if path in ("/resume", "/resume/stream"):
             base.require(set(body) <= {"id", "session_dir"}, "Unexpected resume fields")
             with self.lock:
                 state = self.sessions.get(body.get("session_dir"))
@@ -214,8 +230,10 @@ class ChatSpacesFixture(base.Fixture):
             result = {"deleted": state is not None}
         else:
             raise ValueError("Unsupported synthetic POST " + path)
-        h.reply(200, {"type": "response", "id": body.get("id"), "ok": True,
-                      "output": result, "error": None})
+        response = {"type": "response", "id": body.get("id"), "ok": True,
+                    "output": result, "error": None}
+        h.reply(200, {"type": "finished", "response": response}
+                if path == "/resume/stream" else response)
 
     def events(self, h, state):
         """Each subscriber receives its own baseline, including reconnects.
