@@ -42,7 +42,6 @@ mod turn_footer;
 mod user_input;
 mod view;
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;

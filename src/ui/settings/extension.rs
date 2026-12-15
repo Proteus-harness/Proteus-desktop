@@ -4,7 +4,6 @@
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::kit::Frame as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 

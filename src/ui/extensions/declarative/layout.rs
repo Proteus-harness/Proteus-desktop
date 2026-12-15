@@ -10,7 +10,6 @@ use gpui_kit::*;
 use super::view::DeclarativeView;
 use crate::declarative::widget::{Node, Tab};
 use crate::ui::kit::{self, ButtonLabel as _};
-use crate::ui::prefs;
 
 /// Nodes that take the rest of a `fill`; the others keep their height.
 fn greedy(node: &Node) -> bool {

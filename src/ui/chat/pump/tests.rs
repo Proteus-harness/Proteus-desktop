@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ::gpui::TestAppContext;
-use gpui_kit::*;
 use proteus_contracts::app_protocol::{AppPendingRequests, AppRun, AppRunStatus};
 
 use super::*;

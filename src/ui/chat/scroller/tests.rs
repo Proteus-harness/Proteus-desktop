@@ -200,7 +200,7 @@ fn first_height_read_is_immediate_and_resize_loads_only_the_final_width_and_revi
 
 #[test]
 fn a_cancelled_context_request_drops_its_unresolved_fraction_without_moving_the_reader() {
-    let mut app = ::gpui::TestAppContext::single();
+    let app = ::gpui::TestAppContext::single();
     app.update(|cx| {
         cx.new(|cx| {
             let mut state = ChatScroller::new(false);
