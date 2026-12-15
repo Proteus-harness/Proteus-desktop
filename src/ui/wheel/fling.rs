@@ -199,18 +199,29 @@ fn next_step(fling: &mut Fling, now: Instant) -> Option<Point<Pixels>> {
 
 /// Moves the glide to `now`, slowing it down; the glide ends once slow.
 fn advance(fling: &mut Fling, now: Instant) -> Point<Pixels> {
-    let dt = fling
+    const MAX_STEP_SECONDS: f32 = 0.1;
+    let elapsed = fling
         .last_frame
-        .map_or(0., |at| now.duration_since(at).as_secs_f32().min(0.1));
+        .map_or(0., |at| now.duration_since(at).as_secs_f32());
     fling.last_frame = Some(now);
-    let decay = (-dt / FRICTION_SECONDS).exp();
-    let travel = FRICTION_SECONDS * (1. - decay);
-    let delta = point(px(fling.velocity.x * travel), px(fling.velocity.y * travel));
-    fling.velocity = point(fling.velocity.x * decay, fling.velocity.y * decay);
+    // Cap the distance of a late frame. Friction still acts during the
+    // entire delay, including time when the window received no frames.
+    let velocity = fling.velocity;
+    let decay = (-elapsed / FRICTION_SECONDS).exp();
+    fling.velocity = point(velocity.x * decay, velocity.y * decay);
     if fling.velocity.x.hypot(fling.velocity.y) < STOP_SPEED {
         fling.state = State::Idle;
+        if elapsed > MAX_STEP_SECONDS {
+            return Point::default();
+        }
     }
-    delta
+    let step_decay = if elapsed > MAX_STEP_SECONDS {
+        (-MAX_STEP_SECONDS / FRICTION_SECONDS).exp()
+    } else {
+        decay
+    };
+    let travel = FRICTION_SECONDS * (1. - step_decay);
+    point(px(velocity.x * travel), px(velocity.y * travel))
 }
 
 #[cfg(test)]
@@ -290,5 +301,31 @@ mod tests {
         assert!(start_glide(&mut fling, released_at));
         let delta = next_step(&mut fling, released_at + Duration::from_millis(250)).unwrap();
         assert!((f64::from(f32::from(delta.x)) - expected_distance(0.1)).abs() < 0.001);
+    }
+
+    #[::core::prelude::v1::test]
+    fn slow_frames_limit_the_step_without_extending_the_glide() {
+        let released_at = Instant::now();
+        for period in [16, 100, 160, 200] {
+            let mut fling = tracking(released_at, true);
+            assert!(start_glide(&mut fling, released_at));
+            // At this velocity the glide falls below 40 px/s after 1.57 s.
+            for tick in 1..=1600 / period {
+                let at = released_at + Duration::from_millis(period * tick);
+                let step = next_step(&mut fling, at).unwrap_or_default();
+                assert!(f32::from(step.x) <= expected_distance(0.1) as f32 + 0.001);
+            }
+            assert!(matches!(fling.state, State::Idle), "period={period}");
+            assert!(next_step(&mut fling, released_at + Duration::from_millis(1800)).is_none());
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_frame_after_a_long_pause_does_not_replay_a_stale_step() {
+        let now = Instant::now();
+        let mut fling = tracking(now, false);
+        let step = next_step(&mut fling, now + Duration::from_secs(3)).unwrap_or_default();
+        assert_eq!(step, point(px(0.), px(0.)));
+        assert!(matches!(fling.state, State::Idle));
     }
 }
