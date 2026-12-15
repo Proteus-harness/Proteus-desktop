@@ -789,13 +789,14 @@ fn foretold_hit_test(
         hit.visit(hitbox, position);
     }
     for row in rows.values().rev() {
+        // Only hover is predicted here. The frame's real hit test still
+        // handles scroll targets underneath a hover-blocking control.
+        if hit.blocked || hit.hover_count.is_some() {
+            return hit;
+        }
         let delta = row.delta(translation, scale_factor);
-        for hitbox in input::LayerInput::hitboxes_at(&row.hitboxes, delta, viewport)
-            .collect::<SmallVec<[Hitbox; 4]>>()
-            .iter()
-            .rev()
-        {
-            hit.visit(hitbox, position);
+        for hitbox in input::LayerInput::hitboxes_at(&row.hitboxes, delta, viewport).rev() {
+            hit.visit(&hitbox, position);
         }
     }
     for hitbox in hitboxes[..rows_at.start].iter().rev() {

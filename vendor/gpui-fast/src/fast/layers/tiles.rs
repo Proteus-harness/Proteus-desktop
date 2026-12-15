@@ -172,8 +172,9 @@ pub(crate) fn combine_tile_hashes<'a>(
         .collect()
 }
 
-/// The tiles of `new` whose hash differs from `old`'s or that `old` lacks,
-/// sorted.
+/// Coordinates whose content changed, including both edges of a moving
+/// region. A tile that left the region cannot be reused when it returns:
+/// it will be new to the next hash set. Release its texture now.
 pub(crate) fn dirty_tiles(
     old: &FxHashMap<TileCoord, u64>,
     new: &FxHashMap<TileCoord, u64>,
@@ -182,6 +183,7 @@ pub(crate) fn dirty_tiles(
         .iter()
         .filter(|(tile, hash)| old.get(tile) != Some(hash))
         .map(|(tile, _)| *tile)
+        .chain(old.keys().filter(|tile| !new.contains_key(tile)).copied())
         .collect();
     dirty.sort();
     dirty

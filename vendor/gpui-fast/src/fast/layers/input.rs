@@ -94,7 +94,7 @@ impl LayerInput {
         hitboxes: &[Hitbox],
         delta: Point<Pixels>,
         viewport: Bounds<Pixels>,
-    ) -> impl Iterator<Item = Hitbox> {
+    ) -> impl DoubleEndedIterator<Item = Hitbox> {
         hitboxes.iter().map(move |hitbox| Hitbox {
             id: hitbox.id,
             bounds: Bounds {

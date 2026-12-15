@@ -744,11 +744,14 @@ mod paint {
     }
 
     #[test]
-    fn tiles_new_to_the_region_are_dirty() {
+    fn tiles_entering_and_leaving_the_region_are_dirty() {
         let quads = [quad(sp(10., 10., 20., 20.), Hsla::red())];
         let old = tile_hashes(&scene(&quads), 512, sp(0., 0., 512., 512.));
         let new = tile_hashes(&scene(&quads), 512, sp(0., 0., 512., 1024.));
         assert_eq!(dirty_tiles(&old, &new), tiles(&[(0, 1)]));
+        assert_eq!(dirty_tiles(&new, &old), tiles(&[(0, 1)]));
+        let moved = tile_hashes(&scene(&quads), 512, sp(0., 512., 512., 1024.));
+        assert_eq!(dirty_tiles(&new, &moved), tiles(&[(0, 0), (0, 2)]));
     }
 
     #[test]
@@ -1816,7 +1819,8 @@ mod footprints {
         Shadow {
             order: 0,
             blur_radius: crate::ScaledPixels(10.),
-            bounds: sp(400., 100., 100., 100.),
+            // Window::paint_drop_shadows stores the expanded raster bounds.
+            bounds: sp(370., 70., 160., 160.),
             corner_radii: Default::default(),
             content_mask: wide_mask(),
             color,

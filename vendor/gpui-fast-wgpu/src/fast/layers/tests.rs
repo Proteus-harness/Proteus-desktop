@@ -343,6 +343,50 @@ fn dirty_tiles_are_rasterized_once_they_are_shown() {
 }
 
 #[test]
+fn offscreen_dirty_tile_supplies_the_new_edge_without_evicting_clean_content() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let key = LayerKey(1);
+    let (a, b, c) = (coord(0, 0), coord(1, 0), coord(2, 0));
+    let draw = |harness: &mut Harness, generation, shown: &[TileCoord], dirty: &[TileCoord]| {
+        let mut content = Scene::default();
+        for (tile, color) in [(a, 0xff0000ff), (b, 0x00ff00ff), (c, 0x0000ffff)] {
+            content.insert_primitive(quad(
+                sp((tile.x * TILE as i32) as f32, 0., 32., 32.),
+                Hsla::from(rgba(color)),
+            ));
+        }
+        content.finish();
+        let layer = layer_frame(key, generation, content, dirty);
+        assemble_tiles(harness, layer, shown)
+    };
+
+    harness
+        .state()
+        .layers
+        .set_test_budget(2 * u64::from(TILE).pow(2) * 4);
+    let first = draw(&mut harness, 1, &[a, b], &[a, b]);
+    let cache = &mut harness.state().layers;
+    let old = cache.tile_texture(key, a).unwrap().clone();
+    let kept = cache.tile_texture(key, b).unwrap().clone();
+
+    let moved = draw(&mut harness, 2, &[b, c], &[a, c]);
+    let cache = &mut harness.state().layers;
+    assert_eq!(cache.tile_texture(key, c), Some(&old));
+    assert_eq!(cache.tile_texture(key, b), Some(&kept));
+    assert!(!cache.holds(key, a));
+    let side = TILE as usize;
+    assert_eq!(pixel(&first, 2 * side, 8, 8), [255, 0, 0, 255]);
+    assert_eq!(pixel(&moved, 2 * side, 8, 8), [0, 255, 0, 255]);
+    assert_eq!(pixel(&moved, 2 * side, side + 8, 8), [0, 0, 255, 255]);
+
+    let back = draw(&mut harness, 3, &[a, b], &[a, c]);
+    assert_same_pixels(&back, &first, 2 * side);
+}
+
+#[test]
 fn tiles_are_evicted_least_recently_composited_first_within_the_budget() {
     const SIDE: u32 = 16;
     let tile_bytes = (SIDE * SIDE * 4) as u64;
@@ -449,8 +493,13 @@ fn rasterize_and_assemble(harness: &mut Harness, content: Scene, tiles: &[(i32, 
     // The frame composites the tiles, where they were painted: tiles are
     // rasterized once a frame shows them.
     let layer = layer_frame(key, 1, content, &coords);
+    assemble_tiles(harness, layer, &coords)
+}
+
+fn assemble_tiles(harness: &mut Harness, layer: LayerFrame, coords: &[TileCoord]) -> Vec<u8> {
+    let key = layer.key;
     let mut frame = Scene::default();
-    for &tile in &coords {
+    for &tile in coords {
         let bounds = layer.tile_bounds(tile);
         frame.insert_primitive(PolychromeSprite {
             order: 0,
@@ -475,11 +524,11 @@ fn rasterize_and_assemble(harness: &mut Harness, content: Scene, tiles: &[(i32, 
     frame.finish();
     harness.render(&frame, device_size(16, 16), background());
 
-    let (min_x, min_y) = (tiles[0].0, tiles[0].1);
+    let (min_x, min_y) = (coords[0].x, coords[0].y);
     let side = TILE as usize;
     let width = 2 * side;
     let mut image = vec![0; width * width * 4];
-    for tile in coords {
+    for &tile in coords {
         let texture = harness
             .state()
             .layers

@@ -1,3 +1,18 @@
+# Text and scroll layer storage
+
+`ShapedLine` stores one decoration run inline. Plain labels and code gutters
+avoid a heap allocation. Highlighted lines grow on demand, preserving every
+UTF-8 boundary and style.
+
+The list reports both edges of a moving tile region. A tile outside the new
+region has lost its content hash, so the renderer can recycle its texture.
+Returning to that coordinate requires fresh pixels.
+
+During scrolling the list replays retained rows when more than half of
+the visible tiles need new pixels in this frame. A change outside the
+viewport alone leaves the rendering path unchanged. Hover prediction walks
+the translated hitboxes in reverse order without building a temporary list.
+
 # Anchoring upward scroll steps
 
 `ListState::scroll_by_anchored` preserves the previous reading position

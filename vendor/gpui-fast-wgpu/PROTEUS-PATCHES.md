@@ -24,3 +24,11 @@ Unicode emoji tables. A synthetic cmap on the existing licensed outline fixture
 regresses primary-font competition, selector semantics, and actual RGB bitmap
 output without requiring host fonts or new binary fixtures. Public GPUI ABI,
 text contents, rasterization, and atlas contracts are unchanged.
+
+## Scroll tile reuse
+
+Dirty tiles that leave the viewport return their textures to the existing
+pool. An incoming tile can claim a matching texture before budget accounting.
+The renderer repaints it before use. Clean tiles and visible dirty tiles keep
+their original textures. The GPU regression scrolls three colored tiles in
+both directions with space for two and checks the resulting pixels.

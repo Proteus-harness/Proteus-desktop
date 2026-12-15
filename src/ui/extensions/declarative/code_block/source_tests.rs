@@ -4,6 +4,72 @@ use ::gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::base::ElementExt as _;
 use std::{cell::Cell, rc::Rc};
 
+#[cfg(target_os = "linux")]
+#[::core::prelude::v1::test]
+fn rounded_code_fences_keep_chat_tiles_compositable() {
+    use ::gpui::{AppContext as _, ListAlignment, ListState, list};
+
+    struct Fences(ListState);
+    impl Render for Fences {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(rgb(0xffffff)).child(
+                list(self.0.clone(), |row, _, cx| {
+                    shell(
+                        ("copy-fence", row),
+                        "rust",
+                        |_, _| "fn main() {}".into(),
+                        None,
+                        div()
+                            .w_full()
+                            .h(px(60.))
+                            .child("fn main() {}")
+                            .into_any_element(),
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .with_raster_tiles(true)
+                .size_full(),
+            )
+        }
+    }
+
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let state = ListState::new(30, ListAlignment::Top, px(400.));
+    let handle = app.open_window(size(px(480.), px(350.)), |window, _| {
+        window.set_view_retention(true);
+        window.set_scroll_layers(true);
+        Fences(state.clone())
+    });
+    app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    // Consecutive frames let GPUI promote the scrolling list to a layer.
+    for _ in 0..6 {
+        state.scroll_by(px(5.));
+        app.update_window(handle.into(), |root, window, cx| {
+            state.notify_scrolled(root.entity_id(), window, cx);
+        })
+        .unwrap();
+    }
+    app.update_window(handle.into(), |_, window, _| {
+        let scene = window.painted_scene();
+        assert!(
+            scene.paths.is_empty(),
+            "corner paths force whole-list replay"
+        );
+        // Rounded clip groups also have a frame, with a zero tile size.
+        assert!(
+            scene.layers.frames.iter().any(|frame| frame.tile_size > 0),
+            "no retained code tiles"
+        );
+    })
+    .unwrap();
+}
+
 struct Fixture {
     source: Entity<SourceScroll>,
     parent: ScrollHandle,

@@ -6,7 +6,6 @@
 
 use super::code_geometry::Width;
 use crate::ui::kit::{self, Frame as _, Hint as _};
-use gpui_kit::base::RoundedFrameCover;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -160,6 +159,8 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
             .when(width.is_none(), |this| this.w_full())
             .surface_frame(cx)
             .bg(cx.theme().muted)
+            // GPUI clips the editor and fades to the frame's radius. Extra
+            // corner paths would force the entire chat layer to replay.
             .overflow_hidden()
             .gap_0p5()
             .children(header.then(|| {
@@ -202,14 +203,6 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
                     .pb_1p5()
                     .when(!header, |body| body.pt_1p5())
                     .child(self.body),
-            )
-            // Native child paint (Editor and source fades included) only
-            // has a rectangular content mask. Keep the surface's corners
-            // clear without changing layout or installing an input layer.
-            .child(
-                RoundedFrameCover::uniform(cx.theme().radius_lg)
-                    .frame_border(px(1.))
-                    .backdrop(cx.theme().background),
             )
     }
 }

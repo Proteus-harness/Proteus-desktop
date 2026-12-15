@@ -9,8 +9,8 @@
 //! of the previous generation stays as it is. A tile the cache has missed a
 //! generation of could have changed in it, so it is rasterized again.
 
-use gpui_util::collections::{FxHashMap, FxHashSet};
 use gpui::{LayerKey, SceneLayers, TileCoord};
+use gpui_util::collections::{FxHashMap, FxHashSet};
 
 use crate::fast::frame::FrameTarget;
 
@@ -93,6 +93,11 @@ impl TileCache {
     }
 
     #[cfg(test)]
+    pub(super) fn set_test_budget(&mut self, bytes: u64) {
+        self.budget_bytes = bytes;
+    }
+
+    #[cfg(test)]
     pub(crate) fn holds(&self, layer: LayerKey, tile: TileCoord) -> bool {
         self.tiles
             .get(&(layer, tile))
@@ -107,10 +112,9 @@ impl TileCache {
     /// Starts a frame that composites the tiles `composited` of the layers in
     /// `layers`. Returns the tiles to rasterize before they are drawn, each
     /// with the index of its layer in `layers.frames`: every composited tile
-    /// the cache does not hold, or holds from an older generation. A dirty
-    /// tile the frame does not composite is only marked stale, and waits
-    /// until a frame shows it: a scrolling list dirties the tiles at the edge
-    /// of its overscan on most frames. They count as held from here on.
+    /// the cache does not hold, or holds from an older generation. Dirty
+    /// tiles outside the frame give their textures back to the pool and
+    /// wait until they are shown to be rasterized again.
     pub(crate) fn begin_frame(
         &mut self,
         layers: &SceneLayers,
@@ -119,6 +123,7 @@ impl TileCache {
         self.frame += 1;
         let frame = self.frame;
         let mut planned = FxHashSet::default();
+        let mut invalidated = false;
 
         for layer in &layers.frames {
             let seen = self.layers.entry(layer.key).or_insert(SeenLayer {
@@ -146,6 +151,7 @@ impl TileCache {
                     tile.generation = layer.generation;
                 } else {
                     tile.valid = false;
+                    invalidated = true;
                 }
             }
         }
@@ -176,6 +182,8 @@ impl TileCache {
 
         let mut planned: Vec<(usize, TileCoord)> = planned.into_iter().collect();
         planned.sort();
+        // Claim matching textures before the budget check, which counts
+        // pending allocations as well as unused textures in the pool.
         for &(index, coord) in &planned {
             let layer = &layers.frames[index];
             let tile = self.tiles.entry((layer.key, coord)).or_insert(Tile {
@@ -191,38 +199,49 @@ impl TileCache {
             tile.last_used = frame;
         }
 
-        self.drop_unseen_layers();
+        // Visible dirty tiles have reclaimed their own textures above. An
+        // invalid tile left off screen must be rasterized if it returns, so
+        // its texture is already available for the incoming edge.
+        self.recycle_tiles(invalidated);
+        for &(index, coord) in &planned {
+            if self.pool.is_empty() {
+                break;
+            }
+            let tile = self
+                .tiles
+                .get_mut(&(layers.frames[index].key, coord))
+                .unwrap();
+            if tile
+                .texture
+                .as_ref()
+                .is_none_or(|t| t.size != tile.tile_size)
+                && let Some(i) = self.pool.iter().position(|t| t.size == tile.tile_size)
+            {
+                tile.texture = Some(self.pool.swap_remove(i));
+            }
+        }
         planned
     }
 
-    /// Releases the tiles of layers no frame has composited for a while.
-    fn drop_unseen_layers(&mut self) {
+    fn recycle_tiles(&mut self, invalidated: bool) {
         let frame = self.frame;
-        let gone: Vec<LayerKey> = self
-            .layers
-            .iter()
-            .filter(|(_, seen)| seen.last_frame + LAYER_KEEP_FRAMES < frame)
-            .map(|(key, _)| *key)
-            .collect();
-        if gone.is_empty() {
+        let count = self.layers.len();
+        self.layers
+            .retain(|_, seen| seen.last_frame + LAYER_KEEP_FRAMES >= frame);
+        if !invalidated && self.layers.len() == count {
             return;
         }
-        for key in &gone {
-            self.layers.remove(key);
-        }
-        let released: Vec<(LayerKey, TileCoord)> = self
-            .tiles
-            .keys()
-            .filter(|(key, _)| gone.contains(key))
-            .copied()
-            .collect();
-        for key in released {
-            if let Some(texture) = self.tiles.remove(&key).and_then(|tile| tile.texture)
-                && self.pool.len() < POOL_LIMIT
+        self.tiles.retain(|(key, _), tile| {
+            if tile.valid && self.layers.contains_key(key) {
+                return true;
+            }
+            if self.pool.len() < POOL_LIMIT
+                && let Some(texture) = tile.texture.take()
             {
                 self.pool.push(texture);
             }
-        }
+            false
+        });
     }
 
     /// Releases tiles, least recently used first, until the tiles and the
@@ -297,12 +316,11 @@ impl TileCache {
             {
                 continue;
             }
-            let size = tile.tile_size;
-            let texture = match self.pool.iter().position(|texture| texture.size == size) {
-                Some(position) => self.pool.swap_remove(position),
-                None => create_tile_texture(target.device, target.format, size),
-            };
-            tile.texture = Some(texture);
+            tile.texture = Some(create_tile_texture(
+                target.device,
+                target.format,
+                tile.tile_size,
+            ));
         }
     }
 }

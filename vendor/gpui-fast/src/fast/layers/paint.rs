@@ -507,9 +507,17 @@ pub(crate) fn insert_layer(
     };
     if layer.rows.list {
         let sampling = window.fast_layout.frame_samples.is_some();
+        // The record keeps its dirty set until the next content change.
+        // Count it only on the frame that produced it, after the first bake.
+        let changed =
+            if dirtied > 0 && layer.policy.scrolled_streak > 0 && record.background.a == 1. {
+                record.dirty_tiles.as_slice()
+            } else {
+                &[]
+            };
         if layer.rows.raster_content_supported
             && layer.rows.raster_tiles
-            && list_tile_viewport(&window.next_frame.scene, viewport, translation)
+            && list_tile_viewport(&window.next_frame.scene, viewport, translation, changed)
             && let Some(backdrop) = list_tile_backdrop(
                 &window.next_frame.scene,
                 viewport,
@@ -607,6 +615,7 @@ fn list_tile_viewport(
     scene: &Scene,
     viewport: Bounds<ScaledPixels>,
     translation: Point<ScaledPixels>,
+    changed: &[TileCoord],
 ) -> bool {
     let (columns, rows) = viewport_tiles(viewport, translation);
     let visible_tiles = columns.len().saturating_mul(rows.len());
@@ -616,6 +625,18 @@ fn list_tile_viewport(
         || rows.start < -TILE_COORD_BIAS
         || rows.end > TILE_COORD_BIAS
         || visible_tiles > MAX_VISIBLE_LIST_TILES
+    {
+        return false;
+    }
+
+    // Baking most of the viewport on each fast step costs more than
+    // replaying its rows. Changes in overscan alone never force replay.
+    if changed.len() > visible_tiles / 2
+        && changed
+            .iter()
+            .filter(|tile| columns.contains(&tile.x) && rows.contains(&tile.y))
+            .nth(visible_tiles / 2)
+            .is_some()
     {
         return false;
     }
@@ -668,12 +689,28 @@ mod list_tile_tests {
         let viewport = unaligned_viewport(2560., 1440.);
         let (columns, rows) = viewport_tiles(viewport, translation);
         assert_eq!(columns.len() * rows.len(), 24);
-        assert!(list_tile_viewport(&scene, viewport, translation));
+        assert!(list_tile_viewport(&scene, viewport, translation, &[]));
         assert!(!list_tile_viewport(
             &scene,
             unaligned_viewport(3840., 2160.),
             translation,
+            &[],
         ));
+    }
+
+    #[test]
+    fn replay_depends_on_changed_visible_tiles_in_content_space() {
+        let scene = Scene::default();
+        let viewport = unaligned_viewport(1024., 512.);
+        let translation = point(ScaledPixels(0.), ScaledPixels(512.));
+        // Three columns and two rows, starting at y = -1.
+        let changed = [2, 1, -1, 0].map(|y| TileCoord { x: 0, y });
+        let mut tiles = changed.to_vec();
+        tiles.push(TileCoord { x: 1, y: -1 });
+        assert!(list_tile_viewport(&scene, viewport, translation, &tiles));
+        tiles.push(TileCoord { x: 1, y: 0 });
+        assert!(!list_tile_viewport(&scene, viewport, translation, &tiles));
+        assert!(list_tile_viewport(&scene, viewport, translation, &[]));
     }
 
     #[test]
@@ -693,11 +730,11 @@ mod list_tile_tests {
                 last_composited_frame: 0,
                 prepainted: None,
             };
-            assert!(list_tile_viewport(&scene, viewport, translation));
+            assert!(list_tile_viewport(&scene, viewport, translation, &[]));
             insert_tile_quads(&mut scene, &layer, viewport, translation);
         }
         assert!(scene.polychrome_sprites.is_empty());
-        assert!(!list_tile_viewport(&scene, viewport, translation));
+        assert!(!list_tile_viewport(&scene, viewport, translation, &[]));
         scene.pop_layer();
         assert_eq!(scene.polychrome_sprites.len(), 48);
     }
