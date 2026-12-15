@@ -8,11 +8,25 @@ use proteus_contracts::domain::{ConfigField, ConfigSection};
 use serde_json::Value;
 
 use super::SettingsView;
+use super::fields::label as field_label;
 use super::widgets::{
     changed_dot, described, disclosure, hashed_id, nested, nested_group, note, reset_mark,
 };
 use crate::settings::{FieldPath, field_sections, section_scope};
 use crate::ui::kit::{self, RowRule as _};
+
+/// Compare against the full schema, including declarations and hidden fields.
+pub(super) fn extra_keys<'a>(
+    fields: &'a [ConfigField],
+    object: Option<&'a Value>,
+) -> impl Iterator<Item = &'a str> {
+    object
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|object| object.keys())
+        .filter(move |key| !fields.iter().any(|field| &field.key == *key))
+        .map(String::as_str)
+}
 
 // A directly visible singleton needs a section caption only for extra context.
 fn adds_context(section: &str, field: &str) -> bool {
@@ -80,16 +94,7 @@ impl SettingsView {
                 )),
             }
         }
-        let extra: Vec<&str> = object
-            .and_then(Value::as_object)
-            .map(|object| {
-                object
-                    .keys()
-                    .filter(|key| !fields.iter().any(|field| &field.key == *key))
-                    .map(String::as_str)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let extra: Vec<_> = extra_keys(fields, object).collect();
         if !extra.is_empty() {
             rows.push(note(format!(
                 "Дополнительные параметры: {}. Они сохраняются вместе с профилем; изменить их можно в JSON.",
@@ -191,13 +196,7 @@ impl SettingsView {
             theme.muted_foreground,
             cx,
         ))
-        .child(described(
-            hashed_id("group-title", path),
-            field.title.clone().into(),
-            Some(field.description.clone().into()),
-            Some(path.dotted().into()),
-            cx,
-        ))
+        .child(field_label(hashed_id("group-title", path), path, field, cx))
         .children(reset)
         .when(invalid && !open, |header| {
             header.child(super::widgets::chip(

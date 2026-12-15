@@ -2,7 +2,6 @@ use chrono::Utc;
 use gpui_kit::component::input::{Rope, RopeExt as _};
 
 use crate::conversations::ConversationSummary;
-use crate::settings::catalog::plural;
 
 pub fn session_title(session: &ConversationSummary) -> String {
     session_title_text(session).to_owned()
@@ -151,6 +150,21 @@ fn editor_preview_prefix(chars: impl Iterator<Item = char>) -> String {
     preview
 }
 
+/// Russian noun form. Longer labels can use it without an intermediate String.
+pub(super) fn count_form(count: usize, [one, few, many]: [&str; 3]) -> &str {
+    match (count % 100, count % 10) {
+        (11..=14, _) => many,
+        (_, 1) => one,
+        (_, 2..=4) => few,
+        _ => many,
+    }
+}
+
+pub(super) fn plural(count: usize, one: &str, few: &str, many: &str) -> String {
+    let word = count_form(count, [one, few, many]);
+    format!("{count} {word}")
+}
+
 /// Time elapsed since the last change, displayed when the hint opens.
 pub fn relative_age(updated_at_ms: u64) -> String {
     let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap_or_default();
@@ -170,6 +184,15 @@ fn format_age(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn count_uses_the_last_two_digits() {
+        assert_eq!(plural(0, "пакет", "пакета", "пакетов"), "0 пакетов");
+        assert_eq!(plural(3, "пакет", "пакета", "пакетов"), "3 пакета");
+        assert_eq!(plural(11, "пакет", "пакета", "пакетов"), "11 пакетов");
+        assert_eq!(plural(101, "пакет", "пакета", "пакетов"), "101 пакет");
+        assert_eq!(plural(114, "пакет", "пакета", "пакетов"), "114 пакетов");
+    }
 
     #[test]
     fn session_age_uses_completed_units_and_russian_forms() {

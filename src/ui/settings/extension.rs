@@ -10,8 +10,8 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::widgets::{
-    MenuOption, Tone, card, chip, disclosure, hashed_id, item_row, mono, note, row, row_with_reset,
-    section, select_menu,
+    Tone, card, chip, choice_rows, disclosure, hashed_id, item_row, mono, note, row,
+    row_with_reset, section, select_menu,
 };
 use crate::declarative::manifest::Installed;
 use crate::preferences::BadgePlace;
@@ -22,6 +22,20 @@ use crate::ui::prefs;
 
 pub(super) fn preview_key(id: &str) -> String {
     format!("extension-preview:{id}")
+}
+
+// Both settings entry points write the same window-local extension preference.
+// Keep their control identities and surrounding click handling at the call sites.
+pub(super) fn extension_enabled_switch(
+    control: impl Into<ElementId>,
+    id: &'static str,
+    enabled: bool,
+) -> kit::Switch {
+    kit::switch(control)
+        .checked(enabled)
+        .on_click(move |checked: &bool, _, cx| {
+            prefs::update_visual(cx, |prefs| prefs.extensions.set_enabled(id, *checked));
+        })
 }
 
 const BADGE_PLACES: [(BadgePlace, &str); BadgePlace::SHOWN.len() + 1] = [
@@ -91,12 +105,7 @@ impl SettingsView {
         let entry = extensions::find(id)?;
         let id = entry.id();
         Some(
-            kit::switch("extension-page-enabled")
-                .checked(extensions::is_enabled(id, cx))
-                .on_click(move |checked: &bool, _, cx| {
-                    let checked = *checked;
-                    prefs::update_visual(cx, |prefs| prefs.extensions.set_enabled(id, checked));
-                })
+            extension_enabled_switch("extension-page-enabled", id, extensions::is_enabled(id, cx))
                 .into_any_element(),
         )
     }
@@ -366,40 +375,26 @@ impl SettingsView {
             }
             Some(folder) => {
                 let confirming = self.removing.as_deref() == Some(id);
-                let control =
-                    if confirming {
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                kit::button("extension-page-remove-yes")
-                                    .faded_label("Удалить")
-                                    .danger()
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_extension(id, cx)
-                                    })),
-                            )
-                            .child(
-                                kit::button("extension-page-remove-no")
-                                    .faded_label("Отмена")
-                                    .quiet(cx)
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.removing = None;
-                                        cx.notify();
-                                    })),
-                            )
-                    } else {
-                        h_flex().child(
-                            kit::button("extension-page-remove")
-                                .faded_label("Удалить…")
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.removing = Some(id.to_string());
-                                    cx.notify();
-                                })),
-                        )
-                    };
+                let control = if confirming {
+                    h_flex()
+                        .gap_2()
+                        .children(Self::extension_removal_confirmation(
+                            id,
+                            "extension-page-remove-yes",
+                            "extension-page-remove-no",
+                            false,
+                            cx,
+                        ))
+                } else {
+                    h_flex().child(
+                        kit::button("extension-page-remove")
+                            .faded_label("Удалить…")
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.request_extension_removal(id, cx);
+                            })),
+                    )
+                };
                 vec![
                     row("Установлено из папки", None, control, false, cx).into_any_element(),
                     div()
@@ -436,23 +431,12 @@ fn dependency_status(state: super::tools::ToolState) -> (&'static str, Tone) {
 /// its context menu.
 fn badge_select(entry: &'static Installed, cx: &App) -> AnyElement {
     let current = extensions::badge_place(entry, cx);
-    let label = BADGE_PLACES
-        .iter()
-        .find(|(place, _)| *place == current)
-        .map_or("Скрыт", |(_, label)| label);
-    let options = BADGE_PLACES
-        .iter()
-        .filter(|(place, _)| extensions::fits(*place, entry))
-        .map(|(place, label)| MenuOption {
-            label: (*label).into(),
-            value: *place,
-            checked: *place == current,
-        })
-        .collect();
+    let fits = |place| extensions::fits(place, entry);
+    let (label, options) = choice_rows(&BADGE_PLACES, current, fits);
     let id = entry.id();
     select_menu(
         "extension-page-badge".into(),
-        label,
+        label.unwrap_or("Скрыт"),
         options,
         move |place, cx| {
             prefs::update_visual(cx, |prefs| prefs.extensions.set_badge_place(id, place))

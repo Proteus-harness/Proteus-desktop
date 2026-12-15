@@ -15,8 +15,8 @@ use proteus_contracts::domain::{
 use serde_json::Value;
 
 use super::widgets::{
-    Fit, MenuOption, Tone, card, chip, disclosure, field_row, hashed_id, note, row, section,
-    select_menu,
+    Fit, MenuOption, Tone, card, chip, choice_rows, disclosure, field_row, hashed_id, note, row,
+    section, select_menu,
 };
 use super::{
     SettingsView,
@@ -332,26 +332,12 @@ impl SettingsView {
         let overridden = kind.values(mode).is_some();
         let view = cx.weak_entity();
         let target = id.to_owned();
+        let sources = [(false, "Как в конфиге"), (true, "Свой список")];
+        let (label, options) = choice_rows(&sources, overridden, |_| true);
         let choice = select_menu(
             hashed_id("behavior-list-source", &(id, kind)),
-            if overridden {
-                "Свой список"
-            } else {
-                "Как в конфиге"
-            },
-            [
-                MenuOption {
-                    label: "Как в конфиге".into(),
-                    value: false,
-                    checked: !overridden,
-                },
-                MenuOption {
-                    label: "Свой список".into(),
-                    value: true,
-                    checked: overridden,
-                },
-            ]
-            .into(),
+            label.unwrap_or_default(),
+            options,
             move |override_list, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.override_behavior_list(&target, kind, override_list, cx)

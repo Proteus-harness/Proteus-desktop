@@ -8,9 +8,8 @@ use gpui_kit::*;
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
 use proteus_contracts::domain::mcp_protocol_version;
 
-use super::SettingsView;
 use super::editors::TextInput;
-use super::mcp::{mcp_advanced_key, mcp_key};
+use super::{SettingsView, spot};
 use crate::settings::mcp::{McpText, mcp_text};
 
 pub(super) struct McpForm {
@@ -45,7 +44,7 @@ impl SettingsView {
     /// Builds editors for the open profile servers that lack them.
     pub(super) fn prepare_mcp_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (ix, server) in self.draft.addons.mcp_servers.iter().enumerate() {
-            if self.editors.mcp.contains_key(&ix) || !self.is_open(&mcp_key(&server.name)) {
+            if self.editors.mcp.contains_key(&ix) || !self.is_open(&spot::mcp(&server.name)) {
                 continue;
             }
             let mut form = McpForm {
@@ -103,8 +102,8 @@ impl SettingsView {
             && old != new
         {
             for (from, to) in [
-                (mcp_key(&old), mcp_key(&new)),
-                (mcp_advanced_key(&old), mcp_advanced_key(&new)),
+                (spot::mcp(&old), spot::mcp(&new)),
+                (spot::mcp_advanced(&old), spot::mcp_advanced(&new)),
             ] {
                 if self.open.remove(&from) {
                     self.open.insert(to);
@@ -156,8 +155,8 @@ impl SettingsView {
         let Some(name) = self.mcp_name(ix) else {
             return;
         };
-        self.open.remove(&mcp_key(&name));
-        self.open.remove(&mcp_advanced_key(&name));
+        self.open.remove(&spot::mcp(&name));
+        self.open.remove(&spot::mcp_advanced(&name));
         // The deleted position is known, even if another parsed row is identical.
         self.reindex_mcp_forms(|old| (old != ix).then(|| old - usize::from(old > ix)));
         self.update_draft(cx, |draft| draft.remove_mcp(ix));

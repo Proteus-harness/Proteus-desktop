@@ -7,7 +7,7 @@ use proteus_contracts::app_protocol::{
 };
 use proteus_remote::{Error, Permit, Setting, SettingChoice};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 // Stable across catalog reordering and bounded by the transport's 4096-byte
 // choice limit even for long IDs. Never interpret a client value as a route.
@@ -45,23 +45,31 @@ fn routes(config: &ConfigSummary) -> impl Iterator<Item = (&ModelOption, bool)> 
 }
 
 fn grouped_models(config: &ConfigSummary) -> Option<Setting> {
-    let mut groups = BTreeMap::<_, Vec<_>>::new();
-    let mut value = String::new();
-    for (route, current) in routes(config) {
-        let provider = route.provider.as_str();
-        let title = match provider {
+    fn title(provider: &str) -> &str {
+        match provider {
             "openai_codex" => "ChatGPT",
             "opencode" => "OpenCode",
             _ => provider,
-        };
-        let id = route_id(route);
-        if current {
-            value.clone_from(&id);
         }
-        groups
-            .entry((title, provider))
-            .or_default()
-            .push(SettingChoice {
+    }
+
+    // Keep catalog order inside each provider, and build each phone choice
+    // only once its final group name is known.
+    let mut offers: Vec<_> = routes(config).collect();
+    offers.sort_by_key(|(m, _)| (title(&m.provider), &m.provider));
+    let mut value = String::new();
+    let mut options = Vec::with_capacity(offers.len());
+    for group in offers.chunk_by(|(a, _), (b, _)| title(&a.provider) == title(&b.provider)) {
+        // A title shared by different providers would merge them on the phone.
+        let collision = group.first()?.0.provider != group.last()?.0.provider;
+        for &(route, current) in group {
+            let id = route_id(route);
+            if current {
+                value.clone_from(&id);
+            }
+            let provider = route.provider.as_str();
+            let name = if collision { provider } else { title(provider) };
+            options.push(SettingChoice {
                 value: id,
                 name: if route.label.is_empty() {
                     route.name.clone()
@@ -69,22 +77,8 @@ fn grouped_models(config: &ConfigSummary) -> Option<Setting> {
                     route.label.clone()
                 },
                 description: route.description.clone(),
-                group: None,
+                group: Some(name.to_owned()),
             });
-    }
-    // Adjacent rows with the same title are one group on the phone. As in
-    // the desktop picker, fall back to actual IDs for colliding titles.
-    let mut groups = groups.into_iter().peekable();
-    let mut previous = None;
-    let mut options = Vec::new();
-    while let Some(((title, provider), choices)) = groups.next() {
-        let collision =
-            previous == Some(title) || groups.peek().is_some_and(|((next, _), _)| *next == title);
-        let group = if collision { provider } else { title };
-        previous = Some(title);
-        for mut choice in choices {
-            choice.group = Some(group.to_owned());
-            options.push(choice);
         }
     }
     (!options.is_empty()).then(|| Setting {

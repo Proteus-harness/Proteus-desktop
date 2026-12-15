@@ -9,7 +9,7 @@ mod projects;
 
 use crate::api::Api;
 use proteus_contracts::{
-    app_protocol::http::SendRequest,
+    app_protocol::{AppSessionActivity, http::SendRequest},
     contracts::{ApprovalCacheScope, UserInputAnswer, UserInputRequest, UserInputResponse},
 };
 use proteus_remote::{Ack, Action, ActionId, Backend, Chat, Error, Folders, Permit, Updates};
@@ -27,23 +27,39 @@ pub(in crate::ui) struct Chats {
     catalog: Mutex<Catalog>,
     refresh: async_channel::Sender<Option<PathBuf>>,
     local_files: bool,
-    profile: [u8; 32],
     browser: Mutex<projects::Browser>,
     tools: details::Registry,
 }
 
 #[derive(Default)]
 struct Catalog {
+    profile: [u8; 32],
     sessions: HashMap<PathBuf, Address>,
     projects: HashMap<PathBuf, Uuid>,
 }
 
 impl Catalog {
-    fn identify(&mut self, workspace: &Path) -> Uuid {
+    fn identify(&mut self, workspace: &Path, preferred: Option<Uuid>) -> Uuid {
         *self
             .projects
             .entry(workspace.to_owned())
-            .or_insert_with(Uuid::new_v4)
+            .or_insert_with(|| preferred.unwrap_or_else(Uuid::new_v4))
+    }
+
+    fn address(
+        &mut self,
+        dir: PathBuf,
+        workspace: impl Into<PathBuf>,
+        project: Uuid,
+        draft: bool,
+    ) -> &mut Address {
+        self.sessions.entry(dir).or_insert_with_key(|dir| Address {
+            workspace: workspace.into(),
+            project,
+            id: chat_id(&self.profile, dir),
+            title: "Новый чат".into(),
+            draft,
+        })
     }
 
     fn workspace(&self, project: Uuid) -> Result<PathBuf, Error> {
@@ -64,13 +80,21 @@ struct Address {
 }
 
 impl Address {
-    fn new(draft: bool, workspace: PathBuf, project: Uuid, id: String) -> Self {
-        Self {
-            workspace,
-            project,
-            id,
-            title: "Новый чат".into(),
-            draft,
+    fn card(
+        &self,
+        workspace: &Path,
+        activity: Option<&AppSessionActivity>,
+        updated: Option<u64>,
+    ) -> Chat {
+        Chat {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            workspace: folder(workspace),
+            project: self.project,
+            hue: crate::ui::panels::project_hue(workspace),
+            running: activity.is_some_and(|a| a.running_runs > 0),
+            pending: activity.map_or(0, |a| a.pending_approvals + a.pending_user_inputs),
+            updated_at_ms: updated.unwrap_or_default(),
         }
     }
 }
@@ -99,10 +123,12 @@ impl Chats {
         Self {
             api,
             project,
-            catalog: Mutex::default(),
+            catalog: Mutex::new(Catalog {
+                profile,
+                ..Catalog::default()
+            }),
             refresh,
             local_files,
-            profile,
             browser: Mutex::default(),
             tools: Default::default(),
         }
@@ -136,16 +162,8 @@ impl Chats {
             .new_session(None, Some(&workspace))
             .map_err(|_| Error::Unavailable)?;
         let mut catalog = self.catalog.lock().unwrap();
-        let project = *catalog
-            .projects
-            .entry(workspace.clone())
-            .or_insert_with(|| project.unwrap_or_else(Uuid::new_v4));
-        let entry = catalog
-            .sessions
-            .entry(opened.session_dir)
-            .or_insert_with_key(|dir| {
-                Address::new(true, workspace, project, chat_id(&self.profile, dir))
-            });
+        let project = catalog.identify(&workspace, project);
+        let entry = catalog.address(opened.session_dir, workspace, project, true);
         Ok(Ack::Created {
             chat: entry.id.clone(),
         })
@@ -204,63 +222,34 @@ impl Backend for Chats {
             if session.parent_session_id.is_some() {
                 continue;
             }
-            let activity = session.activity.as_ref();
-            let project = items.identify(&session.workspace_path);
-            let item = items
-                .sessions
-                .entry(session.session_dir)
-                .or_insert_with_key(|dir| {
-                    Address::new(
-                        false,
-                        session.workspace_path.clone(),
-                        project,
-                        chat_id(&self.profile, dir),
-                    )
-                });
+            let workspace = &session.workspace_path;
+            let project = items.identify(workspace, None);
+            let item = items.address(session.session_dir, workspace, project, false);
             if !seen.insert(item.id.clone()) {
                 continue;
             }
             if item.project != project {
                 // A reassigned session belongs to its newly reported workspace.
                 item.project = project;
-                item.workspace.clone_from(&session.workspace_path);
+                item.workspace.clone_from(workspace);
             }
             item.draft = false;
             if let Some(first) = session.preview.as_deref().and_then(title) {
                 item.title = first;
             }
-            chats.push(Chat {
-                id: item.id.clone(),
-                title: item.title.clone(),
-                workspace: folder(&session.workspace_path),
-                project,
-                hue: crate::ui::panels::project_hue(&session.workspace_path),
-                running: activity.is_some_and(|a| a.running_runs > 0),
-                pending: activity.map_or(0, |a| a.pending_approvals + a.pending_user_inputs),
-                updated_at_ms: session.updated_at_ms.unwrap_or(0),
-            });
+            chats.push(item.card(workspace, session.activity.as_ref(), session.updated_at_ms));
         }
         items
             .sessions
             .retain(|_, entry| entry.draft || seen.contains(&entry.id));
-        let live_projects = items
-            .sessions
-            .values()
-            .map(|entry| entry.project)
-            .collect::<HashSet<_>>();
-        items.projects.retain(|_, id| live_projects.contains(id));
-        for draft in items.sessions.values().filter(|item| item.draft) {
-            chats.push(Chat {
-                id: draft.id.clone(),
-                title: draft.title.clone(),
-                workspace: folder(&draft.workspace),
-                project: draft.project,
-                hue: crate::ui::panels::project_hue(&draft.workspace),
-                running: false,
-                pending: 0,
-                updated_at_ms: 0,
-            });
+        let mut live_projects = HashSet::new();
+        for item in items.sessions.values() {
+            live_projects.insert(item.project);
+            if item.draft {
+                chats.push(item.card(&item.workspace, None, None));
+            }
         }
+        items.projects.retain(|_, id| live_projects.contains(id));
         chats.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
         Ok(chats)
     }
@@ -431,10 +420,10 @@ mod project_tests {
         let mut catalog = Catalog::default();
         let one = Path::new("/mock/one/demo");
         let two = Path::new("/mock/two/demo");
-        let left = catalog.identify(one);
-        let right = catalog.identify(two);
+        let left = catalog.identify(one, None);
+        let right = catalog.identify(two, None);
         assert_ne!(left, right);
-        assert_eq!(left, catalog.identify(one));
+        assert_eq!(left, catalog.identify(one, None));
         assert_eq!(catalog.workspace(left).unwrap(), one);
         assert_eq!(catalog.workspace(right).unwrap(), two);
         assert!(matches!(

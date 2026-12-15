@@ -58,35 +58,58 @@ impl TextInput {
         changed: impl Fn(&mut SettingsView, &str, &mut Context<SettingsView>) + 'static,
     ) -> (Self, Subscription) {
         if multiline {
-            let state = cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(2, editor_max_rows(&text))
-                    .placeholder(placeholder)
-                    .default_value(text)
-            });
-            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = state.read(cx).value();
-                    this.grow_editor(state, cx);
-                    changed(this, &text, cx);
-                }
-            });
+            let (state, subscription) = Self::area(text, placeholder, window, cx, changed);
             (Self::Area(state), subscription)
         } else {
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .masked(masked)
-                    .default_value(text)
-            });
-            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = state.read(cx).value();
-                    changed(this, &text, cx);
-                }
-            });
+            let (state, subscription) = Self::line(text, placeholder, masked, window, cx, changed);
             (Self::Line(state), subscription)
         }
+    }
+
+    pub(super) fn line(
+        text: String,
+        placeholder: impl Into<SharedString>,
+        masked: bool,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+        changed: impl Fn(&mut SettingsView, &str, &mut Context<SettingsView>) + 'static,
+    ) -> (Entity<InputState>, Subscription) {
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .masked(masked)
+                .default_value(text)
+        });
+        let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = state.read(cx).value();
+                changed(this, &text, cx);
+            }
+        });
+        (state, subscription)
+    }
+
+    pub(super) fn area(
+        text: String,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+        changed: impl Fn(&mut SettingsView, &str, &mut Context<SettingsView>) + 'static,
+    ) -> (Entity<TextareaState>, Subscription) {
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, editor_max_rows(&text))
+                .placeholder(placeholder)
+                .default_value(text)
+        });
+        let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = state.read(cx).value();
+                this.grow_editor(state, cx);
+                changed(this, &text, cx);
+            }
+        });
+        (state, subscription)
     }
 }
 
@@ -545,20 +568,11 @@ impl SettingsView {
             .cloned()
             .unwrap_or_else(|| Value::Object(Default::default()));
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, editor_max_rows(&text))
-                .placeholder("{}")
-                .default_value(text)
-        });
         let target = key.clone();
-        let subscription = cx.subscribe_in(&input, window, move |this, state, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = state.read(cx).value();
-                this.grow_editor(&state, cx);
-                this.json_changed(&target, &text, cx);
-            }
-        });
+        let (input, subscription) =
+            TextInput::area(text, "{}", window, cx, move |this, text, cx| {
+                this.json_changed(&target, text, cx)
+            });
         self.editors.json.insert(
             key,
             JsonField {

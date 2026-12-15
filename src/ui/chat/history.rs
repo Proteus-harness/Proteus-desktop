@@ -25,6 +25,14 @@ pub(super) enum Direction {
     Newer,
 }
 
+/// A nonempty reply must end exactly at the requested revision's exclusive edge.
+/// Each reader separately checks its current window, limits and identity.
+pub(super) fn page_matches(cursor: &AppTranscriptCursor, page: &AppTranscriptPage) -> bool {
+    page.revision == cursor.revision
+        && !page.messages.is_empty()
+        && page.start.checked_add(page.messages.len()) == Some(cursor.before)
+}
+
 /// A fractional target on a clipped edge needs its neighboring page before
 /// that row can supply an authoritative native height.
 fn seek_context(range: HistoryRange, target: ScrollTarget) -> Option<Direction> {
@@ -277,7 +285,6 @@ impl History {
 
     pub(super) fn range(&self, live: &Transcript) -> Option<HistoryRange> {
         // No cursor still means a virtual list with unmeasured earlier rows.
-        let before = self.cursor.as_ref().map_or(0, |cursor| cursor.before);
         let rows = self.displayed(live).entries().len();
         if rows == 0 {
             return None;
@@ -285,7 +292,7 @@ impl History {
         Some(HistoryRange {
             start: self.window_start(),
             rows,
-            total: before + live.entries().len(),
+            total: self.live_start() + live.entries().len(),
         })
     }
 
@@ -437,10 +444,8 @@ impl History {
         if self.archive.is_some()
             || cursor.before != requested.before
             || cursor.revision != requested.revision
-            || page.revision != cursor.revision
-            || count == 0
+            || !page_matches(requested, &page)
             || count > PAGE_ROWS
-            || page.start.checked_add(count) != Some(cursor.before)
             || live.entries().len().saturating_add(count) > CACHE_ROWS
         {
             return None;
@@ -458,11 +463,7 @@ impl History {
         page: AppTranscriptPage,
         visible: Range<usize>,
     ) -> Option<Vec<Change>> {
-        if self.cursor.as_ref()?.revision != requested.revision
-            || page.revision != requested.revision
-            || page.start + page.messages.len() != requested.before
-            || page.messages.is_empty()
-        {
+        if self.cursor.as_ref()?.revision != requested.revision || !page_matches(requested, &page) {
             return None;
         }
         let loaded_count = page.messages.len();
@@ -655,8 +656,7 @@ impl History {
     ) -> Option<(Vec<Change>, ScrollTarget)> {
         let target = self.seek?;
         if self.cursor.as_ref()?.revision != requested.revision
-            || page.revision != requested.revision
-            || page.start + page.messages.len() != requested.before
+            || !page_matches(requested, &page)
             || !(page.start..requested.before).contains(&target.row)
         {
             return None;
@@ -724,10 +724,7 @@ impl Chat {
     }
 
     pub(super) fn display_transcript(&self) -> &Transcript {
-        self.codex
-            .as_ref()
-            .and_then(|binding| binding.archive.as_ref())
-            .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
+        super::displayed(self.codex.as_ref(), &self.history, &self.session)
     }
 
     pub(super) fn show_latest(&mut self, cx: &mut Context<Self>) {

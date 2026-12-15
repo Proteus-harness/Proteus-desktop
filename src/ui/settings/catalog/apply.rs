@@ -9,7 +9,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::http::SetConfigBuilderRequest;
 
 use super::super::{SettingsEvent, SettingsView, save::ProfileChange};
-use super::{component::MODEL_TEMPLATE_UPGRADE_HOLD, in_profile};
+use super::component::MODEL_TEMPLATE_UPGRADE_HOLD;
 use crate::catalog::{
     Installed, Locations, Source, git, install,
     schema::{Entry, Kind},
@@ -28,7 +28,7 @@ enum Binding<'a> {
 impl SettingsView {
     /// Why entries of this kind cannot change now.
     pub(super) fn catalog_blocked(&self, kind: Kind) -> Option<&'static str> {
-        in_profile(kind).then(|| self.profile_blocked()).flatten()
+        kind.in_profile().then(|| self.profile_blocked()).flatten()
     }
 
     /// Installing also reads the source's checkout, which a download replaces.
@@ -51,7 +51,7 @@ impl SettingsView {
         if self.catalogs.loading.contains(source) {
             return Some("Источник сейчас скачивается");
         }
-        in_profile(kind).then_some(profile).flatten()
+        kind.in_profile().then_some(profile).flatten()
     }
 
     pub(in crate::ui::settings) fn profile_blocked(&self) -> Option<&'static str> {
@@ -69,7 +69,7 @@ impl SettingsView {
     }
 
     pub(in crate::ui::settings) fn catalog_idle(&self) -> bool {
-        !(self.catalogs.busy || self.saving || self.reloading)
+        !self.catalogs.busy() && !self.saving && !self.reloading
     }
 
     pub(super) fn install_catalog_entry(
@@ -87,48 +87,44 @@ impl SettingsView {
             return;
         }
         // A click can be queued on a card replaced by a refresh.
-        let current = self
-            .iter_catalog_items(&prefs::current(cx).catalogs.installed)
-            .find(|item| item.key() == (&source, entry.id.as_str()))
-            .is_some_and(|item| {
+        let installed = &prefs::current(cx).catalogs.installed;
+        let Some(current) = self
+            .iter_catalog_items(installed, Some((&source, &entry.id)))
+            .next()
+            .filter(|item| {
                 item.entry.kind == entry.kind
                     && item.entry.version == entry.version
                     && item.status != super::items::Status::NewerInstalled
-            });
-        if !current {
+            })
+        else {
             return self.catalog_failed(anyhow!("Обновите источники и заново выберите пакет"), cx);
-        }
+        };
         let profile = self
             .snapshot()
             .and_then(|snapshot| snapshot.target_path.as_deref())
             .map(PathBuf::from)
             .unwrap_or_default();
-        let previous = install::receipt(
-            &prefs::current(cx).catalogs.installed,
-            &source,
-            &entry,
-            &profile,
-        )
-        .cloned()
-        .or_else(|| {
-            let present = self
-                .catalogs
-                .inventory
-                .find(&source, entry.kind, &entry.id)?;
-            let locations = Locations::local().ok()?;
-            (entry.kind == Kind::ClientExtension
-                && present.path == locations.extensions.join(&entry.id))
-            .then(|| Installed {
-                source: source.clone(),
-                entry: entry.id.clone(),
-                version: present.version.clone().unwrap_or_default(),
-                kind: entry.kind,
-                profile: None,
-                target: crate::catalog::Target::Folder {
-                    path: present.path.clone(),
-                },
-            })
-        });
+        let previous = install::receipt(installed, &source, &entry, &profile)
+            .cloned()
+            .or_else(|| {
+                let present = self
+                    .catalogs
+                    .inventory
+                    .find(&source, entry.kind, &entry.id)?;
+                let locations = Locations::local().ok()?;
+                (entry.kind == Kind::ClientExtension
+                    && present.path == locations.extensions.join(&entry.id))
+                .then(|| Installed {
+                    source: source.clone(),
+                    entry: entry.id.clone(),
+                    version: present.version.clone().unwrap_or_default(),
+                    kind: entry.kind,
+                    profile: None,
+                    target: crate::catalog::Target::Folder {
+                        path: present.path.clone(),
+                    },
+                })
+            });
         if previous.as_ref().is_some_and(|old| {
             matches!(&old.target, crate::catalog::Target::Component { exports, .. }
                 if crate::catalog::connections::model_templates_only(exports))
@@ -139,18 +135,14 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let Some((_, catalog)) = self.catalogs.loaded.iter().find(|(old, _)| *old == source) else {
-            return;
-        };
-        let catalog = catalog.clone();
+        let catalog = current.catalog.clone();
         let taken = extensions::ids()
             .into_iter()
             .filter(|id| extensions::folder(id).is_some())
             .map(str::to_string)
             .collect::<Vec<_>>();
         let expected_profile = profile.clone();
-        self.catalogs.busy = true;
-        self.catalogs.working = Some((source.clone(), entry.id.clone()));
+        self.catalogs.operation = Some(super::Operation::Entry(source.clone(), entry.id.clone()));
         self.catalogs.message = Some((
             false,
             if crate::catalog::prebuilt::official(&source, &entry) {
@@ -203,7 +195,7 @@ impl SettingsView {
                     Ok(installed) => installed,
                     Err(error) => return this.catalog_failed(error, cx),
                 };
-                if in_profile(installed.kind)
+                if installed.kind.in_profile()
                     && this.snapshot().and_then(|snapshot| snapshot.target_path.as_deref())
                         .map(std::path::Path::new) != Some(expected_profile.as_path()) {
                     return this.catalog_failed(anyhow!("Профиль сменился во время установки; откройте каталог нужного профиля и повторите подключение"), cx);
@@ -211,7 +203,7 @@ impl SettingsView {
                 if installed.kind == Kind::ProcessModule {
                     return this.connect_catalog_component(installed, previous.as_ref(), cx);
                 }
-                if in_profile(installed.kind) {
+                if installed.kind.in_profile() {
                     return this.write_catalog_profile(
                         installed,
                         Binding::Connect(previous.as_ref()),
@@ -220,7 +212,7 @@ impl SettingsView {
                         cx,
                     );
                 }
-                this.catalogs.busy = false;
+                this.catalogs.operation = None;
                 let kind = installed.kind;
                 if kind != Kind::ClientExtension {
                     prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
@@ -244,8 +236,10 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        self.catalogs.busy = true;
-        self.catalogs.working = Some((installed.source.clone(), installed.entry.clone()));
+        self.catalogs.operation = Some(super::Operation::Entry(
+            installed.source.clone(),
+            installed.entry.clone(),
+        ));
         self.catalogs.message = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -272,7 +266,7 @@ impl SettingsView {
                 if let Err(error) = result {
                     return this.catalog_failed(error, cx);
                 }
-                if in_profile(installed.kind) {
+                if installed.kind.in_profile() {
                     return this.write_catalog_profile(
                         installed,
                         Binding::Disconnect,
@@ -289,7 +283,7 @@ impl SettingsView {
                     Ok(applied) => applied,
                     Err(error) => return this.catalog_failed(error, cx),
                 };
-                this.catalogs.busy = false;
+                this.catalogs.operation = None;
                 if !applied {
                     this.refresh_catalog_inventory(cx);
                     this.catalog_message(Ok("Удаление завершено; более новое состояние сохранено"));
@@ -337,7 +331,7 @@ impl SettingsView {
         };
         let saved = move |cx: &mut App| saved(installed, cx);
         if draft.addons == self.baseline.addons {
-            self.catalogs.busy = false;
+            self.catalogs.operation = None;
             saved(cx);
             self.catalog_message(Ok(done));
             cx.notify();
@@ -368,27 +362,19 @@ impl SettingsView {
             before: self.baseline.addons.clone(),
             replacement,
         };
-        let Some(super::super::context::Profile { api, dir }) = self.context.profile.clone() else {
+        let Some(profile) = self.context.profile.clone() else {
             return self.catalog_failed(anyhow!("Для этого нужен открытый чат Proteus"), cx);
         };
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.save_config_builder(&dir, &request) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.finish_catalog_profile_write(
-                    result,
-                    submitted_revision,
-                    ProfileChange::Catalog(&change),
-                    saved,
-                    done,
-                    cx,
-                );
-            })
-            .ok();
-        })
-        .detach();
+        profile.submit(request, cx, move |this, result, cx| {
+            this.finish_catalog_profile_write(
+                result,
+                submitted_revision,
+                ProfileChange::Catalog(&change),
+                saved,
+                done,
+                cx,
+            );
+        });
     }
 
     pub(in crate::ui::settings) fn finish_catalog_profile_write(
@@ -400,7 +386,7 @@ impl SettingsView {
         done: &'static str,
         cx: &mut Context<Self>,
     ) {
-        self.catalogs.busy = false;
+        self.catalogs.operation = None;
         match result {
             Ok(snapshot) => {
                 saved(cx);
@@ -423,7 +409,7 @@ impl SettingsView {
     }
 
     pub(super) fn catalog_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        self.catalogs.busy = false;
+        self.catalogs.operation = None;
         self.catalog_message(Err(error));
         cx.notify();
     }

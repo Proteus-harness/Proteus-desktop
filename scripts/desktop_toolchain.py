@@ -5,6 +5,18 @@ import re
 import tomllib
 
 
+def cargo_option(arg):
+    """Split a Cargo switch; None means no attached operand, unlike `-p=`."""
+    # Only strip flags without operands: -vvFfoo selects a feature, -pFoo a package.
+    if arg.startswith("-"):
+        cluster = arg[1:].lstrip("qrv")
+        if cluster.startswith(("p", "F")):
+            option = "--package" if cluster[0] == "p" else "--features"
+            return option, cluster[1:].removeprefix("=") if len(cluster) > 1 else None
+    option, separator, value = arg.partition("=")
+    return option, value if separator else None
+
+
 def needs_ghostty(root, flags=()):
     """Honor Cargo's feature switches without starting Cargo or downloading tools.
 
@@ -17,18 +29,12 @@ def needs_ghostty(root, flags=()):
     explicit_offset = len(selected)
     all_features = "--all-features" in flags
     for index, flag in enumerate(flags):
-        # Cargo accepts flag clusters such as -vvFfoo and -rF foo. Only
-        # strip switches with no operand: in -pFoo the F is package data.
-        if flag.startswith(("-q", "-r", "-v")):
-            tail = flag[1:].lstrip("qrv")
-            if tail.startswith("F"):
-                flag = "-" + tail
-        if flag in ("--features", "-F") and index + 1 < len(flags):
-            selected.extend(re.split(r"[\s,]+", flags[index + 1]))
-        elif flag.startswith("--features="):
-            selected.extend(re.split(r"[\s,]+", flag.partition("=")[2]))
-        elif flag.startswith("-F") and len(flag) > 2:
-            selected.extend(re.split(r"[\s,]+", flag[2:].removeprefix("=")))
+        option, value = cargo_option(flag)
+        if option == "--features":
+            if value is None and index + 1 < len(flags):
+                value = flags[index + 1]
+            if value is not None:
+                selected.extend(re.split(r"[\s,]+", value))
     if not selected and not all_features:
         return False
     manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text())

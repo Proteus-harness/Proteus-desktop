@@ -80,26 +80,25 @@ pub(super) fn row(title: &str) -> String {
     format!("row:{title}")
 }
 
-pub(super) fn model(role: Option<&str>) -> String {
-    match role {
-        None => "model:root".into(),
-        Some(name) => format!("model-role:{name}"),
+fn model_parts(target: &ModelTarget) -> [&str; 2] {
+    match target {
+        ModelTarget::Root => ["model:", "root"],
+        ModelTarget::Role(name) => ["model-role:", name],
     }
 }
 
 pub(super) fn model_target(target: &ModelTarget) -> String {
-    model(match target {
-        ModelTarget::Root => None,
-        ModelTarget::Role(name) => Some(name),
-    })
+    model_parts(target).concat()
 }
 
 pub(super) fn model_advanced(target: &ModelTarget) -> String {
-    format!("advanced:{}", model_target(target))
+    let [prefix, name] = model_parts(target);
+    ["advanced:", prefix, name].concat()
 }
 
 pub(super) fn model_row(target: &ModelTarget, field: &str) -> String {
-    format!("model-setting:{field}:{}", model_target(target))
+    let [prefix, name] = model_parts(target);
+    ["model-setting:", field, ":", prefix, name].concat()
 }
 
 pub(super) fn module(slot: &str, id: &str) -> String {
@@ -126,8 +125,24 @@ pub(super) fn skill(id: &str) -> String {
     format!("skill:{id}")
 }
 
+/// The server row is both the disclosure and the scroll target.
 pub(super) fn mcp(server: &str) -> String {
     format!("mcp:{server}")
+}
+
+pub(super) fn mcp_target(server: &str) -> Destination {
+    let key = mcp(server);
+    Destination::new(PageId::Mcp)
+        .open(vec![key.clone()])
+        .spot(key)
+}
+
+pub(super) fn mcp_advanced(server: &str) -> String {
+    format!("mcp-advanced:{server}")
+}
+
+pub(super) fn mcp_field(server: &str, key: &str) -> String {
+    format!("mcp-field:{server:?}:{key}")
 }
 
 pub(super) fn package(path: &std::path::Path) -> String {

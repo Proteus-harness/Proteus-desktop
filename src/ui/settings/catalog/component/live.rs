@@ -204,12 +204,12 @@ fn install(
             let receipts = &prefs::current(cx).catalogs.installed;
             assert_eq!(view.catalog_items(receipts)[0].status, expected);
             view.install_catalog_entry(source, entry, cx);
-            assert!(view.catalogs.busy);
+            assert!(view.catalogs.operation.is_some());
         })
     });
     window.run_until_parked();
     view.read_with(&*window, |view, cx| {
-        assert!(!view.catalogs.busy);
+        assert!(view.catalogs.operation.is_none());
         let (error, message) = view.catalogs.message.as_ref().unwrap();
         assert_eq!(*error, version == "3", "{message}");
         if *error {

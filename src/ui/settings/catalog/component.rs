@@ -9,11 +9,7 @@ use proteus_contracts::app_protocol::http::{
 
 use super::super::SettingsView;
 use crate::{
-    catalog::{
-        Installed, Target,
-        connections::{model_templates_only, template_receipt_would_replace},
-        open::OFFICIAL,
-    },
+    catalog::{Installed, Target, connections::model_templates_only, open::OFFICIAL},
     ui::prefs,
 };
 
@@ -47,15 +43,11 @@ impl SettingsView {
         if model_templates_only(exports) {
             // The incoming manifest is known only after staging. A package
             // that changed to model/* must not discard a concrete receipt.
-            if previous.is_some()
-                || template_receipt_would_replace(
-                    &installed,
-                    &prefs::current(cx).catalogs.installed,
-                )
-            {
+            // Recheck live preferences: another window may have installed it since staging.
+            if previous.is_some() || prefs::current(cx).catalogs.would_replace(&installed) {
                 return self.catalog_failed(anyhow::anyhow!(MODEL_TEMPLATE_UPGRADE_HOLD), cx);
             }
-            self.catalogs.busy = false;
+            self.catalogs.operation = None;
             prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
             self.refresh_catalog_inventory(cx);
             self.catalog_message(Ok("Шаблоны установлены. Текущие подключения не изменены."));

@@ -6,12 +6,13 @@ use std::path::PathBuf;
 struct Inflight {
     revision: Option<u64>,
     request: Option<(String, Option<PathBuf>)>,
+    // Even a same-revision invalidation needs another render after this one.
+    pending: bool,
 }
 
 #[derive(Default)]
 pub(super) struct ContentQueue {
     inflight: Option<Inflight>,
-    pending: bool,
     source_line_start: Option<u64>,
 }
 
@@ -27,13 +28,14 @@ impl ContentQueue {
     }
 
     fn begin(&mut self, revision: Option<u64>) -> bool {
-        if self.inflight.is_some() {
-            self.pending = true;
+        if let Some(active) = &mut self.inflight {
+            active.pending = true;
             return false;
         }
         self.inflight = Some(Inflight {
             revision,
             request: None,
+            pending: false,
         });
         true
     }
@@ -45,10 +47,7 @@ impl ContentQueue {
         session: &Option<PathBuf>,
         materialize: impl FnOnce() -> (String, T),
     ) -> Option<(String, T)> {
-        if !self.begin(revision) {
-            return None;
-        }
-        let (id, payload) = materialize();
+        let (id, payload) = self.begin_with(revision, materialize)?;
         self.inflight.as_mut().expect("admitted render").request =
             Some((id.clone(), session.clone()));
         Some((id, payload))
@@ -56,15 +55,10 @@ impl ContentQueue {
     /// Compatibility fallback for peers without the optional contract. A
     /// source revision cannot distinguish same-source unsolicited renders.
     pub(super) fn finish(&mut self, reply: Option<u64>, latest: Option<u64>) -> bool {
-        if !self
-            .inflight
+        self.inflight
             .as_ref()
             .is_some_and(|active| active.request.is_none() && active.revision == reply)
-        {
-            return false;
-        }
-        self.inflight = None;
-        std::mem::take(&mut self.pending) || latest != reply
+            && self.complete(latest)
     }
     pub(super) fn matches_request(&self, id: &str, session: &Option<PathBuf>) -> bool {
         self.inflight
@@ -112,15 +106,17 @@ impl ContentQueue {
         session: &Option<PathBuf>,
         latest: Option<u64>,
     ) -> bool {
-        if !self.matches_request(id, session) {
-            return false;
-        }
-        let active = self.inflight.take().expect("matched render");
-        std::mem::take(&mut self.pending) || latest != active.revision
+        self.matches_request(id, session) && self.complete(latest)
     }
+
+    fn complete(&mut self, latest: Option<u64>) -> bool {
+        self.inflight
+            .take()
+            .is_some_and(|active| active.pending || latest != active.revision)
+    }
+
     pub(super) fn reset(&mut self) {
         self.inflight = None;
-        self.pending = false;
     }
 }
 

@@ -8,7 +8,7 @@ import re
 import tarfile
 
 from release_archive import linux_archive_stem, normalize_member, open_archive
-from install import cli_member
+from install import bundle_members, cli_member
 
 
 def package_cli(bundle: Path, output: Path, version: str) -> Path:
@@ -17,7 +17,7 @@ def package_cli(bundle: Path, output: Path, version: str) -> Path:
     required = {"bin/proteus", "bin/proteus-tui", "share/configs/config.toml",
                 "share/install.py", "share/release-sources.json"}
     with tarfile.open(bundle, "r|gz") as source, open_archive(target) as archive:
-        for member in source:
+        for member in bundle_members(source):
             relative = member.name.removeprefix("Proteus/")
             if not cli_member(relative):
                 continue
@@ -38,7 +38,7 @@ def _inventory(bundle, version):
     # Hook SDKs also live under share/modules but have no native module.json.
     binaries = {}
     with tarfile.open(bundle, "r|gz") as source:
-        for member in source:
+        for member in bundle_members(source):
             match = re.fullmatch(r"Proteus/share/modules/([^/]+)/module.json", member.name)
             if not match:
                 continue
@@ -68,7 +68,7 @@ def package_modules(bundle: Path, output: Path, version: str) -> list[Path]:
     sizes = dict.fromkeys(paths, 0)
     with ExitStack() as stack, tarfile.open(bundle, "r|gz") as source:
         archives = {name: stack.enter_context(open_archive(path)) for name, path in paths.items()}
-        for member in source:
+        for member in bundle_members(source):
             if member.isdir():
                 continue
             name = workers.get(member.name)

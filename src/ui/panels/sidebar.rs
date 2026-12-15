@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::ui::workspace::{SidebarDrag, Workspace};
-use crate::ui::{divider, drag, motion, prefs};
+use crate::ui::{divider, motion, prefs};
 
 impl Workspace {
     pub(in crate::ui) fn render_sidebar(
@@ -41,20 +41,9 @@ impl Workspace {
                 .child(self.render_panel(&panel, window, cx)),
             ElementId::Name(format!("sidebar-panel-{}", panel.name).into()),
         );
-        let name = SharedString::from("sidebar-edge");
         let header = prefs::scaled(crate::ui::tabs::BAR_HEIGHT).to_pixels(cx.theme().font_size);
         let seam = divider::ResizeSeam::vertical(header + cx.theme().radius_lg, header).quiet();
-        let grip = seam
-            .grip(name.clone(), cx)
-            .on_drag(SidebarDrag, move |drag, _, _, cx| {
-                drag::start(name.clone(), cx);
-                cx.new(|_| drag.clone())
-            })
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.reset_sidebar_resize(cx);
-                }
-            }));
+        let grip = SidebarDrag::grip(seam, "sidebar-edge", cx, Self::reset_sidebar_resize);
         let theme = cx.theme();
         let body = div()
             .absolute()

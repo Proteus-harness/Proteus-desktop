@@ -1,15 +1,21 @@
 //! Turn identity is owned by Codex. Old completions never settle a newer run.
 use std::collections::VecDeque;
 
+#[derive(Default, PartialEq)]
+enum Stop {
+    #[default]
+    Idle,
+    Requested,
+    Sent,
+}
+
 #[derive(Default)]
 pub(in crate::ui::chat) struct RunState {
-    pub turn: Option<String>,
-    pub starting: bool,
-    pub canceling: bool,
+    turn: Option<String>,
+    starting: bool,
+    stop: Stop,
     pub waiting: bool,
-    pub output: bool,
     finished: VecDeque<String>,
-    interrupt_sent: Option<String>,
 }
 impl RunState {
     pub fn resumed(turn: Option<String>) -> Self {
@@ -22,59 +28,53 @@ impl RunState {
     pub fn running(&self) -> bool {
         self.starting || self.turn.is_some()
     }
+    pub fn canceling(&self) -> bool {
+        self.stop != Stop::Idle
+    }
     #[cfg(test)]
     pub fn thinking(&self) -> bool {
-        self.running() && !self.waiting && !self.canceling
+        self.running() && !self.waiting && !self.canceling()
     }
     pub fn begin(&mut self) -> bool {
         if self.running() {
             return false;
         }
         self.starting = true;
-        self.canceling = false;
-        self.output = false;
         true
     }
     pub fn started(&mut self, id: String) {
-        if self.finished.contains(&id) {
+        // Keep the same turn (and its stop request) until it is cleared.
+        if self.turn.is_some() || self.finished.contains(&id) {
             return;
         }
-        if self.turn.as_ref().is_some_and(|turn| turn != &id) {
-            return;
-        }
-        let cancel_requested = self.starting && self.canceling;
         self.starting = false;
-        if self.turn.as_ref() != Some(&id) {
-            self.turn = Some(id);
-            self.canceling = cancel_requested;
-        }
+        self.turn = Some(id);
     }
     pub fn request_cancel(&mut self) {
-        if self.running() {
-            self.canceling = true;
+        if self.running() && !self.canceling() {
+            self.stop = Stop::Requested;
         }
     }
     pub fn acknowledged(&mut self, id: String) {
         if self.finished.contains(&id) && self.turn.is_none() {
-            self.disconnected();
+            self.clear_turn();
         } else {
             self.started(id);
         }
     }
     pub fn take_interrupt(&mut self) -> Option<String> {
         let turn = self.turn.as_ref()?;
-        if !self.canceling || self.interrupt_sent.as_ref() == Some(turn) {
+        if self.stop != Stop::Requested {
             return None;
         }
-        self.interrupt_sent = Some(turn.clone());
+        self.stop = Stop::Sent;
         Some(turn.clone())
     }
     pub fn interrupt_failed(&mut self, turn: &str) -> bool {
         if self.turn.as_deref() != Some(turn) {
             return false;
         }
-        self.canceling = false;
-        self.interrupt_sent = None;
+        self.stop = Stop::Idle;
         true
     }
     pub fn completed(&mut self, id: &str) -> bool {
@@ -87,27 +87,20 @@ impl RunState {
         if self.turn.as_deref() != Some(id) {
             return false;
         }
-        self.turn = None;
-        self.starting = false;
-        self.canceling = false;
-        self.output = false;
-        self.waiting = false;
-        self.interrupt_sent = None;
+        self.clear_turn();
         true
     }
     pub fn failed_send(&mut self) {
         if self.starting {
             self.starting = false;
-            self.canceling = false;
+            self.stop = Stop::Idle;
         }
     }
-    pub fn disconnected(&mut self) {
+    pub fn clear_turn(&mut self) {
         self.turn = None;
         self.starting = false;
-        self.canceling = false;
+        self.stop = Stop::Idle;
         self.waiting = false;
-        self.output = false;
-        self.interrupt_sent = None;
     }
 }
 #[cfg(test)]
@@ -126,9 +119,9 @@ mod tests {
         state.started("opaque:B".into());
         assert!(!state.completed("opaque:A"));
         assert_eq!(state.turn.as_deref(), Some("opaque:B"));
-        state.canceling = true;
+        state.request_cancel();
         assert!(!state.thinking());
-        state.disconnected();
+        state.clear_turn();
         assert!(!state.running());
     }
     #[::core::prelude::v1::test]
@@ -151,22 +144,11 @@ mod tests {
         state.completed("fast");
         state.acknowledged("fast".into());
         assert!(!state.running());
-        assert!(!state.canceling);
+        assert!(!state.canceling());
         assert!(state.take_interrupt().is_none());
         assert!(state.begin());
         state.acknowledged("new".into());
         assert!(state.take_interrupt().is_none());
-    }
-    #[::core::prelude::v1::test]
-    fn request_pauses_activity_but_streamed_output_does_not_finish_it() {
-        let mut state = RunState::default();
-        state.begin();
-        assert!(state.thinking());
-        state.waiting = true;
-        assert!(!state.thinking());
-        state.waiting = false;
-        state.output = true;
-        assert!(state.thinking());
     }
     #[::core::prelude::v1::test]
     fn stop_before_start_is_delivered_once_and_cannot_leak_into_next_turn() {
@@ -177,7 +159,11 @@ mod tests {
         state.started("A".into());
         assert_eq!(state.take_interrupt().as_deref(), Some("A"));
         state.started("A".into());
+        state.request_cancel();
         assert!(state.take_interrupt().is_none());
+        assert!(state.interrupt_failed("A"));
+        state.request_cancel();
+        assert_eq!(state.take_interrupt().as_deref(), Some("A"));
         state.completed("A");
         state.begin();
         state.started("B".into());

@@ -25,8 +25,7 @@ impl SettingsView {
             multiple: false,
             prompt: Some("Скачать исходники сюда".into()),
         });
-        self.catalogs.busy = true;
-        self.catalogs.working = Some((source.clone(), entry.id.clone()));
+        self.catalogs.operation = Some(super::Operation::Entry(source.clone(), entry.id.clone()));
         self.catalogs.message = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -51,8 +50,7 @@ impl SettingsView {
                 _ => None,
             };
             this.update(cx, |this, cx| {
-                this.catalogs.busy = false;
-                this.catalogs.working = None;
+                this.catalogs.operation = None;
                 if let Some(result) = result {
                     this.catalogs.message = Some(match result {
                         Ok(path) => (

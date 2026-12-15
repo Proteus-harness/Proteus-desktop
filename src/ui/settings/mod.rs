@@ -333,7 +333,7 @@ impl SettingsView {
     }
 
     pub(super) fn has_unsaved_changes(&self) -> bool {
-        self.dirty() || self.saving || self.catalogs.busy
+        self.dirty() || self.saving || self.catalogs.busy()
     }
 
     fn can_save(&self) -> bool {
@@ -348,7 +348,7 @@ impl SettingsView {
     ) -> bool {
         self.snapshot().is_some_and(|snapshot| snapshot.writable)
             && !self.saving
-            && !self.catalogs.busy
+            && !self.catalogs.busy()
             && dirty()
             && !has_errors()
     }

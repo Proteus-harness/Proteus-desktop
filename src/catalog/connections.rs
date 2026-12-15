@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     io::Read,
     path::Path,
 };
@@ -113,16 +114,6 @@ pub(crate) fn model_templates_only(exports: &BTreeMap<String, Vec<String>>) -> b
             .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == "*"))
 }
 
-/// Mirrors the receipt identity used by Preferences::remember. Check the
-/// current inventory again at publish, not only what a settings view captured.
-pub(crate) fn template_receipt_would_replace(candidate: &Installed, current: &[Installed]) -> bool {
-    current.iter().any(|old| {
-        old.source == candidate.source
-            && old.entry == candidate.entry
-            && old.profile == candidate.profile
-    })
-}
-
 #[derive(Clone, Debug)]
 pub struct Choice {
     pub package: String,
@@ -139,20 +130,11 @@ impl Choice {
     }
 
     pub fn available_id(&self, snapshot: &ConfigBuilderSnapshot) -> String {
-        let base = &self.template.module_id;
+        let base = self.template.module_id.clone();
         if !self.named {
-            return base.clone();
+            return base;
         }
-        (1..)
-            .map(|number| {
-                if number == 1 {
-                    base.clone()
-                } else {
-                    format!("{base}-{number}")
-                }
-            })
-            .find(|id| self.check_id(id, snapshot).is_ok())
-            .expect("unbounded unique connection id")
+        first_free_id(base, |id| self.check_id(id, snapshot).is_ok())
     }
 
     pub fn check_id(&self, id: &str, snapshot: &ConfigBuilderSnapshot) -> Result<()> {
@@ -181,17 +163,9 @@ impl Choice {
         snapshot: &ConfigBuilderSnapshot,
     ) -> Result<SetConfigBuilderRequest> {
         self.check_id(id, snapshot)?;
-        let base = format!("model-{id}");
-        let component = (1..)
-            .map(|number| {
-                if number == 1 {
-                    base.clone()
-                } else {
-                    format!("{base}-{number}")
-                }
-            })
-            .find(|id| !snapshot.plugins.iter().any(|plugin| &plugin.id == id))
-            .expect("unbounded unique component id");
+        let component = first_free_id(format!("model-{id}"), |id| {
+            !snapshot.plugins.iter().any(|plugin| plugin.id == id)
+        });
         Ok(SetConfigBuilderRequest {
             component_packages: vec![ComponentPackageInstall {
                 id: component,
@@ -208,6 +182,17 @@ impl Choice {
             ..Default::default()
         })
     }
+}
+
+fn first_free_id(mut id: String, is_free: impl Fn(&str) -> bool) -> String {
+    let base_len = id.len();
+    let mut number = 1;
+    while !is_free(&id) {
+        number += 1;
+        id.truncate(base_len);
+        write!(id, "-{number}").expect("writing to a String");
+    }
+    id
 }
 
 fn identity(id: &str) -> Result<()> {
@@ -304,6 +289,19 @@ fn discover_with_root(installed: &[Installed], root: Option<&Path>) -> Discovery
     result
 }
 
+pub(super) fn matches_sha256(file: &mut std::fs::File, expected: &str) -> std::io::Result<bool> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected))
+}
+
 fn read_choices(
     manifest_path: &Path,
     root: &Path,
@@ -343,17 +341,8 @@ fn read_choices(
         );
     }
     let mut file = std::fs::File::open(&executable)?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
     ensure!(
-        format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&manifest.sha256),
+        matches_sha256(&mut file, &manifest.sha256)?,
         "Исполняемый файл не соответствует module.json"
     );
     let named = manifest

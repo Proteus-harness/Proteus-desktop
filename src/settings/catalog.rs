@@ -62,9 +62,9 @@ impl PageId {
     }
 }
 
-/// Technical title and explanation of a known slot.
-pub fn slot_text(slot: &str) -> Option<(&'static str, &'static str)> {
-    Some(match slot {
+/// Technical name and purpose come from the same slot, built-in or profile-defined.
+fn slot_text<'a>(snapshot: Option<&'a ConfigBuilderSnapshot>, slot: &'a str) -> (&'a str, &'a str) {
+    match slot {
         MODEL_SLOT => ("Model", "Модель профиля и параметры её модуля."),
         "workflow" => (
             "Workflow",
@@ -91,15 +91,14 @@ pub fn slot_text(slot: &str) -> Option<(&'static str, &'static str)> {
             "Session Storage",
             "Где сохраняются история и вложения чатов.",
         ),
-        _ => return None,
-    })
+        _ => snapshot
+            .and_then(|snapshot| find_slot(snapshot, slot))
+            .map_or((slot, ""), |entry| (&entry.title, &entry.responsibility)),
+    }
 }
 
 pub fn slot_title(snapshot: &ConfigBuilderSnapshot, slot: &str) -> String {
-    slot_text(slot)
-        .map(|(title, _)| title.to_string())
-        .or_else(|| find_slot(snapshot, slot).map(|slot| slot.title.clone()))
-        .unwrap_or_else(|| slot.to_string())
+    slot_text(Some(snapshot), slot).0.to_owned()
 }
 
 /// Slot IDs underlying the fixed pages, then any additional implementations
@@ -129,10 +128,6 @@ pub(crate) fn ordered_page_slots(
         .chain(extra.into_iter().map(|slot| slot.id.as_str()))
 }
 
-pub fn slot_pages(snapshot: Option<&ConfigBuilderSnapshot>) -> Vec<PageId> {
-    ordered_page_slots(snapshot).map(slot_page).collect()
-}
-
 /// Shared display order for the sidebar, keyboard navigation and search.
 /// Installed extensions follow the manager in the last group.
 pub fn builtin_page_groups(
@@ -140,8 +135,8 @@ pub fn builtin_page_groups(
 ) -> [(&'static str, Vec<PageId>); 5] {
     let mut agent = vec![PageId::Modules];
     agent.extend(
-        slot_pages(snapshot)
-            .into_iter()
+        ordered_page_slots(snapshot)
+            .map(slot_page)
             .filter(|page| *page != PageId::Modes),
     );
     [
@@ -178,80 +173,80 @@ pub fn builtin_page_groups(
     ]
 }
 
-pub fn page_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
+/// The same heading and hint for navigation, page headers and search.
+pub fn page_text<'a>(
+    snapshot: Option<&'a ConfigBuilderSnapshot>,
+    page: &'a PageId,
+) -> (&'a str, &'a str) {
     match page {
-        PageId::Providers => "Провайдеры".into(),
-        PageId::Models => "Модели".into(),
-        PageId::Modes => "Режимы и разрешения".into(),
-        PageId::Slot(slot) => match slot.as_str() {
-            "workflow" => "Шаги агента".into(),
-            CONTEXT_SLOT => "Контекст".into(),
-            SESSION_STORAGE_SLOT => "Хранилище чатов".into(),
-            _ => snapshot.map_or_else(|| slot.clone(), |snapshot| slot_title(snapshot, slot)),
-        },
-        PageId::Tools => "Инструменты".into(),
-        PageId::Hooks => "Хуки".into(),
-        PageId::Modules => "Модули".into(),
-        PageId::Catalog => "Каталог".into(),
-        PageId::Mcp => "MCP-серверы".into(),
-        PageId::Skills => "Навыки".into(),
-        PageId::Packages => "Пакеты".into(),
-        PageId::Configurations => "Конфигурации".into(),
-        PageId::Appearance => "Внешний вид".into(),
-        PageId::Chat => "Чат".into(),
-        PageId::Shortcuts => "Сочетания клавиш".into(),
-        PageId::Phone => "Телефон".into(),
-        PageId::Extensions => "Управление расширениями".into(),
-        // The client names extension pages after their manifests.
-        PageId::Extension(id) => id.clone(),
+        PageId::Providers => (
+            "Провайдеры",
+            "Подключения и авторизация. Несколько моделей могут использовать одно подключение.",
+        ),
+        PageId::Models => (
+            "Модели",
+            "Выбор и параметры моделей основного агента и субагентов.",
+        ),
+        PageId::Modes => (
+            "Режимы и разрешения",
+            "Права по умолчанию и правила для инструментов. Для каждого режима можно задать свои инструкции, инструменты, хуки и разрешения.",
+        ),
+        PageId::Slot(slot) => {
+            let (technical, about) = slot_text(snapshot, slot);
+            let title = match slot.as_str() {
+                "workflow" => "Шаги агента",
+                CONTEXT_SLOT => "Контекст",
+                SESSION_STORAGE_SLOT => "Хранилище чатов",
+                // Before loading a profile, other slot pages show their raw id.
+                _ if snapshot.is_none() => slot.as_str(),
+                _ => technical,
+            };
+            (title, about)
+        }
+        PageId::Tools => ("Инструменты", slot_text(None, TOOL_SLOT).1),
+        PageId::Hooks => ("Хуки", slot_text(None, HOOK_SLOT).1),
+        PageId::Modules => (
+            "Модули",
+            "Подключённые модули профиля, их инструменты, хуки и реализации слотов.",
+        ),
+        PageId::Catalog => ("Каталог", "Пакеты из подключённых репозиториев."),
+        PageId::Mcp => (
+            "MCP-серверы",
+            "Здесь можно добавлять и менять серверы профиля. Серверы из пакетов можно только включать и выключать.",
+        ),
+        PageId::Skills => (
+            "Навыки",
+            "Навыки, которые нашли поставщики контекста. Выключенные навыки не загружаются и не видны модели.",
+        ),
+        PageId::Packages => (
+            "Пакеты",
+            "Пакеты добавляют навыки и MCP-серверы. При отключении пакета его навыки и серверы тоже отключаются.",
+        ),
+        PageId::Configurations => (
+            "Конфигурации",
+            "Выбор файлов агента и оформления, настроек по умолчанию и привязок для этого окна.",
+        ),
+        PageId::Appearance => (
+            "Внешний вид",
+            "Тема, шрифты, размеры, анимации и подсказки интерфейса.",
+        ),
+        PageId::Chat => ("Чат", "Вид сообщений и поведение чата."),
+        PageId::Shortcuts => ("Сочетания клавиш", "Сочетания клавиш команд приложения."),
+        PageId::Phone => (
+            "Телефон",
+            "Удалённый доступ к чатам с Android через интернет. Связка по QR-коду.",
+        ),
+        PageId::Extensions => (
+            "Управление расширениями",
+            "Установка, включение и порядок виджетов, визуализаций, панелей и вкладок.",
+        ),
+        // The client names installed extension pages after their manifests.
+        PageId::Extension(id) => (id, ""),
     }
 }
 
-pub fn page_description(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
-    let text = match page {
-        PageId::Modes => {
-            "Права по умолчанию и правила для инструментов. Для каждого режима можно задать свои инструкции, инструменты, хуки и разрешения."
-        }
-        PageId::Providers => {
-            "Подключения и авторизация. Несколько моделей могут использовать одно подключение."
-        }
-        PageId::Models => "Выбор и параметры моделей основного агента и субагентов.",
-        PageId::Slot(slot) => {
-            return slot_text(slot)
-                .map(|(_, text)| text.to_string())
-                .or_else(|| {
-                    snapshot
-                        .and_then(|snapshot| find_slot(snapshot, slot))
-                        .map(|slot| slot.responsibility.clone())
-                })
-                .unwrap_or_default();
-        }
-        PageId::Tools => slot_text(TOOL_SLOT).map(|(_, text)| text).unwrap_or(""),
-        PageId::Hooks => slot_text(HOOK_SLOT).map(|(_, text)| text).unwrap_or(""),
-        PageId::Modules => "Подключённые модули профиля, их инструменты, хуки и реализации слотов.",
-        PageId::Catalog => "Пакеты из подключённых репозиториев.",
-        PageId::Mcp => {
-            "Здесь можно добавлять и менять серверы профиля. Серверы из пакетов можно только включать и выключать."
-        }
-        PageId::Skills => {
-            "Навыки, которые нашли поставщики контекста. Выключенные навыки не загружаются и не видны модели."
-        }
-        PageId::Packages => {
-            "Пакеты добавляют навыки и MCP-серверы. При отключении пакета его навыки и серверы тоже отключаются."
-        }
-        PageId::Configurations => {
-            "Выбор файлов агента и оформления, настроек по умолчанию и привязок для этого окна."
-        }
-        PageId::Appearance => "Тема, шрифты, размеры, анимации и подсказки интерфейса.",
-        PageId::Chat => "Вид сообщений и поведение чата.",
-        PageId::Shortcuts => "Сочетания клавиш команд приложения.",
-        PageId::Phone => "Удалённый доступ к чатам с Android через интернет. Связка по QR-коду.",
-        PageId::Extensions => {
-            "Установка, включение и порядок виджетов, визуализаций, панелей и вкладок."
-        }
-        PageId::Extension(_) => "",
-    };
-    text.to_string()
+pub fn page_title(snapshot: Option<&ConfigBuilderSnapshot>, page: &PageId) -> String {
+    page_text(snapshot, page).0.to_owned()
 }
 
 /// Page that shows a slot's implementation.
@@ -474,6 +469,16 @@ pub fn tool_pack<'a>(
     })
 }
 
+/// Every term in a normalized query must occur in some visible field.
+/// Fold each field at most once, trying long descriptions last.
+pub(crate) fn matches_words<const N: usize>(query: &str, name: &str, fields: [&str; N]) -> bool {
+    let name = name.to_lowercase();
+    let fields = fields.map(|field| std::cell::LazyCell::new(move || field.to_lowercase()));
+    query
+        .split_whitespace()
+        .all(|word| name.contains(word) || fields.iter().any(|field| field.contains(word)))
+}
+
 /// The Tools filter, like Settings search, requires every query word.
 /// Normalize on input change and reuse across rows and redraws.
 #[derive(Default)]
@@ -493,26 +498,12 @@ impl ToolQuery {
     }
 
     pub fn matches_tool(&self, tool: &ConfigBuilderTool) -> bool {
-        self.matches(&tool.name, &tool.description)
+        self.0.is_empty() || matches_words(&self.0, &tool.name, [&tool.description])
     }
 
     /// A row without a registered tool has only a name.
     pub fn matches_name(&self, name: &str) -> bool {
-        self.matches(name, "")
-    }
-
-    fn matches(&self, name: &str, description: &str) -> bool {
-        if self.0.is_empty() {
-            return true;
-        }
-        let name = name.to_lowercase();
-        let mut lower_description = None;
-        self.0.split_whitespace().all(|word| {
-            name.contains(word)
-                || lower_description
-                    .get_or_insert_with(|| description.to_lowercase())
-                    .contains(word)
-        })
+        self.0.is_empty() || matches_words(&self.0, name, [])
     }
 }
 
@@ -523,7 +514,12 @@ mod tool_search_tests {
     #[test]
     fn matches_all_visible_words_without_searching_unavailable_metadata() {
         let description = "Show the current git branch and working tree status in short format.";
-        let matches = |text| ToolQuery::new(text).matches("git_status", description);
+        let tool = super::ConfigBuilderTool {
+            name: "git_status".into(),
+            description: description.into(),
+            ..Default::default()
+        };
+        let matches = |text| ToolQuery::new(text).matches_tool(&tool);
         assert!(matches("git status"));
         assert!(matches("Status BRANCH"));
         assert!(matches(" git_status "));
@@ -534,13 +530,15 @@ mod tool_search_tests {
 }
 
 /// Tool names enabled in the draft that the snapshot does not know.
-pub fn missing_tools<'a>(snapshot: &ConfigBuilderSnapshot, draft: &'a Draft) -> Vec<&'a str> {
+pub fn missing_tools<'a>(
+    snapshot: &ConfigBuilderSnapshot,
+    draft: &'a Draft,
+) -> impl Iterator<Item = &'a str> {
     draft
         .tools
         .iter()
-        .filter(|name| find_tool(snapshot, name).is_none())
+        .filter(move |name| find_tool(snapshot, name).is_none())
         .map(String::as_str)
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -575,19 +573,4 @@ pub fn pack_summary(
         _ => PackState::Mixed,
     };
     PackSummary { switchable, state }
-}
-
-/// Russian count with the noun form for 1 / 2–4 / 5+.
-pub fn plural(count: usize, one: &str, few: &str, many: &str) -> String {
-    let (tens, units) = (count % 100, count % 10);
-    let word = if (11..=14).contains(&tens) {
-        many
-    } else if units == 1 {
-        one
-    } else if (2..=4).contains(&units) {
-        few
-    } else {
-        many
-    };
-    format!("{count} {word}")
 }

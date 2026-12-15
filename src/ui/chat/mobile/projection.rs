@@ -83,7 +83,6 @@ struct View {
     address: Address,
     session: Session,
     history: History,
-    earlier: bool,
     baseline: bool,
 }
 
@@ -104,10 +103,6 @@ impl View {
         }
         match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
-                self.earlier = snapshot
-                    .history
-                    .as_ref()
-                    .is_some_and(|cursor| cursor.before > 0);
                 session.apply_snapshot(*snapshot, &mut self.history);
                 self.baseline = true;
             }
@@ -166,7 +161,7 @@ impl View {
                 .active
                 .as_ref()
                 .map(|run| run.run_id.clone()),
-            truncated: self.earlier,
+            truncated: self.history.turn_cursor().is_some(),
             ..Default::default()
         };
         let mut remaining = TEXT_BUDGET;
@@ -364,7 +359,6 @@ pub(super) fn follow(
         address,
         session: Session::new(dir),
         history: History::default(),
-        earlier: false,
         baseline: false,
     };
     while let Some(first) = updates.wait(events.recv()) {
@@ -424,11 +418,16 @@ mod tests {
         let mut session = Session::new("/private/fixture".into());
         session.stream_connected();
         View {
-            address: Address::new(false, "/mock".into(), Uuid::from_u128(42), "test".into()),
+            address: Address {
+                workspace: "/mock".into(),
+                project: Uuid::from_u128(42),
+                id: "test".into(),
+                title: "Новый чат".into(),
+                draft: false,
+            },
             session,
             history: History::default(),
             baseline: false,
-            earlier: false,
         }
     }
 
@@ -601,6 +600,8 @@ mod tests {
 
     #[test]
     fn bounded_mobile_state_uses_the_desktop_cursor_and_drops_reasoning() {
+        use proteus_contracts::app_protocol::AppTranscriptCursor;
+
         let mut view = view();
         let message = |role: &str, text: &str| -> AppTranscriptMessage {
             serde_json::from_value(
@@ -608,14 +609,18 @@ mod tests {
             )
             .unwrap()
         };
-        let snapshot = |seq, text: &str| {
+        let snapshot = |seq, text: &str, before: Option<usize>| {
             BatchItem::Barrier(PumpItem::Event(Box::new(AppServerEvent::SessionSnapshot {
                 snapshot: Box::new(AppSessionSnapshot {
                     session_id: Uuid::from_u128(1),
                     stream_id: "a".to_owned(),
                     seq,
                     root_thread_id: None,
-                    history: None,
+                    history: before.map(|before| AppTranscriptCursor {
+                        revision: "r".into(),
+                        before,
+                        base: None,
+                    }),
                     execution: Default::default(),
                     transcript: vec![
                         message("user", "Задача"),
@@ -625,12 +630,15 @@ mod tests {
                 }),
             })))
         };
-        assert!(view.apply(snapshot(2, "Ответ")).unwrap());
-        assert!(!view.apply(snapshot(1, "Старый текст")).unwrap());
+        assert!(view.apply(snapshot(2, "Ответ", Some(1))).unwrap());
+        assert!(!view.apply(snapshot(1, "Старый текст", None)).unwrap());
         let state = view.state();
+        assert!(state.truncated);
         assert_eq!(state.messages.len(), 2);
         assert_eq!(state.messages[1].text, "Ответ");
         assert_eq!(state.messages[1].timestamp_ms, Some(1_793_295_600_000));
+        assert!(view.apply(snapshot(3, "Ответ", Some(0))).unwrap());
+        assert!(!view.state().truncated);
         for _ in 0..120 {
             view.session.transcript.push_user(None, "Текст", vec![]);
         }

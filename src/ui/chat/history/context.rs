@@ -360,11 +360,7 @@ impl History {
         let Some(target) = self.context_seek.as_ref().map(|seek| seek.target) else {
             return visible;
         };
-        let start = self
-            .archive
-            .as_ref()
-            .map_or_else(|| self.live_start(), |window| window.start);
-        let Some(row) = target.row.checked_sub(start) else {
+        let Some(row) = target.row.checked_sub(self.window_start()) else {
             return visible;
         };
         visible.start.min(row)..visible.end.max(row + 1)

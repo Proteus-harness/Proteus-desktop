@@ -30,10 +30,10 @@ def load_runner():
         "check_licenses": stub_module("check_licenses", check=Mock(return_value=[])),
         "subprocess": stub_module("subprocess", run=Mock(), call=Mock(return_value=0, side_effect=cargo_fixture)),
         "runtime_paths": stub_module("runtime_paths", require_extensions=Mock()),
-        "desktop_toolchain": stub_module("desktop_toolchain", prepare_desktop=Mock(
-            side_effect=lambda root, args, env: dict(env, ZIG="/prepared/zig"))),
     }
-    with patch.dict(sys.modules, stubs):
+    with patch.dict(sys.modules, stubs), patch(
+            "desktop_toolchain.prepare_desktop",
+            side_effect=lambda root, args, env: dict(env, ZIG="/prepared/zig")):
         # Bind the real dev-package handshake to this runner's fake process boundary.
         sys.modules.pop("extension_packages", None)
         return load_file("candidate_runner", RUNNER_PATH)
@@ -59,7 +59,7 @@ class SelectionTests(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 cargo, *_ = self.runner.runner_options(args)
-                self.assertTrue(self.runner.headless_only(cargo))
+                self.assertTrue(self.runner.cargo_plan(cargo).headless)
 
     def test_known_non_selection_cargo_arguments(self):
         for extra in (
@@ -72,18 +72,18 @@ class SelectionTests(unittest.TestCase):
             ["--release"], ["-r"], ["--profile", "release"], ["--profile=release"],
         ):
             with self.subTest(extra=extra):
-                self.assertTrue(self.runner.headless_only(["-p", "proteus-diff", *extra]))
+                self.assertTrue(self.runner.cargo_plan(["-p", "proteus-diff", *extra]).headless)
 
     def test_jobs_do_not_select_desktop_for_a_headless_package(self):
         package = ["-p", "proteus-diff"]
         for flags in (["--jobs=-1"], ["--jobs", "-2"], ["-j-1"], ["-j=+1"], ["-jdefault"]):
             with self.subTest(flags=flags):
-                self.assertTrue(self.runner.headless_only([*package, *flags]))
-                self.assertIsNotNone(self.runner.conformance_args(flags))
+                self.assertTrue(self.runner.cargo_plan([*package, *flags]).headless)
+                self.assertIsNotNone(self.runner.cargo_plan(flags, wire=True).conformance)
         for flags in (["--jobs", "--workspace"], ["--jobs=0"], ["-j-0"], ["-jbad"]):
             with self.subTest(flags=flags):
-                self.assertFalse(self.runner.headless_only([*package, *flags]))
-                self.assertIsNone(self.runner.conformance_args(flags))
+                self.assertFalse(self.runner.cargo_plan([*package, *flags]).headless)
+                self.assertIsNone(self.runner.cargo_plan(flags, wire=True).conformance)
 
     def test_one_literal_integration_target_is_headless_only_for_known_packages(self):
         positive = ["-p", "proteus-codex-client"]
@@ -93,7 +93,7 @@ class SelectionTests(unittest.TestCase):
                     *positive, *target, "initializes_and_routes_concurrent_out_of_order_replies",
                     "--", "--exact",
                 ])
-                self.assertTrue(self.runner.headless_only(cargo))
+                self.assertTrue(self.runner.cargo_plan(cargo).headless)
         for extra in (
             ["--test"], ["--test="], ["--test", "--release"], ["--test=--workspace"],
             ["--test=trans*"], ["--test", "*"], ["--test", "transport", "--test=other"],
@@ -104,24 +104,24 @@ class SelectionTests(unittest.TestCase):
             ["--test=transport", "filter-one", "filter-two"],
         ):
             with self.subTest(extra=extra):
-                self.assertFalse(self.runner.headless_only([*positive, *extra]))
-        self.assertFalse(self.runner.headless_only(["--test", "transport"]))
-        self.assertFalse(self.runner.headless_only(["-p", "proteus-native", "--test=transport"]))
+                self.assertFalse(self.runner.cargo_plan([*positive, *extra]).headless)
+        self.assertFalse(self.runner.cargo_plan(["--test", "transport"]).headless)
+        self.assertFalse(self.runner.cargo_plan(["-p", "proteus-native", "--test=transport"]).headless)
 
     def test_no_implicit_headless_selection(self):
         for args in ([], ["--lib"], ["tests::diff"], ["--help"], ["full"],
                      ["--", "-p", "proteus-diff"], ["--", "--package=proteus-tabs"]):
             with self.subTest(args=args):
                 cargo, *_ = self.runner.runner_options(args)
-                self.assertFalse(self.runner.headless_only(cargo))
+                self.assertFalse(self.runner.cargo_plan(cargo).headless)
 
     def test_unknown_and_mixed_packages_keep_full_path(self):
         for package in ("proteus-native", "proteus-unknown", "proteus-*",
                         "proteus-diff@0.1.0", "*", "", "proteus-diff,proteus-tabs"):
             for selector in (["-p", package], ["--package=" + package]):
                 with self.subTest(selector=selector):
-                    self.assertFalse(self.runner.headless_only(selector))
-                    self.assertFalse(self.runner.headless_only(["-p", "proteus-tabs", *selector]))
+                    self.assertFalse(self.runner.cargo_plan(selector).headless)
+                    self.assertFalse(self.runner.cargo_plan(["-p", "proteus-tabs", *selector]).headless)
 
     def test_broader_or_ambiguous_cargo_options_keep_full_path(self):
         for extra in (
@@ -134,28 +134,23 @@ class SelectionTests(unittest.TestCase):
             ["--packageX=proteus-native"], ["--exclude=proteus-native"],
         ):
             with self.subTest(extra=extra):
-                self.assertFalse(self.runner.headless_only(["-p", "proteus-diff", *extra]))
+                self.assertFalse(self.runner.cargo_plan(["-p", "proteus-diff", *extra]).headless)
 
     def test_malformed_options_are_not_proven_headless(self):
         for extra in (["-p"], ["--package"], ["--package="], ["-p", "--lib"],
                       ["--jobs"], ["--color", ""], ["--color=--package"],
                       ["--profile"], ["--profile="], ["--profile", "--release"],
-                      ["-vp"], ["-vp="], ["-vp=", "proteus-tabs"],
+                      ["-vp"], ["-vp="], ["-vp=", "proteus-tabs"], ["--package=", "proteus-tabs"],
                       ["one", "two"], ["--jobs", "-p", "proteus-tabs"]):
             with self.subTest(extra=extra):
-                self.assertFalse(self.runner.headless_only(["-p", "proteus-diff", *extra]))
+                self.assertFalse(self.runner.cargo_plan(["-p", "proteus-diff", *extra]).headless)
 
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.runner = load_runner()
-        self.env = patch.dict(os.environ, {"PATH": "/synthetic/bin"}, clear=True)
-        self.env.start()
-        self.addCleanup(self.env.stop)
-        self.stderr = io.StringIO()
-        redirect = contextlib.redirect_stderr(self.stderr)
-        redirect.__enter__()
-        self.addCleanup(redirect.__exit__, None, None, None)
+        self.enterContext(patch.dict(os.environ, {"PATH": "/synthetic/bin"}, clear=True))
+        self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def test_cargo_reports_do_not_select_the_desktop_or_filter_wire_conformance(self):
         for flag in ("--timings", "--future-incompat-report"):
@@ -166,13 +161,13 @@ class RunnerTests(unittest.TestCase):
                 runner.prepare_desktop.assert_not_called()
                 runner.check.assert_called_once_with(ROOT)
                 self.assertEqual(runner.subprocess.call.call_args.args[0], ["cargo", "test", "--locked", *args])
-                self.assertEqual(runner.conformance_args([flag]), [
+                self.assertEqual(runner.cargo_plan([flag], wire=True).conformance, [
                     flag, "-p", "proteus-native", "--bin", "proteus-native",
                     runner.CONFORMANCE, "--", "--ignored", "--exact",
                 ])
                 for broad in ("--workspace", "--all-features", "--unknown"):
-                    self.assertFalse(runner.headless_only([*args, broad]))
-                self.assertIsNone(runner.conformance_args([flag, "--", "--exact"]))
+                    self.assertFalse(runner.cargo_plan([*args, broad]).headless)
+                self.assertIsNone(runner.cargo_plan([flag, "--", "--exact"], wire=True).conformance)
 
     def test_import_has_no_execution_side_effects(self):
         self.runner.prepare_desktop.assert_not_called()
@@ -330,7 +325,7 @@ class RunnerTests(unittest.TestCase):
                       ["--profile=dev", "-p", "proteus-tabs"], ["--color=auto", "some_test"],
                       ["--target-dir=out", "--", "--ignored"], ["--message-format=json", "--no-run"]):
             with self.subTest(flags=flags):
-                self.assertIsNone(self.runner.conformance_args(flags))
+                self.assertIsNone(self.runner.cargo_plan(flags, wire=True).conformance)
 
     def test_workspace_failure_prevents_conformance_and_its_failure_is_reported(self):
         self.runner.subprocess.call.return_value = 101
@@ -479,7 +474,7 @@ class RunnerTests(unittest.TestCase):
                      ["-qpproteus-tabs"],
                      ["-rqp=proteus-tabs"],
                      ["--package=proteus-client-common", "--profile", "release"],
-                     ["--manifest-path", "/selected/Cargo.toml"],
+                     ["--manifest-path", "/selected/Cargo.toml"], ["--manifest-path=another/Cargo.toml"],
                      ["-p", "proteus-diff", "--features", "chosen"],
                      ["-p", "proteus-diff", "--manifest-path", "elsewhere/Cargo.toml"]):
             with self.subTest(args=args):

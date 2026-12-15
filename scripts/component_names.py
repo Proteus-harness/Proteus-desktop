@@ -8,6 +8,8 @@ SOURCE_NAMES = {
     "tui": "Proteus-tui",
 }
 
+# Selectable Portable units: the terminal ships with Core, not as a fifth choice.
+COMPONENTS = tuple(name for name in SOURCE_NAMES if name != "tui")
 
 # repositories.json uses the historical key "harness" for the Core component.
 PINNED_COMPONENTS = {"harness": "core", "modules": "modules", "extensions": "extensions", "tui": "tui"}
@@ -15,11 +17,13 @@ PINNED_COMPONENTS = {"harness": "core", "modules": "modules", "extensions": "ext
 # Core and its terminal frontend form one installable unit, from two independent pins.
 TUI_BINARY = "proteus-tui"
 TUI_AUDIO_LICENSE = "packages/cli-rs/assets/audio/LICENSE"
-OPENTUI_NOTICES = (
+OPENTUI_NOTICE_NAMES = (
     "AUTHORS-LIBWEBP", "FFMPEG-SOURCE.md", "LICENSE", "LICENSE-FFMPEG", "LICENSE-GDTOA",
     "LICENSE-GHOSTTY", "LICENSE-LCMS2", "LICENSE-LIBWEBP", "LICENSE-LLVM", "LICENSE-MINGW-W64",
     "LICENSE-STB", "LICENSE-WUFFS", "LICENSE-YOGA", "LICENSE-ZIG", "LICENSE-ZLIB", "PATENTS-LIBWEBP",
 )
+# Relative to OPENTUI_LIB_DIR on input and the TUI notice directory on output.
+OPENTUI_NOTICES = {f"licenses/{name}": f"opentui/{name}" for name in OPENTUI_NOTICE_NAMES}
 
 
 def primary_license_files(directory):

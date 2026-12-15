@@ -8,7 +8,7 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use proteus_contracts::domain::BehaviorModeDefinition;
 
-use super::editors::EditorRevision;
+use super::editors::{EditorRevision, TextInput};
 use super::{SettingsView, modes::mode_key};
 use crate::settings::modes::{self, ModeList, ModeText};
 
@@ -144,14 +144,15 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Subscription) {
         let text = modes::text(mode, ModeText::Title).to_owned();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         let target = name.to_owned();
-        let subscription = cx.subscribe_in(&input, window, move |this, state, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.behavior_text_changed(&target, ModeText::Title, &state.read(cx).value(), cx);
-            }
-        });
-        (input, subscription)
+        TextInput::line(
+            text,
+            SharedString::default(),
+            false,
+            window,
+            cx,
+            move |this, text, cx| this.behavior_text_changed(&target, ModeText::Title, text, cx),
+        )
     }
 
     fn mode_instructions_input(
@@ -161,20 +162,16 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> (Entity<TextareaState>, Subscription) {
         let text = modes::text(mode, ModeText::Instructions).to_owned();
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, super::editors::editor_max_rows(&text))
-                .default_value(text)
-        });
         let target = name.to_owned();
-        let subscription = cx.subscribe_in(&input, window, move |this, state, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = state.read(cx).value();
-                this.grow_editor(&state, cx);
-                this.behavior_text_changed(&target, ModeText::Instructions, &text, cx);
-            }
-        });
-        (input, subscription)
+        TextInput::area(
+            text,
+            SharedString::default(),
+            window,
+            cx,
+            move |this, text, cx| {
+                this.behavior_text_changed(&target, ModeText::Instructions, text, cx)
+            },
+        )
     }
 
     pub(super) fn behavior_text_changed(

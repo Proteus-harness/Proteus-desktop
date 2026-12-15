@@ -472,25 +472,8 @@ def with_native_go(data):
     return text.encode('utf-8') if tomllib.loads(text) == expected else data
 
 
-def with_idle_workers(data, stock_path, *, load_stock=tomllib.loads):
-    for option in ('release_when_idle', 'release_after_discovery'):
-        data = with_worker_option(data, stock_path, option, load_stock=load_stock)
-    return data
-
-
-def with_worker_option(data, stock_path, option, *, load_stock=tomllib.loads):
-    """Apply a stock lifecycle setting only to matching component launches."""
-    # The migration inserts this spelling. Keep repeated launches on a byte scan.
-    if re.search(rb'(?m)^\[components\.[\w-]+\]\r?\n' + option.encode() + rb'\s*=', data):
-        return data
-    if not stock_path.is_file():
-        return data
-    text = data.decode('utf-8')
-    expected = tomllib.loads(text)
-    components = expected.get('components', {})
-    if expected.get('include') or any(option in c for c in components.values()):
-        return data
-    stock = load_stock(stock_path.read_text(encoding='utf-8')).get('components', {})
+def mark_stock_workers(components, stock, option):
+    """Mark only launches matching the bundled option and export definitions."""
     updated = set()
     for name, component in components.items():
         reference = stock.get(name, {})
@@ -508,14 +491,7 @@ def with_worker_option(data, stock_path, option, *, load_stock=tomllib.loads):
         ):
             component[option] = True
             updated.add(name)
-    if not updated:
-        return data
-    result = re.sub(r'(?m)^\[components\.([\w-]+)\](\r?\n)',
-                    lambda m: m[0] + (option + ' = true' + m[2] if m[1] in updated else ''), text)
-    try:
-        return result.encode('utf-8') if tomllib.loads(result) == expected else data
-    except tomllib.TOMLDecodeError:
-        return data
+    return updated
 
 
 def matches_stock_hook_component(component, stock):
@@ -532,12 +508,41 @@ def matches_stock_hook_component(component, stock):
                     for name, spec in hooks.items()))
 
 
-def with_stock_hook_events(data, stock_path, *, load_stock=tomllib.loads):
-    """Scope installed stock hooks to the events declared by the bundled profile."""
+def with_stock_policies(data, stock_path, *, load_stock=tomllib.loads):
+    """Apply lifecycle settings, then match hooks against the accepted profile."""
+    profile = None
+    for option in ('release_when_idle', 'release_after_discovery'):
+        if re.search(rb'(?m)^\[components\.[\w-]+\]\r?\n' + option.encode() + rb'\s*=', data):
+            continue
+        if not stock_path.is_file():
+            continue
+        if profile is None:
+            text = data.decode('utf-8')
+            profile = tomllib.loads(text)
+        components = profile.get('components', {})
+        if profile.get('include') or any(option in c for c in components.values()):
+            continue
+        stock = load_stock(stock_path.read_text(encoding='utf-8')).get('components', {})
+        updated = mark_stock_workers(components, stock, option)
+        if not updated:
+            continue
+        result = re.sub(r'(?m)^\[components\.([\w-]+)\](\r?\n)',
+                        lambda m: m[0] + (option + ' = true' + m[2] if m[1] in updated else ''), text)
+        try:
+            checked = tomllib.loads(result)
+        except tomllib.TOMLDecodeError:
+            checked = None
+        # Never pass tentative flags on to the next option or hook check.
+        if checked != profile:
+            profile = None
+        else:
+            data, text, profile = result.encode('utf-8'), result, checked
+
     if b'hooks' not in data or not stock_path.is_file():
         return data
-    text = data.decode('utf-8')
-    profile = tomllib.loads(text)
+    if profile is None:
+        text = data.decode('utf-8')
+        profile = tomllib.loads(text)
     modules = profile.get('modules', {})
     if profile.get('include') or not modules.get('hooks') or 'hook_events' in modules:
         return data
@@ -646,10 +651,7 @@ def upgrade_storage(args):
         # Keep a fresh read at each use, but don't reparse unchanged stock text.
         load_stock = lru_cache(maxsize=1)(tomllib.loads)
         for path, data in updated.items():
-            updated[path] = with_stock_hook_events(
-                with_idle_workers(with_native_go(data), stock, load_stock=load_stock),
-                stock, load_stock=load_stock,
-            )
+            updated[path] = with_stock_policies(with_native_go(data), stock, load_stock=load_stock)
     apply_settings(settings_state_dir(args, home), updated, args.dry_run, action='update')
 
 

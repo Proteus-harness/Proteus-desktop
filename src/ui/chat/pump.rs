@@ -5,11 +5,11 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::{AppExecutionState, AppRun, AppRunStatus, AppServerEvent};
 use proteus_contracts::domain::Event as RuntimeEvent;
 
-use super::context_usage::ContextUsage;
 use super::row_layout::{reconciles_rows, row_layout, spliced_tool_runs};
 use super::stream_batch::{BatchItem, ReadyBatch, ready_batch, yield_after_batch};
 use super::{Chat, ChatEvent};
 use crate::connection::PumpItem;
+use crate::context_usage::ContextUsage;
 use crate::transcript::Change;
 
 #[cfg(test)]
@@ -456,12 +456,7 @@ impl Chat {
         update: RowUpdate,
         cx: &mut Context<Self>,
     ) {
-        let entries = self
-            .codex
-            .as_ref()
-            .and_then(|binding| binding.archive.as_ref())
-            .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
-            .entries();
+        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
         if reconcile {
             // A reconnect or an archived-to-live splice can replace a long run with a
             // small tail. Do not keep its large, empty hash table for the life of the tab.

@@ -142,20 +142,7 @@ pub(in crate::ui) fn controls(
         cx,
     );
 
-    let mut parts = [
-        cx.global::<prefs::ClientPreferences>().problem.clone(),
-        state.problem.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|problem| {
-        div()
-            .text_sm()
-            .text_color(crate::ui::theme::danger_text(cx.theme()))
-            .child(problem)
-            .into_any_element()
-    })
-    .collect::<Vec<_>>();
+    let mut parts = super::client::preferences_problems(cx);
     parts.push(
         section(
             "Агент",

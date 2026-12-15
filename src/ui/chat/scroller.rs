@@ -24,7 +24,7 @@ use super::row_layout::RowContext;
 use crate::ui::floor::TailFloor;
 use crate::ui::kit::SelectionCopyMenu as _;
 use crate::ui::motion;
-use crate::ui::wheel::fades;
+use crate::ui::wheel::{fades, middle::Owner as _};
 
 #[path = "scroller/footer.rs"]
 mod footer;

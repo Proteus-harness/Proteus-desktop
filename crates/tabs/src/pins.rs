@@ -27,16 +27,26 @@ fn close_availability_of((left, right): (&[String], &[String])) -> (bool, bool) 
 impl TabLayout {
     /// Pins or unpins a tab; a pinned preview becomes a regular tab.
     pub fn set_pinned(&mut self, id: &str, pinned: bool) {
-        let Some(pane) = self.pane_of(id) else {
+        let Some((owner, at)) = self.tab_position(id) else {
             return;
         };
+        let owner = owner.id;
         if pinned {
             self.keep(id);
         }
-        self.root
-            .pane_mut(pane)
-            .expect("pane exists")
-            .set_pinned(id, pinned);
+        let pane = self.root.pane_mut(owner).expect("pane exists");
+        // A malformed saved tree may repeat a pane ID. Never reorder another tab.
+        if (at < pane.pinned) == pinned || pane.tabs.get(at).is_none_or(|tab| tab != id) {
+            return;
+        }
+        // Only the range between the tab and the pin boundary shifts.
+        if pinned {
+            pane.tabs[pane.pinned..=at].rotate_right(1);
+            pane.pinned += 1;
+        } else {
+            pane.tabs[at..pane.pinned].rotate_left(1);
+            pane.pinned -= 1;
+        }
     }
 
     /// Unpinned tabs of the pane of `id` besides `id` itself.

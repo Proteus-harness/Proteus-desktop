@@ -15,11 +15,12 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::terminal::{Base, Grid, Key, Signal, Terminal};
+use crate::terminal::{Base, Grid, Signal, Terminal};
 use crate::ui::kit;
 
 use crate::ui::terminal::{
     cells::{self, PADDING, cell_size},
+    input,
     palette::Palette,
 };
 
@@ -68,20 +69,7 @@ pub(super) struct TerminalView {
 
 impl TerminalView {
     pub(super) fn new(cwd: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        let weak = cx.weak_entity();
-        let keys = focus.clone();
-        let intercept = cx.intercept_keystrokes(move |event, window, cx| {
-            if !keys.is_focused(window) {
-                return;
-            }
-            let handled = weak
-                .update(cx, |this, cx| this.key(&event.keystroke, cx))
-                .unwrap_or(false);
-            if handled {
-                cx.stop_propagation();
-            }
-        });
+        let (focus, intercept) = input::capture(cx, Self::key);
         Self {
             focus,
             cwd: Some(cwd),
@@ -170,32 +158,17 @@ impl TerminalView {
         let State::Running(terminal) = &self.state else {
             return false;
         };
-        let modifiers = &keystroke.modifiers;
-        if modifiers.platform || crate::ui::keys::reserved_in_terminal(keystroke, cx) {
-            return false;
-        }
-        if modifiers.control && modifiers.shift && keystroke.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                terminal.paste(&text);
-            }
-            return true;
-        }
-        if modifiers.control && modifiers.shift {
-            return false;
-        }
-        let key = Key {
-            key: &keystroke.key,
-            text: keystroke.key_char.as_deref(),
-            ctrl: modifiers.control,
-            alt: modifiers.alt,
-            shift: modifiers.shift,
-        };
-        let handled = terminal.key(key);
-        if handled {
+        let route = input::forward(
+            keystroke,
+            cx,
+            |text| terminal.paste(text),
+            |key| terminal.key(key),
+        );
+        if route == input::Route::Key {
             self.notice = None;
             cx.notify();
         }
-        handled
+        route != input::Route::App
     }
 
     fn scroll(&mut self, event: &ScrollEvent, line: Pixels) {

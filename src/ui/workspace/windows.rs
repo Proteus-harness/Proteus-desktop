@@ -229,6 +229,22 @@ impl WindowGroup {
             .max()
     }
 
+    /// Applies a standalone operation's reply only to the Core lease that started it.
+    pub(in crate::ui) fn finish_operation<R>(
+        &self,
+        result: anyhow::Result<(Api, anyhow::Result<R>)>,
+        cx: &mut App,
+    ) -> anyhow::Result<R> {
+        let (api, result) = result?;
+        let connection = api.connection_id();
+        anyhow::ensure!(
+            self.has_core_connection(connection),
+            "Подключение к Core сменилось"
+        );
+        self.watch_backend(connection, cx);
+        result
+    }
+
     pub(in crate::ui) fn watch_backend(&self, connection: u64, cx: &mut App) {
         let Some(exited) = self.0.borrow().core.take_exit_events(connection) else {
             return;

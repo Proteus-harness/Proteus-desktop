@@ -227,7 +227,9 @@ impl TabLayout {
     }
 
     pub(super) fn pane_ids(&self) -> Vec<PaneId> {
-        self.panes().into_iter().map(|pane| pane.id).collect()
+        let mut ids = Vec::new();
+        self.root.for_each_pane(&mut |pane| ids.push(pane.id));
+        ids
     }
 
     pub(super) fn new_pane(&mut self, id: &str, pinned: bool) -> Pane {

@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
+pub(super) use gpui_kit::component::IconTone as Tone;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -318,6 +319,24 @@ pub(super) fn item_row(
     )
 }
 
+/// The page owns the draft rule and click handler. Only the row layout is shared.
+pub(super) fn switch_row(
+    name: Div,
+    changed: bool,
+    chips: Vec<Div>,
+    switch: kit::Switch,
+    cx: &App,
+) -> kit::SettingsRow {
+    let title = h_flex()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .child(name)
+        .when(changed, |line| line.child(changed_dot(cx)));
+    let chips = chips.into_iter().map(IntoElement::into_any_element);
+    item_row(title, chips.chain([switch.into_any_element()]))
+}
+
 /// Undo mark beside a title, for values set in the profile.
 pub(super) fn reset_mark(
     id: ElementId,
@@ -328,24 +347,8 @@ pub(super) fn reset_mark(
     kit::setting_reset(id, hint.to_owned(), reset, cx)
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Tone {
-    Muted,
-    Accent,
-    Success,
-    Warning,
-    Danger,
-}
-
 pub(super) fn chip(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
     let theme = cx.theme();
-    let tone = match tone {
-        Tone::Muted => IconTone::Muted,
-        Tone::Accent => IconTone::Accent,
-        Tone::Success => IconTone::Success,
-        Tone::Warning => IconTone::Warning,
-        Tone::Danger => IconTone::Danger,
-    };
     let colors = crate::ui::theme::tone_surface(tone, 0.1, theme);
     div()
         .flex_none()
@@ -491,6 +494,30 @@ pub(super) struct MenuOption<T> {
     pub checked: bool,
 }
 
+/// A saved value still names the button even if it can no longer be picked.
+pub(super) fn choice_rows<T: Copy + PartialEq>(
+    choices: &[(T, &'static str)],
+    current: T,
+    allowed: impl Fn(T) -> bool,
+) -> (Option<&'static str>, Vec<MenuOption<T>>) {
+    let mut selected = None;
+    let mut rows = Vec::with_capacity(choices.len());
+    for &(value, label) in choices {
+        let checked = value == current;
+        if checked {
+            selected.get_or_insert(label);
+        }
+        if allowed(value) {
+            rows.push(MenuOption {
+                label: label.into(),
+                value,
+                checked,
+            });
+        }
+    }
+    (selected, rows)
+}
+
 /// Filled button opening a single-choice list; `select` receives its value.
 pub(super) fn select_menu<T: Clone + 'static>(
     id: ElementId,
@@ -578,4 +605,15 @@ fn description_trimming_keeps_existing_text_when_already_normalized() {
     );
     assert!(trim_description("\u{2003}\n".into()).is_none());
     assert!(trim_description("".into()).is_none());
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn choice_rows_keep_the_saved_label_without_checking_a_substitute() {
+    let places = [(1, "Слева"), (2, "Сверху")];
+    let (label, rows) = choice_rows(&places, 2, |v| v == 1);
+    assert_eq!(label, Some("Сверху"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, 1);
+    assert!(!rows[0].checked);
 }

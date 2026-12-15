@@ -111,9 +111,15 @@ pub struct Installed {
     pub entry: String,
     pub version: String,
     pub kind: Kind,
-    /// Agent Plugins and MCP receipts are scoped to the profile, not a conversation.
+    /// Set for profile-scoped installations (see `Kind::in_profile`).
     pub profile: Option<PathBuf>,
     pub target: Target,
+}
+
+impl Installed {
+    fn same_receipt_key(&self, other: &Self) -> bool {
+        self.source == other.source && self.entry == other.entry && self.profile == other.profile
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,12 +154,15 @@ impl Preferences {
         self.official_sources_initialized = true;
     }
 
+    pub(crate) fn would_replace(&self, candidate: &Installed) -> bool {
+        self.installed
+            .iter()
+            .any(|old| old.same_receipt_key(candidate))
+    }
+
     pub fn remember(&mut self, installed: Installed) {
-        self.installed.retain(|old| {
-            old.source != installed.source
-                || old.entry != installed.entry
-                || old.profile != installed.profile
-        });
+        self.installed
+            .retain(|old| !old.same_receipt_key(&installed));
         self.installed.push(installed);
     }
 }

@@ -32,10 +32,9 @@ impl CatalogChange {
         edited_mcp: &BTreeSet<String>,
     ) -> Vec<String> {
         let mut conflicts = Vec::new();
-        let mut skip_plugins = BTreeSet::new();
-        let mut skip_mcp = BTreeSet::new();
-        let mut conflicted_mcp = BTreeSet::new();
-        let mut preserved_switches = BTreeSet::new();
+        let mut skip_plugins = None;
+        let mut skip_mcp = None;
+        let mut preserved_rename = None;
         let disabled_mcp = &mut current.addons.disabled_mcp_servers;
         disabled_mcp.sort_unstable();
         disabled_mcp.dedup();
@@ -64,7 +63,7 @@ impl CatalogChange {
                     .iter()
                     .find(|entry| entry.path == *new);
                 if let (Some(before), Some(after)) = (before, after) {
-                    skip_plugins.extend([old.clone(), new.clone()]);
+                    skip_plugins = Some([old.as_path(), new.as_path()]);
                     let position = current
                         .addons
                         .plugins
@@ -106,7 +105,7 @@ impl CatalogChange {
                     .find(|entry| entry.name == *old);
                 let after = accepted.mcp_servers.iter().find(|entry| entry.name == *new);
                 if let (Some(before), Some(after)) = (before, after) {
-                    skip_mcp.extend([old.clone(), new.clone()]);
+                    skip_mcp = Some([old, new]);
                     let position = current
                         .mcp_servers
                         .iter()
@@ -122,13 +121,13 @@ impl CatalogChange {
                             if let Some(disabled) = switch_edit(disabled_mcp, old) {
                                 super::addons::set_listed(disabled_mcp, old, false);
                                 super::addons::set_listed(disabled_mcp, new, disabled);
-                                preserved_switches.extend([old.clone(), new.clone()]);
+                                preserved_rename = skip_mcp;
                             }
                         }
                         None if already == Some(after) => {}
                         _ => {
                             conflicts.push(format!("MCP {old}"));
-                            conflicted_mcp.extend([old.clone(), new.clone()]);
+                            preserved_rename = skip_mcp;
                         }
                     }
                 }
@@ -141,43 +140,37 @@ impl CatalogChange {
                 &self.before.addons.plugins,
                 &accepted.addons.plugins,
                 |entry| entry.path.as_path(),
-                |key| skip_plugins.contains(key),
+                skip_plugins,
                 |_| false,
             )
             .into_iter()
             .map(|key| format!("пакет {}", key.display())),
         );
-        conflicted_mcp.extend(
-            merge_entries(
-                &mut current.mcp_servers,
-                &self.before.mcp_servers,
-                &accepted.mcp_servers,
-                |entry| &entry.name,
-                // An exact rename can move switches, but both names are skipped here.
-                |key| skip_mcp.contains(key),
-                |key| edited_mcp.contains(key) || switch_edit(disabled_mcp, key).is_some(),
-            )
-            .into_iter()
-            .cloned(),
+        // merge_entries already returns unique conflicts in key order.
+        // A rename was handled above: neither endpoint gets a second warning.
+        let conflicted_mcp = merge_entries(
+            &mut current.mcp_servers,
+            &self.before.mcp_servers,
+            &accepted.mcp_servers,
+            |entry| &entry.name,
+            skip_mcp,
+            |key| edited_mcp.contains(key) || switch_edit(disabled_mcp, key).is_some(),
         );
-        conflicts.extend(
-            conflicted_mcp
-                .iter()
-                .filter(|key| !skip_mcp.contains(*key))
-                .map(|key| format!("MCP {key}")),
-        );
-        preserved_switches.extend(conflicted_mcp);
+        conflicts.extend(conflicted_mcp.iter().map(|key| format!("MCP {key}")));
         merge_switches(
             &mut current.addons.disabled_skills,
             &self.before.addons.disabled_skills,
             &accepted.addons.disabled_skills,
-            &BTreeSet::new(),
+            |_| false,
         );
         merge_switches(
             disabled_mcp,
             &self.before.addons.disabled_mcp_servers,
             &accepted.addons.disabled_mcp_servers,
-            &preserved_switches,
+            |key| {
+                preserved_rename.is_some_and(|pair| pair.contains(&key))
+                    || conflicted_mcp.binary_search(&key).is_ok()
+            },
         );
         conflicts
     }
@@ -190,7 +183,7 @@ fn merge_entries<'a, T: Clone + PartialEq, K: Ord + ?Sized + 'a>(
     before: &'a [T],
     accepted: &'a [T],
     key: impl Fn(&T) -> &K,
-    skip: impl Fn(&K) -> bool,
+    skip: Option<[&K; 2]>,
     protected: impl Fn(&K) -> bool,
 ) -> Vec<&'a K> {
     let mut conflicts = Vec::new();
@@ -212,10 +205,7 @@ fn merge_entries<'a, T: Clone + PartialEq, K: Ord + ?Sized + 'a>(
             .get_or_insert(entry);
     }
     for (name, (old, saved)) in entries {
-        if skip(name) {
-            continue;
-        }
-        if old == saved {
+        if skip.is_some_and(|pair| pair.contains(&name)) || old == saved {
             continue;
         }
         let position = current.iter().position(|entry| key(entry) == name);
@@ -243,7 +233,7 @@ fn merge_switches(
     current: &mut Vec<String>,
     before: &[String],
     accepted: &[String],
-    skip: &BTreeSet<String>,
+    skip: impl Fn(&String) -> bool,
 ) {
     current.sort_unstable();
     current.dedup();
@@ -255,7 +245,7 @@ fn merge_switches(
         let mut other: Vec<_> = other.iter().collect();
         other.sort_unstable();
         for id in ids {
-            if !skip.contains(id) && other.binary_search(&id).is_err() {
+            if !skip(id) && other.binary_search(&id).is_err() {
                 super::addons::set_listed(current, id, listed);
             }
         }

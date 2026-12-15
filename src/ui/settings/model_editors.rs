@@ -1,11 +1,11 @@
 // Адаптировано из Zed: crates/settings_ui/src/components/input_field.rs.
 //! Keep an input attached to its agent even when the stored reference changes.
 
-use super::editors::EditorRevision;
+use super::editors::{EditorRevision, TextInput};
 use super::{LoadState, SettingsView, spot::model_target};
 use crate::settings::Draft;
 use crate::settings::models::{ModelTarget, ModelText, edit_model_text, model_text};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderModelPreset;
 use std::collections::{HashMap, HashSet};
@@ -81,18 +81,15 @@ impl SettingsView {
             }
         }
         for ((target, field), text) in missing {
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(field.placeholder())
-                    .default_value(text)
-            });
             let edited = target.clone();
-            let subscription = cx.subscribe_in(&state, window, move |this, state, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = state.read(cx).value();
-                    this.model_text_changed(&edited, field, &text, cx);
-                }
-            });
+            let (state, subscription) = TextInput::line(
+                text,
+                field.placeholder(),
+                false,
+                window,
+                cx,
+                move |this, text, cx| this.model_text_changed(&edited, field, text, cx),
+            );
             self.editors.models.fields.insert(
                 (target, field),
                 ModelInput {

@@ -3,7 +3,6 @@ from contextlib import redirect_stdout
 import io
 import json
 import os
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -48,8 +47,15 @@ class ReleaseSmokeReportTests(unittest.TestCase):
                     (directory / name).mkdir(parents=True)
                     (directory / name / "extension.json").write_text("{}")
             # Ancillary directories without a package manifest aren't shipped.
-            (root / "packages/docs").mkdir()
+            (root / "packages/docs/demo").mkdir(parents=True)
+            (root / "packages/docs/demo/extension.json").write_text("{}")
             smoke_portable.verify_extension_inventory(root, installed)
+            (installed / ".extra").mkdir()
+            hidden = installed / ".extra/extension.json"
+            hidden.write_text("{}")
+            with self.assertRaisesRegex(SystemExit, r"extra=\['\.extra'\]"):
+                smoke_portable.verify_extension_inventory(root, installed)
+            hidden.unlink()
             (installed / "one/extension.json").unlink()
             with self.assertRaisesRegex(SystemExit, r"missing=\['one'\]"):
                 smoke_portable.verify_extension_inventory(root, installed)
@@ -103,6 +109,16 @@ class ReleaseSmokeReportTests(unittest.TestCase):
                 entry.write_text(f"[Desktop Entry]\nName=fixture\n[{group}]\n" + valid)
                 with self.subTest(group=group), self.assertRaisesRegex(AssertionError, "Wrong TryExec or Icon"):
                     smoke_portable.verify_menu_entry(entry, launcher, "fixture")
+
+    def test_hardlinked_report_keeps_the_shared_inode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "smoke.json"
+            path.write_text("old")
+            alias = path.with_name("alias.json")
+            alias.hardlink_to(path)
+            smoke_portable.publish_report(path, {"status": "passed"})
+            self.assertTrue(alias.samefile(path))
+            self.assertEqual(json.loads(alias.read_text()), {"status": "passed"})
 
     def test_write_failure_keeps_previous_report_visible_and_cleans_staging(self):
         report = {"status": "passed", "checks": ["new"], "scope": "fixture"}

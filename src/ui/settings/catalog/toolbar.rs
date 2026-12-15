@@ -2,7 +2,7 @@
 //! Catalog title and filters share one content axis and control sizes.
 use super::items::{KINDS, kind_filter, kind_icon};
 use super::{SettingsView, Show};
-use crate::settings::catalog::{PageId, page_description, page_title};
+use crate::settings::catalog::{PageId, page_text};
 use crate::ui::kit::{ButtonLabel as _, Hint as _};
 use crate::ui::{kit, prefs};
 use gpui_kit::assets::IconName as Lucide;
@@ -18,6 +18,7 @@ impl SettingsView {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let loading = !self.catalogs.loading.is_empty();
+        let (title, description) = page_text(self.snapshot(), &PageId::Catalog);
         h_flex()
             .px_6()
             .pt_5()
@@ -29,17 +30,12 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .child(page_title(self.snapshot(), &PageId::Catalog)),
-                    )
+                    .child(div().text_xl().font_semibold().child(title.to_owned()))
                     .child(
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(page_description(self.snapshot(), &PageId::Catalog)),
+                            .child(description.to_owned()),
                     ),
             )
             .child(

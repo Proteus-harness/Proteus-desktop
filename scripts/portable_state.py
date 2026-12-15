@@ -10,10 +10,9 @@ from runtime_paths import (binary_paths, desktop_compatibility, extension_manife
 from storage_compatibility import verify_storage
 from extension_packages import source_packages
 
-from component_names import (DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, OPENTUI_NOTICES, SOURCE_NAMES,
+from component_names import (COMPONENTS, DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, OPENTUI_NOTICES, SOURCE_NAMES,
                              TUI_AUDIO_LICENSE, TUI_BINARY, primary_license_files)
 
-COMPONENTS = tuple(name for name in SOURCE_NAMES if name != "tui")
 # Owned Cargo executables; unlike module workers they have no package manifest.
 COMPONENT_BINARIES = {"core": "proteus", "desktop": "proteus-native"}
 READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
@@ -31,7 +30,7 @@ def verify_tui_files(base, record):
         raise ValueError(f"missing source provenance for {name}")
     if client.is_symlink() or not client.is_file() or not os.access(client, os.X_OK):
         raise ValueError(f"missing native executable: bin/{TUI_BINARY}")
-    for path in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICES)):
+    for path in ("LICENSE", TUI_AUDIO_LICENSE, *OPENTUI_NOTICES.values()):
         if not (notices / path).is_file():
             raise ValueError(f"missing notice for {name}: {path}")
 
@@ -165,7 +164,7 @@ def _verify_extensions(record, specs, mismatch, *, desktop_update=None):
 
 
 def verify_extension_source(extensions, record):
-    manifests = source_packages(extensions).glob("*/extension.json")
+    manifests = extension_manifests(source_packages(extensions), require_visible=False)
     _verify_extensions(
         record, ((path, json.loads(path.read_text())) for path in manifests),
         "Selected extensions use another protocol than the ready Desktop; explicitly select --components desktop extensions",

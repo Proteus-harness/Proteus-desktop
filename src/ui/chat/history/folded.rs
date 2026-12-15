@@ -67,9 +67,7 @@ pub(super) fn browse(
         Ok(p) => p,
         Err(e) => return (cursor, Err(e)),
     };
-    if page.revision != cursor.revision
-        || page.start.checked_add(page.messages.len()) != Some(cursor.before)
-    {
+    if !super::page_matches(&cursor, &page) {
         return (cursor, Ok(page));
     }
     if newer_start.is_some_and(|start| page.start != start) {
@@ -113,11 +111,10 @@ pub(super) fn browse(
     };
     // A failed or stale lookahead cannot invalidate the good first page.
     if let Ok(mut adjacent) = fetch(&next, extra)
-        && adjacent.revision == page.revision
+        && super::page_matches(&next, &adjacent)
         && adjacent.total == page.total
         && adjacent.base == page.base
         && adjacent.messages.len() == extra
-        && adjacent.start.checked_add(extra) == Some(before)
         && remaining(&adjacent, left).is_some()
     {
         match direction {

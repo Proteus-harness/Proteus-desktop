@@ -32,7 +32,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let opened = self.catalogs.selected.is_some();
+        let opened = self.catalogs.selected().is_some();
         let phase = motion::blend(
             "catalog-details-motion".into(),
             opened,
@@ -40,16 +40,20 @@ impl SettingsView {
             window,
             cx,
         );
-        if !opened && phase == 0. && self.catalogs.closing.is_some() {
-            let generation = self.catalogs.details_generation;
+        let details = self.catalogs.details.as_ref();
+        if let Some(pane) = details
+            && pane.closing
+            && phase == 0.
+        {
+            let key = pane.key.clone();
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    if this.catalogs.selected.is_none()
-                        && this.catalogs.closing.is_some()
-                        && this.catalogs.details_generation == generation
+                    let current = &mut this.catalogs.details;
+                    if current
+                        .take_if(|pane| pane.closing && std::sync::Arc::ptr_eq(&pane.key, &key))
+                        .is_some()
                     {
-                        this.catalogs.release_detail_content();
                         cx.notify();
                     }
                 });
@@ -59,18 +63,13 @@ impl SettingsView {
         let sources = &prefs::current(cx).catalogs.sources;
         let installed = &prefs::current(cx).catalogs.installed;
         let browsing = self.catalog_browsing();
-        let target = self
-            .catalogs
-            .selected
-            .as_ref()
-            .or(self.catalogs.closing.as_ref())
-            .filter(|_| phase > 0.);
+        let target = details.filter(|_| phase > 0.).map(|pane| pane.key.as_ref());
         // Details may refer to a hidden item. Count all updates even when
         // the filter or the overview does not show them.
         let mut empty = true;
         let mut updates = 0;
         let mut selected = None;
-        let items = self.iter_catalog_items(installed).inspect(|item| {
+        let items = self.iter_catalog_items(installed, None).inspect(|item| {
             empty = false;
             updates += usize::from(item.status == Status::Update);
             if selected.is_none()
@@ -151,7 +150,7 @@ impl SettingsView {
                         cx.processor(move |this, range: Range<usize>, _, cx| {
                             let installed = &prefs::current(cx).catalogs.installed;
                             let profile = this.profile_blocked();
-                            this.filter_catalog_items(this.iter_catalog_items(installed))
+                            this.filter_catalog_items(this.iter_catalog_items(installed, None))
                                 .skip(range.start)
                                 .take(range.len())
                                 .map(|item| this.catalog_row(&item, narrow, profile, cx))
@@ -258,7 +257,7 @@ impl SettingsView {
             .child(operation_status(
                 "catalog-operation-status",
                 status,
-                self.catalogs.busy || !loading.is_empty(),
+                self.catalogs.operation.is_some() || !loading.is_empty(),
                 cx,
             ));
         self.catalog_page_keys(page, cx).into_any_element()
@@ -274,8 +273,7 @@ impl SettingsView {
         let theme = cx.theme();
         let selected = self
             .catalogs
-            .selected
-            .as_ref()
+            .selected()
             .is_some_and(|(source, id)| item.key() == (source, id.as_str()));
         let (source, entry) = (item.source.clone(), item.entry.clone());
         let mut facts = vec![version_label(&entry.version)];
@@ -348,8 +346,7 @@ impl SettingsView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this
                     .catalogs
-                    .selected
-                    .as_ref()
+                    .selected()
                     .is_some_and(|(old, id)| *old == source && *id == entry.id)
                 {
                     this.deselect_catalog_entry(cx);
@@ -389,6 +386,10 @@ impl SettingsView {
                 .child(label)
                 .into_any_element();
         }
+        let working = matches!(
+            &self.catalogs.operation,
+            Some(super::Operation::Entry(source, id)) if item.key() == (source, id.as_str())
+        );
         if item
             .entry
             .source
@@ -396,12 +397,6 @@ impl SettingsView {
             .is_some_and(|source| source.artifact.is_none())
         {
             let (source, entry) = (item.source.clone(), item.entry.clone());
-            let working = self.catalogs.busy
-                && self
-                    .catalogs
-                    .working
-                    .as_ref()
-                    .is_some_and(|(source, id)| item.key() == (source, id.as_str()));
             return kit::button(hashed_id("catalog-source-download", &(place, item.key())))
                 .faded_label("Скачать исходники")
                 .small()
@@ -448,12 +443,6 @@ impl SettingsView {
             }
         };
         let blocked = self.catalog_install_gate(item.source, item.entry.kind, profile);
-        let working = self.catalogs.busy
-            && self
-                .catalogs
-                .working
-                .as_ref()
-                .is_some_and(|(source, id)| item.key() == (source, id.as_str()));
         let (source, entry) = (item.source.clone(), item.entry.clone());
         kit::button(hashed_id("catalog-install", &(place, item.key())))
             .w(prefs::scaled(120.))

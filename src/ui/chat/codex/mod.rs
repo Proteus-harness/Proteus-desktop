@@ -244,30 +244,20 @@ impl Chat {
                         }
                     }
                 }
-                state.output = matches!(
-                    &item.kind,
-                    ItemKind::Assistant { .. } | ItemKind::Tool { .. }
-                );
                 self.session.transcript.external_upsert(item)
             }
-            Event::TextDelta { id, turn_id, delta } => {
-                state.output = true;
-                self.session
-                    .transcript
-                    .external_delta(turn_id, id, delta, false, false)
-            }
-            Event::ReasoningDelta { id, turn_id, delta } => {
-                state.output = false;
-                self.session
-                    .transcript
-                    .external_delta(turn_id, id, delta, true, false)
-            }
-            Event::ToolOutputDelta { id, turn_id, delta } => {
-                state.output = true;
-                self.session
-                    .transcript
-                    .external_delta(turn_id, id, delta, false, true)
-            }
+            Event::TextDelta { id, turn_id, delta } => self
+                .session
+                .transcript
+                .external_delta(turn_id, id, delta, false, false),
+            Event::ReasoningDelta { id, turn_id, delta } => self
+                .session
+                .transcript
+                .external_delta(turn_id, id, delta, true, false),
+            Event::ToolOutputDelta { id, turn_id, delta } => self
+                .session
+                .transcript
+                .external_delta(turn_id, id, delta, false, true),
             Event::TurnStarted { id } => {
                 state.started(id);
                 Change::None
@@ -329,7 +319,7 @@ impl Chat {
                     .pointer("/tokenUsage/modelContextWindow")
                     .and_then(Value::as_u64)
                     .filter(|max| *max > 0)
-                    .map(|max| super::context_usage::ContextUsage {
+                    .map(|max| crate::context_usage::ContextUsage {
                         used: usage
                             .pointer("/tokenUsage/last/inputTokens")
                             .and_then(Value::as_u64)
@@ -341,7 +331,7 @@ impl Chat {
                 Change::None
             }
             Event::Disconnected(error) => {
-                state.disconnected();
+                state.clear_turn();
                 binding
                     .history_cancel
                     .store(true, std::sync::atomic::Ordering::Release);

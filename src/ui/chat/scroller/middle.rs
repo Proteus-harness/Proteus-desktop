@@ -19,28 +19,6 @@ impl ChatScroller {
         self.hold = None;
         self.start_hold(origin, window, cx);
     }
-    pub(super) fn stop_middle(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.middle.stop() {
-            return false;
-        }
-        self.wheel.clear();
-        cx.notify();
-        true
-    }
-
-    pub(super) fn move_middle(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        if self.middle.origin().is_none() {
-            return false;
-        }
-        if self.middle.moved(event.position.y, event.pressed_button) {
-            if self.middle.origin().is_none() {
-                self.wheel.clear();
-            }
-            cx.notify();
-        }
-        true
-    }
-
     pub(super) fn step_middle(
         &mut self,
         now: Instant,
@@ -75,11 +53,8 @@ impl Owner for ChatScroller {
     fn middle_mut(&mut self) -> &mut MiddleScroll {
         &mut self.middle
     }
-    fn stop_middle(&mut self, cx: &mut Context<Self>) -> bool {
-        ChatScroller::stop_middle(self, cx)
-    }
-    fn move_middle(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        ChatScroller::move_middle(self, event, cx)
+    fn middle_stopped(&mut self) {
+        self.wheel.clear();
     }
 }
 

@@ -348,14 +348,8 @@ fn unsent_row(caption: impl IntoElement, image_count: usize, retained: bool, cx:
         })
         .child(div().flex_1().min_w_0().child(caption))
         .when(image_count > 0, |row| {
-            row.child(div().text_color(theme.muted_foreground).child(
-                crate::settings::catalog::plural(
-                    image_count,
-                    "изображение",
-                    "изображения",
-                    "изображений",
-                ),
-            ))
+            let count = format::plural(image_count, "изображение", "изображения", "изображений");
+            row.child(div().text_color(theme.muted_foreground).child(count))
         })
 }
 

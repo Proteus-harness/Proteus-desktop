@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::widgets::changed_dot;
 use super::{LoadState, SettingsView};
-use crate::settings::catalog::{PageId, area_labels, page_description, page_title};
+use crate::settings::catalog::{PageId, area_labels, page_text};
 use crate::ui::extensions;
 use crate::ui::fade::{caption, faded};
 use crate::ui::floor::floor;
@@ -130,29 +130,22 @@ impl SettingsView {
             PageId::Extensions => self.extensions_page(cx),
             PageId::Extension(id) => self.extension_page(id, cx),
         };
-        let (title, description, switch) = match &self.page {
-            PageId::Extension(id) => {
-                let entry = extensions::find(id);
-                (
-                    entry.map_or_else(
-                        || id.clone(),
-                        |entry| entry.manifest.title.as_str().to_string(),
-                    ),
-                    entry
-                        .map_or("", |entry| entry.manifest.description.as_str())
-                        .to_string(),
-                    self.extension_switch(id, cx),
-                )
-            }
-            page => (
-                page_title(snapshot, page),
-                page_description(snapshot, page),
-                None,
-            ),
+        let (entry, switch) = match &self.page {
+            PageId::Extension(id) => (extensions::find(id), self.extension_switch(id, cx)),
+            _ => (None, None),
         };
+        let (title, description) = entry.map_or_else(
+            || page_text(snapshot, &self.page),
+            |entry| {
+                (
+                    entry.manifest.title.as_str(),
+                    entry.manifest.description.as_str(),
+                )
+            },
+        );
         let key = format!("{:?}", self.page);
-        let heading = caption("settings-page-title", title)
-            .description((!description.trim().is_empty()).then_some(description));
+        let heading = caption("settings-page-title", title.to_owned())
+            .description((!description.trim().is_empty()).then(|| description.to_owned()));
         let column = page_column(cx)
             .pb_8()
             .gap(prefs::scaled(20.))
@@ -236,7 +229,7 @@ impl SettingsView {
                         self.extension_notice
                             .as_ref()
                             .map(|notice| (notice.text.clone(), notice.error)),
-                        self.catalogs.busy,
+                        self.catalogs.operation.is_some(),
                         cx,
                     ))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {

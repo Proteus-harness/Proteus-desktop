@@ -15,21 +15,12 @@ use super::widgets::{
 };
 use super::{SettingsView, spot};
 use crate::settings::addons::{McpServer, mcp_servers};
-use crate::settings::catalog::{find_tool, plural};
+use crate::settings::catalog::find_tool;
 use crate::settings::mcp::{McpProblem, mcp_problems};
+use crate::ui::format::plural;
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::prefs;
-
-/// Disclosure key of a server, also opened from the Tools page.
-pub(super) fn mcp_key(server: &str) -> String {
-    format!("mcp:{server}")
-}
-
-/// Disclosure key of the folded fields of a profile server.
-pub(super) fn mcp_advanced_key(server: &str) -> String {
-    format!("mcp-advanced:{server}")
-}
 
 impl SettingsView {
     pub(super) fn mcp_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -87,7 +78,7 @@ impl SettingsView {
             let ix = draft.add_mcp();
             name = draft.addons.mcp_servers[ix].name.clone();
         });
-        let key = mcp_key(&name);
+        let key = spot::mcp(&name);
         if !self.is_open(&key) {
             self.toggle_open(&key, cx);
         }
@@ -106,7 +97,7 @@ impl SettingsView {
             McpServer::Profile(ix, entry) => Some((ix, entry)),
             McpServer::Package(..) => None,
         };
-        let key = mcp_key(server_name);
+        let key = spot::mcp(server_name);
         let open = self.is_open(&key);
         let problems = || diagnostics.get_or_init(|| mcp_problems(&self.draft, self.addons()));
         let changed = on != self.baseline.mcp_enabled(server_name)
@@ -181,7 +172,7 @@ impl SettingsView {
             self.mcp_details(state, configured.is_some(), v_flex().children(form), cx)
         });
         nested_group(
-            self.spotted(&spot::mcp(server_name), header.into_any_element(), cx),
+            self.spotted(&key, header.into_any_element(), cx),
             content,
             cx,
         )
@@ -246,14 +237,14 @@ impl SettingsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{mcp_advanced_key, mcp_key};
+    use super::spot;
 
     #[test]
     fn advanced_fields_do_not_share_a_disclosure_with_a_named_server() {
-        assert_ne!(mcp_advanced_key("tools"), mcp_key("tools:advanced"));
+        assert_ne!(spot::mcp_advanced("tools"), spot::mcp("tools:advanced"));
         assert_ne!(
-            mcp_advanced_key("package:tools"),
-            mcp_key("package:tools:advanced")
+            spot::mcp_advanced("package:tools"),
+            spot::mcp("package:tools:advanced")
         );
     }
 }

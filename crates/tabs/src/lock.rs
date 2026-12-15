@@ -4,14 +4,14 @@
 
 use super::layout::TabLayout;
 use super::size::{Size, balance};
-use super::tree::{Axis, Child, Node, PaneId};
+use super::tree::{Axis, Child, Node, PaneId, needs_room};
 
 impl TabLayout {
     /// Whether `pane` is locked, or `None` when locking means nothing: it
     /// fills the tree alone.
     pub fn pane_locked(&self, pane: PaneId) -> Option<bool> {
         let (children, ix) = self.siblings(pane)?;
-        Some(self.pane(pane)?.locked && children[ix].size.is_fixed())
+        Some(children[ix].is_locked())
     }
 
     /// Whether `pane` is locked, so nothing splits it.
@@ -22,19 +22,18 @@ impl TabLayout {
     /// Locks or unlocks `pane` at the size it has when the tree is
     /// `width` × `height` with `gap` pixels per divider.
     pub fn lock_pane(&mut self, pane: PaneId, locked: bool, width: f32, height: f32, gap: f32) {
-        if self.pane_locked(pane) != Some(!locked) {
+        let Some((parent, ix)) = self.parent_path(pane) else {
+            return;
+        };
+        if let Some(split) = self.root.split_at(&parent)
+            && split.children[ix].is_locked() == locked
+        {
             return;
         }
-        let Some(path) = self.root.path_to(pane) else {
-            return;
-        };
-        let Some((&ix, parent)) = path.split_last() else {
-            return;
-        };
         // Only the size along the path affects the lock, not the pane's origin.
         let mut node = &mut self.root;
         let (mut w, mut h) = (width, height);
-        for &at in parent {
+        for at in parent {
             let Node::Split(split) = node else {
                 return;
             };
@@ -55,8 +54,7 @@ impl TabLayout {
             split.children[ix].size = Size::Fixed(lengths[ix].max(1.));
             // Someone has to take the rest: when no neighbour shares it, the
             // fixed panes beside it give up their pixels.
-            let shares = |(at, child): (usize, &Child)| at != ix && !child.size.is_fixed();
-            if !split.children.iter().enumerate().any(shares) {
+            if split.children.iter().all(|child| child.size.is_fixed()) {
                 for (at, (child, len)) in split.children.iter_mut().zip(&lengths).enumerate() {
                     if at == ix {
                         continue;
@@ -107,35 +105,26 @@ impl TabLayout {
         let Some((children, ix)) = self.siblings(pane) else {
             return false;
         };
-        let others = || {
-            let others = children.iter().enumerate().filter(move |(at, _)| *at != ix);
-            others.map(|(_, child)| child)
-        };
-        let locked = |child: &Child| matches!(&child.node, Node::Pane(pane) if pane.locked);
-        self.pane(pane).is_some_and(|pane| pane.tabs.is_empty())
-            && others().all(|child| child.size.is_fixed())
-            && others().any(locked)
+        matches!(&children[ix].node, Node::Pane(pane) if pane.tabs.is_empty())
+            && needs_room(children[..ix].iter().chain(&children[ix + 1..]))
     }
 
     /// Before `pane` closes, makes sure a neighbour takes its room: when all
     /// of them are fixed, the nearest unlocked one shares the rest from now
     /// on, else the nearest locked one, which loses its lock.
     pub(super) fn hand_room(&mut self, pane: PaneId) {
-        let Some(path) = self.root.path_to(pane) else {
+        let Some((parent, ix)) = self.parent_path(pane) else {
             return;
         };
-        let Some((&ix, parent)) = path.split_last() else {
-            return;
-        };
-        let Some(split) = self.root.split_at_mut(parent) else {
+        let Some(split) = self.root.split_at_mut(&parent) else {
             return;
         };
         let others = || (0..split.children.len()).filter(move |&at| at != ix);
         if others().any(|at| !split.children[at].size.is_fixed()) {
             return;
         }
-        let locked = |child: &Child| matches!(&child.node, Node::Pane(pane) if pane.locked);
-        let Some(heir) = others().min_by_key(|&at| (locked(&split.children[at]), at.abs_diff(ix)))
+        let Some(heir) =
+            others().min_by_key(|&at| (split.children[at].is_locked(), at.abs_diff(ix)))
         else {
             return;
         };
@@ -148,8 +137,13 @@ impl TabLayout {
 
     /// The children of the split holding `pane`, and its index among them.
     pub(super) fn siblings(&self, pane: PaneId) -> Option<(&[Child], usize)> {
-        let path = self.root.path_to(pane)?;
-        let (&ix, parent) = path.split_last()?;
-        Some((&self.root.split_at(parent)?.children, ix))
+        let (parent, ix) = self.parent_path(pane)?;
+        Some((&self.root.split_at(&parent)?.children, ix))
+    }
+
+    fn parent_path(&self, pane: PaneId) -> Option<(Vec<usize>, usize)> {
+        let mut path = self.root.path_to(pane)?;
+        let ix = path.pop()?;
+        Some((path, ix))
     }
 }

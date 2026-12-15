@@ -30,12 +30,29 @@ impl Edge {
 }
 
 impl Child {
+    pub(super) fn is_locked(&self) -> bool {
+        self.size.is_fixed() && matches!(&self.node, Node::Pane(pane) if pane.locked)
+    }
+
     fn weighted(node: Node) -> Self {
         Self {
             size: Size::Weight(1.),
             node,
         }
     }
+}
+
+/// A vacant pane is only needed when all remaining neighbours are fixed
+/// and at least one of them is locked. A nested split is not a pane lock.
+pub(super) fn needs_room<'a>(siblings: impl IntoIterator<Item = &'a Child>) -> bool {
+    let mut locked = false;
+    for child in siblings {
+        if !child.size.is_fixed() {
+            return false;
+        }
+        locked = locked || child.is_locked();
+    }
+    locked
 }
 
 impl Node {
@@ -52,14 +69,10 @@ impl Node {
     }
 
     pub(super) fn for_each_pane<'a>(&'a self, visit: &mut impl FnMut(&'a Pane)) {
-        match self {
-            Node::Pane(pane) => visit(pane),
-            Node::Split(split) => {
-                for child in &split.children {
-                    child.node.for_each_pane(visit);
-                }
-            }
-        }
+        self.find_map_pane::<()>(&mut |pane| {
+            visit(pane);
+            None
+        });
     }
 
     /// The first matching pane in reading order, without collecting the rest.
@@ -81,12 +94,12 @@ impl Node {
     }
 
     pub(super) fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        self.find_map_pane_mut(&|pane| (pane.id == id).then_some(pane))
+        self.find_map_pane_mut(&mut |pane| (pane.id == id).then_some(pane))
     }
 
     pub(super) fn find_map_pane_mut<'a, R>(
         &'a mut self,
-        visit: &impl Fn(&'a mut Pane) -> Option<R>,
+        visit: &mut impl FnMut(&'a mut Pane) -> Option<R>,
     ) -> Option<R> {
         match self {
             Node::Pane(pane) => visit(pane),
@@ -99,14 +112,10 @@ impl Node {
 
     /// Mutate every pane once in reading order without materializing IDs.
     pub(super) fn for_each_pane_mut(&mut self, visit: &mut impl FnMut(&mut Pane)) {
-        match self {
-            Node::Pane(pane) => visit(pane),
-            Node::Split(split) => {
-                for child in &mut split.children {
-                    child.node.for_each_pane_mut(visit);
-                }
-            }
-        }
+        self.find_map_pane_mut::<()>(&mut |pane| {
+            visit(pane);
+            None
+        });
     }
 
     /// Child indices from this node down to a pane.
@@ -257,10 +266,8 @@ impl Node {
                 Some(node) => children.push(Child { size, node }),
             }
         }
-        let locked = |child: &Child| matches!(&child.node, Node::Pane(pane) if pane.locked);
         if let Some((_, size, id)) = vacated
-            && children.iter().all(|child| child.size.is_fixed())
-            && children.iter().any(locked)
+            && needs_room(&children)
         {
             let node = Node::Pane(Pane::new(id));
             children.insert(slot, Child { size, node });
@@ -308,15 +315,7 @@ impl Node {
 /// handing shares over, so a removed holder cannot receive another's share.
 fn reconcile_empty(children: Vec<Child>, keep: Option<PaneId>) -> Vec<Child> {
     let empty = |child: &Child| matches!(&child.node, Node::Pane(pane) if pane.tabs.is_empty() && Some(pane.id) != keep);
-    let weighted = children
-        .iter()
-        .any(|child| !empty(child) && !child.size.is_fixed());
-    let locked = children.iter().any(|child| {
-        !empty(child)
-            && child.size.is_fixed()
-            && matches!(&child.node, Node::Pane(pane) if pane.locked)
-    });
-    let room = if !weighted && locked {
+    let room = if needs_room(children.iter().filter(|child| !empty(child))) {
         children
             .iter()
             .position(|child| empty(child) && !child.size.is_fixed())

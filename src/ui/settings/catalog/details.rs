@@ -32,6 +32,11 @@ impl SettingsView {
     ) -> AnyElement {
         let theme = cx.theme();
         let entry = item.entry;
+        let readme = self
+            .catalogs
+            .details
+            .as_ref()
+            .and_then(|pane| pane.readme.as_ref());
         let mut facts = vec![
             chip(entry.kind.title(), Tone::Muted, cx),
             chip(version_label(&entry.version), Tone::Muted, cx),
@@ -50,6 +55,10 @@ impl SettingsView {
             _ => {}
         }
         let ready = crate::catalog::prebuilt::official(item.source, entry);
+        // A receipt matches the entry kind. Only installation also needs
+        // the source checkout; removal can proceed during a download.
+        let profile = self.catalog_blocked(entry.kind);
+        let install = self.catalog_install_gate(item.source, entry.kind, profile);
         let notes = [
             (item.status == Status::NewerInstalled)
                 .then_some("В каталоге более старая версия. Обновите источники."),
@@ -84,7 +93,7 @@ impl SettingsView {
                     Kind::ClientExtension | Kind::Skill | Kind::ProcessModule => None,
                 }
             },
-            self.catalog_install_blocked(item.source, entry.kind),
+            install,
         ];
         let removable = item
             .installed
@@ -159,7 +168,7 @@ impl SettingsView {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(self.catalog_action(item, "details", self.profile_blocked(), cx))
+                            .child(self.catalog_action(item, "details", profile, cx))
                             .children(
                                 (!item.bundled
                                     && item.status == Status::Installed
@@ -174,15 +183,7 @@ impl SettingsView {
                                         .faded_label("Переустановить")
                                         .quiet(cx)
                                         .small()
-                                        .disabled(
-                                            !self.catalog_idle()
-                                                || self
-                                                    .catalog_install_blocked(
-                                                        item.source,
-                                                        entry.kind,
-                                                    )
-                                                    .is_some(),
-                                        )
+                                        .disabled(!self.catalog_idle() || install.is_some())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.install_catalog_entry(
                                                 source.clone(),
@@ -197,10 +198,7 @@ impl SettingsView {
                                     .faded_label("Удалить")
                                     .quiet(cx)
                                     .small()
-                                    .disabled(
-                                        !self.catalog_idle()
-                                            || self.catalog_blocked(installed.kind).is_some(),
-                                    )
+                                    .disabled(!self.catalog_idle() || profile.is_some())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_catalog_entry(installed.clone(), cx)
                                     }))
@@ -297,7 +295,7 @@ impl SettingsView {
                             .text_color(theme.muted_foreground)
                             .child(format!("Источник: {}", item.catalog.title)),
                     )
-                    .children(self.catalogs.readme.as_ref().map(|readme| {
+                    .children(readme.map(|readme| {
                         div()
                             .pt_4()
                             .border_t_1()

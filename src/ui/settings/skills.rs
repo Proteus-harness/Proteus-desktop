@@ -2,12 +2,11 @@
 //! `addons.disabled_skills` of the draft.
 
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::domain::SkillDescriptor;
 
 use super::SettingsView;
-use super::widgets::{Tone, card, changed_dot, chip, hashed_id, item_row, named, note, section};
+use super::widgets::{Tone, card, chip, hashed_id, named, note, section, switch_row};
 use crate::settings::addons::{package_of, skill_catalogs_reported, skills};
 use crate::ui::kit;
 
@@ -103,31 +102,22 @@ impl SettingsView {
             ));
         }
         let id = skill.id.clone();
-        let title = h_flex()
-            .min_w_0()
-            .gap_2()
-            .items_center()
-            .child(named(
-                hashed_id("skill-name", &skill.id),
-                skill.id.clone(),
-                Some(skill.description.clone().into()),
-                Some(skill.path.display().to_string().into()),
-                cx,
-            ))
-            .when(changed, |line| line.child(changed_dot(cx)));
+        let label = named(
+            hashed_id("skill-name", &skill.id),
+            skill.id.clone(),
+            Some(skill.description.clone().into()),
+            Some(skill.path.display().to_string().into()),
+            cx,
+        );
         let switch = kit::switch(hashed_id("skill", &skill.id))
             .checked(on)
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
                 this.update_draft(cx, |draft| draft.set_skill(&id, checked));
             }));
-        let trailing = chips
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .chain([switch.into_any_element()]);
         self.spotted(
             &super::spot::skill(&skill.id),
-            item_row(title, trailing),
+            switch_row(label, changed, chips, switch, cx),
             cx,
         )
     }

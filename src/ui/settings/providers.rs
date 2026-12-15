@@ -98,13 +98,8 @@ fn provider_form<'a>(
     }
     // Opaque preset settings are preserved in the draft, not advertised as
     // extra controls or counted as user-configurable options.
-    if !form.compact
-        && let Some(object) = current.and_then(Value::as_object)
-    {
-        form.extra = object
-            .keys()
-            .filter(|key| !fields.iter().any(|field| &field.key == *key))
-            .count();
+    if !form.compact {
+        form.extra = super::group::extra_keys(fields, current).count();
     }
     form
 }
@@ -328,19 +323,21 @@ impl SettingsView {
                         move |_, _, cx| cx.open_with_system(std::path::Path::new(&path)),
                     ));
                 }
-                let users = settings.provider_models(&provider);
-                if !users.is_empty() {
-                    let usage = if let [name] = users.as_slice() {
+                let mut users = settings.provider_models(&provider);
+                let first = users.next();
+                if let Some(name) = first {
+                    let remaining = users.count();
+                    let usage = if remaining == 0 {
                         format!(
                             "Использует модель «{}»",
                             crate::ui::format::clip_slice(name, 32)
                         )
                     } else {
-                        format!("Подключено моделей · {}", users.len())
+                        format!("Подключено моделей · {}", remaining + 1)
                     };
                     menu = menu.label(usage);
                 }
-                let disabled = !users.is_empty()
+                let disabled = first.is_some()
                     || !settings.catalog_idle()
                     || settings.profile_blocked().is_some();
                 let (view, provider) = (view.clone(), provider.clone());
@@ -361,24 +358,24 @@ impl SettingsView {
     }
 
     fn provider_tools(&self, id: &str, cx: &Context<Self>) -> AnyElement {
-        let users = self.provider_models(id);
+        let usage = self.provider_usage(
+            id,
+            "Используется в моделях ",
+            ". Выберите для них другое подключение.",
+        );
         let blocked = self.profile_blocked();
-        let hint = if users.is_empty() {
+        let used = usage.is_some();
+        let hint = usage.unwrap_or_else(|| {
             blocked
                 .unwrap_or("Удалить подключение из профиля")
                 .to_owned()
-        } else {
-            format!(
-                "Используется в моделях {}. Выберите для них другое подключение.",
-                users.join(", ")
-            )
-        };
+        });
         let owned = id.to_owned();
         let remove = kit::button(hashed_id("provider-remove", &id))
             .faded_label("Удалить")
             .settings_control(cx)
             .xsmall()
-            .disabled(!users.is_empty() || !self.catalog_idle() || blocked.is_some())
+            .disabled(used || !self.catalog_idle() || blocked.is_some())
             .hint(&hint, cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.confirm_provider_removal(&owned, window, cx);

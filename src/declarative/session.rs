@@ -10,12 +10,7 @@ use proteus_contracts::app_protocol::{
 };
 use serde::{Serialize, Serializer};
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Context {
-    pub used: u32,
-    pub max: u32,
-    pub trigger: Option<u32>,
-}
+use crate::context_usage::ContextUsage;
 
 /// Live estimates are independent of the provider's final usage totals.
 #[derive(Clone, Debug, Serialize)]
@@ -31,7 +26,7 @@ pub struct State {
     pub connected: bool,
     // Session configuration is immutable after acceptance by a chat.
     pub config: Option<Arc<ConfigSummary>>,
-    pub context: Option<Context>,
+    pub context: Option<ContextUsage>,
     pub execution: AppExecutionState,
     pub pending: Option<Arc<AppPendingRequests>>,
     pub activity: Option<AppSessionActivity>,

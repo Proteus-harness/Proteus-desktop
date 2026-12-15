@@ -13,7 +13,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, MESSAGE_ID, SESSION_ID, THREAD_ID, TURN_ID, message
 from run import (StopSignals, digest, launched_executable, prepare_output, private_environment,
-                 run_cli, save, stop_native)
+                 delivered, record_delivery as record, run_cli, stop_native)
 
 ANSWER = "\n\n".join(
     f"FINISH DEMO · абзац {index + 1}.\n"
@@ -88,29 +88,6 @@ def advance_control(fixture, control, stage):
         finish(fixture, stage)
         stage = "finished"
     return stage
-
-
-def delivered(fixture):
-    with fixture.lock:
-        last = next(row["trace_seq"] for row in reversed(fixture.trace)
-                    if row["kind"] == "event_enqueued")
-    until = time.monotonic() + 5
-    while time.monotonic() < until:
-        with fixture.lock:
-            if any(row["kind"] == "event_written" and row["enqueued_trace_seq"] == last
-                   for row in fixture.trace):
-                return
-        if fixture.errors:
-            raise RuntimeError("; ".join(fixture.errors))
-        time.sleep(.02)
-    raise TimeoutError("Status SSE delivery did not finish")
-
-
-def record(output, fixture, state):
-    with fixture.lock:
-        state["events_written"] = sum(row["kind"] == "event_written" for row in fixture.trace)
-        save(output / "trace.json", fixture.trace)
-    save(output / "state.json", state)
 
 
 @contextmanager

@@ -7,15 +7,16 @@ use crate::ui::kit::Frame as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::extension::extension_enabled_switch;
 use super::widgets::{
     Tone, card, chip, disclosure, item_row, mono, nested_group, package_heading, section,
 };
-use super::{Feedback, SettingsView};
+use super::{Feedback, SettingsView, catalog::Operation};
 use crate::declarative::manifest::Installed;
 use crate::settings::catalog::PageId;
 use crate::ui::extensions;
@@ -53,7 +54,7 @@ impl SettingsView {
                 })
             })
             .collect::<Vec<_>>();
-        let mut parts = self.preferences_problem(cx);
+        let mut parts = super::client::preferences_problems(cx);
         parts.push(
             section(
                 "Установленные",
@@ -86,7 +87,7 @@ impl SettingsView {
 
     /// Installs every dropped or picked ZIP archive and reports the result.
     pub(super) fn install_archives(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        if self.catalogs.busy {
+        if self.catalogs.busy() {
             return;
         }
         let archives: Vec<PathBuf> = paths.iter().filter(|path| is_zip(path)).cloned().collect();
@@ -98,7 +99,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        self.catalogs.busy = true;
+        self.catalogs.operation = Some(Operation::Global);
         self.extension_notice = Some(Feedback {
             text: "Установка расширений…".into(),
             error: false,
@@ -124,7 +125,7 @@ impl SettingsView {
             // File publication is complete even if this settings view closed.
             let _ = cx.update(|cx| extensions::packages_changed(cx));
             let _ = this.update(cx, |this, cx| {
-                this.catalogs.busy = false;
+                this.catalogs.operation = None;
                 this.extension_notice = Some(archive_install_feedback(&installed, &errors));
                 cx.notify();
             });
@@ -149,12 +150,42 @@ impl SettingsView {
         .detach();
     }
 
+    pub(super) fn request_extension_removal(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.removing = Some(id.to_owned());
+        cx.notify();
+    }
+
+    pub(super) fn extension_removal_confirmation(
+        id: &'static str,
+        confirm: impl Into<ElementId>,
+        cancel: impl Into<ElementId>,
+        disable_confirm: bool,
+        cx: &Context<Self>,
+    ) -> [Button; 2] {
+        [
+            kit::button(confirm)
+                .disabled(disable_confirm)
+                .faded_label("Удалить")
+                .danger()
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| this.remove_extension(id, cx))),
+            kit::button(cancel)
+                .faded_label("Отмена")
+                .quiet(cx)
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.removing = None;
+                    cx.notify();
+                })),
+        ]
+    }
+
     pub(super) fn remove_extension(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.catalogs.busy {
+        if self.catalogs.busy() {
             return;
         }
         self.removing = None;
-        self.catalogs.busy = true;
+        self.catalogs.operation = Some(Operation::Global);
         self.extension_notice = Some(Feedback {
             text: "Удаление расширения…".into(),
             error: false,
@@ -179,7 +210,7 @@ impl SettingsView {
                 }
             };
             let _ = this.update(cx, |this, cx| {
-                this.catalogs.busy = false;
+                this.catalogs.operation = None;
                 if result.is_ok() && applied && this.page == PageId::Extension(id) {
                     this.set_page(PageId::Extensions, cx);
                 }
@@ -235,50 +266,30 @@ impl SettingsView {
         .tip_anchor(anchor);
         let controls = h_flex().flex_none().gap_2().items_center().map(|controls| {
             if confirming {
-                controls
-                    .child(
-                        kit::button(ElementId::Name(format!("extension-remove-yes-{id}").into()))
-                            .disabled(self.catalogs.busy)
-                            .faded_label("Удалить")
-                            .danger()
-                            .small()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_extension(id, cx)),
-                            ),
-                    )
-                    .child(
-                        kit::button(ElementId::Name(format!("extension-remove-no-{id}").into()))
-                            .faded_label("Отмена")
-                            .quiet(cx)
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.removing = None;
-                                cx.notify();
-                            })),
-                    )
+                controls.children(Self::extension_removal_confirmation(
+                    id,
+                    ElementId::Name(format!("extension-remove-yes-{id}").into()),
+                    ElementId::Name(format!("extension-remove-no-{id}").into()),
+                    self.catalogs.busy(),
+                    cx,
+                ))
             } else {
                 controls
-                    .child(
-                        kit::switch(ElementId::Name(format!("extension-enabled-{id}").into()))
-                            .checked(enabled)
-                            .on_click(move |checked: &bool, _, cx| {
-                                let checked = *checked;
-                                prefs::update_visual(cx, |prefs| {
-                                    prefs.extensions.set_enabled(id, checked)
-                                });
-                            }),
-                    )
+                    .child(extension_enabled_switch(
+                        ElementId::Name(format!("extension-enabled-{id}").into()),
+                        id,
+                        enabled,
+                    ))
                     .when(removable, |controls| {
                         controls.child(
                             kit::button(ElementId::Name(format!("extension-remove-{id}").into()))
-                                .disabled(self.catalogs.busy)
+                                .disabled(self.catalogs.busy())
                                 .icon(Lucide::Trash)
                                 .quiet(cx)
                                 .small()
                                 .hint("Удалить", cx)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.removing = Some(id.to_string());
-                                    cx.notify();
+                                    this.request_extension_removal(id, cx);
                                 })),
                         )
                     })
@@ -342,7 +353,7 @@ impl SettingsView {
                         )
                         .child(
                             kit::button("extensions-zip-choose")
-                                .disabled(self.catalogs.busy)
+                                .disabled(self.catalogs.busy())
                                 .faded_label("Выбрать ZIP…")
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_archive(cx))),

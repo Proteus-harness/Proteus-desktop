@@ -12,9 +12,10 @@ use proteus_contracts::app_protocol::config_builder::{
 };
 
 use super::SettingsView;
-use super::mcp::mcp_key;
 use super::spot::Destination;
-use super::widgets::{Tone, card, changed_dot, chip, hashed_id, item_row, named, note, section};
+use super::widgets::{
+    Tone, card, changed_dot, chip, hashed_id, item_row, named, note, section, switch_row,
+};
 use crate::settings::Draft;
 use crate::settings::addons::{ToolOrigin, package_state, tool_origin};
 use crate::settings::catalog::{PageId, TOOL_SLOT, find_tool, missing_tools, tool_pack};
@@ -186,7 +187,6 @@ impl SettingsView {
             })
             .collect();
         let missing: Vec<_> = missing_tools(snapshot, &self.draft)
-            .into_iter()
             .filter(|name| self.tool_query.matches_name(name))
             .collect();
         if !missing.is_empty() {
@@ -223,9 +223,7 @@ impl SettingsView {
                     Destination::new(PageId::Modules).spot(super::spot::component(component))
                 }
             }
-            ToolOrigin::Mcp { server, .. } => Destination::new(PageId::Mcp)
-                .open(vec![mcp_key(server)])
-                .spot(super::spot::mcp(server)),
+            ToolOrigin::Mcp { server, .. } => super::spot::mcp_target(server),
             ToolOrigin::Package(package) => {
                 let addons = self.addons()?;
                 let entry = self.draft.addons.addons.plugins.iter().find(|entry| {
@@ -287,25 +285,16 @@ impl SettingsView {
                 let checked = *checked;
                 this.update_draft(cx, |draft| draft.set_tool(&name, checked));
             }));
-        let title = h_flex()
-            .min_w_0()
-            .gap_2()
-            .items_center()
-            .child(named(
-                hashed_id("tool-name", &tool.name),
-                tool.name.clone(),
-                Some(tool.description.clone().into()),
-                Some(format!("Источник: {}", tool.source).into()),
-                cx,
-            ))
-            .when(changed, |line| line.child(changed_dot(cx)));
-        let trailing = chips
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .chain([switch.into_any_element()]);
+        let label = named(
+            hashed_id("tool-name", &tool.name),
+            tool.name.clone(),
+            Some(tool.description.clone().into()),
+            Some(format!("Источник: {}", tool.source).into()),
+            cx,
+        );
         self.spotted(
             &super::spot::tool(&tool.name),
-            item_row(title, trailing),
+            switch_row(label, changed, chips, switch, cx),
             cx,
         )
     }

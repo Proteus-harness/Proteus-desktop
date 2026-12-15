@@ -96,7 +96,7 @@ fn registration_ack_preserves_external_connections_and_newer_invalid_editor() {
             let old_raw_entity = view.editors.json[&raw].input.entity_id();
             let previous = view.baseline.clone();
             let submitted_revision = view.edit_revision;
-            view.catalogs.busy = true;
+            view.catalogs.operation = Some(Operation::Global);
 
             view.update_draft(cx, |draft| {
                 draft
@@ -166,7 +166,7 @@ fn registration_ack_preserves_external_connections_and_newer_invalid_editor() {
             );
 
             assert!(matches!(view.state, LoadState::Ready(_)));
-            assert!(!view.catalogs.busy);
+            assert!(view.catalogs.operation.is_none());
             assert_eq!(view.editors.json[&key].input.entity_id(), input.entity_id());
             assert_eq!(input.read(cx).value().as_ref(), "{invalid");
             assert!(view.editors.has_errors());
@@ -514,11 +514,11 @@ fn removal_ack_keeps_unrelated_edits_and_cannot_restore_removed_connection_setti
                 )]),
                 ..Default::default()
             });
-            assert_eq!(view.provider_models("retained"), ["main"]);
-            assert!(view.provider_models("removed").is_empty());
+            assert!(view.provider_models("retained").eq(["main"]));
+            assert!(view.provider_models("removed").next().is_none());
             let previous = view.baseline.clone();
             let submitted = view.edit_revision;
-            view.catalogs.busy = true;
+            view.catalogs.operation = Some(Operation::Global);
             view.ensure_json("model", "removed", window, cx);
             view.update_draft(cx, |draft| {
                 draft.set_module_config(
@@ -538,7 +538,7 @@ fn removal_ack_keeps_unrelated_edits_and_cannot_restore_removed_connection_setti
                 .unwrap()
                 .remove("removed");
             view.finish_provider_removal("removed", Ok(accepted), submitted, &previous, cx);
-            assert!(!view.catalogs.busy);
+            assert!(view.catalogs.operation.is_none());
             assert!(view.draft.module_config("model", "removed").is_none());
             assert!(
                 !view

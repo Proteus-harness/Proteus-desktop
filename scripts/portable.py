@@ -25,7 +25,7 @@ from component_names import (DESKTOP_ENTRYPOINTS, OPENTUI_NOTICES, PINNED_COMPON
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules, require_node
 from portable_tui import prepare_tui
-from package_publication import publish, update_lock
+from package_publication import publish, staged_file, update_lock
 from portable_state import (COMPONENTS, OPENCODE_LAUNCHER, OPENCODE_WORKER,
                             binary_hashes, clear_modules,
                             read_bundled_module, read_record,
@@ -95,9 +95,9 @@ def install_tui(stage, source, flags, build_env):
     install_file(client, stage / "bin" / TUI_BINARY, True)
     name = SOURCE_NAMES["tui"]
     install_component_notices(stage, name, source)
-    for notice in OPENTUI_NOTICES:
-        install_file(Path(environment["OPENTUI_LIB_DIR"]) / "licenses" / notice,
-                     stage / "share/licenses" / name / "opentui" / notice)
+    for origin, destination in OPENTUI_NOTICES.items():
+        install_file(Path(environment["OPENTUI_LIB_DIR"]) / origin,
+                     stage / "share/licenses" / name / destination)
 
 
 def _binary_outputs(component):
@@ -168,7 +168,7 @@ def assemble(stage, selected, roots, profile, base_record=None):
     if base_record is None:
         # Official full release metadata keeps exactly the release.py manifest schema.
         write_manifest(stage, roots)
-        (stage / "share/licenses/README.txt").write_text(NOTICE_README)
+        (stage / package_record.LICENSE_SUMMARY).write_text(NOTICE_README)
     else:
         # Reused metadata is read-only. Copy only mappings whose entries we update.
         record = dict(base_record, sources=base_record["sources"].copy())
@@ -205,7 +205,7 @@ def assemble(stage, selected, roots, profile, base_record=None):
             record["sources"][SOURCE_NAMES[component]] = source_record(
                 SOURCE_NAMES[component], roots[component])
         if "core" in selected:
-            summary = stage / "share/licenses/README.txt"
+            summary = stage / package_record.LICENSE_SUMMARY
             if summary.is_symlink():
                 raise SystemExit("Refusing to replace a linked license summary")
             previous = summary.read_text() if summary.is_file() else ""
@@ -229,13 +229,11 @@ def archive(portable=None, *, packaged_version=None):
     # Build on the same filesystem, then replace only after gzip close succeeds.
     # Ordinary file creation retains the process umask, unlike mkstemp's 0600.
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
-    with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=BUILD) as temporary:
-        staged = Path(temporary) / path.name
+    with staged_file(path, BUILD, prefix=f".{path.name}.") as staged:
         with open_archive(staged) as tar:
             tar.add(portable, arcname="Proteus", filter=normalize_member)
         if mode is not None:
             staged.chmod(mode)
-        os.replace(staged, path)
     return path
 
 

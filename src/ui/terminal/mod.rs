@@ -2,6 +2,7 @@
 // (TerminalToolHeader) and crates/terminal/src/terminal.rs (new_display_only).
 //! Native viewer of one exact tool-owned process; it never owns that process.
 pub(in crate::ui) mod cells;
+pub(in crate::ui) mod input;
 mod io;
 pub(in crate::ui) mod palette;
 mod pending;

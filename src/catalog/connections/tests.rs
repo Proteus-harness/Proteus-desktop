@@ -89,24 +89,18 @@ command = "old-provider"
     let prepared_command = command.clone();
 
     let mut preferences = Preferences::default();
-    assert!(!template_receipt_would_replace(
-        &installed,
-        &preferences.installed
-    ));
+    assert!(!preferences.would_replace(&installed));
     preferences.remember(installed.clone());
     // If a second window was staging a fresh template concurrently, saving
     // that receipt would now replace this one even without a captured old receipt.
     let mut racing = installed;
     racing.version = "2".into();
-    assert!(template_receipt_would_replace(
-        &racing,
-        &preferences.installed
-    ));
+    assert!(preferences.would_replace(&racing));
+    racing.source.branch = Some("next".into());
+    assert!(!preferences.would_replace(&racing));
+    racing.source.branch = None;
     racing.profile = Some(root.join("another-profile.toml"));
-    assert!(!template_receipt_would_replace(
-        &racing,
-        &preferences.installed
-    ));
+    assert!(!preferences.would_replace(&racing));
     let preferences: Preferences =
         serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
     assert!(install::receipt(&preferences.installed, &source, &entry, &profile).is_some());
@@ -186,7 +180,14 @@ fn instance_names_avoid_registered_and_unbound_config_keys_and_never_submit_wild
         BTreeMap::from([("work-2".into(), json!({}))]),
     );
     let choice = choice();
+    snapshot.plugins = serde_json::from_value(json!([{
+        "id": "model-work-3", "command": "fixture", "exports": [], "tool_packs": []
+    }]))
+    .unwrap();
     assert_eq!(choice.available_id(&snapshot), "work-3");
+    let request = choice.request("work-3", &snapshot).unwrap();
+    assert_eq!(request.component_packages[0].id, "model-work-3-2");
+    assert_eq!(request.component_packages[0].exports["model"], ["work-3"]);
     for name in ["work", "work-2", "*", "", " bad", "x\ny"] {
         assert!(choice.request(name, &snapshot).is_err(), "{name:?}");
     }

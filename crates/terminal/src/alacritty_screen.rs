@@ -6,7 +6,7 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Term, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 
-use super::screen::{Base, Run, Screen, Style};
+use super::screen::{Base, Run, Screen, Style, push_cell, trim};
 
 pub(super) fn snapshot<T>(term: &Term<T>, base: Base) -> Screen
 where
@@ -45,22 +45,7 @@ where
                 text.extend(extra);
             }
         };
-        match row.last_mut() {
-            Some(run) if run.style == style && run.column + run.width == point.column.0 => {
-                append_cell(&mut run.text);
-                run.width += width;
-            }
-            _ => {
-                let mut text = String::new();
-                append_cell(&mut text);
-                row.push(Run {
-                    column: point.column.0,
-                    width,
-                    text,
-                    style,
-                });
-            }
-        }
+        push_cell(row, point.column.0, width, style, 0, append_cell);
     }
     for row in &mut rows {
         trim(row);
@@ -74,23 +59,6 @@ where
         rows,
         cursor,
         scrolled: content.display_offset,
-    }
-}
-
-/// Drops trailing blank space that paints nothing.
-fn trim(row: &mut Vec<Run>) {
-    while let Some(run) = row.last_mut() {
-        if run.style.background.is_some() || run.style.underline || run.style.strike {
-            return;
-        }
-        let kept = run.text.trim_end_matches(' ').len();
-        if kept > 0 {
-            let dropped = run.text.len() - kept;
-            run.text.truncate(kept);
-            run.width -= dropped;
-            return;
-        }
-        row.pop();
     }
 }
 

@@ -218,3 +218,24 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
     session.stream_disconnected("offline".into());
     assert!(!session.can_submit());
 }
+
+#[test]
+fn codex_request_pauses_activity_and_streamed_text_hides_only_the_caption() {
+    let mut session = Session::new("synthetic".into());
+    session.connected = true;
+    let run = session.external.insert(Default::default());
+    assert!(run.begin());
+    assert!(run.thinking());
+    run.waiting = true;
+    assert!(!run.thinking());
+    run.waiting = false;
+    run.started("t".into());
+    for (text, caption) in [("", Some("Думаю")), ("я", None)] {
+        session
+            .transcript
+            .external_delta("t", "a", text.into(), false, false);
+        assert_eq!(session.activity().map(|a| a.text), caption);
+        assert!(session.thinking());
+        assert!(!session.can_submit());
+    }
+}

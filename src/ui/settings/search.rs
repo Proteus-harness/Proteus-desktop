@@ -14,9 +14,8 @@ use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 
 use super::SettingsView;
 use super::client::{APPEARANCE_ROWS, CHAT_ROWS, TURN_INFO_ROWS, TURN_INFO_SECTION};
-use super::mcp::{mcp_advanced_key, mcp_key};
 use super::mcp_form;
-use super::models::{ADVANCED_FIELDS, ModelSelector, model_fields};
+use super::models::{ADVANCED_FIELDS, ADVANCED_SWITCH, BASIC_SWITCH, ModelSelector, model_fields};
 use super::spot;
 use super::tools::pack_key;
 use crate::declarative::manifest::Installed;
@@ -24,7 +23,7 @@ use crate::settings::addons;
 use crate::settings::catalog::{
     CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, HOOK_SLOT, MODEL_SLOT, PageId, SESSION_STORAGE_SLOT,
     TOOL_SLOT, builtin_page_groups, editable_field, exports, find_slot, missing_tools, module_info,
-    ordered_page_slots, page_description, page_title, selected_module, slot_page,
+    ordered_page_slots, page_text, page_title, selected_module, slot_page,
 };
 use crate::settings::mcp::McpText;
 use crate::settings::models::{ModelTarget, ModelText};
@@ -225,15 +224,15 @@ fn search_pages(snapshot: Option<&ConfigBuilderSnapshot>, finder: &mut Finder) {
     for (group, pages) in builtin_page_groups(snapshot) {
         let group_query = finder.exact(&fold(group));
         for page in pages {
-            let about = page_description(snapshot, &page);
+            let (title, about) = page_text(snapshot, &page);
             let slot = match &page {
                 PageId::Slot(slot) => slot.as_str(),
                 _ => "",
             };
             finder.add_named(
-                Hit::new(page_title(snapshot, &page), group, page.clone()),
+                Hit::new(title, group, page.clone()),
                 names::page(&page),
-                &[&about, slot, if group_query { group } else { "" }],
+                &[about, slot, if group_query { group } else { "" }],
             );
         }
     }
@@ -304,9 +303,9 @@ impl SettingsView {
             };
             let first = finder.hits.len();
             let place = format!("{models} · {title}");
-            let hit = |label: &str| {
+            let hit = |label: &str, anchor: String| {
                 let place = if label == title { &models } else { &place };
-                let hit = Hit::new(label, place, PageId::Models).spot(key.clone());
+                let hit = Hit::new(label, place, PageId::Models).spot(anchor);
                 if target == ModelTarget::Root {
                     hit
                 } else {
@@ -314,7 +313,7 @@ impl SettingsView {
                 }
             };
             finder.add(
-                hit(title),
+                hit(title, key.clone()),
                 &[description, model.map_or("", |model| &model.model)],
             );
             let (selector, basic) = model_fields(&target, model, snapshot);
@@ -324,15 +323,15 @@ impl SettingsView {
                     ModelSelector::Profile => &["модель", "ID модели"],
                     _ => &["подключение"],
                 };
-                finder.add_named(hit(selector.title()), names, &[provider]);
+                finder.add_named(hit(selector.title(), key.clone()), names, &[provider]);
             }
             if let Some(model) = model {
-                let row = |title: &str, advanced: bool| {
-                    let mut entry = hit(title).spot(spot::model_row(&target, title));
+                let mut add = |title: &str, advanced: bool, names: &[&str]| {
+                    let mut entry = hit(title, spot::model_row(&target, title));
                     if advanced {
                         entry.target.open.push(spot::model_advanced(&target));
                     }
-                    entry
+                    finder.add_named(entry, names, &[&model.model]);
                 };
                 for &field in basic.iter().chain(&ADVANCED_FIELDS) {
                     let names: &[&str] = match field {
@@ -341,19 +340,10 @@ impl SettingsView {
                         ModelText::Budget => &["reasoning.budget_tokens", "бюджет рассуждения"],
                         ModelText::Efforts => &["reasoning_efforts", "доступные уровни effort"],
                     };
-                    let advanced = ADVANCED_FIELDS.contains(&field);
-                    finder.add_named(row(field.title(), advanced), names, &[&model.model]);
+                    add(field.title(), ADVANCED_FIELDS.contains(&field), names);
                 }
-                finder.add_named(
-                    row("Потоковый ответ", true),
-                    &["stream", "стриминг"],
-                    &[&model.model],
-                );
-                finder.add_named(
-                    row("Сводка рассуждений", false),
-                    &["reasoning.summary", "краткие рассуждения"],
-                    &[&model.model],
-                );
+                add(ADVANCED_SWITCH.title, true, &ADVANCED_SWITCH.names);
+                add(BASIC_SWITCH.title, false, &BASIC_SWITCH.names);
             }
             finder.keep_best(first);
         }
@@ -508,12 +498,12 @@ fn search_addons(draft: &Draft, addons: Option<&AppAddonsSnapshot>, finder: &mut
     let mcp = page_title(None, &PageId::Mcp);
     for server in addons::mcp_servers(draft, addons) {
         let (name, package) = server.label();
-        finder.add(
-            Hit::new(name, &mcp, PageId::Mcp)
-                .open(vec![mcp_key(name)])
-                .spot(spot::mcp(name)),
+        if let Some(target) = finder.add(
+            Hit::new(name, &mcp, PageId::Mcp),
             &[package.unwrap_or_default()],
-        );
+        ) {
+            *target = spot::mcp_target(name);
+        }
         if matches!(server, addons::McpServer::Profile(..)) {
             search_mcp_fields(finder, name, &format!("{mcp} · {name}"));
         }
@@ -549,10 +539,10 @@ fn search_mcp_fields(finder: &mut Finder, server: &str, place: &str) {
         if let Some(target) =
             finder.add_named(hit, &[key, alias, path.as_deref().unwrap_or_default()], &[])
         {
-            target.spot = Some(mcp_form::field_spot(server, key));
-            target.open.push(mcp_key(server));
+            target.spot = Some(spot::mcp_field(server, key));
+            target.open.push(spot::mcp(server));
             if advanced {
-                target.open.push(mcp_advanced_key(server));
+                target.open.push(spot::mcp_advanced(server));
             }
         }
     };

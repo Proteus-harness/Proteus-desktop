@@ -85,15 +85,18 @@ impl Command {
 pub struct Shortcuts(BTreeMap<String, Vec<String>>);
 
 impl Shortcuts {
+    fn bindings(&self, command: Command) -> impl Iterator<Item = &str> {
+        // A saved empty list disables the command rather than restoring defaults.
+        let (saved, defaults): (&[String], &[&str]) = match self.0.get(command.id()) {
+            Some(chords) => (chords, &[]),
+            None => (&[], command.defaults()),
+        };
+        let saved = saved.iter().map(String::as_str);
+        saved.chain(defaults.iter().copied())
+    }
+
     pub fn chords(&self, command: Command) -> Vec<String> {
-        match self.0.get(command.id()) {
-            Some(chords) => chords.clone(),
-            None => command
-                .defaults()
-                .iter()
-                .map(|chord| chord.to_string())
-                .collect(),
-        }
+        self.bindings(command).map(str::to_owned).collect()
     }
 
     pub fn is_default(&self, command: Command) -> bool {
@@ -108,45 +111,38 @@ impl Shortcuts {
     pub fn add(&mut self, command: Command, chord: &str) -> Result<()> {
         let chord = normalize(chord)?;
         for other in Command::ALL {
-            if other != command && self.chords(other).contains(&chord) {
-                let rest = self
-                    .chords(other)
-                    .into_iter()
-                    .filter(|it| *it != chord)
-                    .collect();
-                self.set(other, rest);
+            if other != command && self.bindings(other).any(|it| it == chord) {
+                self.remove(other, &chord);
             }
         }
-        let mut chords = self.chords(command);
-        if !chords.contains(&chord) {
-            chords.push(chord);
-        }
-        self.set(command, chords);
+        self.edit(command, |chords| {
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+        });
         Ok(())
     }
 
     pub fn remove(&mut self, command: Command, chord: &str) {
-        let chords = self
-            .chords(command)
-            .into_iter()
-            .filter(|it| it != chord)
-            .collect();
-        self.set(command, chords);
+        self.unbind(command, &[chord]);
+    }
+
+    fn unbind(&mut self, command: Command, removed: &[&str]) {
+        if self.is_default(command) && !command.defaults().iter().any(|key| removed.contains(key)) {
+            return;
+        }
+        self.edit(command, |chords| {
+            chords.retain(|chord| !removed.contains(&chord.as_str()));
+        });
     }
 
     pub fn reset(&mut self, command: Command) {
         self.0.remove(command.id());
         // Restoring defaults claims them just like an explicit assignment.
         // A chord may have been moved to another command since startup.
-        let restored = self.chords(command);
         for other in Command::ALL {
             if other != command {
-                let rest = self
-                    .chords(other)
-                    .into_iter()
-                    .filter(|chord| !restored.contains(chord))
-                    .collect();
-                self.set(other, rest);
+                self.unbind(other, command.defaults());
             }
         }
     }
@@ -156,10 +152,10 @@ impl Shortcuts {
     }
 
     /// Chords bound to more than one command.
-    fn conflicts(&self) -> BTreeMap<String, Vec<Command>> {
-        let mut owners: BTreeMap<String, Vec<Command>> = BTreeMap::new();
+    fn conflicts(&self) -> BTreeMap<&str, Vec<Command>> {
+        let mut owners: BTreeMap<&str, Vec<Command>> = BTreeMap::new();
         for command in Command::ALL {
-            for chord in self.chords(command) {
+            for chord in self.bindings(command) {
                 owners.entry(chord).or_default().push(command);
             }
         }
@@ -188,15 +184,16 @@ impl Shortcuts {
         Ok(())
     }
 
-    fn set(&mut self, command: Command, chords: Vec<String>) {
-        if chords
-            .iter()
-            .map(String::as_str)
-            .eq(command.defaults().iter().copied())
-        {
-            self.0.remove(command.id());
-        } else {
-            self.0.insert(command.id().to_string(), chords);
+    fn edit(&mut self, command: Command, change: impl FnOnce(&mut Vec<String>)) {
+        let id = command.id();
+        let defaults = command.defaults();
+        let chords = self
+            .0
+            .entry(id.to_owned())
+            .or_insert_with(|| defaults.iter().copied().map(str::to_owned).collect());
+        change(chords);
+        if chords.as_slice() == defaults {
+            self.0.remove(id);
         }
     }
 }

@@ -71,32 +71,35 @@ impl FilePatch {
     }
 }
 
+impl Line {
+    fn new(kind: Kind, text: &str) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            old: None,
+            new: None,
+            no_newline: false,
+        }
+    }
+}
+
 impl File {
     fn finish(&mut self) {
         if self.path.is_empty() {
             self.path = "Changes".into();
         }
         if self.lines.is_empty() {
-            self.note(match self.status.as_str() {
+            let note = match self.status.as_str() {
                 "deleted" => "Файл удалён",
                 // FileInfo alone says nothing about the contents of the file.
                 _ if self.patch.is_empty() => "Текст изменений не предоставлен",
                 "added" | "untracked" => "Пустой файл",
                 "renamed" => "Файл переименован без изменения содержимого",
                 _ => "Содержимое не изменилось",
-            });
+            };
+            self.lines = vec![Line::new(Kind::Note, note)];
         }
-        // Parsed cards outlive the parser and never append more rows.
-        self.lines.shrink_to_fit();
-        self.project_rows();
-        self.unified.shrink_to_fit();
-    }
-
-    /// Preserve patch order, skipping structural markers in the viewport.
-    fn project_rows(&mut self) {
-        self.added = 0;
-        self.removed = 0;
-        self.unified.clear();
+        // Project the final rows once, after any metadata-only card was filled.
         for (index, line) in self.lines.iter().enumerate() {
             match line.kind {
                 Kind::Hunk => continue,
@@ -106,16 +109,7 @@ impl File {
             }
             self.unified.push(index);
         }
-    }
-
-    fn note(&mut self, text: impl Into<String>) {
-        self.lines.push(Line {
-            kind: Kind::Note,
-            text: text.into(),
-            old: None,
-            new: None,
-            no_newline: false,
-        });
+        self.unified.shrink_to_fit();
     }
 }
 
@@ -160,7 +154,7 @@ fn merge_metadata(files: &mut Vec<File>, info: &[FileInfo]) {
         if let Some(message) = &meta.message
             && file.lines.is_empty()
         {
-            file.note(message);
+            file.lines = vec![Line::new(Kind::Note, message)];
         }
     }
 }

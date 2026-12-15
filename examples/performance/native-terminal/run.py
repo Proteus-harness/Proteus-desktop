@@ -10,18 +10,15 @@ import secrets
 import shutil
 import signal
 import subprocess
-import sys
 import time
 
 from fixture import TerminalFixture, TRANSPORT
 
 HERE = Path(__file__).resolve().parent
 STREAM = HERE.parent / "native-stream"
-sys.path.insert(0, str(STREAM))
 spec = importlib.util.spec_from_file_location("native_terminal_launch_helpers", STREAM / "run.py")
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
-sys.path.pop(0)
 save, digest = helpers.save, helpers.digest
 
 

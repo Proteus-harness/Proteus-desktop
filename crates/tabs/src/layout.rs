@@ -122,14 +122,9 @@ impl TabLayout {
     }
 
     pub fn pane_count(&self) -> usize {
-        fn count(node: &Node) -> usize {
-            match node {
-                Node::Pane(_) => 1,
-                Node::Split(split) => split.children.iter().map(|child| count(&child.node)).sum(),
-            }
-        }
-
-        count(&self.root)
+        let mut count = 0;
+        self.root.for_each_pane(&mut |_| count += 1);
+        count
     }
 
     pub fn pane(&self, id: PaneId) -> Option<&Pane> {

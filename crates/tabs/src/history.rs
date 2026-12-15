@@ -74,7 +74,7 @@ impl TabLayout {
     /// The removal itself supplies the original position, pin and owned ID.
     pub(super) fn detach(&mut self, id: &str) -> Option<ClosedTab> {
         self.keep(id);
-        self.root.find_map_pane_mut(&|pane| {
+        self.root.find_map_pane_mut(&mut |pane| {
             let index = pane.position(id)?;
             let (id, pinned) = pane.remove_at(index);
             Some(ClosedTab {

@@ -1,9 +1,8 @@
 //! Immutable module packages. Core owns their registration and activation.
 
-use std::{io::Read, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 
 use super::super::{
     Locations, Target,
@@ -11,7 +10,9 @@ use super::super::{
 };
 use crate::packages::Contents;
 
-use crate::catalog::connections::{ModuleManifest as Manifest, model_templates_only};
+use crate::catalog::connections::{
+    ModuleManifest as Manifest, matches_sha256, model_templates_only,
+};
 
 pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) -> Result<Target> {
     let manifest: Manifest =
@@ -53,17 +54,8 @@ pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) ->
             "Команда модуля должна быть исполняемым файлом"
         );
         let mut file = std::fs::File::open(executable)?;
-        let mut hash = Sha256::new();
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&buffer[..read]);
-        }
         ensure!(
-            format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&manifest.sha256),
+            matches_sha256(&mut file, &manifest.sha256)?,
             "Контрольная сумма исполняемого файла не совпала с module.json"
         );
         Ok(())
@@ -86,6 +78,7 @@ mod tests {
     use super::super::remove_files;
     use super::*;
     use crate::catalog::{Installed, Preferences, Source, schema::Kind};
+    use sha2::{Digest, Sha256};
 
     struct Fixture(std::path::PathBuf);
     impl Fixture {

@@ -26,10 +26,7 @@ pub fn receipt<'a>(
         item.source == *source
             && item.entry == entry.id
             && item.kind == entry.kind
-            && (!matches!(
-                entry.kind,
-                Kind::McpServer | Kind::AgentPlugin | Kind::ProcessModule
-            ) || item.profile.as_deref() == Some(profile))
+            && (!entry.kind.in_profile() || item.profile.as_deref() == Some(profile))
     })
 }
 
@@ -165,11 +162,7 @@ pub fn prepare(
         entry: entry.id.clone(),
         version: entry.version.clone(),
         kind: entry.kind,
-        profile: matches!(
-            entry.kind,
-            Kind::McpServer | Kind::AgentPlugin | Kind::ProcessModule
-        )
-        .then(|| profile.to_owned()),
+        profile: entry.kind.in_profile().then(|| profile.to_owned()),
         target,
     })
 }

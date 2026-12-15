@@ -536,7 +536,9 @@ mod tests {
                     ("reasoning.effort", "Глубина рассуждений", false),
                     ("бюджет рассуждения", "Лимит токенов на рассуждения", true),
                     ("stream", "Потоковый ответ", true),
+                    ("стриминг", "Потоковый ответ", true),
                     ("reasoning.summary", "Сводка рассуждений", false),
+                    ("краткие рассуждения", "Сводка рассуждений", false),
                 ] {
                     let hits = view.search(text, cx);
                     for t in [&root, &role] {

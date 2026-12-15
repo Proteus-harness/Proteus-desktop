@@ -12,7 +12,8 @@ use proteus_contracts::domain::AgentPluginConfig;
 use super::widgets::{Tone, card, changed_dot, chip, hashed_id, mono_line, note, section};
 use super::{SettingsView, spot};
 use crate::settings::addons::{package_contents, package_state};
-use crate::settings::catalog::{PageId, plural};
+use crate::settings::catalog::PageId;
+use crate::ui::format::plural;
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 
@@ -51,7 +52,7 @@ impl SettingsView {
                 ),
                 Some(h_flex().flex_wrap().gap_2().child(add).child(
                     kit::button("package-zip").faded_label("Из ZIP").quiet(cx).xsmall()
-                        .disabled(self.catalogs.busy || self.saving)
+                        .disabled(self.catalogs.busy() || self.saving)
                         .on_click(cx.listener(|this, _, window, cx| this.choose_package_zip(window, cx)))
                 ).into_any_element()),
                 card(rows, cx),

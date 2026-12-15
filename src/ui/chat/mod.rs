@@ -11,7 +11,6 @@ mod attachments;
 mod codex;
 mod composer;
 mod context_requests;
-pub(super) mod context_usage;
 mod draft;
 mod feedback;
 mod generation_metrics;
@@ -61,6 +60,7 @@ use super::motion::Recent;
 use super::prefs::{self, ClientPreferences};
 use crate::api::Api;
 use crate::preferences::{SendMode, ViewPreferences};
+use crate::transcript::Transcript;
 use attachments::Attachments;
 use draft::SavedDraft;
 use images::SentImages;
@@ -250,6 +250,17 @@ pub(super) struct Chat {
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
+
+// Borrow only the sources: row updates and painting mutate other chat fields.
+fn displayed<'a>(
+    codex: Option<&'a codex::Binding>,
+    history: &'a history::History,
+    session: &'a Session,
+) -> &'a Transcript {
+    codex
+        .and_then(|binding| binding.archive.as_ref())
+        .unwrap_or_else(|| history.displayed(&session.transcript))
+}
 
 pub(in crate::ui) fn invalidate_height_cache() {
     scroller::invalidate_height_cache();

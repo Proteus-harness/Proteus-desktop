@@ -9,8 +9,8 @@ use proteus_contracts::app_protocol::{
 };
 use proteus_contracts::domain::{Event, EventEnvelope, SessionId, ThreadId};
 
-use super::context_usage::ContextUsage;
 use super::history::History;
+use crate::context_usage::ContextUsage;
 use crate::transcript::{Change, TextRun, TextRunOutcome, Transcript};
 
 /// What the client knows about one open session.
@@ -114,7 +114,7 @@ impl Session {
     fn canceling(&self) -> bool {
         self.external
             .as_ref()
-            .map_or_else(|| self.stopping_run().is_some(), |run| run.canceling)
+            .map_or_else(|| self.stopping_run().is_some(), |run| run.canceling())
     }
 
     pub(super) fn stream_connected(&mut self) {

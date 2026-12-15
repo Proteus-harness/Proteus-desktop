@@ -128,6 +128,18 @@ pub fn valid_folder_name(name: &str) -> bool {
         })
 }
 
+impl Action {
+    fn send(chat: String, text: String, files: Vec<Attachment>) -> Result<Self, Error> {
+        if !valid_id(&chat) || (files.is_empty() && text.trim().is_empty()) {
+            return Err(Error::Invalid);
+        }
+        if text.len() > MAX_TEXT {
+            return Err(Error::TooLarge);
+        }
+        Ok(Self::Send { chat, text, files })
+    }
+}
+
 impl Request {
     pub(crate) fn action(self, payload: Vec<Attachment>) -> Result<(Uuid, Action), Error> {
         let pair = match self {
@@ -140,18 +152,14 @@ impl Request {
                 }
                 (id, Action::CreateProject { parent, name })
             }
-            Self::Send { id, chat, text } if valid_id(&chat) && !text.trim().is_empty() => {
-                if text.len() > MAX_TEXT {
-                    return Err(Error::TooLarge);
-                }
-                (
-                    id,
-                    Action::Send {
-                        chat,
-                        text,
-                        files: vec![],
-                    },
-                )
+            Self::Send { id, chat, text } => (id, Action::send(chat, text, vec![])?),
+            Self::SendFiles {
+                id,
+                chat,
+                text,
+                files,
+            } if !payload.is_empty() && payload.len() == files.len() => {
+                (id, Action::send(chat, text, payload)?)
             }
             Self::SetOption {
                 id,
@@ -170,24 +178,6 @@ impl Request {
                         chat,
                         setting,
                         value,
-                    },
-                )
-            }
-            Self::SendFiles {
-                id,
-                chat,
-                text,
-                files,
-            } if valid_id(&chat) && !payload.is_empty() && payload.len() == files.len() => {
-                if text.len() > MAX_TEXT {
-                    return Err(Error::TooLarge);
-                }
-                (
-                    id,
-                    Action::Send {
-                        chat,
-                        text,
-                        files: payload,
                     },
                 )
             }

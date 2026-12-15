@@ -1,8 +1,9 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::*;
 
 use super::super::SettingsView;
+use super::FirstLoad;
 use crate::catalog::{
     Locations, Source, git,
     inventory::Inventory,
@@ -12,18 +13,16 @@ use crate::ui::{kit, prefs};
 
 impl SettingsView {
     pub(in crate::ui::settings) fn open_catalogs(&mut self, cx: &mut Context<Self>) {
-        if self.catalogs.opened {
+        if !matches!(self.catalogs.first_load, FirstLoad::New) {
             self.refresh_catalog_inventory(cx);
             return;
         }
-        self.catalogs.opened = true;
+        self.catalogs.first_load = FirstLoad::Reading;
         let initializing = !prefs::current(cx).catalogs.official_sources_initialized;
         if initializing {
             prefs::update(cx, |prefs| prefs.catalogs.ensure_official_sources());
         }
         let sources = prefs::current(cx).catalogs.sources.clone();
-        self.catalogs.busy = true;
-        self.catalogs.working = None;
         self.catalogs.inventory_generation += 1;
         let inventory_generation = self.catalogs.inventory_generation;
         cx.spawn(async move |this, cx| {
@@ -45,7 +44,7 @@ impl SettingsView {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.catalogs.busy = false;
+                this.catalogs.first_load = FirstLoad::Finished;
                 match result {
                     Ok((catalogs, inventory)) => {
                         if this.catalogs.inventory_generation == inventory_generation {
@@ -155,10 +154,7 @@ impl SettingsView {
         let idle = self.catalogs.loading.is_empty();
         let requests = sources
             .into_iter()
-            .filter_map(|source| {
-                let request = self.catalogs.loading.start(&source)?;
-                Some((source, request))
-            })
+            .filter_map(|source| self.catalogs.loading.start(source))
             .collect::<Vec<_>>();
         if requests.is_empty() {
             return;
@@ -167,17 +163,15 @@ impl SettingsView {
             self.catalogs.failures.clear();
             self.catalogs.message = None;
         }
-        for (source, request) in requests {
+        for request in requests {
             cx.spawn(async move |this, cx| {
-                let task = source.clone();
+                let task = request.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move { git::refresh(&Locations::local()?.cache, &task) })
                     .await;
-                this.update(cx, |this, cx| {
-                    this.catalog_loaded(source, request, result, cx)
-                })
-                .ok();
+                this.update(cx, |this, cx| this.catalog_loaded(request, result, cx))
+                    .ok();
             })
             .detach();
         }
@@ -186,14 +180,13 @@ impl SettingsView {
 
     fn catalog_loaded(
         &mut self,
-        source: Source,
-        request: Rc<()>,
+        request: Arc<Source>,
         result: anyhow::Result<Catalog>,
         cx: &mut Context<Self>,
     ) {
-        if !self.catalogs.loading.finish(&source, &request) {
+        let Some(source) = self.catalogs.loading.finish(request) else {
             return;
-        }
+        };
         // A source removed meanwhile stays removed.
         if prefs::current(cx).catalogs.sources.contains(&source) {
             match result {
@@ -235,8 +228,7 @@ impl SettingsView {
         self.forget_catalog_scope(source);
         if self
             .catalogs
-            .selected
-            .as_ref()
+            .selected()
             .is_some_and(|(old, _)| old == source)
         {
             self.deselect_catalog_entry(cx);
@@ -255,14 +247,15 @@ impl SettingsView {
         };
         let root = catalog.root.clone();
         let revision = catalog.revision.clone();
-        self.catalogs.selected = Some((source.clone(), entry.id.clone()));
-        self.catalogs.details_generation = self.catalogs.details_generation.wrapping_add(1);
-        let details_generation = self.catalogs.details_generation;
-        self.catalogs.release_detail_content();
+        let key = std::sync::Arc::new((source, entry.id.clone()));
+        self.catalogs.details = Some(super::Details {
+            key: key.clone(),
+            closing: false,
+            readme: None,
+        });
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let id = entry.id.clone();
-            let task = source.clone();
+            let task = key.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -272,7 +265,7 @@ impl SettingsView {
                     }
                     git::with_files(
                         &Locations::local()?.cache,
-                        &task,
+                        &task.0,
                         revision.as_deref(),
                         &files,
                         || schema::readme(&root, &entry),
@@ -280,9 +273,10 @@ impl SettingsView {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.catalogs.details_generation != details_generation
-                    || this.catalogs.selected.as_ref() != Some(&(source, id))
-                {
+                let Some(pane) = &mut this.catalogs.details else {
+                    return;
+                };
+                if pane.closing || !std::sync::Arc::ptr_eq(&pane.key, &key) {
                     return;
                 }
                 match result {
@@ -294,7 +288,7 @@ impl SettingsView {
                                 text,
                             )
                         });
-                        this.catalogs.readme = Some(super::Readme::new(state, cx));
+                        pane.readme = Some(super::Readme::new(state, cx));
                     }
                     Ok(None) => {}
                     Err(error) => this.catalog_message(Err(error)),
@@ -307,8 +301,8 @@ impl SettingsView {
     }
 
     pub(in crate::ui::settings) fn deselect_catalog_entry(&mut self, cx: &mut Context<Self>) {
-        if let Some(selected) = self.catalogs.selected.take() {
-            self.catalogs.closing = Some(selected);
+        if let Some(pane) = &mut self.catalogs.details {
+            pane.closing = true;
         }
         cx.notify();
     }

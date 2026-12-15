@@ -7,7 +7,7 @@ use gpui_kit::*;
 use super::SettingsView;
 use super::sizes::slider;
 use super::widgets::{
-    MenuOption, card, hashed_id, reset_mark, row_with_reset, section, select_menu,
+    MenuOption, card, choice_rows, hashed_id, reset_mark, row_with_reset, section, select_menu,
 };
 use crate::preferences::{
     LabelTruncation, MotionPreference, Notifications, Preference, Preferences, SendMode,
@@ -417,7 +417,7 @@ impl SettingsView {
                 ),
             ),
         ];
-        let mut parts = self.preferences_problem(cx);
+        let mut parts = preferences_problems(cx);
         let theme_problems = cx.global::<ThemeProblems>();
         parts.extend(theme_problems.unreadable.iter().map(|problem| {
             div()
@@ -516,7 +516,7 @@ impl SettingsView {
                 ),
             ),
         ];
-        let mut parts = self.preferences_problem(cx);
+        let mut parts = preferences_problems(cx);
         parts.push(section("Диалог", None, None, card(sizes, cx), cx).into_any_element());
         parts.push(
             section(TURN_INFO_SECTION, None, None, card(turn_info, cx), cx).into_any_element(),
@@ -524,25 +524,25 @@ impl SettingsView {
         parts.push(section("Поле ввода", None, None, card(rows, cx), cx).into_any_element());
         parts
     }
+}
 
-    pub(super) fn preferences_problem(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        [
-            cx.global::<ClientPreferences>().problem.clone(),
-            cx.global::<prefs::WindowVisualPreferences>()
-                .problem
-                .clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|problem| {
-            div()
-                .text_sm()
-                .text_color(crate::ui::theme::danger_text(cx.theme()))
-                .child(problem)
-                .into_any_element()
-        })
-        .collect()
-    }
+pub(super) fn preferences_problems(cx: &App) -> Vec<AnyElement> {
+    [
+        cx.global::<ClientPreferences>().problem.clone(),
+        cx.global::<prefs::WindowVisualPreferences>()
+            .problem
+            .clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|problem| {
+        div()
+            .text_sm()
+            .text_color(crate::ui::theme::danger_text(cx.theme()))
+            .child(problem)
+            .into_any_element()
+    })
+    .collect()
 }
 
 fn setting_switch(
@@ -613,19 +613,8 @@ fn choice<T: Copy + PartialEq + 'static>(
     current: T,
     apply: fn(&mut Preferences, T),
 ) -> AnyElement {
-    let label = options
-        .iter()
-        .find(|(value, _)| *value == current)
-        .map(|(_, label)| *label)
-        .unwrap_or_default();
-    let items = options
-        .iter()
-        .map(|(value, label)| MenuOption {
-            label: (*label).into(),
-            value: *value,
-            checked: *value == current,
-        })
-        .collect();
+    let (label, items) = choice_rows(options, current, |_| true);
+    let label = label.unwrap_or_default();
     select_menu(id.into(), label, items, move |value, cx| {
         prefs::update_settings(cx, |prefs| apply(prefs, value))
     })

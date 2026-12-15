@@ -110,6 +110,14 @@ def cli_member(relative):
     return not any(relative == p or relative.startswith(p + "/") for p in CLI_OMIT)
 
 
+def bundle_members(archive):
+    """Stream by TarInfo, never by name or link: earlier headers are not needed."""
+    # r|gz alone still caches every header on supported Python versions.
+    while (member := archive.next()) is not None:
+        archive.members.clear()
+        yield member
+
+
 def unpack(archive, digest, target, cli):
     # Keep the verified file open through extraction.
     seen = set()
@@ -120,7 +128,7 @@ def unpack(archive, digest, target, cli):
                 f"Не совпала SHA-256 для {archive.name}")
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r|gz") as tar:
-            for member in tar:
+            for member in bundle_members(tar):
                 parts = member.name.split("/")
                 total += member.size
                 require(parts[0] == "Proteus" and all(x not in ("", ".", "..") for x in parts)
@@ -138,24 +146,23 @@ def unpack(archive, digest, target, cli):
                 path.chmod(0o755 if member.mode & 0o111 else 0o644)
 
 
-def validate(path, cli):
+def validate(path, commands):
     record = json.loads((path / "share/release-sources.json").read_text())
     version = record["version"]
     require(version_key(version) >= version_key("0.2.0"), "Требуется Proteus 0.2.0 или новее")
     require(record["platform"]["os"] == "Linux" and record["platform"]["architecture"] == "x86_64",
             "Другая платформа в манифесте")
     files = ["bin/proteus", "bin/proteus-tui"]
-    if not cli:
+    if "proteus-native" in commands:
         files += ["proteus-native", "bin/proteus-native"]
     for name in files:
         require((path / name).is_file() and os.access(path / name, os.X_OK),
                 f"Нет исполняемого файла {name}")
     require((path / "share/configs/config.toml").is_file() and
             (path / "share/modules/model-pack/module.json").is_file(), "Неполная поставка Proteus")
-    # The terminal frontend has its own package version.
     subprocess.run([path / "bin/proteus-tui", "--version"], check=True,
                    stdout=subprocess.DEVNULL, timeout=20)
-    for name in (["proteus"] if cli else ["proteus", "proteus-native"]):
+    for name in commands:
         output = subprocess.check_output([path / "bin" / name, "--version"], text=True, timeout=20)
         require(output.partition(" (")[0].split()[-1:] == [version],
                 f"Версия {name} отличается от манифеста")
@@ -226,8 +233,7 @@ def activate(root, target, tmp):
     os.replace(tmp / "next", root / "current")
 
 
-def bind(prefix, root, cli):
-    commands = ["proteus"] if cli else ["proteus", "proteus-native"]
+def bind(prefix, root, commands):
     links = {}
     for command in commands:
         link = prefix / "bin" / command
@@ -248,14 +254,16 @@ def install(options, root, tmp):
         require(active, "Proteus ещё не установлен")
     cli = state.get("cli", options.cli)
     require(not options.cli or cli, "В этом префиксе уже установлен Desktop")
+    # Only public commands get links and track the release version. TUI has its own version.
+    commands = ("proteus",) if cli else ("proteus", "proteus-native")
     if options.command == "rollback":
         require(state.get("previous"), "Предыдущей версии нет")
         prior = snapshot(root, state["previous"])
-        version = validate(prior, cli)
+        version = validate(prior, commands)
         activate(root, prior, tmp)
         print(f"Восстановлен Proteus {version}. Откройте приложение заново.")
         return
-    links = bind(prefix, root, cli)
+    links = bind(prefix, root, commands)
     wanted = options.version
     if not options.archive:
         if not wanted:
@@ -277,7 +285,7 @@ def install(options, root, tmp):
     bundle = tmp / "package"
     bundle.mkdir()
     unpack(archive, digest, bundle, cli)
-    actual = validate(bundle, cli)
+    actual = validate(bundle, commands)
     require(not wanted or wanted == actual, "Версия архива отличается от запрошенной")
     if active:
         require(version_key(actual) >= version_key(state["version"]), "Для отката используйте proteus rollback")

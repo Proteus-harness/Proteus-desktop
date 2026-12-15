@@ -301,16 +301,20 @@ fn mcp_search_indexes_rendered_controls_and_reveals_only_the_matching_server() {
         assert_eq!(
             hits[0].target,
             spot::Destination::new(PageId::Mcp)
-                .open(vec![mcp_key("atlas"), mcp_advanced_key("atlas")])
-                .spot(mcp_form::field_spot("atlas", "timeout_ms"))
+                .open(vec!["mcp:atlas".into(), "mcp-advanced:atlas".into()])
+                .spot(r#"mcp-field:"atlas":timeout_ms"#.into())
         );
     }
-    assert_eq!(search("MCP atlas")[0].target.spot, Some(spot::mcp("atlas")));
-    assert_eq!(
-        search("remote")[0].target.spot,
-        Some(spot::mcp("package:remote"))
-    );
-    assert_eq!(search("local cwd")[0].target.open, [mcp_key("local")]);
+    for (query, server) in [("MCP atlas", "atlas"), ("remote", "package:remote")] {
+        let key = format!("mcp:{server}");
+        assert_eq!(
+            search(query)[0].target,
+            spot::Destination::new(PageId::Mcp)
+                .open(vec![key.clone()])
+                .spot(key)
+        );
+    }
+    assert_eq!(search("local cwd")[0].target.open, ["mcp:local"]);
     for query in ["MCP", "remote timeout_ms", "private-command"] {
         assert!(search(query).is_empty(), "{query}");
     }
@@ -379,7 +383,7 @@ fn profile_search_uses_visible_names_and_omits_hidden_values_and_backends() {
         view.accept(snapshot);
         let model = view.search("visible-model", cx);
         assert_eq!(model.len(), 1);
-        assert_eq!(model[0].target.spot, Some(spot::model(None)));
+        assert_eq!(model[0].target.spot.as_deref(), Some("model:root"));
         assert_eq!(
             view.search("active-storage", cx)[0].target.spot,
             Some(spot::module(SESSION_STORAGE_SLOT, "active-storage"))

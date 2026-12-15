@@ -1,8 +1,8 @@
-use super::{OutputPhase, Remote, Target, cells};
+use super::{OutputPhase, Remote, Target, cells, input};
 use crate::ui::{kit, kit::ButtonLabel as _, workspace::Workspace};
 use crate::{
     api::Api,
-    terminal::{Display, Grid, Key},
+    terminal::{Display, Grid},
 };
 use gpui_kit::Size;
 use gpui_kit::component::*;
@@ -17,18 +17,7 @@ impl Remote {
         workspace: WeakEntity<Workspace>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focus = cx.focus_handle();
-        let weak = cx.weak_entity();
-        let keys = focus.clone();
-        let intercept = cx.intercept_keystrokes(move |event, window, cx| {
-            if keys.is_focused(window)
-                && weak
-                    .update(cx, |view, cx| view.key(&event.keystroke, cx))
-                    .unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        });
+        let (focus, intercept) = input::capture(cx, Self::key);
         let grid = Grid::new(80, 24);
         let tty = target.terminal.tty;
         let mut view = Self {
@@ -76,30 +65,12 @@ impl Remote {
             && self.display.is_some()
     }
     fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        if !self.writable()
-            || !self.visible(cx.entity_id(), cx)
-            || key.modifiers.platform
-            || crate::ui::keys::reserved_in_terminal(key, cx)
-        {
+        if !self.writable() || !self.visible(cx.entity_id(), cx) {
             return false;
         }
         let display = self.display.as_ref().unwrap();
-        if key.modifiers.control && key.modifiers.shift && key.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                display.paste(&text);
-            }
-            return true;
-        }
-        if key.modifiers.control && key.modifiers.shift {
-            return false;
-        }
-        display.key(Key {
-            key: &key.key,
-            text: key.key_char.as_deref(),
-            ctrl: key.modifiers.control,
-            alt: key.modifiers.alt,
-            shift: key.modifiers.shift,
-        })
+        input::forward(key, cx, |text| display.paste(text), |key| display.key(key))
+            != input::Route::App
     }
     fn status_caption(&self) -> Cow<'static, str> {
         match self.output {

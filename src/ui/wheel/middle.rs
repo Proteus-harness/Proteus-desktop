@@ -107,8 +107,33 @@ impl MiddleScroll {
 pub(in crate::ui) trait Owner: Sized + 'static {
     fn middle(&self) -> &MiddleScroll;
     fn middle_mut(&mut self) -> &mut MiddleScroll;
-    fn stop_middle(&mut self, cx: &mut Context<Self>) -> bool;
-    fn move_middle(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool;
+    /// Stop-dependent state specific to the scroll owner.
+    fn middle_stopped(&mut self) {}
+
+    fn stop_middle(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.middle_mut().stop() {
+            return false;
+        }
+        self.middle_stopped();
+        cx.notify();
+        true
+    }
+
+    fn move_middle(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        if self.middle().origin().is_none() {
+            return false;
+        }
+        if self
+            .middle_mut()
+            .moved(event.position.y, event.pressed_button)
+        {
+            if self.middle().origin().is_none() {
+                self.middle_stopped();
+            }
+            cx.notify();
+        }
+        true
+    }
 
     fn start_hold(&mut self, origin: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let deadzone = prefs::scaled(12.).to_pixels(window.rem_size());
@@ -221,24 +246,6 @@ impl Owner for Hold {
     }
     fn middle_mut(&mut self) -> &mut MiddleScroll {
         &mut self.middle
-    }
-
-    fn stop_middle(&mut self, cx: &mut Context<Self>) -> bool {
-        let stopped = self.middle.stop();
-        if stopped {
-            cx.notify();
-        }
-        stopped
-    }
-
-    fn move_middle(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        if self.middle.origin().is_none() {
-            return false;
-        }
-        if self.middle.moved(event.position.y, event.pressed_button) {
-            cx.notify();
-        }
-        true
     }
 }
 

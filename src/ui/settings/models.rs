@@ -38,6 +38,27 @@ impl ModelSelector<'_> {
 
 pub(super) const ADVANCED_FIELDS: [ModelText; 2] = [ModelText::Budget, ModelText::Efforts];
 
+/// The title is also the address used by search to focus this control.
+pub(super) struct ModelSwitch {
+    pub(super) title: &'static str,
+    pub(super) names: [&'static str; 2],
+    about: &'static str,
+    summary: bool,
+}
+
+pub(super) const BASIC_SWITCH: &ModelSwitch = &ModelSwitch {
+    title: "Сводка рассуждений",
+    names: ["reasoning.summary", "краткие рассуждения"],
+    about: "Запрашивать краткое описание хода работы. Объём сводки определяет провайдер.",
+    summary: true,
+};
+pub(super) const ADVANCED_SWITCH: &ModelSwitch = &ModelSwitch {
+    title: "Потоковый ответ",
+    names: ["stream", "стриминг"],
+    about: "Показывать ответ по мере генерации.",
+    summary: false,
+};
+
 // Search and the page must agree on which controls exist. A writable alias
 // into a read-only catalog replaces the ID field, not the effort label.
 pub(super) fn model_fields<'a>(
@@ -130,11 +151,10 @@ impl SettingsView {
             }
         };
         let selected = target.alias(&self.draft);
-        let summary = match DisplayedModelChoice::new(selected, model) {
-            DisplayedModelChoice::Resolved(model) => detail(model),
-            _ if !role.editable => "Собственная конфигурация".into(),
-            DisplayedModelChoice::Missing => MISSING_MODEL_LABEL.into(),
-            DisplayedModelChoice::Unset => "Как у родителя".into(),
+        let summary = if !role.editable && model.is_none() {
+            "Собственная конфигурация".into()
+        } else {
+            choice_label(selected, model, default_label(&target), detail)
         };
         let changed = selected != target.alias(&self.baseline)
             || target.configured(&self.draft) != target.configured(&self.baseline)
@@ -220,7 +240,7 @@ impl SettingsView {
                 };
                 rows.push(self.spotted(&spot::model_row(target, field.title()), control, cx));
             }
-            rows.push(self.model_switch(target, model, editable, true, cx));
+            rows.push(self.model_switch(target, model, editable, BASIC_SWITCH, cx));
             rows.push(self.model_advanced(target, model, editable, cx));
         }
         if editable && snapshot.model_modules.is_empty() {
@@ -271,21 +291,14 @@ impl SettingsView {
         target: &ModelTarget,
         model: &ConfigBuilderModelPreset,
         editable: bool,
-        summary: bool,
+        field: &ModelSwitch,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (title, description, checked) = if summary {
-            (
-                "Сводка рассуждений",
-                "Запрашивать краткое описание хода работы. Объём сводки определяет провайдер.",
-                model.reasoning.summary,
-            )
+        let summary = field.summary;
+        let checked = if summary {
+            model.reasoning.summary
         } else {
-            (
-                "Потоковый ответ",
-                "Показывать ответ по мере генерации.",
-                model.stream,
-            )
+            model.stream
         };
         let control = if editable {
             let view = cx.weak_entity();
@@ -308,11 +321,8 @@ impl SettingsView {
         } else {
             mono_line(if checked { "Да" } else { "Нет" }, cx).into_any_element()
         };
-        self.spotted(
-            &spot::model_row(target, title),
-            row(title, Some(description.into()), control, false, cx),
-            cx,
-        )
+        let item = row(field.title, Some(field.about.into()), control, false, cx);
+        self.spotted(&spot::model_row(target, field.title), item, cx)
     }
 
     fn model_advanced(
@@ -383,7 +393,7 @@ impl SettingsView {
             });
             v_flex()
                 .children(fields)
-                .child(self.model_switch(target, model, editable, false, cx))
+                .child(self.model_switch(target, model, editable, ADVANCED_SWITCH, cx))
                 .into_any_element()
         });
         nested_group(header, content, cx)
@@ -397,11 +407,11 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let default = default_label(target);
-        let choice = DisplayedModelChoice::new(target.alias(&self.draft), model);
+        let selected = target.alias(&self.draft);
         let options = std::iter::once(MenuOption {
             label: default.into(),
             value: None,
-            checked: matches!(choice, DisplayedModelChoice::Unset),
+            checked: selected.is_none() && model.is_none(),
         })
         .chain(snapshot.model_modules.iter().map(|module| MenuOption {
             label: module.id.clone().into(),
@@ -413,7 +423,7 @@ impl SettingsView {
         let target = target.clone();
         select_menu(
             hashed_id("model-connection", &target),
-            choice.button_label(default, |model| model.provider.clone()),
+            choice_label(selected, model, default, |model| model.provider.clone()),
             options,
             move |provider, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -432,7 +442,6 @@ impl SettingsView {
     ) -> AnyElement {
         let default = default_label(target);
         let selected = target.alias(&self.draft);
-        let choice = DisplayedModelChoice::new(selected, model);
         fn route(model: &ConfigBuilderModelPreset) -> (&str, &str, Option<&str>) {
             (
                 model.provider.as_str(),
@@ -462,7 +471,7 @@ impl SettingsView {
         let target = target.clone();
         select_menu(
             hashed_id("model-choice", &target),
-            choice.button_label(default, model_label),
+            choice_label(selected, model, default, model_label),
             options,
             move |value, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -473,33 +482,17 @@ impl SettingsView {
     }
 }
 
-const MISSING_MODEL_LABEL: &str = "Выбранная модель не найдена";
-
-enum DisplayedModelChoice<'a> {
-    Unset,
-    Resolved(&'a ConfigBuilderModelPreset),
-    Missing,
-}
-
-impl<'a> DisplayedModelChoice<'a> {
-    fn new(selected: Option<&str>, model: Option<&'a ConfigBuilderModelPreset>) -> Self {
-        match (selected, model) {
-            (_, Some(model)) => Self::Resolved(model),
-            (Some(_), None) => Self::Missing,
-            (None, None) => Self::Unset,
-        }
-    }
-
-    fn button_label(
-        self,
-        default: &str,
-        format_model: impl FnOnce(&ConfigBuilderModelPreset) -> String,
-    ) -> String {
-        match self {
-            Self::Unset => default.into(),
-            Self::Resolved(model) => format_model(model),
-            Self::Missing => MISSING_MODEL_LABEL.into(),
-        }
+// A locked role can resolve from its source without a draft alias.
+fn choice_label(
+    selected: Option<&str>,
+    model: Option<&ConfigBuilderModelPreset>,
+    default: &str,
+    format_model: impl FnOnce(&ConfigBuilderModelPreset) -> String,
+) -> String {
+    match (selected, model) {
+        (_, Some(model)) => format_model(model),
+        (Some(_), None) => "Выбранная модель не найдена".into(),
+        (None, None) => default.into(),
     }
 }
 

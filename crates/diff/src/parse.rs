@@ -95,13 +95,7 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             (old, new) = positions.map_or((None, None), |p| (Some(p.old), Some(p.new)));
             remaining = positions.map(|p| (p.old_count, p.new_count));
             hunk = true;
-            file.lines.push(Line {
-                kind: Kind::Hunk,
-                text: line.into(),
-                old: None,
-                new: None,
-                no_newline: false,
-            });
+            file.lines.push(Line::new(Kind::Hunk, line));
         } else if !hunk && line.starts_with("--- ") {
             let path = path(&line[4..]);
             if path != "/dev/null" {
@@ -131,7 +125,7 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             if line == "GIT binary patch" {
                 binary = BinaryPart::Header;
             }
-            file.note("Двоичный файл");
+            file.lines.push(Line::new(Kind::Note, "Двоичный файл"));
         } else if line.starts_with("\\ No newline at end of file") {
             if let Some(line) = file
                 .lines
@@ -140,7 +134,8 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             {
                 line.no_newline = true;
             } else {
-                file.note("Нет перевода строки в конце файла");
+                file.lines
+                    .push(Line::new(Kind::Note, "Нет перевода строки в конце файла"));
             }
         } else if hunk {
             let (kind, text) = match line.as_bytes().first() {
@@ -148,31 +143,31 @@ pub(super) fn files(patch: &str) -> Vec<File> {
                 Some(b'-') => (Kind::Removed, &line[1..]),
                 Some(b' ') => (Kind::Context, &line[1..]),
                 _ => {
-                    file.note(line);
+                    file.lines.push(Line::new(Kind::Note, line));
                     continue;
                 }
             };
+            let has_old = kind != Kind::Added;
+            let has_new = kind != Kind::Removed;
             file.lines.push(Line {
-                kind,
-                text: text.into(),
-                old: (kind != Kind::Added).then_some(old).flatten(),
-                new: (kind != Kind::Removed).then_some(new).flatten(),
-                no_newline: false,
+                old: old.filter(|_| has_old),
+                new: new.filter(|_| has_new),
+                ..Line::new(kind, text)
             });
             remaining = remaining.and_then(|(a, b)| {
                 Some((
-                    a.checked_sub(usize::from(kind != Kind::Added))?,
-                    b.checked_sub(usize::from(kind != Kind::Removed))?,
+                    a.checked_sub(usize::from(has_old))?,
+                    b.checked_sub(usize::from(has_new))?,
                 ))
             });
-            if kind != Kind::Added {
+            if has_old {
                 old = old.and_then(|n| n.checked_add(1));
             }
-            if kind != Kind::Removed {
+            if has_new {
                 new = new.and_then(|n| n.checked_add(1));
             }
         } else if !(line.starts_with("index ") || line.starts_with("similarity index ")) {
-            file.note(line);
+            file.lines.push(Line::new(Kind::Note, line));
         }
     }
     finish_block(&mut files, block, kept);
@@ -191,6 +186,8 @@ fn finish_block(files: &mut [File], block: &str, kept: usize) {
         if file.old_path.as_ref() == Some(&file.path) {
             file.old_path = None;
         }
+        // Only empty cards can receive a single metadata note after parsing.
+        file.lines.shrink_to_fit();
         file.patch = clipboard(block, kept);
     }
 }

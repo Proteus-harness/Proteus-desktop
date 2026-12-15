@@ -232,11 +232,7 @@ fn read_core(
         }
         let page = read(&cursor)?;
         ensure!(
-            page.revision == cursor.revision
-                && !page.messages.is_empty()
-                && page.start.checked_add(page.messages.len()) == Some(cursor.before)
-                && page.total >= cursor.before
-                && page.start < cursor.before,
+            super::history::page_matches(&cursor, &page) && page.total >= cursor.before,
             "История изменилась или страница хода недоступна; повторите копирование"
         );
         for message in page.messages.into_iter().rev() {

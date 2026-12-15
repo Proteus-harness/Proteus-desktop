@@ -13,9 +13,9 @@ use super::chats::OpenChat;
 use super::chrome::WorkspaceRequest;
 use super::extensions::{OpenDocument, SurfaceView};
 use super::panels::{Renaming, SessionList};
-use super::prefs;
 use super::settings::SettingsView;
 use super::tabs::{SplitResize, TabDrop, TabMotion};
+use super::{divider, drag, prefs};
 use crate::api::Api;
 use crate::launch::{LaunchOptions, StartupIntent, Target};
 use crate::preferences::{SIDEBAR_WIDTH, SidebarPreferences};
@@ -65,6 +65,27 @@ impl EventEmitter<WorkspaceRequest> for Workspace {}
 /// Payload of the side panel's edge while it is dragged.
 #[derive(Clone)]
 pub(in crate::ui) struct SidebarDrag;
+
+impl SidebarDrag {
+    pub(super) fn grip<T: 'static>(
+        seam: divider::ResizeSeam,
+        name: &'static str,
+        cx: &Context<T>,
+        reset: impl Fn(&mut T, &mut Context<T>) + 'static,
+    ) -> Stateful<Div> {
+        let name = SharedString::from(name);
+        seam.grip(name.clone(), cx)
+            .on_drag(Self, move |drag, _, _, cx| {
+                drag::start(name.clone(), cx);
+                cx.new(|_| drag.clone())
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    reset(this, cx);
+                }
+            }))
+    }
+}
 
 impl Render for SidebarDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

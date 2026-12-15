@@ -28,11 +28,6 @@ def load(name, filename):
     return load_file(name, HERE / filename, register=True)
 
 
-def load_portable():
-    return portable_fixture(load, "_compatibility", forbidden, require_node=forbidden,
-                            NOTICE_README="synthetic notices", TUI_NOTICE="client")
-
-
 def put(path, text="inert fixture", executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -54,10 +49,10 @@ def core_files(stage):
 
 
 def tui_files(stage):
-    from component_names import OPENTUI_NOTICES, TUI_AUDIO_LICENSE
+    from component_names import OPENTUI_NOTICE_NAMES, TUI_AUDIO_LICENSE
     put(stage / "bin/proteus-tui", executable=True)
     notices = stage / "share/licenses/Proteus-tui"
-    for path in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICES)):
+    for path in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICE_NAMES)):
         put(notices / path)
 
 
@@ -159,7 +154,10 @@ class PortableCompatibilityTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="portable-compatibility-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.portable, self.state, self.replacements = load_portable()
+        self.portable, self.state, self.replacements = portable_fixture(
+            HERE, "_compatibility", forbidden, require_node=forbidden,
+            NOTICE_README="synthetic notices", TUI_NOTICE="client",
+        )
         p = self.portable
         p.NATIVE = self.root / "desktop"
         p.BUILD = self.root / "build"
@@ -612,8 +610,12 @@ class PortableCompatibilityTests(unittest.TestCase):
         source = self.source["extensions"]
         packaged_dir = base / "share/extensions"
         source_dir = source / "packages"
+        # Missing manifests are normal for ancillary source directories. A
+        # hidden directory with a manifest is a package in either layout.
+        (source_dir / "docs").mkdir()
         for directory in (packaged_dir, source_dir):
             extension_files(directory, name="second")
+            extension_files(directory, name=".second")
         calls = (
             (packaged_dir, lambda: self.state.read_record(base, desktop_update=native)),
             (packaged_dir, lambda: self.state.read_record(base, verify_compatibility=True)),
@@ -626,6 +628,7 @@ class PortableCompatibilityTests(unittest.TestCase):
                 self.assertCountEqual(reads, [
                     directory / "sample/extension.json",
                     directory / "second/extension.json",
+                    directory / ".second/extension.json",
                 ])
 
     def test_desktop_update_reads_retained_base_extension_manifest_once(self):

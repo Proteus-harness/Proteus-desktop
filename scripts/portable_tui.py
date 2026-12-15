@@ -37,7 +37,7 @@ def prepare_tui(desktop, source, build, environ=None):
         command.append("--offline")
     print("+", " ".join(command), flush=True)
     library = Path(subprocess.check_output(command, cwd=workspace, env=env, text=True).strip())
-    for name in ("libopentui.a", "opentui.h", *(f"licenses/{n}" for n in OPENTUI_NOTICES)):
+    for name in ("libopentui.a", "opentui.h", *OPENTUI_NOTICES):
         if not library.is_absolute() or not (library / name).is_file():
             raise SystemExit(f"Missing OpenTUI artifact: {library / name}")
     env["OPENTUI_LIB_DIR"] = str(library)

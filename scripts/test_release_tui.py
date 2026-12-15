@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from component_names import OPENTUI_NOTICES, TUI_AUDIO_LICENSE
+from component_names import OPENTUI_NOTICE_NAMES, TUI_AUDIO_LICENSE
 from portable_state import verify_tui_files
 from portable_tui import prepare_tui
 import smoke_portable
@@ -21,7 +21,7 @@ class TerminalPackagingTests(unittest.TestCase):
         self.native = self.root / "static library"
         self.build = self.root / "build"
         self.materialize(self.root / "rust-toolchain.toml", '[toolchain]\nchannel="1.100.1"\n')
-        for name in ("libopentui.a", "opentui.h", *(f"licenses/{n}" for n in OPENTUI_NOTICES)):
+        for name in ("libopentui.a", "opentui.h", *(f"licenses/{n}" for n in OPENTUI_NOTICE_NAMES)):
             self.materialize(self.native / name)
         self.enterContext(patch.object(sys, "platform", "linux"))
 
@@ -74,7 +74,7 @@ class TerminalPackagingTests(unittest.TestCase):
         self.materialize(binary)
         binary.chmod(0o755)
         notices = self.root / "share/licenses/Proteus-tui"
-        for name in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICES)):
+        for name in ("LICENSE", TUI_AUDIO_LICENSE, *(f"opentui/{n}" for n in OPENTUI_NOTICE_NAMES)):
             self.materialize(notices / name)
         verify_tui_files(self.root, record)
         (notices / "opentui/FFMPEG-SOURCE.md").unlink()

@@ -357,6 +357,21 @@ fn return_to_tail_invalidates_an_in_flight_page_without_poisoning_next_request()
 }
 
 #[test]
+fn wrapped_page_end_cannot_replace_the_live_view() {
+    let (mut history, mut live) = fixture();
+    let requested = cursor("first", 1);
+    history.apply(&mut live, rows(1, 3), Some(requested.clone()));
+    let mut reply = page(0, 2);
+    reply.start = usize::MAX;
+    assert!(
+        history
+            .accept_page(&live, Direction::Older, &requested, reply, 0..1)
+            .is_none()
+    );
+    assert!(!history.archived());
+}
+
+#[test]
 fn stray_pages_cannot_detach_the_live_view() {
     for (direction, start, end) in [(Direction::Older, 800, 850), (Direction::Newer, 1000, 1050)] {
         let (mut history, mut live) = fixture();

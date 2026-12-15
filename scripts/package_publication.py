@@ -1,13 +1,24 @@
-"""Locked directory publication shared by Portable updates and release assets."""
+"""Publish individual files and locked package directories."""
 from contextlib import contextmanager
-import fcntl
+from pathlib import Path
 import shutil
 import stat
+import tempfile
+
+
+@contextmanager
+def staged_file(destination, directory, *, prefix=None, name=None):
+    """Replace only after the caller has finished writing and closed the file."""
+    with tempfile.TemporaryDirectory(dir=directory, prefix=prefix) as work:
+        staged = Path(work) / (name or destination.name)
+        yield staged
+        staged.replace(destination)
 
 
 @contextmanager
 def update_lock(destination):
     """Serialize cooperating updates of a published directory, including its base read."""
+    import fcntl
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Keep this inode after close: unlinking would split existing waiters from
     # new entrants. The sibling stays stable while the package is renamed.

@@ -13,14 +13,46 @@ import subprocess
 import sys
 import time
 
-from fixture_server import Fixture, message
-from scenario import BOOT, COPY_ROWS, EXPECTED, STAGES, emit_stage
-
 
 def save(path, value):
     temporary = path.with_suffix(path.suffix + ".new")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(path)
+
+
+def delivered(fixture, *, signals=None):
+    """Wait for this stage's last enqueue, not a later concurrent event."""
+    with fixture.lock:
+        last = next(row["trace_seq"] for row in reversed(fixture.trace)
+                    if row["kind"] == "event_enqueued")
+    # trace_seq is one-based. Only rows appended after the enqueue can
+    # acknowledge it; don't rescan the trace on every poll.
+    cursor = last
+    until = time.monotonic() + 5
+    while True:
+        # Status checks its deadline first. An interruptible stream stage
+        # instead accepts an already-written event before testing the stop.
+        if signals is None and time.monotonic() >= until:
+            raise TimeoutError("Status SSE delivery did not finish")
+        with fixture.lock:
+            while cursor < len(fixture.trace):
+                row = fixture.trace[cursor]
+                if row["kind"] == "event_written" and row["enqueued_trace_seq"] == last:
+                    return
+                cursor += 1
+        if signals is not None:
+            if signals.requested or fixture.errors or time.monotonic() > until:
+                raise TimeoutError("Stage SSE delivery did not finish")
+        elif fixture.errors:
+            raise RuntimeError("; ".join(fixture.errors))
+        time.sleep(.02)
+
+
+def record_delivery(output, fixture, state):
+    with fixture.lock:
+        state["events_written"] = sum(row["kind"] == "event_written" for row in fixture.trace)
+        save(output / "trace.json", fixture.trace)
+    save(output / "state.json", state)
 
 
 def private_environment(output, *, extensions="empty-extensions"):
@@ -333,7 +365,11 @@ def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_rec
         ])
 
 
+# The sibling probes load this file by path for launch helpers only.
+# Keep this fixture’s scenario and transport local to its own commands.
 def advance(args):
+    from scenario import STAGES
+
     state = json.loads((args.output / "state.json").read_text())
     if state["status"] != "running":
         raise RuntimeError("Fixture is not running")
@@ -368,6 +404,8 @@ def inspect_capture(path, expected):
 
 
 def check_copy(args):
+    from scenario import COPY_ROWS, EXPECTED
+
     state = json.loads((args.output / "state.json").read_text())
     if state["stage"] != args.stage or state["status"] != "running":
         raise RuntimeError("Copy must be checked while its stage is held live")
@@ -388,6 +426,9 @@ def check_copy(args):
 
 
 def run(args):
+    from fixture_server import Fixture, message
+    from scenario import BOOT, EXPECTED, STAGES, emit_stage
+
     args.native = args.native.resolve(strict=True)
     if not os.access(args.native, os.X_OK):
         raise RuntimeError("--native must be an already-built executable")
@@ -440,27 +481,10 @@ def run(args):
                     stage = STAGES[next_stage]
                     if (args.output / "control" / stage).exists():
                         emit_stage(fixture, stage)
-                        with fixture.lock:
-                            last = next(row["trace_seq"] for row in reversed(fixture.trace)
-                                        if row["kind"] == "event_enqueued")
-                        until = time.monotonic() + 5
-                        while True:
-                            with fixture.lock:
-                                written = any(row["kind"] == "event_written" and
-                                              row["enqueued_trace_seq"] == last
-                                              for row in fixture.trace)
-                            if written:
-                                break
-                            if signals.requested or fixture.errors or time.monotonic() > until:
-                                raise TimeoutError("Stage SSE delivery did not finish")
-                            time.sleep(.02)
+                        delivered(fixture, signals=signals)
                         state["stage"] = stage
                         state["stage_written_ns"] = time.monotonic_ns()
-                        with fixture.lock:
-                            state["events_written"] = sum(row["kind"] == "event_written"
-                                                          for row in fixture.trace)
-                            save(args.output / "trace.json", fixture.trace)
-                        save(args.output / "state.json", state)
+                        record_delivery(args.output, fixture, state)
                         print("STAGE " + stage, flush=True)
                         next_stage += 1
                 time.sleep(.05)
@@ -484,6 +508,8 @@ def run(args):
 
 
 def main():
+    from scenario import COPY_ROWS, STAGES
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     launch = commands.add_parser("run")

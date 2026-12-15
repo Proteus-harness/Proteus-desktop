@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from _fixture_source import load_file, portable_fixture
+from _fixture_source import portable_fixture
 
 
 HERE = Path(__file__).resolve().parent
@@ -22,21 +22,6 @@ HERE = Path(__file__).resolve().parent
 
 def forbidden(*args, **kwargs):
     raise AssertionError('Unexpected build/source operation')
-
-
-def load_source(name, filename):
-    path = HERE / filename
-    value = load_file(name, path, register=True)
-    if Path(value.__file__).resolve() != path:
-        raise AssertionError('Wrong source module')
-    return value
-
-
-def load_portable():
-    portable, _, _ = portable_fixture(load_source, "_serialization", forbidden,
-                                      require_node=lambda: None, NOTICE_README="notices",
-                                      TUI_NOTICE="terminal notice")
-    return portable
 
 
 def read_fixture(base, *, verify_compatibility=False, desktop_update=None, retain_desktop=False):
@@ -58,7 +43,10 @@ def assemble_fixture(stage, selected, roots, profile, record=None):
 
 
 def configure(root):
-    portable = load_portable()
+    portable, _, _ = portable_fixture(
+        HERE, "_serialization", forbidden, require_node=lambda: None, check_origin=True,
+        NOTICE_README="notices", TUI_NOTICE="terminal notice",
+    )
     portable.NATIVE = root
     portable.BUILD = root / 'build'
     portable.PORTABLE = portable.BUILD / 'Proteus'

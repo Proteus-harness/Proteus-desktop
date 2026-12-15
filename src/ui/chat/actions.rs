@@ -10,9 +10,9 @@ use proteus_contracts::contracts::{ApprovalCacheScope, UserInputRequest, UserInp
 use proteus_contracts::domain::{MessageId, RunOptions};
 
 use super::activity_dock::ActivityId;
-use super::context_usage::ContextUsage;
 use super::draft::SavedDraft;
 use super::{Chat, ChatEvent};
+use crate::context_usage::ContextUsage;
 
 pub(super) enum AnswerAction<'a> {
     Send,

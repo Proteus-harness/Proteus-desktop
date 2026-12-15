@@ -1,9 +1,35 @@
+use proteus_contracts::app_protocol::http::SetConfigBuilderRequest;
+
 use super::*;
 use crate::settings::reconcile::CatalogChange;
 
 pub(super) enum ProfileChange<'a> {
     Catalog(&'a CatalogChange),
     Connection(&'a Draft),
+}
+
+impl context::Profile {
+    /// Keep the connection and session directory paired across the background
+    /// write. Only the originating view may reconcile the result.
+    pub(super) fn submit(
+        self,
+        request: SetConfigBuilderRequest,
+        cx: &mut Context<SettingsView>,
+        finish: impl FnOnce(
+            &mut SettingsView,
+            anyhow::Result<ConfigBuilderSnapshot>,
+            &mut Context<SettingsView>,
+        ) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { self.api.save_config_builder(&self.dir, &request) })
+                .await;
+            this.update(cx, |this, cx| finish(this, result, cx)).ok();
+        })
+        .detach();
+    }
 }
 
 impl SettingsView {
@@ -68,7 +94,7 @@ impl SettingsView {
         if !self.can_save() {
             return;
         }
-        let Some(context::Profile { api, dir }) = self.context.profile.clone() else {
+        let Some(profile) = self.context.profile.clone() else {
             return;
         };
         let request = self.draft.changes(&self.baseline);
@@ -76,33 +102,25 @@ impl SettingsView {
         self.saving = true;
         self.clear_feedback();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.save_config_builder(&dir, &request) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.saving = false;
-                match result {
-                    Ok(snapshot) => {
-                        this.accept_save(snapshot, submitted_revision);
-                        this.load_addons(cx);
-                        let text = if this.dirty() {
-                            "Сохранено · более новые изменения ещё не сохранены"
-                        } else {
-                            "Сохранено"
-                        };
-                        this.show_feedback(text, false, cx);
-                        cx.emit(SettingsEvent::Saved);
-                    }
-                    Err(error) => {
-                        this.show_feedback(format!("Не сохранено: {error:#}"), true, cx);
-                    }
+        profile.submit(request, cx, move |this, result, cx| {
+            this.saving = false;
+            match result {
+                Ok(snapshot) => {
+                    this.accept_save(snapshot, submitted_revision);
+                    this.load_addons(cx);
+                    let text = if this.dirty() {
+                        "Сохранено · более новые изменения ещё не сохранены"
+                    } else {
+                        "Сохранено"
+                    };
+                    this.show_feedback(text, false, cx);
+                    cx.emit(SettingsEvent::Saved);
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                Err(error) => {
+                    this.show_feedback(format!("Не сохранено: {error:#}"), true, cx);
+                }
+            }
+            cx.notify();
+        });
     }
 }

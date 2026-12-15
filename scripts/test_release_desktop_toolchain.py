@@ -56,13 +56,15 @@ other = []
                       ["-vF", "proteus-native/ghostty-vt"], ["-qFother,terminal"]):
             with self.subTest(flags=flags):
                 self.assertTrue(desktop_toolchain.needs_ghostty(self.root, ["--no-default-features", *flags]))
-        for flags in (["-qFother"], ["-pFoo"], ["-vpFghostty-vt"], ["--", "-rFghostty-vt"]):
+        for flags in (["-qFother"], ["-pFoo"], ["-vpFghostty-vt"],
+                      ["-vvF=", "terminal"], ["--features=", "terminal"], ["--", "-rFghostty-vt"]):
             with self.subTest(flags=flags):
                 self.assertFalse(desktop_toolchain.needs_ghostty(self.root, ["--no-default-features", *flags]))
 
     def test_no_feature_roots_never_reads_manifest_for_toolchain_selection(self):
         for flags in (
-            ["--no-default-features"],
+            ["--no-default-features"], ["--no-default-features", "-vvF"],
+            ["--no-default-features", "--features"],
             ["--release", "--no-default-features", "--", "--all-features", "-Fghostty-vt"],
         ):
             with self.subTest(flags=flags), patch.object(

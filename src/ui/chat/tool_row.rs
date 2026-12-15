@@ -349,12 +349,7 @@ fn more_label(hidden: usize) -> String {
     if hidden == 0 {
         return "Показать больше".into();
     }
-    let noun = match (hidden % 100, hidden % 10) {
-        (11..=14, _) => "строк",
-        (_, 1) => "строку",
-        (_, 2..=4) => "строки",
-        _ => "строк",
-    };
+    let noun = format::count_form(hidden, ["строку", "строки", "строк"]);
     format!("Показать ещё {hidden} {noun}")
 }
 

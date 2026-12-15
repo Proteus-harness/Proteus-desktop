@@ -15,7 +15,7 @@ mod zip;
 
 pub(in crate::ui) use keys::bind_keys;
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -55,20 +55,13 @@ pub(super) struct State {
     pub loaded: Vec<(Source, Catalog)>,
     pub inventory: Inventory,
     pub inventory_generation: u64,
-    pub selected: Option<(Source, String)>,
-    /// A single outgoing pane stays alive only until its closing animation ends.
-    pub closing: Option<(Source, String)>,
-    /// Each open owns its README and closing animation, even for the same entry.
-    details_generation: u64,
-    readme: Option<Readme>,
-    pub busy: bool,
-    /// The entry whose install or removal holds `busy`.
-    pub working: Option<(Source, String)>,
+    details: Option<Details>,
+    pub(super) operation: Option<Operation>,
     /// Sources being downloaded; each shows up as soon as it is ready.
     pub loading: CatalogLoads,
     /// Errors of the downloads still running together.
     pub failures: Vec<String>,
-    pub opened: bool,
+    first_load: FirstLoad,
     pub message: Option<(bool, String)>,
     /// The entry list; the arrows work while focus is on the page.
     pub focus: FocusHandle,
@@ -79,10 +72,10 @@ pub(super) struct State {
     pub width: Rc<Cell<f32>>,
 }
 
-/// Each in-flight refresh owns a token, not just the source address. Forgetting
-/// an address invalidates the token even if the same URL and branch are added again.
+/// Deduplicate by URL and branch, but accept results only from the exact
+/// request. Re-adding a forgotten source always creates a fresh allocation.
 #[derive(Default)]
-pub(super) struct CatalogLoads(Vec<(Source, Rc<()>)>);
+pub(super) struct CatalogLoads(Vec<Arc<Source>>);
 
 impl CatalogLoads {
     pub(super) fn contains(&self, source: &Source) -> bool {
@@ -94,32 +87,29 @@ impl CatalogLoads {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Source> {
-        self.0.iter().map(|(source, _)| source)
+        self.0.iter().map(Arc::as_ref)
     }
 
-    fn start(&mut self, source: &Source) -> Option<Rc<()>> {
-        if self.contains(source) {
+    fn start(&mut self, source: Source) -> Option<Arc<Source>> {
+        if self.contains(&source) {
             return None;
         }
-        let request = Rc::new(());
-        self.0.push((source.clone(), request.clone()));
+        let request = Arc::new(source);
+        self.0.push(request.clone());
         Some(request)
     }
 
-    fn finish(&mut self, source: &Source, request: &Rc<()>) -> bool {
-        let Some(index) = self
+    fn finish(&mut self, request: Arc<Source>) -> Option<Source> {
+        let index = self
             .0
             .iter()
-            .position(|(current, token)| current == source && Rc::ptr_eq(token, request))
-        else {
-            return false;
-        };
+            .position(|current| Arc::ptr_eq(current, &request))?;
         self.0.remove(index);
-        true
+        Some(Arc::unwrap_or_clone(request))
     }
 
     fn forget(&mut self, source: &Source) {
-        self.0.retain(|(current, _)| current != source);
+        self.0.retain(|current| current.as_ref() != source);
     }
 }
 
@@ -139,25 +129,47 @@ pub(super) struct Scope {
     pub category: Option<String>,
 }
 
+/// One pane keeps its content through the closing animation. Each opening
+/// gets its own key allocation, even when reopening the same catalog entry.
+struct Details {
+    key: std::sync::Arc<(Source, String)>,
+    closing: bool,
+    readme: Option<Readme>,
+}
+
+/// The first cache read can start while another page is changing a package.
+/// Neither completion may release the other task's guard.
+enum FirstLoad {
+    New,
+    Reading,
+    Finished,
+}
+
+/// Only an entry operation owns a row indicator. ZIP imports and other
+/// global work block edits without inheriting the last package's address.
+pub(super) enum Operation {
+    Global,
+    Entry(Source, String),
+}
+
 impl State {
-    fn release_detail_content(&mut self) {
-        self.closing = None;
-        self.readme = None;
+    pub(super) fn busy(&self) -> bool {
+        matches!(self.first_load, FirstLoad::Reading) || self.operation.is_some()
+    }
+
+    pub(super) fn selected(&self) -> Option<&(Source, String)> {
+        let pane = self.details.as_ref()?;
+        (!pane.closing).then_some(pane.key.as_ref())
     }
 
     /// Replacing a source can remove the owner of its details pane outright,
     /// so there is no row left to animate out or README to retain.
     fn replace_loaded(&mut self, source: Source, catalog: Catalog) {
-        if self
-            .selected
-            .as_ref()
-            .or(self.closing.as_ref())
-            .is_some_and(|(owner, id)| {
-                owner == &source && !catalog.entries.iter().any(|entry| &entry.id == id)
-            })
-        {
-            self.selected = None;
-            self.release_detail_content();
+        if self.details.as_ref().is_some_and(|pane| {
+            let (owner, id) = pane.key.as_ref();
+            owner == &source && !catalog.entries.iter().any(|entry| &entry.id == id)
+        }) {
+            self.details = None;
         }
         self.loaded.retain(|(old, _)| *old != source);
         self.loaded.push((source, catalog));
@@ -191,15 +203,11 @@ impl State {
                 loaded: Vec::new(),
                 inventory: Inventory::default(),
                 inventory_generation: 0,
-                selected: None,
-                closing: None,
-                details_generation: 0,
-                readme: None,
-                busy: false,
-                working: None,
+                details: None,
+                operation: None,
                 loading: CatalogLoads::default(),
                 failures: Vec::new(),
-                opened: false,
+                first_load: FirstLoad::New,
                 message: None,
                 focus: cx.focus_handle().tab_stop(true),
                 scroll: UniformListScrollHandle::new(),
@@ -229,15 +237,6 @@ impl SettingsView {
         self.deselect_catalog_entry(cx);
         self.select_page(crate::settings::catalog::PageId::Catalog, window, cx);
     }
-}
-
-/// Agent Plugins and MCP servers live in the profile; the rest in client
-/// folders.
-pub(super) fn in_profile(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::AgentPlugin | Kind::McpServer | Kind::ProcessModule
-    )
 }
 
 #[cfg(test)]
@@ -272,15 +271,23 @@ mod tests {
             branch: Some("main".into()),
         };
         let mut loading = CatalogLoads::default();
-        let old = loading.start(&source).unwrap();
-        assert!(loading.start(&source).is_none());
+        let old = loading.start(source.clone()).unwrap();
+        assert!(loading.start(source.clone()).is_none());
+        let other = Source {
+            branch: None,
+            ..source.clone()
+        };
+        let parallel = loading.start(other.clone()).unwrap();
         loading.forget(&source);
-        let current = loading.start(&source).unwrap();
-        assert!(!loading.finish(&source, &old));
-        assert!(loading.contains(&source));
-        assert!(loading.finish(&source, &current));
-        assert!(!loading.finish(&source, &current));
-        assert!(loading.start(&source).is_some());
+        let current = loading.start(source.clone()).unwrap();
+        assert!(loading.finish(old).is_none());
+        assert_eq!(loading.iter().collect::<Vec<_>>(), [&other, &source]);
+        assert_eq!(loading.finish(current.clone()).as_ref(), Some(&source));
+        assert!(loading.finish(current).is_none());
+        assert!(loading.contains(&other));
+        assert_eq!(loading.finish(parallel), Some(other));
+        assert!(loading.is_empty());
+        assert!(loading.start(source).is_some());
     }
 
     #[::core::prelude::v1::test]
@@ -313,8 +320,6 @@ mod tests {
                     state.replace_loaded(a.clone(), catalog(&["picked"]));
                     state.replace_loaded(b.clone(), catalog(&["picked"]));
                     let key = (a.clone(), "picked".to_string());
-                    state.selected = (!closing).then(|| key.clone());
-                    state.closing = closing.then(|| key.clone());
                     let readme = cx.new(|_| {
                         crate::ui::extensions::content::FormattedText::new(
                             WeakEntity::new_invalid(),
@@ -323,20 +328,22 @@ mod tests {
                         )
                     });
                     let id = readme.entity_id();
-                    state.readme = Some(Readme::new(readme, cx));
+                    state.details = Some(Details {
+                        key: key.clone().into(),
+                        closing,
+                        readme: Some(Readme::new(readme, cx)),
+                    });
                     state.replace_loaded(b.clone(), catalog(&[]));
                     state.replace_loaded(a.clone(), catalog(&["other", "picked"]));
-                    assert_eq!(
-                        state.selected.as_ref().or(state.closing.as_ref()),
-                        Some(&key)
-                    );
-                    assert_eq!(state.readme.as_ref().unwrap().view.entity_id(), id);
+                    let pane = state.details.as_ref().unwrap();
+                    assert_eq!(pane.key.as_ref(), &key);
+                    assert_eq!(state.selected(), (!closing).then_some(&key));
+                    assert_eq!(pane.readme.as_ref().unwrap().view.entity_id(), id);
 
                     // Another source containing the same ID is not its owner.
                     state.replace_loaded(b.clone(), catalog(&["picked"]));
                     state.replace_loaded(a.clone(), catalog(&["other"]));
-                    assert!(state.selected.is_none() && state.closing.is_none());
-                    assert!(state.readme.is_none());
+                    assert!(state.details.is_none());
                 }
             });
         });

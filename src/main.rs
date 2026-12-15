@@ -4,6 +4,7 @@ mod attention;
 mod backend;
 mod catalog;
 mod connection;
+mod context_usage;
 mod conversations;
 mod declarative;
 mod graphics;

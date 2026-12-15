@@ -151,14 +151,7 @@ impl Operations {
             }
             let result = task.await;
             cx.update(|cx| {
-                let outcome = result.and_then(|(api, value)| {
-                    ensure!(
-                        group.has_core_connection(api.connection_id()),
-                        "Подключение к Core сменилось"
-                    );
-                    group.watch_backend(api.connection_id(), cx);
-                    value
-                });
+                let outcome = group.finish_operation(result, cx);
                 let _ = state.update(cx, |state, cx| {
                     if state.reports.pending == Some(id) {
                         state.reports.finish(outcome);

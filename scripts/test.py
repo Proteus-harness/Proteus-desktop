@@ -5,11 +5,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 from sources import ROOT, resolve
 from limits import limit
 from check_licenses import check
 from runtime_paths import require_extensions
-from desktop_toolchain import prepare_desktop
+from desktop_toolchain import cargo_option, prepare_desktop
 from extension_packages import build_dev_packages, source_packages
 
 
@@ -26,18 +27,7 @@ CARGO_BUILD_FLAGS = frozenset({
     "--timings", "--future-incompat-report", "--locked", "--frozen", "--offline",
     "-q", "--quiet", "-v", "-vv", "--verbose", "-r", "--release",
 })
-HEADLESS_FLAGS = CARGO_BUILD_FLAGS | {"--lib", "--doc", "--no-run", "--no-fail-fast"}
-
-
-def package_tail(arg):
-    """Return the suffix of a package flag, empty for a separate operand, None otherwise."""
-    if arg == "--package" or arg.startswith("--package="):
-        return arg.removeprefix("--package")
-    # Cargo allows -p after a cluster of simple -q/-r/-v flags.
-    if not arg.startswith("-"):
-        return None
-    cluster = arg[1:].lstrip("qrv")
-    return cluster[1:] if cluster.startswith("p") else None
+HEADLESS_FLAGS = {"--lib", "--doc", "--no-run", "--no-fail-fast"}
 
 
 def neutral_build_option(arg, remaining):
@@ -60,39 +50,42 @@ def neutral_build_option(arg, remaining):
     return digits.isascii() and digits.isdecimal() and bool(digits.lstrip("0"))
 
 
-def headless_only(args):
-    """Recognize a conservative subset of the Cargo side of the command.
+class CargoPlan(NamedTuple):
+    headless: bool = False
+    conformance: list[str] | None = None
 
-    Unknown options and any broader/foreign selection retain the full gate.
-    This is a package check, not a replacement for workspace qualification.
-    """
-    package_selected = False
-    filters = 0
-    integration = False
+
+def cargo_plan(args, *, wire=False):
+    """Neutral options preserve both scopes; only the default gate may add a wire test."""
+    package_selected = integration = filtered = False
     arguments = iter(args)
     for arg in arguments:
-        option, separator, value = arg.partition("=")
-        tail = package_tail(arg)
-        if tail is not None:
-            package = tail.removeprefix("=") if tail else next(arguments, "")
-            if package not in HEADLESS_PACKAGES:
-                return False
+        if arg in CARGO_BUILD_FLAGS or neutral_build_option(arg, arguments):
+            continue
+        # Any explicit scope excludes the extra wire test, but a recognized
+        # package selection may still qualify for a headless check.
+        wire = False
+        option, value = cargo_option(arg)
+        if option in ("--package", "--test") and value is None:
+            value = next(arguments, "")
+        if option == "--package":
+            if value not in HEADLESS_PACKAGES:
+                return CargoPlan()
             package_selected = True
         elif option == "--test":
-            if not separator:
-                value = next(arguments, "")
-            # Only a single literal target is proven here, not a Cargo glob
-            # or a request to select several test executables.
             if integration or not value.isidentifier():
-                return False
+                return CargoPlan()
             integration = True
-        elif arg in HEADLESS_FLAGS or neutral_build_option(arg, arguments):
+        elif arg in HEADLESS_FLAGS:
             continue
-        elif not arg.startswith("-") and arg and not filters:
-            filters += 1
+        elif arg and not arg.startswith("-") and not filtered:
+            filtered = True
         else:
-            return False
-    return package_selected
+            return CargoPlan()
+    if wire:
+        return CargoPlan(conformance=[*args, "-p", "proteus-native", "--bin", "proteus-native",
+                                      CONFORMANCE, "--", "--ignored", "--exact"])
+    return CargoPlan(headless=package_selected)
 
 
 def runner_options(args):
@@ -113,25 +106,10 @@ def runner_options(args):
 CONFORMANCE = "declarative::protocol::tests::shipped_processes_conform_to_the_public_ui_protocol"
 
 
-def conformance_args(args):
-    """Run only wire conformance after an unfiltered default workspace gate.
-
-    Explicit Cargo scopes and libtest arguments remain entirely caller-owned.
-    The default release gate reuses its built Native target for this one test.
-    """
-    arguments = iter(args)
-    for arg in arguments:
-        if arg not in CARGO_BUILD_FLAGS and not neutral_build_option(arg, arguments):
-            return None
-    return [*args, "-p", "proteus-native", "--bin", "proteus-native",
-            CONFORMANCE, "--", "--ignored", "--exact"]
-
-
 def explicit_selection(args):
     """Cargo owns package/manifest selection; never widen an explicit request."""
-    return any(arg in ("--workspace", "--all", "--manifest-path")
-               or arg.startswith("--manifest-path=")
-               or package_tail(arg) is not None
+    return any(arg in ("--workspace", "--all")
+               or cargo_option(arg)[0] in ("--manifest-path", "--package")
                for arg in args)
 
 
@@ -140,11 +118,10 @@ def main(args):
     if len(args) == 1 and args[0] in ("-h", "--help"):
         return subprocess.call(["cargo", "test", args[0]], cwd=ROOT)
     cargo, libtest, extensions_enabled, build_extensions = runner_options(args)
-    conformance = conformance_args(cargo) if extensions_enabled and not libtest else None
+    headless, conformance = cargo_plan(cargo, wire=extensions_enabled and not libtest)
     limit()
     env = os.environ.copy()
     env.pop("PROTEUS_TEST_WIRE_COMPLETED", None)
-    headless = headless_only(cargo)
     env.setdefault("RUST_TEST_THREADS", "4")
     problems = check(ROOT)
     if problems:

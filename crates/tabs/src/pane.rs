@@ -87,23 +87,4 @@ impl Pane {
         }
         (id, pinned)
     }
-
-    /// Moves a tab to the end of the pinned tabs, or to the start of the
-    /// others; the shown tab stays shown.
-    pub(super) fn set_pinned(&mut self, id: &str, pinned: bool) {
-        let Some(ix) = self.position(id) else {
-            return;
-        };
-        if (ix < self.pinned) == pinned {
-            return;
-        }
-        let tab = self.tabs.remove(ix);
-        if pinned {
-            self.tabs.insert(self.pinned, tab);
-            self.pinned += 1;
-        } else {
-            self.pinned -= 1;
-            self.tabs.insert(self.pinned, tab);
-        }
-    }
 }

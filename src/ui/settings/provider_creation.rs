@@ -3,6 +3,7 @@
 
 use super::{
     SettingsView,
+    catalog::Operation,
     save::ProfileChange,
     spot,
     widgets::{card, hashed_id, note, row, section},
@@ -117,7 +118,7 @@ impl SettingsView {
             .faded_label("Отмена")
             .quiet(cx)
             .small()
-            .disabled(self.catalogs.busy)
+            .disabled(self.catalogs.busy())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.provider_creation = None;
                 cx.notify();
@@ -152,7 +153,7 @@ impl SettingsView {
             kit::button("provider-template")
                 .faded_label(label)
                 .small()
-                .disabled(self.catalogs.busy || choices.is_empty()),
+                .disabled(self.catalogs.busy() || choices.is_empty()),
             true,
             move |menu, _, _| {
                 choices.iter().fold(menu, |menu, (index, title)| {
@@ -188,7 +189,7 @@ impl SettingsView {
                     kit::input(&state.name)
                         .small()
                         .w(prefs::scaled(260.))
-                        .disabled(!choice.named || self.catalogs.busy),
+                        .disabled(!choice.named || self.catalogs.busy()),
                     false,
                     cx,
                 )
@@ -296,23 +297,15 @@ impl SettingsView {
                 return;
             }
         };
-        let Some(super::context::Profile { api, dir }) = self.context.profile.clone() else {
+        let Some(profile) = self.context.profile.clone() else {
             return;
         };
         let submitted_revision = self.edit_revision;
         let previous = self.baseline.clone();
-        self.catalogs.busy = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.save_config_builder(&dir, &request) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.finish_provider_registration(result, submitted_revision, &previous, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.catalogs.operation = Some(Operation::Global);
+        profile.submit(request, cx, move |this, result, cx| {
+            this.finish_provider_registration(result, submitted_revision, &previous, cx);
+        });
         cx.notify();
     }
 
@@ -345,13 +338,25 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn provider_models(&self, id: &str) -> Vec<String> {
+    pub(super) fn provider_models<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
         self.draft
             .models
             .iter()
-            .filter(|(_, model)| model.provider == id)
-            .map(|(name, _)| name.clone())
-            .collect()
+            .filter_map(move |(name, model)| (model.provider == id).then_some(name.as_str()))
+    }
+
+    pub(super) fn provider_usage(&self, id: &str, prefix: &str, suffix: &str) -> Option<String> {
+        let mut users = self.provider_models(id);
+        let first = users.next()?;
+        let mut text = String::with_capacity(prefix.len() + first.len() + suffix.len());
+        text.push_str(prefix);
+        text.push_str(first);
+        for name in users {
+            text.push_str(", ");
+            text.push_str(name);
+        }
+        text.push_str(suffix);
+        Some(text)
     }
 
     pub(super) fn confirm_provider_removal(
@@ -363,13 +368,9 @@ impl SettingsView {
         if !self.catalog_idle() || self.profile_blocked().is_some() {
             return;
         }
-        let users = self.provider_models(id);
-        if !users.is_empty() {
-            self.show_feedback(
-                format!("Подключение используется в моделях {}", users.join(", ")),
-                true,
-                cx,
-            );
+        if let Some(text) = self.provider_usage(id, "Подключение используется в моделях ", "")
+        {
+            self.show_feedback(text, true, cx);
             return;
         }
         let (view, id) = (cx.weak_entity(), id.to_owned());
@@ -392,11 +393,11 @@ impl SettingsView {
     fn remove_provider(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.catalog_idle()
             || self.profile_blocked().is_some()
-            || !self.provider_models(id).is_empty()
+            || self.provider_models(id).next().is_some()
         {
             return;
         }
-        let Some(super::context::Profile { api, dir }) = self.context.profile.clone() else {
+        let Some(profile) = self.context.profile.clone() else {
             return;
         };
         let request = proteus_contracts::app_protocol::http::SetConfigBuilderRequest {
@@ -406,18 +407,10 @@ impl SettingsView {
         let previous = self.baseline.clone();
         let submitted_revision = self.edit_revision;
         let id = id.to_owned();
-        self.catalogs.busy = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.save_config_builder(&dir, &request) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.finish_provider_removal(&id, result, submitted_revision, &previous, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.catalogs.operation = Some(Operation::Global);
+        profile.submit(request, cx, move |this, result, cx| {
+            this.finish_provider_removal(&id, result, submitted_revision, &previous, cx);
+        });
         cx.notify();
     }
 

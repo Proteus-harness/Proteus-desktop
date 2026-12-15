@@ -106,8 +106,8 @@ def _extension_program_available(command, directory, path):
 
 
 def extension_manifests(root, *, require_visible):
+    """Inventory present manifests; a ready bundle also reserves every visible folder."""
     if not require_visible:
-        # A replacement may repair an incomplete input base.
         yield from root.glob("*/extension.json")
         return
     for package in root.iterdir():
@@ -175,12 +175,13 @@ def require_extensions(directory, *, hint, path=None, native=None, bundled=False
 def binary_paths(stage, *, include_bin=True):
     """Find the shipped binaries without traversing linked directories."""
     stage = stage.resolve()
-    for directory in (stage / "bin", stage / "share/extensions"):
+    extensions = stage / "share/extensions"
+    for directory in (stage / "bin", extensions):
         if directory.resolve() != directory:
             raise SystemExit(f"Unexpected linked binary directory: {directory}")
     if include_bin:
         yield from (path for path in sorted((stage / "bin").iterdir()) if path.is_file())
-    for manifest in sorted((stage / "share/extensions").glob("*/extension.json")):
+    for manifest in sorted(extension_manifests(extensions, require_visible=False)):
         if manifest.resolve() != manifest:
             raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
         try:

@@ -30,10 +30,10 @@ impl SettingsView {
             };
             let packages = this
                 .update(cx, |this, cx| {
-                    if this.catalogs.busy || this.saving {
+                    if this.catalogs.busy() || this.saving {
                         return None;
                     }
-                    this.catalogs.busy = true;
+                    this.catalogs.operation = Some(super::Operation::Global);
                     cx.notify();
                     Some((
                         this.draft.addons.addons.plugins.clone(),
@@ -65,7 +65,7 @@ impl SettingsView {
                 Ok(imported) => imported,
                 Err(error) => {
                     this.update(cx, |this, cx| {
-                        this.catalogs.busy = false;
+                        this.catalogs.operation = None;
                         this.show_feedback(format!("ZIP не установлен: {error:#}"), true, cx);
                         cx.notify();
                     })
@@ -82,7 +82,7 @@ impl SettingsView {
                 };
                 if !replace {
                     this.update(cx, |this, cx| {
-                        this.catalogs.busy = false;
+                        this.catalogs.operation = None;
                         cx.notify();
                     })
                     .ok();
@@ -90,7 +90,7 @@ impl SettingsView {
                 }
             }
             this.update(cx, |this, cx| {
-                this.catalogs.busy = false;
+                this.catalogs.operation = None;
                 let mut result = Ok(());
                 this.update_draft(cx, |draft| result = imported.connect(draft));
                 match result {

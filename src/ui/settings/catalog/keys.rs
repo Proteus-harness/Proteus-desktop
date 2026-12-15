@@ -94,16 +94,16 @@ impl SettingsView {
     fn step_catalog(&mut self, offset: isize, cx: &mut Context<Self>) {
         let installed = &prefs::current(cx).catalogs.installed;
         let shown: Vec<_> = if self.catalog_browsing() {
-            self.filter_catalog_items(self.iter_catalog_items(installed))
+            self.filter_catalog_items(self.iter_catalog_items(installed, None))
                 .collect()
         } else {
-            let (updates, installed) = overview_rows(self.iter_catalog_items(installed));
+            let (updates, installed) = overview_rows(self.iter_catalog_items(installed, None));
             updates.into_iter().chain(installed).collect()
         };
         let Some(last) = shown.len().checked_sub(1) else {
             return;
         };
-        let cursor = self.catalogs.selected.as_ref().and_then(|(source, id)| {
+        let cursor = self.catalogs.selected().and_then(|(source, id)| {
             shown
                 .iter()
                 .position(|item| item.key() == (source, id.as_str()))
@@ -127,16 +127,14 @@ impl SettingsView {
     }
 
     fn install_selected_catalog(&mut self, cx: &mut Context<Self>) {
-        let Some((source, id)) = &self.catalogs.selected else {
+        let Some((source, id)) = self.catalogs.selected() else {
             return;
         };
         let installed = &prefs::current(cx).catalogs.installed;
         let Some((source, entry)) = self
-            .iter_catalog_items(installed)
+            .iter_catalog_items(installed, Some((source, id)))
             .find(|item| {
-                item.key() == (source, id.as_str())
-                    && !item.bundled
-                    && !matches!(item.status, Status::Installed | Status::NewerInstalled)
+                !item.bundled && !matches!(item.status, Status::Installed | Status::NewerInstalled)
             })
             .map(|item| (item.source.clone(), item.entry.clone()))
         else {

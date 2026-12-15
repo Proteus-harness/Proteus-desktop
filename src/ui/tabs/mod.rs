@@ -251,17 +251,8 @@ impl Workspace {
             return;
         }
         if let Some(key) = tabs::chat_key(id)
-            && self.spaces.active_root() != Some(self.chat_space_root(&key).as_str())
+            && self.open_chat_in_other_space(key, window, cx).is_none()
         {
-            self.open_chat(
-                key,
-                OpenDocument {
-                    preview: false,
-                    focus: true,
-                },
-                window,
-                cx,
-            );
             return;
         }
         self.retry_subagent_document(id, cx);

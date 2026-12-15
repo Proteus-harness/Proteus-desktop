@@ -431,10 +431,6 @@ pub(crate) fn caption_hint_content(
     })
 }
 
-fn hint_content(text: &str, keys: Option<&str>, cx: &App) -> Option<TooltipContent> {
-    tooltip_content(prefs::visual(cx).hints, None, Some(text), keys)
-}
-
 fn button_title<'a>(
     visible: Option<&'a str>,
     clipped: bool,
@@ -494,24 +490,6 @@ impl Hint for Button {
     fn hint_keys(self, text: &str, keys: Option<&str>, _: &App) -> Self {
         let text = SharedString::from(text);
         button_hints(self.named_icon(&text), Some(text), keys.map(Into::into))
-    }
-}
-
-impl Hint for Switch {
-    fn hint_keys(self, text: &str, keys: Option<&str>, cx: &App) -> Self {
-        match hint_content(text, keys, cx) {
-            Some(content) => self.tooltip_content(content),
-            None => self,
-        }
-    }
-}
-
-impl Hint for Clipboard {
-    fn hint_keys(self, text: &str, keys: Option<&str>, cx: &App) -> Self {
-        match hint_content(text, keys, cx) {
-            Some(content) => self.tooltip_content(content),
-            None => self,
-        }
     }
 }
 

@@ -58,19 +58,17 @@ impl Item<'_> {
         if query.is_empty() {
             return true;
         }
-        // Lowercase each field at most once across words, trying long descriptions last.
-        let search_fields = [
-            self.entry.id.as_str(),
-            &self.entry.title,
-            self.entry.kind.title(),
-            self.category().unwrap_or_default(),
-            &self.catalog.title,
-            &self.entry.description,
-        ]
-        .map(|field| std::cell::LazyCell::new(move || field.to_lowercase()));
-        query
-            .split_whitespace()
-            .all(|word| search_fields.iter().any(|field| field.contains(word)))
+        crate::settings::catalog::matches_words(
+            query,
+            &self.entry.id,
+            [
+                &self.entry.title,
+                self.entry.kind.title(),
+                self.category().unwrap_or_default(),
+                &self.catalog.title,
+                &self.entry.description,
+            ],
+        )
     }
 }
 
@@ -82,14 +80,18 @@ pub(super) const KINDS: [Kind; 5] = [
     Kind::McpServer,
 ];
 
+fn kind_presentation(kind: Kind) -> (Lucide, &'static str) {
+    match kind {
+        Kind::ProcessModule => (Lucide::Boxes, "Модули"),
+        Kind::ClientExtension => (Lucide::Blocks, "Расширения"),
+        Kind::AgentPlugin => (Lucide::Puzzle, "Пакеты"),
+        Kind::Skill => (Lucide::Sparkles, "Навыки"),
+        Kind::McpServer => (Lucide::Server, "MCP-серверы"),
+    }
+}
+
 pub(super) fn kind_icon(kind: Kind) -> Icon {
-    Icon::new(match kind {
-        Kind::ProcessModule => Lucide::Boxes,
-        Kind::ClientExtension => Lucide::Blocks,
-        Kind::AgentPlugin => Lucide::Puzzle,
-        Kind::Skill => Lucide::Sparkles,
-        Kind::McpServer => Lucide::Server,
-    })
+    Icon::new(kind_presentation(kind).0)
 }
 
 /// Version as people read it: a git tree id of a skill gets cut to the
@@ -104,26 +106,22 @@ pub(super) fn version_label(version: &str) -> String {
 
 /// Short plural for the type filter.
 pub(super) fn kind_filter(kind: Kind) -> &'static str {
-    match kind {
-        Kind::ProcessModule => "Модули",
-        Kind::ClientExtension => "Расширения",
-        Kind::AgentPlugin => "Пакеты",
-        Kind::Skill => "Навыки",
-        Kind::McpServer => "MCP-серверы",
-    }
+    kind_presentation(kind).1
 }
 
 impl SettingsView {
     /// Every entry of the loaded catalogs; `installed` are the receipts.
     #[cfg(all(test, unix))]
     pub(super) fn catalog_items<'a>(&'a self, installed: &'a [Installed]) -> Vec<Item<'a>> {
-        self.iter_catalog_items(installed).collect()
+        self.iter_catalog_items(installed, None).collect()
     }
 
-    /// The virtual list only projects entries through the requested visible range.
+    /// Lists may stop at the end of their visible range. For a single action,
+    /// match the key before receipt lookups and filesystem checks on other rows.
     pub(super) fn iter_catalog_items<'a>(
         &'a self,
         installed: &'a [Installed],
+        key: Option<(&'a Source, &'a str)>,
     ) -> impl Iterator<Item = Item<'a>> + 'a {
         let profile = self
             .snapshot()
@@ -133,8 +131,13 @@ impl SettingsView {
         self.catalogs
             .loaded
             .iter()
+            .filter(move |(source, _)| key.is_none_or(|(target, _)| source == target))
             .flat_map(move |(source, catalog)| {
-                catalog.entries.iter().map(move |entry| {
+                let entries = catalog
+                    .entries
+                    .iter()
+                    .filter(move |entry| key.is_none_or(|(_, id)| entry.id == id));
+                entries.map(move |entry| {
                     let bundled = entry.kind == Kind::ClientExtension
                         && self.catalogs.inventory.is_bundled_extension(&entry.id);
                     let present = self

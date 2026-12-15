@@ -1,4 +1,5 @@
 use super::super::{ChatList, ChatScroller, Direction, HistoryRange, OVERDRAW, wheel::Layout};
+use crate::ui::wheel::middle::Owner as _;
 use ::gpui::{MouseButton, MouseMoveEvent, TestAppContext, VisualTestContext};
 use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ListOffset, Render, Styled, Window};
 use gpui_kit::{div, point, px, size};

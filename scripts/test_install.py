@@ -69,6 +69,7 @@ class InstallerTests(unittest.TestCase):
     def test_upgrade_and_offline_rollback_keep_profiles_and_running_version(self):
         self.invoke("--archive", self.bundle("0.2.0"))
         first = self.command.resolve()
+        self.assertEqual(sorted(f.name for f in self.command.parent.iterdir()), ["proteus", "proteus-native"])
         entry = self.desktop.read_text()
         self.assertIn(str(self.prefix / "bin/proteus-native"), entry)
         profile = self.home / ".config/Proteus-harness/configs/config.toml"
@@ -87,7 +88,7 @@ class InstallerTests(unittest.TestCase):
     def test_cli_archive_and_legacy_fallback_have_no_gui(self):
         self.invoke("--archive", self.bundle("0.2.0"), "--cli")
         self.assertFalse(self.desktop.exists())
-        self.assertFalse((self.prefix / "bin/proteus-native").is_symlink())
+        self.assertEqual(list(self.command.parent.iterdir()), [self.command])
         self.assertFalse((self.root / "current/bin/proteus-native").exists())
         cli = package_cli(self.bundle("0.2.1"), self.home, "0.2.1")
         self.sums(cli)
@@ -96,6 +97,9 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(any("extensions" in n or "native" in n for n in tar.getnames()))
         self.invoke("update", "--archive", cli)
         self.assertIn("0.2.1", self.invoke("--version"))
+        self.invoke("rollback")
+        self.assertIn("0.2.0", self.invoke("--version"))
+        self.assertEqual(list(self.command.parent.iterdir()), [self.command])
 
     def test_already_installed_commands_and_existing_shortcut_are_preserved(self):
         self.command.parent.mkdir(parents=True)
@@ -132,6 +136,13 @@ class InstallerTests(unittest.TestCase):
                 install.unpack(source, hashlib.sha256(source.read_bytes()).hexdigest(),
                                self.home / str(i) / "package", False)
         self.assertFalse((self.home / "outside").exists())
+
+    def test_cli_still_rejects_a_duplicate_even_when_both_entries_are_skipped(self):
+        duplicate = tarfile.TarInfo("Proteus/bin/proteus-native")
+        source = self.bundle("0.2.1", extra=duplicate)
+        with self.assertRaisesRegex(ValueError, "Proteus/bin/proteus-native"):
+            install.unpack(source, hashlib.sha256(source.read_bytes()).hexdigest(),
+                           self.home / "cli", True)
 
     def test_releases_sorted_numerically_with_prereleases_and_drafts(self):
         def release(v, draft=False):

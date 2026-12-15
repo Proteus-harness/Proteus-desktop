@@ -10,11 +10,6 @@ import package_record
 from component_names import SOURCE_NAMES, TUI_AUDIO_LICENSE, primary_license_files
 
 
-_NUMBER = r"(?:0|[1-9][0-9]*)"
-_IDENTIFIER = r"(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
-VERSION_PATTERN = rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-{_IDENTIFIER}(?:\.{_IDENTIFIER})*)?"
-
-
 def command(args, cwd):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
@@ -25,7 +20,9 @@ def package_version(path):
 
 def version(desktop):
     value = package_version(desktop / "Cargo.toml")
-    if not re.fullmatch(VERSION_PATTERN, value):
+    # The offline installer ships alone. Reuse its grammar without parsing numeric fields.
+    from install import VERSION
+    if not re.fullmatch(VERSION, value):
         raise SystemExit(f"Invalid portable version: {value}")
     return value
 

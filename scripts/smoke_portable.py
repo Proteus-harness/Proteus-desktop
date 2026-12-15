@@ -24,9 +24,10 @@ import uuid
 from json_lines import output_lines
 from extension_packages import source_packages
 import package_record
+from package_publication import staged_file
 from component_names import OPENTUI_NOTICES, SOURCE_NAMES, TUI_BINARY, primary_license_files
 from release_metadata import EXTRA_NOTICES
-from runtime_paths import binary_paths
+from runtime_paths import binary_paths, extension_manifests
 from release_symbols import build_id, is_elf
 from sources import ROOT, checkout_path, release_source_path
 
@@ -186,7 +187,7 @@ def verify_extension_inventory(extensions, installed):
     # Match package.py's full bundle selection, not just whichever packages
     # survived archive assembly. The wire gate still exercises their binaries.
     def names(root):
-        return {path.parent.name for path in root.glob("*/extension.json")}
+        return {path.parent.name for path in extension_manifests(root, require_visible=False)}
 
     packaged = source_packages(extensions)
     expected = names(packaged)
@@ -205,8 +206,8 @@ def verify_release_notices(licenses):
         for relative in notices:
             path = licenses / name / relative
             assert path.is_file(), f"Missing packaged notice: {path}"
-    for relative in OPENTUI_NOTICES:
-        path = licenses / SOURCE_NAMES["tui"] / "opentui" / relative
+    for relative in OPENTUI_NOTICES.values():
+        path = licenses / SOURCE_NAMES["tui"] / relative
         assert path.is_file(), f"Missing packaged notice: {path}"
 
 
@@ -275,7 +276,7 @@ def probe(archive, extensions):
         source_manifest = package_record.read(portable)
         portable_root = portable.resolve()
         # The separately downloadable LICENSES.txt must match this archive, not a later build.
-        license_summary_digest = hashlib.sha256((portable / "share/licenses/README.txt").read_bytes()).hexdigest()
+        license_summary_digest = package_record.read_license_summary(portable)[1]
         elf_build_ids = {
             path.relative_to(portable_root).as_posix(): build_id(path)
             for path in binary_paths(portable_root) if is_elf(path)
@@ -464,12 +465,10 @@ def publish_report(path, report):
         path.write_text(data)
         return
     path = path.resolve()  # publish to the target, without replacing a caller's symlink
-    with tempfile.TemporaryDirectory(dir=path.parent) as work:
-        staged = Path(work) / "report.json"
+    with staged_file(path, path.parent, name="report.json") as staged:
         staged.write_text(data)
         if info:
             staged.chmod(info.st_mode & 0o777)
-        staged.replace(path)
 
 
 def main():
@@ -479,7 +478,7 @@ def main():
                         type=lambda value: release_source_path(value, "--extensions-source / PROTEUS_EXTENSIONS_SOURCE"),
                         default=os.environ.get("PROTEUS_EXTENSIONS_SOURCE",
                                                checkout_path(ROOT / "build", "extensions")))
-    parser.add_argument("--report", type=Path, default=ROOT / "build/verification/release-smoke.json")
+    parser.add_argument("--report", type=Path, default=ROOT / "build" / package_record.SMOKE_REPORT)
     args = parser.parse_args()
     report = probe(args.archive.resolve(), args.extensions_source.resolve())
     publish_report(args.report, report)

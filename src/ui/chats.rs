@@ -153,6 +153,29 @@ impl Workspace {
         self.resume_key(key, Some(open), window, cx);
     }
 
+    /// Route an existing tab to its own space. Return the key for local handling
+    /// only when that space is already active.
+    pub(super) fn open_chat_in_other_space(
+        &mut self,
+        key: ChatKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ChatKey> {
+        if self.spaces.active_root() == Some(self.chat_space_root(&key).as_str()) {
+            return Some(key);
+        }
+        self.open_chat(
+            key,
+            OpenDocument {
+                preview: false,
+                focus: true,
+            },
+            window,
+            cx,
+        );
+        None
+    }
+
     /// Resume a saved tab without moving it or changing the user's selection.
     pub(super) fn ensure_chat(
         &mut self,
@@ -290,18 +313,9 @@ impl Workspace {
         if self.open_catalog_subagent(&key, window, cx) {
             return;
         }
-        if self.spaces.active_root() != Some(self.chat_space_root(&key).as_str()) {
-            self.open_chat(
-                key,
-                OpenDocument {
-                    preview: false,
-                    focus: true,
-                },
-                window,
-                cx,
-            );
+        let Some(key) = self.open_chat_in_other_space(key, window, cx) else {
             return;
-        }
+        };
         self.update_tabs(cx, |tabs| tabs.restore_closed(&closed));
         if self.chats.contains_key(&closed.id) {
             self.focus_active(window, cx);
@@ -661,12 +675,9 @@ impl Workspace {
                                     .baseline(&summary.session_dir, activity.status);
                             }
                         }
-                        let stale = stale_catalog_tabs(
-                            &this.layout,
-                            sessions.iter().map(|row| row.session_dir.as_path()),
-                            |id| this.chats.contains_key(id),
-                        );
-                        this.update_tabs(cx, |layout| retain_catalog_tabs(layout, &stale));
+                        // This catalog is provisional: omission does not prove deletion.
+                        // Reconcile the tabs without pruning on that observation.
+                        this.update_tabs(cx, |_| ());
                         this.sessions_arrived
                             .get_or_insert_with(std::time::Instant::now);
                         this.set_sessions(sessions, cx);

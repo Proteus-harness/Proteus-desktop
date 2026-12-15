@@ -264,14 +264,7 @@ impl Operations {
         cx.spawn(async move |_, cx| {
             let response = request.await;
             cx.update(|cx| {
-                let response = response.and_then(|(api, response)| {
-                    ensure!(
-                        group.has_core_connection(api.connection_id()),
-                        "Подключение к Core сменилось"
-                    );
-                    group.watch_backend(api.connection_id(), cx);
-                    response
-                });
+                let response = group.finish_operation(response, cx);
                 state
                     .update(cx, |state, cx| {
                         state.running = false;

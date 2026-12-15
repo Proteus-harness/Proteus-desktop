@@ -26,7 +26,7 @@ def migration_helpers():
 
 class SettingsMigrationTests(unittest.TestCase):
     def test_idle_worker_upgrade_preserves_custom_launches_and_explicit_choices(self):
-        upgrade = migration_helpers()['with_idle_workers']
+        upgrade = migration_helpers()['with_stock_policies']
         source = (b'[components.files]\r\ncommand = "files"\r\n'
                   b'[components.files.exports.tool.read]\r\n'
                   b'[components.patch]\r\ncommand = "my-wrapper"\r\n'
@@ -44,7 +44,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(custom, stock), custom)
 
     def test_discovery_upgrade_handles_profiles_with_existing_idle_rules(self):
-        upgrade = migration_helpers()['with_idle_workers']
+        upgrade = migration_helpers()['with_stock_policies']
         idle = b'[components.files]\nrelease_when_idle = true\ncommand = "files"\n[components.files.exports.tool.read]\n'
         shell = b'[components.shell]\ncommand = "shell"\n[components.shell.exports.tool.exec]\n'
         stock = self.root / 'stock.toml'
@@ -55,7 +55,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(idle + custom, stock), idle + custom)
 
     def test_hook_upgrade_keeps_replacements_and_explicit_subscriptions(self):
-        upgrade = migration_helpers()['with_stock_hook_events']
+        upgrade = migration_helpers()['with_stock_policies']
         old = (b'[modules]\r\nhooks = ["compact"]\r\n[components.prepare]\r\n'
                b'command = "prepare"\r\n[components.prepare.exports.hook.compact]\r\n')
         stock = self.root / 'stock.toml'
@@ -68,7 +68,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(upgrade(custom, stock), custom)
 
     def test_stock_worker_with_older_exports_subscribes_only_its_selected_hook(self):
-        upgrade = migration_helpers()['with_stock_hook_events']
+        upgrade = migration_helpers()['with_stock_policies']
         profile = (b'[modules]\nhooks = ["codex_compact"]\n'
                    b'[components.compactor]\ncommand = "prepare"\n'
                    b'[components.compactor.exports.hook.codex_compact]\n')
@@ -85,6 +85,29 @@ class SettingsMigrationTests(unittest.TestCase):
         for custom in (profile + b'alias = "other"\n', profile + b'[components.compactor.exports.tool.extra]\n',
                        profile.replace(b'"prepare"', b'"my-worker"'), profile.replace(b'command =', b'args = ["custom"]\ncommand =')):
             self.assertEqual(upgrade(custom, stock), custom)
+
+    def test_stock_policies_reuse_only_the_last_accepted_profile(self):
+        upgrade = migration_helpers()['with_stock_policies']
+        profile = (b'[modules]\nhooks = ["compact"]\n[components.prepare]\n'
+                   b'command = "prepare"\n[components.prepare.exports.hook.compact]\n')
+        stock = self.root / 'stock.toml'
+        idle = profile.replace(b'command =', b'release_when_idle = true\ncommand =')
+        expected = idle.replace(b'hooks =', b'hook_events."compact" = ["before_context"]\nhooks =')
+        stock.write_bytes(expected)
+        with patch.object(tomllib, 'loads', wraps=tomllib.loads) as parse:
+            self.assertEqual(upgrade(profile, stock), expected)
+        self.assertEqual([call.args[0] for call in parse.call_args_list],
+                         [data.decode() for data in (profile, idle, expected)])
+        # If the first header cannot be rewritten, the remaining worker
+        # must still receive its own flag. The hook must stay unchanged.
+        custom = profile.replace(b'[components.prepare]', b'[components.prepare] # local')
+        other = b'[components.read]\ncommand = "read"\n[components.read.exports.tool.read]\n'
+        marked = other.replace(b'command =', b'release_after_discovery = true\ncommand =')
+        stock.write_bytes(expected + marked)
+        self.assertEqual(upgrade(custom + other, stock), custom + marked)
+        # If both use the same flag, reject a partial rewrite of that step.
+        stock.write_bytes(expected + marked.replace(b'release_after_discovery', b'release_when_idle'))
+        self.assertEqual(upgrade(custom + other, stock), custom + other)
 
     def test_tool_policy_refresh_identifies_pristine_named_profiles_and_fragments(self):
         changes = migration_helpers()['stock_tool_policy_updates']

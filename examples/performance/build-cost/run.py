@@ -192,6 +192,9 @@ def measure(args, index, environment):
 
 
 def main():
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    from component_names import COMPONENTS, PINNED_COMPONENTS
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--core-source', type=Path, default=ROOT.parent / 'Proteus-core')
@@ -199,11 +202,11 @@ def main():
     parser.add_argument('--runs', type=int, default=2)
     parser.add_argument('--interval', type=float, default=.25)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument('--components', nargs='+', choices=('desktop', 'core', 'modules', 'extensions'))
+    scope.add_argument('--components', nargs='+', choices=COMPONENTS)
     scope.add_argument('--full', action='store_true')
     parser.add_argument('--base', type=Path, help='ready portable runtime for partial builds')
     args = parser.parse_args()
-    args.components = ['desktop', 'core', 'modules', 'extensions'] if args.full else (args.components or ['desktop'])
+    args.components = list(COMPONENTS) if args.full else (args.components or ['desktop'])
     args.portable_flags = ['--full'] if args.full else ['--components', *args.components]
     if args.base is not None:
         args.portable_flags += ['--base', str(args.base.resolve())]
@@ -211,12 +214,11 @@ def main():
         parser.error('jobs/runs must be positive; interval must be finite and positive')
     args.output = args.output.resolve()
     args.core_source = args.core_source.resolve()
-    sys.path.insert(0, str(args.core_source / 'examples/performance/common'))
-    sys.path.insert(0, str(ROOT / 'scripts'))
+    sys.path.insert(1, str(args.core_source / 'examples/performance/common'))
     sampler = sampler_record(args.core_source)
     args.output.mkdir(parents=True, exist_ok=False)
     from sources import resolve
-    keys = {'core': 'harness', 'modules': 'modules', 'extensions': 'extensions'}
+    keys = {component: key for key, component in PINNED_COMPONENTS.items()}
     sources = {name: resolve(keys[name]) for name in args.components if name != 'desktop'}
     if 'desktop' in args.components:
         sources['desktop'] = ROOT
@@ -226,7 +228,7 @@ def main():
     if 'modules' in sources and 'core' not in sources:
         # Portable copies the hook SDK from Core even on modules-only updates.
         # This source is read-only: it is not a Cargo graph for this build.
-        source_revisions['core'] = revision(resolve('harness'))
+        source_revisions['core'] = revision(resolve(keys['core']))
     args.source_revisions = source_revisions
     record = {
         'process_sampler': sampler,

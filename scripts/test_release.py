@@ -5,7 +5,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +20,7 @@ from release_symbols import build_id, debug_file
 import release_metadata
 import smoke_portable
 import sources
-from release_metadata import NOTICE_README, VERSION_PATTERN
+from release_metadata import NOTICE_README
 
 
 class ReleaseCommandTests(unittest.TestCase):
@@ -821,10 +820,18 @@ class MetadataTests(unittest.TestCase):
                 self.assertEqual(run.call_count, count)
 
     def test_release_version_rejects_malformed_or_path_like_values(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def version(value):
+            (root / "Cargo.toml").write_text(f'[package]\nversion = "{value}"\n')
+            return release_metadata.version(root)
+
         for value in ("0.1.0-alpha.2", "0.0.0-dev", "1.2.3", "1.0.0-rc-1"):
-            self.assertIsNotNone(re.fullmatch(VERSION_PATTERN, value))
+            self.assertEqual(version(value), value)
         for value in ("../0.1.0", "01.0.0", "0.1", "0.1.0-alpha.02", "0.1.0/escape", "v0.1.0"):
-            self.assertIsNone(re.fullmatch(VERSION_PATTERN, value))
+            with self.assertRaises(SystemExit) as error:
+                version(value)
+            self.assertEqual(str(error.exception), f"Invalid portable version: {value}")
 
     def test_packaged_notices_retain_each_repository_and_vendored_notice(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -867,7 +874,8 @@ class MetadataTests(unittest.TestCase):
             stage = base / "portable"
             native = base / "opentui"
             (native / "licenses").mkdir(parents=True)
-            for name in portable.OPENTUI_NOTICES:
+            from component_names import OPENTUI_NOTICE_NAMES
+            for name in OPENTUI_NOTICE_NAMES:
                 contents = f"notice {name}"
                 (native / "licenses" / name).write_text(contents)
                 expected[f"Proteus-tui/opentui/{name}"] = contents

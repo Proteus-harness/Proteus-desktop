@@ -25,7 +25,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        if self.page == PageId::Catalog && self.catalogs.selected.is_some() {
+        if self.page == PageId::Catalog && self.catalogs.selected().is_some() {
             self.deselect_catalog_entry(cx);
             return;
         }
@@ -71,7 +71,7 @@ impl SettingsView {
         if self.has_unsaved_changes() {
             let text = if self.saving {
                 "Профиль сохраняется: дождитесь завершения"
-            } else if self.catalogs.busy {
+            } else if self.catalogs.busy() {
                 "Операция с пакетом выполняется: дождитесь завершения"
             } else {
                 "Есть несохранённые изменения: сохраните или сбросьте их"

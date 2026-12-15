@@ -90,7 +90,7 @@ struct ProjectCount {
 
 impl ProjectCount {
     fn caption(self) -> String {
-        let count = crate::settings::catalog::plural(self.roots, "чат", "чата", "чатов");
+        let count = crate::ui::format::plural(self.roots, "чат", "чата", "чатов");
         if self.searching {
             format!("В результатах {count}")
         } else if self.has_more {

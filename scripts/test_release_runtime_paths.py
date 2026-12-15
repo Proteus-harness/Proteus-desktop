@@ -39,9 +39,7 @@ def package(base, directory="share/extensions", manifest="extension.json", progr
 
 class ReadyTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_missing_extensions_fail_with_actionable_hint(self):
         with self.assertRaisesRegex(SystemExit, "explicit build"):
@@ -217,27 +215,25 @@ class RunTests(unittest.TestCase):
                                    require_extensions=Mock(), require_modules=Mock())
         with patch.dict(sys.modules, {"sources": self.sources, "runtime_paths": self.runtime}):
             self.runner = load("run")
-        self.prepare = patch.object(self.runner, "prepare_desktop",
-                                    side_effect=lambda root, **options: dict(options["environ"], ZIG="/prepared/zig")).start()
-        self.run = patch.object(self.runner.subprocess, "run").start()
-        self.call = patch.object(self.runner.subprocess, "call", return_value=0).start()
-        self.addCleanup(patch.stopall)
-        patch.dict(os.environ, {"PATH": "/synthetic/bin"}, clear=True).start()
-        # Use a managed redirect so unittest's following tests keep their stderr.
-        self.redirect = contextlib.redirect_stderr(io.StringIO())
-        self.redirect.__enter__()
-        self.addCleanup(self.redirect.__exit__, None, None, None)
+        self.prepare = self.enterContext(patch.object(
+            self.runner, "prepare_desktop",
+            side_effect=lambda root, **options: dict(options["environ"], ZIG="/prepared/zig"),
+        ))
+        self.subprocess_run = self.enterContext(patch.object(self.runner.subprocess, "run"))
+        self.call = self.enterContext(patch.object(self.runner.subprocess, "call", return_value=0))
+        self.enterContext(patch.dict(os.environ, {"PATH": "/synthetic/bin"}, clear=True))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def test_import_has_no_execution(self):
         self.prepare.assert_not_called()
         self.sources.resolve.assert_not_called()
         self.runtime.require_extensions.assert_not_called()
-        self.run.assert_not_called()
+        self.subprocess_run.assert_not_called()
         self.call.assert_not_called()
 
     def test_default_builds_desktop_only_with_ready_runtime(self):
         self.assertEqual(self.runner.main(["/workspace", "--config", "profile"]), 0)
-        self.run.assert_not_called()
+        self.subprocess_run.assert_not_called()
         self.sources.resolve.assert_not_called()
         base = Path("/synthetic/desktop/build/Proteus-Forge")
         self.runtime.require_modules.assert_called_once_with(
@@ -287,13 +283,13 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.runtime.require_extensions.call_args.args[0], Path("/custom/extensions"))
         self.runner.main(["--build-extensions", "--base", "/ready", "/workspace"])
         self.sources.resolve.assert_called_once_with("extensions")
-        self.run.assert_called_once()
+        self.subprocess_run.assert_called_once()
         self.assertEqual(self.call.call_args.kwargs["env"]["PROTEUS_EXTENSIONS_DIR"], "/synthetic/extensions/packages")
 
     def test_version_does_not_drop_an_explicit_extension_build(self):
         self.runner.main(["--build-extensions", "--version"])
         self.sources.resolve.assert_called_once_with("extensions")
-        self.run.assert_called_once()
+        self.subprocess_run.assert_called_once()
         self.assertEqual(self.call.call_args.args[0][-2:], ["--", "--version"])
 
     def test_missing_ready_runtime_never_runs_cargo(self):
@@ -301,7 +297,7 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "ready backend"):
             self.runner.main([])
         self.call.assert_not_called()
-        self.run.assert_not_called()
+        self.subprocess_run.assert_not_called()
         self.runtime.require_extensions.assert_not_called()
         self.prepare.assert_not_called()
 
@@ -310,7 +306,7 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "missing extension"):
             self.runner.main([])
         self.call.assert_not_called()
-        self.run.assert_not_called()
+        self.subprocess_run.assert_not_called()
         self.prepare.assert_not_called()
 
     def test_toolchain_failure_never_runs_cargo(self):
@@ -323,7 +319,7 @@ class RunTests(unittest.TestCase):
         args = ["/workspace", "--build", "--bas=/other", "--config", "profile"]
         self.assertEqual(self.runner.main(args), 0)
         self.sources.resolve.assert_not_called()
-        self.run.assert_not_called()
+        self.subprocess_run.assert_not_called()
         self.runtime.require_extensions.assert_called_once()
         self.assertEqual(self.runtime.require_extensions.call_args.args[0],
                          Path("/synthetic/desktop/build/Proteus-Forge/share/extensions"))
@@ -343,9 +339,8 @@ class RunCliTests(unittest.TestCase):
     def setUpClass(cls):
         # These sources are read-only. All manifests, traces, PATH and HOME
         # used at runtime remain private to each test case.
-        temporary = tempfile.TemporaryDirectory(prefix="proteus launcher ")
-        cls.addClassCleanup(temporary.cleanup)
-        native = Path(temporary.name) / "desktop"
+        temporary = cls.enterClassContext(tempfile.TemporaryDirectory(prefix="proteus launcher "))
+        native = Path(temporary) / "desktop"
         scripts = native / "scripts"
         scripts.mkdir(parents=True)
         for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
@@ -360,9 +355,7 @@ class RunCliTests(unittest.TestCase):
         cls.protocol = runtime.desktop_compatibility(native)["desktop_protocol"]
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="proteus runner ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="proteus runner ")))
         self.base = self.root / "base"
         self.trace = self.root / "cargo.txt"
         self.commands = self.root / "commands"

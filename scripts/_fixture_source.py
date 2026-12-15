@@ -48,9 +48,16 @@ def stub_module(name, **attributes):
     return value
 
 
-def portable_fixture(load, prefix, forbidden, *, require_node, **extra_metadata):
+def portable_fixture(scripts, prefix, forbidden, *, require_node, check_origin=False, **extra_metadata):
     """Scope the synthetic build boundary to portable.py, never to the surrounding tests."""
-    state = load(prefix + "_state", "portable_state.py")
+    def load(suffix, filename):
+        path = scripts / filename
+        value = load_file(f"{prefix}_{suffix}", path, register=True)
+        if check_origin and Path(value.__file__).resolve() != path:
+            raise AssertionError("Wrong source module")
+        return value
+
+    state = load("state", "portable_state.py")
     replacements = {
         "sources": stub_module("sources", source_resolver=forbidden, copy_tracked=forbidden, run_logged=forbidden),
         "limits": stub_module("limits", limit=forbidden),
@@ -64,5 +71,5 @@ def portable_fixture(load, prefix, forbidden, *, require_node, **extra_metadata)
             version=forbidden, write_manifest=forbidden),
     }
     with patch.dict(sys.modules, replacements):
-        portable = load(prefix + "_portable", "portable.py")
+        portable = load("portable", "portable.py")
     return portable, state, replacements

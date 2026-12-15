@@ -230,12 +230,7 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entries = self
-            .codex
-            .as_ref()
-            .and_then(|binding| binding.archive.as_ref())
-            .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
-            .entries();
+        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
         let RenderPass {
             chain: last_chain,
             reply_routes,
@@ -538,12 +533,7 @@ impl Chat {
             return;
         }
         let compact = prefs::visual(cx).view.compact_tools;
-        let entries = self
-            .codex
-            .as_ref()
-            .and_then(|binding| binding.archive.as_ref())
-            .unwrap_or_else(|| self.history.displayed(&self.session.transcript))
-            .entries();
+        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
         let mut patches: Vec<_> = self
             .expanded
             .iter()

@@ -11,8 +11,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import StopSignals, digest, launched_executable, prepare_output, private_environment, stop_native
-from status_demo import delivered, record
+from run import (StopSignals, delivered, digest, launched_executable, prepare_output,
+                 private_environment, record_delivery as record, stop_native)
 
 REVISION = "synthetic-history-v1"
 PAGE = 50

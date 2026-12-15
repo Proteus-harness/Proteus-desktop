@@ -11,8 +11,8 @@ use serde_json::json;
 use super::addons::{mcp_servers, package_contents, package_state, skills, tool_server};
 use super::catalog::{
     CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PackState, PageId, TOOL_SLOT,
-    area_labels, area_page, builtin_page_groups, missing_tools, module_info, pack_summary,
-    page_title, plural, slot_page, slot_pages, slot_title, tool_pack,
+    area_labels, area_page, builtin_page_groups, missing_tools, module_info, ordered_page_slots,
+    pack_summary, page_title, slot_page, slot_title, tool_pack,
 };
 use super::draft::Area;
 use super::{Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text};
@@ -188,6 +188,8 @@ fn tool(name: &str, runtime_managed: bool) -> ConfigBuilderTool {
 #[test]
 fn pages_cover_known_slots_and_append_unknown_ones() {
     let trigger = ConfigField::new("trigger", "Порог", "", ConfigValueSchema::integer(1));
+    let mut later = slot("later", 9, Vec::new());
+    later.responsibility = "Profile slot".into();
     let snapshot = ConfigBuilderSnapshot {
         slots: vec![
             slot(
@@ -195,7 +197,7 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
                 2,
                 vec![module("codex", "workflow", vec![trigger])],
             ),
-            slot("later", 9, Vec::new()),
+            later,
             slot("earlier", 7, Vec::new()),
             slot(POLICY_SLOT, 8, Vec::new()),
             slot(MODEL_SLOT, 4, Vec::new()),
@@ -209,7 +211,7 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
         ],
         ..ConfigBuilderSnapshot::default()
     };
-    let pages = slot_pages(Some(&snapshot));
+    let pages: Vec<_> = ordered_page_slots(Some(&snapshot)).map(slot_page).collect();
     assert_eq!(
         pages,
         [
@@ -235,16 +237,18 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
         slot_page(CONTEXT_PROVIDER_SLOT),
         PageId::Slot("context".into())
     );
+    let page = PageId::Slot("later".into());
+    assert_eq!(super::catalog::page_text(None, &page), ("later", ""));
     assert_eq!(
-        page_title(Some(&snapshot), &PageId::Slot("later".into())),
-        "LATER"
+        super::catalog::page_text(Some(&snapshot), &page),
+        ("LATER", "Profile slot")
     );
     assert_eq!(
         page_title(Some(&snapshot), &slot_page("session_storage")),
         "Хранилище чатов"
     );
     assert_eq!(slot_title(&snapshot, "session_storage"), "Session Storage");
-    let during_load = slot_pages(None);
+    let during_load: Vec<_> = ordered_page_slots(None).map(slot_page).collect();
     assert!(during_load.contains(&slot_page("session_storage")));
     assert!(pages.starts_with(&during_load));
     assert!(
@@ -371,8 +375,6 @@ fn pack_switch_leaves_runtime_tools_alone() {
     let summary = pack_summary(&snapshot, &draft, &repeated);
     assert_eq!(summary.state, PackState::On);
     assert_eq!(summary.switchable, ["removed_tool", "grep", "removed_tool"]);
-    assert_eq!(plural(3, "пакет", "пакета", "пакетов"), "3 пакета");
-    assert_eq!(plural(11, "пакет", "пакета", "пакетов"), "11 пакетов");
 }
 
 fn addons_snapshot() -> AppAddonsSnapshot {
@@ -618,5 +620,8 @@ fn canonical_pack_uses_the_owner_and_keeps_unplaced_and_missing_tools() {
     assert!(tool_pack(&snapshot, "missing").is_none());
     let mut draft = Draft::default();
     draft.set_tool("missing", true);
-    assert_eq!(missing_tools(&snapshot, &draft), ["missing"]);
+    assert_eq!(
+        missing_tools(&snapshot, &draft).collect::<Vec<_>>(),
+        ["missing"]
+    );
 }

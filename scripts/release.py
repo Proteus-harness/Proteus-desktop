@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Pinned-source Linux release preparation; publication belongs to the tag workflow."""
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -16,7 +15,7 @@ from pathlib import Path
 import package_record
 from cargo_binary import build_binary
 from component_names import PINNED_COMPONENTS, SOURCE_NAMES
-from package_publication import publish, update_lock
+from package_publication import publish, staged_file, update_lock
 from portable_tui import prepare_tui
 from release_archive import linux_archive_stem, normalize_member, open_archive
 from release_metadata import manifest, package_version, version, worktree_status
@@ -207,10 +206,9 @@ def component_roots(source):
 def source_archive(roots, destination, records):
     """Package one validated Git export at a time, without staging all sources at once."""
     with (tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary,
-          tempfile.TemporaryDirectory(dir=destination.parent, prefix=".source-archive.") as output):
+          staged_file(destination, destination.parent, prefix=".source-archive.") as staged):
         exported = Path(temporary) / "sources"
         exported.mkdir()
-        staged = Path(output) / destination.name
         with open_archive(staged) as archive:
             archive.add(exported, arcname="sources", recursive=False, filter=source_tar_member)
             # Match tarfile's recursive lexical order, regardless of source map order.
@@ -223,8 +221,6 @@ def source_archive(roots, destination, records):
                 # look up old headers or link to inodes in the removed directory.
                 archive.members.clear()
                 archive.inodes.clear()
-        # A failing later export or archive close leaves any previous output intact.
-        os.replace(staged, destination)
 
 
 def symbol_archive(debug_root, destination, symbols):
@@ -255,7 +251,7 @@ def assets():
     binary_archive = BUILD / f"{bundle}.tar.gz"
     if not binary_archive.is_file():
         raise SystemExit("Build the release portable with scripts/portable.py --full first")
-    smoke = BUILD / "verification/release-smoke.json"
+    smoke = BUILD / package_record.SMOKE_REPORT
     if not smoke.is_file():
         raise SystemExit("Run scripts/smoke_portable.py before packaging release assets")
     smoke_bytes = smoke.read_bytes()
@@ -268,8 +264,8 @@ def assets():
     summary_digest = smoke_record.get("license_summary_sha256")
     if not isinstance(summary_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", summary_digest):
         raise SystemExit("Portable smoke evidence has no valid license summary SHA-256; rerun release smoke")
-    summary_bytes = (portable / "share/licenses/README.txt").read_bytes()
-    if hashlib.sha256(summary_bytes).hexdigest() != summary_digest:
+    summary_bytes, actual_digest = package_record.read_license_summary(portable)
+    if actual_digest != summary_digest:
         raise SystemExit("License summary differs from the successfully relocated archive")
     debug_root = (BUILD / "debug").resolve()
     symbols = release_symbol_files(smoke_record.get("elf_build_ids"), debug_root)

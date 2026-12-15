@@ -15,9 +15,9 @@ use super::SettingsView;
 use super::widgets::changed_dot;
 use crate::declarative::manifest::Installed;
 use crate::settings::catalog::{
-    PageId, SESSION_STORAGE_SLOT, area_page, builtin_page_groups, page_description, page_title,
-    slot_page,
+    PageId, SESSION_STORAGE_SLOT, area_page, builtin_page_groups, page_text, slot_page,
 };
+use crate::ui::divider;
 use crate::ui::extensions;
 use crate::ui::fade::faded;
 use crate::ui::kit;
@@ -25,7 +25,6 @@ use crate::ui::kit::Hint as _;
 use crate::ui::kit::Pressable as _;
 use crate::ui::prefs;
 use crate::ui::workspace::SidebarDrag;
-use crate::ui::{divider, drag};
 
 pub(super) fn page_icon(page: &PageId) -> Icon {
     Icon::new(page_icon_name(page))
@@ -69,8 +68,8 @@ impl NavSource {
     fn parts(self, snapshot: Option<&ConfigBuilderSnapshot>) -> (PageId, String, String, Lucide) {
         match self {
             Self::Builtin(page) => {
-                let title = page_title(snapshot, &page);
-                let description = page_description(snapshot, &page);
+                let (title, description) = page_text(snapshot, &page);
+                let (title, description) = (title.to_owned(), description.to_owned());
                 let icon = page_icon_name(&page);
                 (page, title, description, icon)
             }
@@ -130,22 +129,13 @@ impl SettingsView {
             .workspace
             .read_with(cx, |workspace, cx| workspace.sidebar_width(cx))
             .unwrap_or_else(|_| prefs::scaled(prefs::visual(cx).sidebar.width));
-        let name = SharedString::from("settings-sidebar-edge");
         let seam = divider::ResizeSeam::vertical(cx.theme().radius_lg, px(0.)).quiet();
-        let grip = seam
-            .grip(name.clone(), cx)
-            .on_drag(SidebarDrag, move |drag, _, _, cx| {
-                drag::start(name.clone(), cx);
-                cx.new(|_| drag.clone())
-            })
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    let _ = this
-                        .workspace
-                        .update(cx, |workspace, cx| workspace.reset_sidebar_resize(cx));
-                    cx.notify();
-                }
-            }));
+        let grip = SidebarDrag::grip(seam, "settings-sidebar-edge", cx, |this, cx| {
+            let _ = this
+                .workspace
+                .update(cx, |workspace, cx| workspace.reset_sidebar_resize(cx));
+            cx.notify();
+        });
         let theme = cx.theme();
         let snapshot = self.snapshot();
         let item = |source: NavSource, changed: &HashSet<PageId>| {
@@ -372,7 +362,7 @@ fn builtin_navigation_uses_the_page_headings_and_hints() {
     for (_, pages) in builtin_page_groups(None) {
         for page in pages {
             let (page, label, hint, _) = NavSource::Builtin(page).parts(None);
-            assert_eq!(label, page_title(None, &page));
+            assert_eq!(label, crate::settings::catalog::page_title(None, &page));
             assert!(!hint.trim().is_empty(), "missing hint for {page:?}");
         }
     }

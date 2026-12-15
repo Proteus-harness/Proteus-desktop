@@ -24,6 +24,14 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether catalog operations and installation receipts belong to one profile.
+    pub(crate) fn in_profile(self) -> bool {
+        match self {
+            Self::ProcessModule | Self::AgentPlugin | Self::McpServer => true,
+            Self::ClientExtension | Self::Skill => false,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::ProcessModule => "Модуль",

@@ -5,7 +5,6 @@ import importlib.util
 import os
 from pathlib import Path
 import secrets
-import sys
 import time
 
 from fixture import ImageFixture, TRANSPORT, corpus, validate
@@ -13,11 +12,9 @@ from fixture import ImageFixture, TRANSPORT, corpus, validate
 HERE = Path(__file__).resolve().parent
 STREAM = HERE.parent / "native-stream"
 # Reuse the existing launch/provenance/owned-group teardown helpers.
-sys.path.insert(0, str(STREAM))
 spec = importlib.util.spec_from_file_location("native_images_launch_helpers", STREAM / "run.py")
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
-sys.path.pop(0)
 save, digest = helpers.save, helpers.digest
 SAMPLER = HERE.parents[3] / "Proteus-core/examples/performance/common/proc_sampler.py"
 

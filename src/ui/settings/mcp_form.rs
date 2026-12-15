@@ -9,12 +9,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
 
-use super::SettingsView;
-use super::mcp::mcp_advanced_key;
 use super::widgets::{
     Fit, MenuOption, changed_dot, described, disclosure, field_row, hashed_id, nested,
     nested_group, select_menu,
 };
+use super::{SettingsView, spot};
 use crate::settings::mcp::{McpProblem, McpText, SAFETY_TITLES, mcp_text, safety_title};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
@@ -87,10 +86,6 @@ pub(super) fn describe_field(field: McpText) -> (&'static str, &'static str, &'s
 pub(super) const SAFETY: (&str, &str) = ("Безопасность", "safety");
 pub(super) const PARALLEL: (&str, &str) = ("Параллельные вызовы", "supports_parallel_tool_calls");
 
-pub(super) fn field_spot(server: &str, key: &str) -> String {
-    format!("mcp-field:{server:?}:{key}")
-}
-
 fn is_short(field: McpText) -> bool {
     matches!(field, McpText::TimeoutMs | McpText::MaxResponseBytes)
 }
@@ -143,7 +138,7 @@ impl SettingsView {
         let mut rows: Vec<AnyElement> = MAIN.into_iter().map(&text_row).collect();
         rows.push(self.mcp_safety_row(ix, server, saved, cx));
 
-        let key = mcp_advanced_key(&server.name);
+        let key = spot::mcp_advanced(&server.name);
         let changed = saved.is_some_and(|saved| {
             saved.supports_parallel_tool_calls != server.supports_parallel_tool_calls
                 || ADVANCED
@@ -241,7 +236,7 @@ impl SettingsView {
             cx,
         );
         self.spotted(
-            &field_spot(&server.name, key),
+            &spot::mcp_field(&server.name, key),
             field_row(title, control, fit),
             cx,
         )
@@ -284,7 +279,7 @@ impl SettingsView {
             cx,
         );
         self.spotted(
-            &field_spot(&server.name, SAFETY.1),
+            &spot::mcp_field(&server.name, SAFETY.1),
             field_row(title, menu, Fit::Fixed),
             cx,
         )
@@ -315,7 +310,7 @@ impl SettingsView {
             cx,
         );
         self.spotted(
-            &field_spot(&server.name, PARALLEL.1),
+            &spot::mcp_field(&server.name, PARALLEL.1),
             field_row(title, switch, Fit::Fixed),
             cx,
         )

@@ -21,6 +21,16 @@ use crate::ui::kit;
 #[path = "audit_tests/field_edits.rs"]
 mod audit_tests;
 
+pub(super) fn label(id: ElementId, path: &FieldPath, field: &ConfigField, cx: &App) -> AnyElement {
+    described(
+        id,
+        field.title.clone().into(),
+        Some(field.description.clone().into()),
+        Some(path.dotted().into()),
+        cx,
+    )
+}
+
 /// Retained handlers share the address, not a copy of the draft or schema.
 struct FieldSpec {
     path: FieldPath,
@@ -218,13 +228,7 @@ impl SettingsView {
             .min_w_0()
             .gap_1()
             .items_center()
-            .child(described(
-                hashed_id("title", path),
-                field.title.clone().into(),
-                Some(field.description.clone().into()),
-                Some(path.dotted().into()),
-                cx,
-            ))
+            .child(label(hashed_id("title", path), path, field, cx))
             .children(reset)
             .children(missing)
             .when(changed, |title| title.child(changed_dot(cx)));

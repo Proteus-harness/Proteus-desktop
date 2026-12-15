@@ -1,7 +1,7 @@
 use super::*;
 use crate::settings::mcp::McpText;
 use crate::settings::reconcile::CatalogChange;
-use crate::ui::settings::save::ProfileChange;
+use crate::ui::settings::{catalog::Operation, save::ProfileChange};
 use gpui_kit::component::input::InputEvent;
 use serde_json::json;
 
@@ -47,7 +47,7 @@ fn delayed_catalog_install_and_remove_preserve_late_edits_through_next_save() {
                 before: view.baseline.addons.clone(),
                 replacement: None,
             };
-            view.catalogs.busy = true;
+            view.catalogs.operation = Some(Operation::Global);
             // This edit happens after dispatch and before the delayed response.
             view.update_draft(cx, |draft| {
                 draft.set_tool("late-tool", true);
@@ -61,7 +61,7 @@ fn delayed_catalog_install_and_remove_preserve_late_edits_through_next_save() {
                 "done",
                 cx,
             );
-            assert!(!view.catalogs.busy);
+            assert!(view.catalogs.operation.is_none());
             assert!(view.dirty());
             assert!(view.draft.tools.contains("late-tool"));
             let next = view.draft.changes(&view.baseline);
@@ -108,7 +108,7 @@ fn catalog_failure_keeps_the_draft_and_receipt_retry_acknowledges_only_success()
             replacement: None,
         };
         let revision = view.edit_revision;
-        view.catalogs.busy = true;
+        view.catalogs.operation = Some(Operation::Global);
         view.update_draft(cx, |draft| draft.set_tool("late-tool", true));
         view.finish_catalog_profile_write(
             Err(anyhow::anyhow!("synthetic validation error")),
@@ -118,7 +118,7 @@ fn catalog_failure_keeps_the_draft_and_receipt_retry_acknowledges_only_success()
             "done",
             cx,
         );
-        assert!(!view.catalogs.busy);
+        assert!(view.catalogs.operation.is_none());
         assert!(view.baseline.tools.is_empty());
         assert!(view.draft.tools.contains("late-tool"));
         assert!(
@@ -132,7 +132,7 @@ fn catalog_failure_keeps_the_draft_and_receipt_retry_acknowledges_only_success()
         view.discard(cx);
         let receipts = std::rc::Rc::new(std::cell::Cell::new(0));
         let kept = receipts.clone();
-        view.catalogs.busy = true;
+        view.catalogs.operation = Some(Operation::Global);
         view.finish_catalog_profile_write(
             Ok(with_addons(
                 json!({"addons":{"plugins":[{"path":"catalog"}]},"mcp_servers":[]}),
@@ -156,7 +156,7 @@ fn pending_catalog_mutation_keeps_clean_settings_open() {
     view.update(&mut cx, |view, cx| {
         view.accept(snapshot("initial"));
         assert!(!view.dirty());
-        view.catalogs.busy = true;
+        view.catalogs.operation = Some(Operation::Global);
         assert!(!view.check_close(cx));
         assert!(
             view.feedback
@@ -165,7 +165,7 @@ fn pending_catalog_mutation_keeps_clean_settings_open() {
                 .text
                 .contains("Операция с пакетом")
         );
-        view.catalogs.busy = false;
+        view.catalogs.operation = None;
         assert!(view.check_close(cx));
     });
 }
@@ -219,7 +219,7 @@ fn catalog_removal_rebinds_retained_mcp_editor_and_reports_raw_overlap() {
                 before: view.baseline.addons.clone(),
                 replacement: None,
             };
-            view.open.insert(super::super::mcp::mcp_key("keep"));
+            view.open.insert(super::super::spot::mcp("keep"));
             view.prepare_mcp_forms(window, cx);
             let super::super::editors::TextInput::Line(input) =
                 view.editors.mcp[&1].inputs[&McpText::TimeoutMs].clone()
@@ -308,9 +308,9 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
                     before: view.baseline.addons.clone(),
                     replacement: None,
                 };
-                view.catalogs.busy = true;
+                view.catalogs.operation = Some(Operation::Global);
                 for name in ["a", "b"] {
-                    view.open.insert(super::super::mcp::mcp_key(name));
+                    view.open.insert(super::super::spot::mcp(name));
                 }
                 view.prepare_mcp_forms(window, cx);
                 let super::super::editors::TextInput::Line(name) =
@@ -400,7 +400,7 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
 #[::core::prelude::v1::test]
 fn removing_one_mcp_server_keeps_its_neighbors_raw_editors_and_callbacks() {
     use super::super::editors::TextInput;
-    use super::super::mcp::mcp_key;
+    use super::super::spot;
 
     let mut cx = context();
     let (window, view) = view(&mut cx);
@@ -410,7 +410,7 @@ fn removing_one_mcp_server_keeps_its_neighbors_raw_editors_and_callbacks() {
                 {"name":"head","command":"one"},
                 {"name":"drop","command":"same"}, {"name":"keep","command":"same"}]})));
             for name in ["head", "drop", "keep"] {
-                view.open.insert(mcp_key(name));
+                view.open.insert(spot::mcp(name));
             }
             view.prepare_mcp_forms(window, cx);
             // Equal parsed rows are reachable while editing names; their

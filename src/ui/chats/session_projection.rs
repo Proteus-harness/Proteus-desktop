@@ -22,11 +22,7 @@ pub(in crate::ui) fn state(
     session::State {
         connected: session.connected,
         config: session.config.clone(),
-        context: session.context.map(|context| session::Context {
-            used: context.used,
-            max: context.max,
-            trigger: context.trigger,
-        }),
+        context: session.context,
         execution: session.execution.clone(),
         pending: session.pending.clone(),
         activity,

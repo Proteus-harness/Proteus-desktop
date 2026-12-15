@@ -1,5 +1,5 @@
 //! Project Ghostty's visible viewport into the existing GPUI run contract.
-use crate::screen::{Base, Run, Screen, Style};
+use crate::screen::{Base, Run, Screen, Style, push_cell, trim};
 use anyhow::Result;
 use ghostty_vt::Terminal;
 use ghostty_vt::render::{CellIterator, RenderState, RowIterator};
@@ -63,18 +63,7 @@ pub(super) fn snapshot(
                 text.clear();
                 text.extend(std::iter::repeat_n(' ', width));
             }
-            match out.last_mut() {
-                Some(run) if run.style == style && run.column + run.width == x => {
-                    run.text.push_str(&text);
-                    run.width += width;
-                }
-                _ => out.push(Run {
-                    column: x,
-                    width,
-                    text: text.clone(),
-                    style,
-                }),
-            }
+            push_cell(out, x, width, style, text.len(), |dst| dst.push_str(&text));
             x += 1; // The following wide spacer occupies the second column.
         }
         trim(out);
@@ -101,19 +90,4 @@ pub(super) fn snapshot(
 
 fn rgb(v: RgbColor) -> [u8; 3] {
     [v.r, v.g, v.b]
-}
-fn trim(row: &mut Vec<Run>) {
-    while let Some(run) = row.last_mut() {
-        if run.style.background.is_some() || run.style.underline || run.style.strike {
-            break;
-        }
-        let kept = run.text.trim_end_matches(' ').len();
-        if kept > 0 {
-            let dropped = run.text.len() - kept;
-            run.text.truncate(kept);
-            run.width -= dropped;
-            break;
-        }
-        row.pop();
-    }
 }

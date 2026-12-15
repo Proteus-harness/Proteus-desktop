@@ -18,8 +18,8 @@ use super::super::{
 use super::items::{Item, KINDS, OVERVIEW_ROWS, Overview, kind_filter, kind_icon};
 use super::{Scope, Show};
 use crate::catalog::{Source, schema::Catalog};
-use crate::settings::catalog::plural;
 use crate::ui::fade::faded;
+use crate::ui::format::plural;
 use crate::ui::kit::{self, Pressable as _};
 use crate::ui::prefs;
 

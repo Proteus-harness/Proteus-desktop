@@ -397,7 +397,7 @@ mod tests {
         symlink(&project, root.path().join("link")).unwrap();
 
         let desktop = chats(&project, true);
-        let known = desktop.catalog.lock().unwrap().identify(&project);
+        let known = desktop.catalog.lock().unwrap().identify(&project, None);
         let page = desktop.folders(None).unwrap();
         assert!(page.current.is_none() && !page.truncated);
         assert_eq!(page.folders.len(), 2);
@@ -424,7 +424,7 @@ mod tests {
         assert!(!remote.supports_folders());
         assert!(matches!(remote.folders(None), Err(Error::Unsupported)));
         assert_eq!(remote.select_project(child), Err(Error::NotFound));
-        let existing = remote.catalog.lock().unwrap().identify(&project);
+        let existing = remote.catalog.lock().unwrap().identify(&project, None);
         assert_eq!(remote.select_project(existing).unwrap(), project);
 
         // A path that is no longer the advertised directory is not reopened.
@@ -445,7 +445,7 @@ mod tests {
         let remote = chats(root.path(), false);
         assert!(desktop.supports_create_project());
         assert!(!remote.supports_create_project());
-        let parent = desktop.catalog.lock().unwrap().identify(root.path());
+        let parent = desktop.catalog.lock().unwrap().identify(root.path(), None);
         let create = |name| desktop.create_folder(parent, name, || Ok(()));
         assert_eq!(
             remote.create_folder(parent, "project", || Ok(())),
@@ -487,7 +487,7 @@ mod tests {
         let old = root.path().join("old");
         fs::create_dir(&project).unwrap();
         let desktop = chats(&project, true);
-        let parent = desktop.catalog.lock().unwrap().identify(&project);
+        let parent = desktop.catalog.lock().unwrap().identify(&project, None);
         desktop.folders(Some(parent)).unwrap();
         fs::rename(&project, &old).unwrap();
         symlink(&old, &project).unwrap();
@@ -529,7 +529,7 @@ mod tests {
             fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
         }
         let desktop = chats(&left, true);
-        desktop.catalog.lock().unwrap().identify(&right);
+        desktop.catalog.lock().unwrap().identify(&right, None);
         let subtitles = || {
             let mut names = desktop
                 .folders(None)
@@ -563,7 +563,7 @@ mod tests {
         let hidden = root.path().join(".hidden");
         fs::create_dir(&hidden).unwrap();
         let desktop = chats(&hidden, true);
-        let known = desktop.catalog.lock().unwrap().identify(&hidden);
+        let known = desktop.catalog.lock().unwrap().identify(&hidden, None);
         assert!(desktop.folders(None).unwrap().folders.is_empty());
         assert!(matches!(desktop.folders(Some(known)), Err(Error::NotFound)));
         assert_eq!(desktop.select_project(known).unwrap(), hidden);
@@ -575,7 +575,7 @@ mod tests {
         let source = root.path().join("other");
         fs::create_dir_all(source.join("child")).unwrap();
         let desktop = chats(&root.path().join("start"), true);
-        let known = desktop.catalog.lock().unwrap().identify(&source);
+        let known = desktop.catalog.lock().unwrap().identify(&source, None);
         let child = id(&desktop.folders(Some(known)).unwrap(), "child");
         desktop.catalog.lock().unwrap().projects.clear();
         assert_eq!(desktop.select_project(child), Err(Error::NotFound));
@@ -586,7 +586,7 @@ mod tests {
     fn large_folders_report_truncation_and_repeated_scans_reuse_handles() {
         let root = container();
         let desktop = chats(root.path(), true);
-        let parent = desktop.catalog.lock().unwrap().identify(root.path());
+        let parent = desktop.catalog.lock().unwrap().identify(root.path(), None);
         for index in 0..=MAX_FOLDERS {
             fs::create_dir(root.path().join(format!("folder-{index}"))).unwrap();
         }
