@@ -13,6 +13,10 @@ the visible tiles need new pixels in this frame. A change outside the
 viewport alone leaves the rendering path unchanged. Hover prediction walks
 the translated hitboxes in reverse order without building a temporary list.
 
+The layout tree keeps up to 1,536 unclaimed list nodes for a return scroll.
+Nodes claimed by the current frame stay outside this limit. The limit counts
+individual layout nodes, so it also covers rows with many child elements.
+
 # Anchoring upward scroll steps
 
 `ListState::scroll_by_anchored` preserves the previous reading position
@@ -53,8 +57,14 @@ therefore invalidates layout rather than reusing a stale track size.
 Desktop uses this for disclosure height: the child stays in the current layout
 tree, so wrapping, nested disclosures and reversal share the same geometry.
 Regressions live in Desktop's `ui::motion::reveal::layout_tests` and exercise
-actual Taffy layout and hidden hitboxes. Standalone upstream tests still require
-development fixtures absent from the published vendor package.
+actual Taffy layout and hidden hitboxes.
+
+# Running GPUI tests
+
+From the Desktop directory, run `python3 scripts/test_vendor.py gpui-fast --full`.
+The measurement and font fixtures use the current element and glyph APIs.
+The JPEG test builds a small orientation fixture in memory because the
+published package omits the examples directory.
 
 # Measurement history after invalidation
 

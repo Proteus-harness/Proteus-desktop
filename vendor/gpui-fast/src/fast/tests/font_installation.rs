@@ -64,9 +64,13 @@ impl PlatformTextSystem for InstallingFonts {
         let mut line = NoopTextSystem.layout_line(text, size, runs);
         if self.0.load(Ordering::Relaxed) {
             line.width *= 1.5;
-            for glyph in line.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-                glyph.position.x *= 1.5;
-                glyph.id.0 += 10;
+            for run in &mut line.runs {
+                let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                for glyph in &mut glyphs {
+                    glyph.position.x *= 1.5;
+                    glyph.id.0 += 10;
+                }
+                run.glyphs = crate::ShapedGlyphs::from_vec(glyphs);
             }
         }
         line
@@ -76,13 +80,6 @@ impl PlatformTextSystem for InstallingFonts {
 /// Delegates the actual StyledText lifecycle while retaining the element, as
 /// rich-text callers do. The second test path constructs fresh text each frame.
 struct BorrowedText(Rc<RefCell<StyledText>>);
-
-impl IntoElement for BorrowedText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for BorrowedText {
     type RequestLayoutState = ();

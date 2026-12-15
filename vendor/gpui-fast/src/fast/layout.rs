@@ -111,7 +111,9 @@ const LIST_ROW_NODE_LINGER_FRAMES: u64 = 240;
 /// tree's storage grows to hold, each doubling a reallocation inside one
 /// frame's layout. The rows last laid out, those a layer shows and those
 /// around them, are the ones a repaint or a scroll back asks for again.
-pub(crate) const LIST_ROW_NODE_LINGER_MAX: usize = 8192;
+/// Leave room for active views and newly entering rows before the tree
+/// grows another allocation. The limit applies to unclaimed nodes only.
+pub(crate) const LIST_ROW_NODE_LINGER_MAX: usize = 1536;
 
 /// The age below which unclaimed row nodes are kept in `frame`: at most
 /// [`LIST_ROW_NODE_LINGER_FRAMES`], and less while keeping every node that

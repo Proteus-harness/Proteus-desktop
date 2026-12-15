@@ -3823,10 +3823,20 @@ mod image_tests {
 
     #[test]
     fn test_image_to_image_data_applies_exif_orientation() {
-        let image = Image::from_bytes(
-            ImageFormat::Jpeg,
-            include_bytes!("../examples/image/exif-orientation-rotate-180.jpg").to_vec(),
-        );
+        use ::image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
+
+        // The published crate omits examples. Encode two black and white
+        // halves with one little-endian TIFF orientation entry (3 = 180°).
+        let mut pixels = [0u8; 16 * 32];
+        pixels[16 * 16..].fill(255);
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut jpeg);
+        let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x03\0\0\0\0\0\0\0";
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder
+            .write_image(&pixels, 16, 32, ExtendedColorType::L8)
+            .unwrap();
+        let image = Image::from_bytes(ImageFormat::Jpeg, jpeg);
 
         let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
 

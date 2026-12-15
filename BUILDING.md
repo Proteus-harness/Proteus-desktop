@@ -166,6 +166,13 @@ python3 scripts/check_licenses.py
 `renderer_tests` и `ui::theme`. Проверки кода в `vendor/` запускает
 `scripts/test_vendor.py`. Ограничения указаны в `PROTEUS-PATCHES.md` каждого крейта.
 
+Прокрутку списков в GPUI и отрисовку на GPU можно проверить отдельно.
+
+```sh
+../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast --filter fast::tests::layers_lists
+../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast-wgpu --full
+```
+
 Для правок документации проверьте ссылки и `git diff --check`. Для UI
 проверьте соответствующее действие в нативном окне на синтетическом чате.
 Установку, ярлык и запуск проверяйте на собранной поставке. Сетевой тест

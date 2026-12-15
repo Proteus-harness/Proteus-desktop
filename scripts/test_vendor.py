@@ -4,6 +4,7 @@
 Examples:
   python3 scripts/test_vendor.py ghostty-vt --full
   python3 scripts/test_vendor.py gpui-base --filter audit
+  python3 scripts/test_vendor.py gpui-fast --filter fast::tests::layers_lists
   python3 scripts/test_vendor.py gpui-fast-wgpu --filter translucent_underline
 
 A full run returns the real test status, including known baseline failures;
@@ -24,6 +25,7 @@ FEATURES = {
     "ghostty-vt": [],
     "gpui-base": ["gpui-fast", "test-support"],
     "gpui-component": ["gpui-fast", "test-support", "tree-sitter"],
+    "gpui-fast": ["test-support"],
     "gpui-fast-wgpu": ["test-support"],
 }
 

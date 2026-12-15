@@ -7,9 +7,9 @@ use std::{
 };
 
 use crate::{
-    App, AppContext as _, AvailableSpace, Bounds, Context, Element, ElementId, Entity,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, LayoutStats, ParentElement, Pixels,
-    Render, Size, Style, Styled, TestAppContext, VisualTestContext, Window, div, px, size,
+    App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, LayoutStats, ParentElement, Pixels, Render, Size,
+    Style, Styled, TestAppContext, VisualTestContext, Window, div, px, size,
 };
 
 #[derive(Default)]
@@ -30,13 +30,6 @@ fn flow_size(width: Pixels, font_size: Pixels, units: f32) -> Size<Pixels> {
         .ceil()
         .max(1.);
     size(width, font_size * rows)
-}
-
-impl IntoElement for FlowLeaf {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for FlowLeaf {
