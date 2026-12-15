@@ -483,7 +483,19 @@ impl WgpuContext {
                 label: Some("gpui_device"),
                 required_features,
                 required_limits,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                // A scrolling viewport can outgrow the first two Vulkan
+                // blocks by only a few tiles. Cap the growth of shared
+                // blocks, leaving large textures eligible for dedicated ones.
+                memory_hints: if cfg!(target_os = "linux")
+                    && adapter.get_info().backend == wgpu::Backend::Vulkan
+                {
+                    const MIB: u64 = 1024 * 1024;
+                    wgpu::MemoryHints::Manual {
+                        suballocated_device_memory_block_size: 8 * MIB..16 * MIB,
+                    }
+                } else {
+                    wgpu::MemoryHints::MemoryUsage
+                },
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
             })

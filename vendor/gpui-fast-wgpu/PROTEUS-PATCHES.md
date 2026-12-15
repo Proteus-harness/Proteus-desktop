@@ -32,3 +32,8 @@ pool. An incoming tile can claim a matching texture before budget accounting.
 The renderer repaints it before use. Clean tiles and visible dirty tiles keep
 their original textures. The GPU regression scrolls three colored tiles in
 both directions with space for two and checks the resulting pixels.
+
+On Linux with Vulkan, shared device allocations start at 8 MiB and grow to
+16 MiB. WGPU 30 derives a 4–8 MiB host allocation range from this setting.
+Large textures may receive dedicated allocations. The scroll cache budget
+and maximum texture dimensions are unchanged.
