@@ -19,6 +19,17 @@ fn message(role: &str, id: Option<MessageId>, text: &str) -> AppTranscriptMessag
 }
 
 #[test]
+fn saved_workflow_failure_is_a_turn_note_and_preserves_the_raw_message() {
+    let raw =
+        r#"AppServer error: process module "coding.codex_loop": run lost its component: Resource"#;
+    let note = Entry::from_wire(1, message("system", None, raw), Role::System, None);
+    assert!(note.display_text().starts_with("Ответ прервался"));
+    assert_eq!(note.text.as_ref(), raw);
+    let user = Entry::from_wire(2, message("user", None, raw), Role::User, None);
+    assert_eq!(user.display_text(), raw);
+}
+
+#[test]
 fn terminal_binding_is_visible_before_completion_and_survives_snapshot() {
     let thread = Uuid::new_v4();
     let mut transcript = Transcript::default();

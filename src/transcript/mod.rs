@@ -630,17 +630,17 @@ impl Transcript {
 }
 
 impl Entry {
-    /// Core reserves this system-row prefix for a user-initiated stop.
     /// Preserve the raw row for reconciliation, search and diagnostics.
     pub(crate) fn display_text(&self) -> &str {
-        if self.role == Role::System
-            && self.tool.is_none()
-            && self.subagent.is_none()
-            && self.text.starts_with("AppServer canceled: ")
-        {
-            "Ответ остановлен"
-        } else {
-            &self.text
+        if self.role != Role::System || self.tool.is_some() || self.subagent.is_some() {
+            return &self.text;
+        }
+        match self.text.as_ref() {
+            text if text.starts_with("AppServer canceled: ") => "Ответ остановлен",
+            r#"AppServer error: process module "coding.codex_loop": run lost its component: Resource"# => {
+                "Ответ прервался из-за лимита ресурсов. Можно продолжить с места остановки."
+            }
+            text => text,
         }
     }
 
