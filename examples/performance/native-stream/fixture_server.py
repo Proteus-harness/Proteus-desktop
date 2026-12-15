@@ -216,10 +216,15 @@ class Fixture:
         require(h.headers.get("Authorization") == "Bearer " + self.token, "Invalid fixture token")
         parsed = urlsplit(h.path)
         require(not parsed.fragment, "Unexpected URL fragment")
-        query = parse_qs(parsed.query, strict_parsing=True)
+        query = parse_qs(parsed.query, strict_parsing=True, keep_blank_values=True)
         path = parsed.path
         scoped = path in ("/events", "/config", "/config/local", "/context", "/cancel")
-        require(query == ({"session_dir": [self.session]} if scoped else {}),
+        expected = {"session_dir": [self.session]} if scoped else {}
+        if path == "/context" and "view" in query:
+            expected["view"] = ["usage"]
+        if path == "/config" and "catalog" in query:
+            expected["catalog"] = ["active"]
+        require(query == expected,
                 f"Unexpected session query: {path}; keys={sorted(query)}")
         body = None
         if method == "POST":
@@ -262,6 +267,8 @@ class Fixture:
                 output = self.config()
             elif path == "/context":
                 output = self.context()
+                if "view" in query:
+                    output = {"latest_usage": output["latest_usage"]}
             else:
                 raise ValueError("Unexpected GET " + path)
             h.reply(200, output)

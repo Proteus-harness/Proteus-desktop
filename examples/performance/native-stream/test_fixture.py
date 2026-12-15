@@ -103,6 +103,24 @@ class TransportTests(unittest.TestCase):
         caught.exception.close()
         self.assertTrue(any("Invalid fixture token" in error for error in self.fixture.errors))
 
+    def test_scoped_context_and_catalog_queries(self):
+        self.prepare_fixture(serve=True)
+        scope = urlencode({"session_dir": self.fixture.session})
+        with self.request(f"/context?{scope}&view=usage") as response:
+            self.assertEqual(json.load(response), {"latest_usage": None})
+        with self.request(f"/context?{scope}") as response:
+            self.assertIn("history", json.load(response))
+        with self.request(f"/config?{scope}&catalog=active") as response:
+            self.assertEqual(json.load(response), self.fixture.config())
+        self.assertFalse(self.fixture.errors)
+        for path in (f"/context?{scope}&view=other", f"/context?{scope}&view=",
+                     f"/context?{scope}&view=usage&view=usage", "/context?view=usage",
+                     f"/config?{scope}&catalog=unknown", f"/config/local?{scope}&catalog=active"):
+            with self.subTest(path=path), self.assertRaises(HTTPError) as caught:
+                self.request(path)
+            self.assertEqual(caught.exception.code, 400)
+            caught.exception.close()
+
     def test_transport_prohibits_healing(self):
         self.prepare_fixture(serve=False)
         with self.assertRaisesRegex(RuntimeError, "heal"):
