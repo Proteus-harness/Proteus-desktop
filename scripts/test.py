@@ -11,7 +11,7 @@ from limits import limit
 from check_licenses import check
 from runtime_paths import require_extensions
 from desktop_toolchain import cargo_option, prepare_desktop
-from extension_packages import build_dev_packages, source_packages
+from extension_packages import PACKAGES_SUBDIR, build_dev_packages
 
 
 HEADLESS_PACKAGES = {
@@ -131,7 +131,7 @@ def main(args):
         problems = check(extensions)
         if problems:
             raise SystemExit("\n".join(problems))
-        directory = build_dev_packages(extensions, env) if build_extensions else source_packages(extensions)
+        directory = build_dev_packages(extensions, env) if build_extensions else extensions / PACKAGES_SUBDIR
         # The default wire check always targets this Desktop checkout. Explicit
         # scopes may test another manifest, so keep their ready-file check only.
         require_extensions(

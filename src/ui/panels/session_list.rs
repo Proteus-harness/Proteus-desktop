@@ -74,6 +74,15 @@ pub(super) struct LayoutSlot {
     pub focus: Option<FocusHandle>,
 }
 
+impl LayoutSlot {
+    pub(super) fn session(&self) -> Option<&ChatKey> {
+        match &self.id {
+            ItemId::Session(key) => Some(key.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 pub(in crate::ui) struct SessionList {
     // Cancel the filter callbacks with their owning list.
     _filter_events: Subscription,
@@ -82,9 +91,9 @@ pub(in crate::ui) struct SessionList {
     pub search: String,
     /// The row the arrows are on, when they moved.
     pub cursor: Option<ChatKey>,
-    /// All visible navigation targets, including those outside the viewport.
-    shown: Vec<(Rc<ChatKey>, usize)>,
-    /// Index in `shown` of the first direct hit, skipping context-only ancestors.
+    /// Positions of session rows in the current layout, including off-screen rows.
+    session_slots: Vec<usize>,
+    /// Session ordinal of the first direct hit, skipping context-only ancestors.
     first_match: Option<usize>,
     slots: Vec<LayoutSlot>,
     /// A more button clicked at the viewport top. Its new rows belong here
@@ -126,7 +135,7 @@ impl SessionList {
             filter,
             search: String::new(),
             cursor: None,
-            shown: Vec::new(),
+            session_slots: Vec::new(),
             first_match: None,
             slots: Vec::new(),
             more_at_top: None,
@@ -189,7 +198,7 @@ impl SessionList {
     pub(super) fn set_layout(
         &mut self,
         slots: Vec<LayoutSlot>,
-        shown: Vec<(Rc<ChatKey>, usize)>,
+        session_slots: Vec<usize>,
         first_match: Option<usize>,
         window: &Window,
     ) {
@@ -246,11 +255,9 @@ impl SessionList {
                 self.scroll.scroll_to(anchor);
             }
         }
-        // IDs compare by value, but the current items and keyboard targets already
-        // share these Rc keys. Do not keep a previous frame's equal allocations.
         self.slots = slots;
-        self.shown = shown;
-        self.first_match = first_match.filter(|&index| index < self.shown.len());
+        self.session_slots = session_slots;
+        self.first_match = first_match.filter(|&index| index < self.session_slots.len());
     }
 
     fn new_rows_at_more(&mut self, slots: &[LayoutSlot]) -> Option<ListOffset> {
@@ -315,18 +322,25 @@ impl SessionList {
         &self,
         active: impl FnOnce() -> Option<K>,
     ) -> Option<usize> {
-        let at = |key: &ChatKey| self.shown.iter().position(|(row, _)| row.as_ref() == key);
+        let at = |key: &ChatKey| {
+            self.session_slots
+                .iter()
+                .position(|&slot| self.slots[slot].session() == Some(key))
+        };
         self.cursor
             .as_ref()
             .and_then(at)
             .or_else(|| active().and_then(|key| at(key.borrow())))
     }
 
+    fn session_at(&self, ordinal: usize) -> (&ChatKey, usize) {
+        let slot = self.session_slots[ordinal];
+        (self.slots[slot].session().expect("session slot"), slot)
+    }
+
     pub(super) fn visible_cursor(&self, active: Option<&ChatKey>) -> Option<(&ChatKey, usize)> {
-        self.cursor_position(|| active).map(|row| {
-            let (key, slot) = &self.shown[row];
-            (key.as_ref(), *slot)
-        })
+        self.cursor_position(|| active)
+            .map(|row| self.session_at(row))
     }
 
     fn reveal_slot(&self, index: usize) {
@@ -398,8 +412,8 @@ impl Workspace {
     /// A key and actual native list slot for the same visible target.
     fn session_action_target(&self) -> Option<(ChatKey, usize)> {
         let position = self.session_cursor_position()?;
-        let (key, slot) = &self.session_list.shown[position];
-        Some((key.as_ref().clone(), *slot))
+        let (key, slot) = self.session_list.session_at(position);
+        Some((key.clone(), slot))
     }
 
     fn session_cursor_position(&self) -> Option<usize> {
@@ -408,8 +422,8 @@ impl Workspace {
 
     /// Moves the cursor by `offset` rows; `isize::MIN`/`MAX` jump to the ends.
     fn step_session(&mut self, offset: isize, cx: &mut Context<Self>) {
-        let shown = &self.session_list.shown;
-        if shown.is_empty() {
+        let count = self.session_list.session_slots.len();
+        if count == 0 {
             return;
         }
         // Home and End don't depend on the cursor or on the active tab.
@@ -417,14 +431,14 @@ impl Workspace {
             isize::MIN | isize::MAX => None,
             _ => self.session_cursor_position(),
         };
-        let next = cursor_index(shown.len(), current, offset);
+        let next = cursor_index(count, current, offset);
         self.move_session_cursor(next, cx);
     }
 
     fn move_session_cursor(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (dir, slot) = &self.session_list.shown[index];
-        self.session_list.reveal_slot(*slot);
-        self.session_list.cursor = Some(dir.as_ref().clone());
+        let (dir, slot) = self.session_list.session_at(index);
+        self.session_list.reveal_slot(slot);
+        self.session_list.cursor = Some(dir.clone());
         cx.notify();
     }
 
@@ -713,7 +727,7 @@ for line in sys.stdin:
         assert!(cx.debug_bounds("sessions-catalog-retry").is_some());
         workspace.read_with(cx, |ws, _| {
             assert_eq!(ws.session_list.search, "needle");
-            assert_eq!(ws.session_list.shown.len(), 1);
+            assert_eq!(ws.session_list.session_slots.len(), 1);
             assert_eq!(ws.sessions[0].key, ChatKey::Codex("first".into()));
         });
         query(cx, "missing");
@@ -727,7 +741,7 @@ for line in sys.stdin:
         });
         query(cx, "needle");
         workspace.read_with(cx, |ws, _| {
-            assert_eq!(ws.session_list.shown.len(), 2);
+            assert_eq!(ws.session_list.session_slots.len(), 2);
             assert!(ws.chats.is_empty() && ws.notice.is_none());
         });
     }

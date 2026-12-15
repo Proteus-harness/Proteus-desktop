@@ -15,7 +15,7 @@ use super::images::{SentImages, render_sent_images};
 use super::replies::{ReplyRoutes, blank_user_text};
 use super::stamp;
 use super::tool_chain::{chain_reveal_key, nesting, render_chain_header, reveal_rows};
-use super::tool_row::{render_tool, status_icon};
+use super::tool_row::{ToolStatus, render_tool};
 use super::{Chat, ChatEvent};
 use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group};
 use crate::ui::fade::{caption, faded};
@@ -801,10 +801,10 @@ fn render_subagent(
     let theme = cx.theme();
     // Agent lifecycle statuses mapped onto the tool status icons.
     let status = match crate::transcript::subagent::status(lifecycle) {
-        "running" => "running",
-        "completed" | "done" => "done",
-        "errored" | "failed" => "failed",
-        _ => "interrupted",
+        "running" => ToolStatus::Running,
+        "completed" | "done" => ToolStatus::Done,
+        "errored" | "failed" => ToolStatus::Failed,
+        _ => ToolStatus::Interrupted,
     };
     let available = link.is_some();
     let action = if available {
@@ -840,7 +840,7 @@ fn render_subagent(
                 .tone(IconTone::Muted)
                 .into_any_element()
         } else {
-            status_icon(status, connected).into_any_element()
+            status.icon(connected)
         })
         .child(
             div()

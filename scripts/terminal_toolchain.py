@@ -20,6 +20,13 @@ import shutil
 import subprocess
 import tarfile
 
+from package_record import file_sha256
+
+if __package__:
+    from .release_archive import UnindexedTarWriter
+else:
+    from release_archive import UnindexedTarWriter
+
 ZIG_VERSION = "0.17.0"
 ZIG_DISTRIBUTION = f"zig-x86_64-linux-{ZIG_VERSION}"
 ZIG_ARCHIVE = f"{ZIG_DISTRIBUTION}.tar.xz"
@@ -46,11 +53,6 @@ PACKAGES = [
 ]
 
 
-def _archive_sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
 @contextmanager
 def _staged_archive(destination: Path, suffix: str):
     temporary = destination.with_name(destination.name + suffix)
@@ -73,9 +75,9 @@ def download(url: str, destination: Path, sha256: str | None = None) -> str:
         with _staged_archive(destination, ".download") as temporary:
             with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
                 shutil.copyfileobj(response, output)
-            if sha256 and (digest := _archive_sha256(temporary)) != sha256:
+            if sha256 and (digest := file_sha256(temporary)) != sha256:
                 raise RuntimeError(f"{url}: SHA256 mismatch: {digest}")
-    digest = _archive_sha256(destination)
+    digest = file_sha256(destination)
     if sha256 and digest != sha256:
         raise RuntimeError(f"{destination}: SHA256 mismatch: {digest}")
     return digest
@@ -95,18 +97,16 @@ def flatten_archive(source: Path, destination: Path) -> None:
     # This is local input to zig fetch, not the shipped release archive.
     with (_staged_archive(destination, ".partial") as temporary,
           tarfile.open(source) as archive,
-          tarfile.open(temporary, "w:gz", compresslevel=6) as output):
+          UnindexedTarWriter.open(temporary, "w:gz", compresslevel=6) as output):
         while (member := archive.next()) is not None:
-            # Single pass: read regular files by TarInfo and copy links as
-            # headers. Neither side needs an index of previous entries.
+            # Read files by TarInfo and copy links as headers, without lookups.
             archive.members.clear()
             if member.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
                 continue
             parts = PurePosixPath(member.name).parts
             if not parts or ".." in parts or member.name.startswith("/"):
                 raise RuntimeError(f"unsafe source archive entry: {member.name}")
-            if prefix is None:
-                prefix = parts[0]
+            prefix = prefix or parts[0]
             if parts[0] != prefix:
                 raise RuntimeError(f"source archive has multiple roots: {source}")
             if len(parts) == 1:
@@ -114,12 +114,11 @@ def flatten_archive(source: Path, destination: Path) -> None:
             contents = archive.extractfile(member) if member.isfile() else None
             member.name = "/".join(parts[1:])
             output.addfile(member, contents)
-            output.members.clear()
 
 
-def _version(zig: str, environ: dict[str, str]) -> str:
-    return subprocess.run([zig, "version"], env=environ, check=True,
-                          capture_output=True, text=True).stdout.strip()
+def _zig_stdout(zig: str, environ: dict[str, str], *args: str) -> str:
+    return subprocess.run([zig, *args], env=environ, check=True,
+                          capture_output=True, text=True).stdout
 
 
 def fingerprint(path: Path) -> list[int]:
@@ -147,7 +146,7 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
     zig = explicit or shutil.which("zig", path=environment.get("PATH"))
     verified = None
     if zig:
-        if _version(zig, environment) == ZIG_VERSION:
+        if _zig_stdout(zig, environment, "version").strip() == ZIG_VERSION:
             verified = zig
         elif explicit:
             raise RuntimeError(f"ZIG must be version {ZIG_VERSION}: {explicit}")
@@ -171,7 +170,7 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
     zig = str(Path(shutil.which(zig, path=environment.get("PATH")) or zig).resolve())
     # A different absolute invocation can resolve an alias or symlink. It,
     # and any downloaded fallback, still need their own version check.
-    if zig != verified and _version(zig, environment) != ZIG_VERSION:
+    if zig != verified and _zig_stdout(zig, environment, "version").strip() != ZIG_VERSION:
         raise RuntimeError(f"Expected Zig {ZIG_VERSION}: {zig}")
     environment["ZIG"] = zig
     report = tools / "ghostty-toolchain.json"
@@ -190,7 +189,7 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
             return environment
     except (OSError, ValueError, TypeError):
         pass
-    zig_env = subprocess.run([zig, "env"], env=environment, check=True, capture_output=True, text=True).stdout
+    zig_env = _zig_stdout(zig, environment, "env")
     cache_match = re.search(r'\.global_cache_dir\s*=\s*("(?:[^"\\]|\\.)*")', zig_env)
     if not cache_match:
         raise RuntimeError("Zig did not report its global cache directory")
@@ -211,9 +210,7 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
         flat.unlink(missing_ok=True)
         try:
             flatten_archive(archive, flat)
-            fetched = subprocess.run([zig, "fetch", str(flat)], env=environment,
-                                     check=True, capture_output=True, text=True)
-            actual = fetched.stdout.strip()
+            actual = _zig_stdout(zig, environment, "fetch", str(flat)).strip()
             if actual != expected:
                 raise RuntimeError(f"{name}: expected Zig hash {expected}, got {actual}")
         finally:

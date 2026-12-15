@@ -921,6 +921,17 @@ impl Render for DeclarativeView {
     }
 }
 
+enum FocusTarget<'a> {
+    Input(&'a str),
+    Picker { id: &'a str, search: bool },
+    Tree(&'a str),
+    Lanes(&'a str),
+    List(&'a str),
+    Diff(&'a str),
+    Code(&'a str),
+    Terminal(&'a str),
+}
+
 impl DeclarativeView {
     fn first_control(
         &self,
@@ -929,62 +940,28 @@ impl DeclarativeView {
         priority: u8,
         cx: &App,
     ) -> Option<FocusHandle> {
-        let focus = match node {
+        let target = match node {
             Node::Picker {
                 id, search: true, ..
-            } if priority == 3 => self
-                .fields
-                .pickers
-                .get(id)
-                .map(|picker| picker.read(cx).search_focus(cx)),
-            Node::Picker { id, .. } if priority == 0 => self
-                .fields
-                .pickers
-                .get(id)
-                .map(|picker| picker.read(cx).focus(cx)),
-            Node::Tree { id, .. } if priority == 1 => {
-                self.fields.trees.get(id).map(|tree| tree.read(cx).focus())
+            } if priority == 3 => Some(FocusTarget::Picker { id, search: true }),
+            Node::Picker { id, .. } if priority == 0 => {
+                Some(FocusTarget::Picker { id, search: false })
             }
-            Node::Lanes { id, .. } if priority == 1 => self
-                .fields
-                .lanes
-                .get(id)
-                .map(|lanes| lanes.read(cx).focus()),
-            Node::List { id, .. } if priority == 1 => {
-                self.fields.lists.get(id).map(|list| list.read(cx).focus())
+            Node::Tree { id, .. } if priority == 1 => Some(FocusTarget::Tree(id)),
+            Node::Lanes { id, .. } if priority == 1 => Some(FocusTarget::Lanes(id)),
+            Node::List { id, .. } if priority == 1 => Some(FocusTarget::List(id)),
+            Node::Diff { id, .. } if priority == 1 => Some(FocusTarget::Diff(id)),
+            Node::Terminal { id, .. } if priority == 1 => Some(FocusTarget::Terminal(id)),
+            Node::Code { id, .. } if priority == 1 => Some(FocusTarget::Code(id)),
+            Node::Input { id, search, .. }
+                if matches!((*search, priority), (true, 3) | (false, 2)) =>
+            {
+                Some(FocusTarget::Input(id))
             }
-            Node::Diff { id, .. } if priority == 1 => {
-                self.fields.diffs.get(id).map(|diff| diff.read(cx).focus())
-            }
-            Node::Terminal { id, .. } if priority == 1 => self
-                .fields
-                .terminals
-                .get(id)
-                .map(|terminal| terminal.read(cx).focus_handle(cx)),
-            Node::Code { id, .. } if priority == 1 => self
-                .fields
-                .codes
-                .get(id)
-                .and_then(super::fields::Code::editor)
-                .map(|code| code.read(cx).focus_handle(cx)),
-            Node::Input {
-                id, search: true, ..
-            } if priority == 3 => self
-                .fields
-                .inputs
-                .get(id)
-                .map(|input| input.state.focus_handle(cx)),
-            Node::Input {
-                id, search: false, ..
-            } if priority == 2 => self
-                .fields
-                .inputs
-                .get(id)
-                .map(|input| input.state.focus_handle(cx)),
             _ => None,
         };
-        if focus.is_some() {
-            return focus;
+        if let Some(focus) = target.and_then(|target| self.target_focus(target, cx)) {
+            return Some(focus);
         }
         // Only tab choices are keyed by path. Before the first selection
         // skip formatting; afterwards reuse one buffer across siblings.
@@ -1039,40 +1016,56 @@ impl DeclarativeView {
             .find_map(|(i, child)| descend(child, path, format_args!(".{i}")))
     }
 
+    fn target_focus(&self, target: FocusTarget<'_>, cx: &App) -> Option<FocusHandle> {
+        match target {
+            FocusTarget::Input(id) => self
+                .fields
+                .inputs
+                .get(id)
+                .map(|input| input.state.focus_handle(cx)),
+            FocusTarget::Picker { id, search } => self.fields.pickers.get(id).map(|picker| {
+                let picker = picker.read(cx);
+                if search {
+                    picker.search_focus(cx)
+                } else {
+                    picker.focus(cx)
+                }
+            }),
+            FocusTarget::Tree(id) => self.fields.trees.get(id).map(|tree| tree.read(cx).focus()),
+            FocusTarget::Lanes(id) => self
+                .fields
+                .lanes
+                .get(id)
+                .map(|lanes| lanes.read(cx).focus()),
+            FocusTarget::List(id) => self.fields.lists.get(id).map(|list| list.read(cx).focus()),
+            FocusTarget::Diff(id) => self.fields.diffs.get(id).map(|diff| diff.read(cx).focus()),
+            FocusTarget::Code(id) => self
+                .fields
+                .codes
+                .get(id)
+                .and_then(super::fields::Code::editor)
+                .map(|editor| editor.read(cx).focus_handle(cx)),
+            FocusTarget::Terminal(id) => self
+                .fields
+                .terminals
+                .get(id)
+                .map(|terminal| terminal.read(cx).focus_handle(cx)),
+        }
+    }
+
     pub(super) fn focus_control(&self, id: &str, window: &mut Window, cx: &mut App) {
-        let focus = self
-            .fields
-            .inputs
-            .get(id)
-            .map(|input| input.state.focus_handle(cx))
-            .or_else(|| {
-                self.fields
-                    .pickers
-                    .get(id)
-                    .map(|picker| picker.read(cx).focus(cx))
-            })
-            .or_else(|| self.fields.trees.get(id).map(|tree| tree.read(cx).focus()))
-            .or_else(|| {
-                self.fields
-                    .lanes
-                    .get(id)
-                    .map(|lanes| lanes.read(cx).focus())
-            })
-            .or_else(|| self.fields.lists.get(id).map(|list| list.read(cx).focus()))
-            .or_else(|| self.fields.diffs.get(id).map(|diff| diff.read(cx).focus()))
-            .or_else(|| {
-                self.fields
-                    .codes
-                    .get(id)
-                    .and_then(super::fields::Code::editor)
-                    .map(|editor| editor.read(cx).focus_handle(cx))
-            })
-            .or_else(|| {
-                self.fields
-                    .terminals
-                    .get(id)
-                    .map(|terminal| terminal.read(cx).focus_handle(cx))
-            });
+        let focus = [
+            FocusTarget::Input(id),
+            FocusTarget::Picker { id, search: false },
+            FocusTarget::Tree(id),
+            FocusTarget::Lanes(id),
+            FocusTarget::List(id),
+            FocusTarget::Diff(id),
+            FocusTarget::Code(id),
+            FocusTarget::Terminal(id),
+        ]
+        .into_iter()
+        .find_map(|target| self.target_focus(target, cx));
         if let Some(focus) = focus {
             focus.focus(window, cx);
         }

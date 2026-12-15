@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from _fixture_source import portable_fixture
+from _fixture_source import portable_fixture, recorded_text_reads
 
 
 HERE = Path(__file__).resolve().parent
@@ -188,7 +188,7 @@ class PortableSerializationTests(unittest.TestCase):
     def test_archive_failure_preserves_previous_and_cleans_temporary(self):
         portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
-        archive = portable.archive()
+        archive = portable.archive(portable.PORTABLE, packaged_version='fixture')
         archive.chmod(0o640)
         old_bytes = archive.read_bytes()
         (portable.PORTABLE / 'core.txt').write_text('new')
@@ -212,10 +212,10 @@ class PortableSerializationTests(unittest.TestCase):
                            else patch.object(target, name, side_effect=OSError('synthetic archive failure')))
                 with failure:
                     with self.assertRaisesRegex(OSError, 'synthetic archive failure'):
-                        portable.archive()
+                        portable.archive(portable.PORTABLE, packaged_version='fixture')
                 self.assertEqual(archive.read_bytes(), old_bytes)
                 self.assertEqual(list(portable.BUILD.glob(f'.{archive.name}.*')), [])
-        self.assertEqual(portable.archive(), archive)
+        self.assertEqual(portable.archive(portable.PORTABLE, packaged_version='fixture'), archive)
         self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o640)
         with tarfile.open(archive) as saved:
             self.assertEqual(saved.extractfile('Proteus/core.txt').read(), b'new')
@@ -233,7 +233,7 @@ class PortableSerializationTests(unittest.TestCase):
             for path in [portable.PORTABLE, *portable.PORTABLE.rglob('*')]:
                 portable.os.utime(path, (stamp, stamp), follow_symlinks=False)
             with patch('time.time', return_value=stamp):
-                return portable.archive()
+                return portable.archive(portable.PORTABLE, packaged_version='fixture')
 
         first = packed(self.root / 'a', 123456789)
         second = packed(self.root / 'b', 987654321)
@@ -255,7 +255,7 @@ class PortableSerializationTests(unittest.TestCase):
         seed(portable.PORTABLE, 'old')
         reference = portable.BUILD / 'ordinary-created-file'
         reference.write_bytes(b'')
-        archive = portable.archive()
+        archive = portable.archive(portable.PORTABLE, packaged_version='fixture')
         self.assertEqual(stat.S_IMODE(archive.stat().st_mode),
                          stat.S_IMODE(reference.stat().st_mode))
 
@@ -272,17 +272,9 @@ class PortableSerializationTests(unittest.TestCase):
                     (stage / relative).write_text('{"version":"0.1.0-new"}')
 
                 portable.assemble = assemble
-                reads = []
-                real_read_text = Path.read_text
-
-                def read_text(path, *args, **kwargs):
-                    if path.name == relative.name:
-                        reads.append(path)
-                    return real_read_text(path, *args, **kwargs)
-
                 args = {'partial': ['--components', 'core'],
                         'full': ['--full'], 'reuse': ['--reuse-binaries']}[mode]
-                with patch.object(Path, 'read_text', read_text):
+                with recorded_text_reads(lambda path: path.name == relative.name) as reads:
                     portable.main(args)
 
                 if mode != 'full':
@@ -304,7 +296,7 @@ class PortableSerializationTests(unittest.TestCase):
     def test_forge_publishes_to_a_separate_bundle_and_archive(self):
         portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
-        ordinary_archive = portable.archive()
+        ordinary_archive = portable.archive(portable.PORTABLE, packaged_version='fixture')
         with patch.dict(portable.os.environ, {'PROTEUS_FORGE_BINARY': '/fixture/forge'}):
             portable.main(['--forge', '--components', 'core', 'modules', 'extensions',
                            '--base', str(portable.PORTABLE)])

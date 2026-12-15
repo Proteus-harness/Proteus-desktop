@@ -35,7 +35,7 @@ struct Shared<T> {
 }
 
 pub(super) struct Writer<T> {
-    shared: Arc<Shared<T>>,
+    shutdown: Shutdown<T>,
 }
 
 /// A separate handle lets the quit future wait without keeping UI state alive.
@@ -85,29 +85,30 @@ impl<T: Send + Sync + 'static> Writer<T> {
                     let _ = notify.try_send(());
                 }
             })?;
-        Ok((Self { shared }, receiver))
+        let shutdown = Shutdown(shared);
+        Ok((Self { shutdown }, receiver))
     }
 
     pub fn submit(&self, value: Arc<T>) -> Result<u64, &'static str> {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shutdown.0.state.lock().unwrap();
         if state.closing {
             return Err("preferences writer is shutting down");
         }
         state.revision += 1;
         let revision = state.revision;
         state.pending = Some((revision, value));
-        self.shared.changed.notify_one();
+        self.shutdown.0.changed.notify_one();
         Ok(revision)
     }
 
     pub fn completion(&self) -> Option<Completion> {
-        self.shared.state.lock().unwrap().completion.take()
+        self.shutdown.0.state.lock().unwrap().completion.take()
     }
 
     /// Retained by the application independently of a window's owner lifetime.
     /// Capturing this handle does not prevent further edits or retain the UI.
     pub fn shutdown_handle(&self) -> Shutdown<T> {
-        Shutdown(self.shared.clone())
+        Shutdown(self.shutdown.0.clone())
     }
 
     pub fn shutdown(&self) -> Shutdown<T> {
@@ -119,9 +120,7 @@ impl<T: Send + Sync + 'static> Writer<T> {
 
 impl<T> Drop for Writer<T> {
     fn drop(&mut self) {
-        let mut state = self.shared.state.lock().unwrap();
-        state.closing = true;
-        self.shared.changed.notify_one();
+        self.shutdown.begin();
     }
 }
 

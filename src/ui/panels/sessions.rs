@@ -307,19 +307,22 @@ impl Workspace {
         if layout.searching && items.is_empty() && catalog_notice.is_none() {
             items.push(Item::Empty);
         }
-        let mut shown = Vec::new();
+        let mut session_slots = Vec::new();
         let mut slots = Vec::with_capacity(items.len());
-        for (slot, item) in items.iter().enumerate() {
-            if let Item::Session { key, .. } = item {
-                shown.push((key.clone(), slot));
-            }
-            slots.push(LayoutSlot {
+        for item in &items {
+            let slot = LayoutSlot {
                 id: item.id(),
                 focus: None,
-            });
+            };
+            if slot.session().is_some() {
+                session_slots.push(slots.len());
+            }
+            slots.push(slot);
         }
         if let Some(renaming) = &self.renaming
-            && let Some(&(_, slot)) = shown.iter().find(|(key, _)| key.as_ref() == &renaming.key)
+            && let Some(&slot) = session_slots
+                .iter()
+                .find(|&&slot| slots[slot].session() == Some(&renaming.key))
         {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
@@ -328,7 +331,7 @@ impl Workspace {
         let scroll = self.session_list.scroll.clone();
         let overflowing = scroll.max_offset_for_scrollbar().y > px(0.);
         self.session_list
-            .set_layout(slots, shown, first_match, window);
+            .set_layout(slots, session_slots, first_match, window);
         // Highlight the same visible target as the keyboard actions, not a
         // row remembered from before the list was filtered or folded.
         if self.session_list.focus.is_focused(window)

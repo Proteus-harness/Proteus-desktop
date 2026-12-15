@@ -16,31 +16,19 @@ pub(super) struct Setting {
     setting: SessionSetting,
 }
 
-/// A surface command follows that surface, never another surface that happens
-/// to remain in its old window. Context-only commands keep their explicit route.
-fn live_context<'a>(
-    context: &'a str,
-    view: Option<&str>,
-    lookup: impl FnOnce(&str) -> Option<&'a str>,
-) -> Option<&'a str> {
-    match view {
-        Some(view) => lookup(view),
-        None => Some(context),
-    }
-}
-
 impl Setting {
     fn route(&self, runtime: &Runtime) -> Option<(String, Host)> {
-        let context = live_context(&self.context, self.view.as_deref(), |id| {
-            let attached = runtime.views.get(id)?;
+        let (context, host) = if let Some(view) = self.view.as_deref() {
+            let attached = runtime.views.get(view)?;
             attached.view.upgrade()?;
-            Some(attached.context.as_str())
-        })?;
-        let host = match self.view.as_deref() {
-            // During deferred rehost the view already owns its destination
-            // Host, even if that window's Scope has not been installed yet.
-            Some(view) => runtime.host_for(view)?,
-            None => &runtime.scopes.get(context)?.host,
+            // The attachment already has its destination Host during rehost,
+            // even before the destination window's Scope is installed.
+            (attached.context.as_str(), attached.host_in(&runtime.scopes))
+        } else {
+            (
+                self.context.as_str(),
+                &runtime.scopes.get(&self.context)?.host,
+            )
         };
         Some((context.to_owned(), host.clone()))
     }
@@ -173,8 +161,90 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::live_context;
-    use std::collections::HashMap;
+    #[::core::prelude::v1::test]
+    fn queued_and_inflight_settings_follow_the_attached_view_during_rehost() {
+        use super::{Host, Runtime, SessionSetting};
+        use crate::declarative::{manifest, protocol::SurfaceKind};
+        use crate::ui::{extensions::declarative::view::DeclarativeView, workspace::Workspace};
+        use gpui_kit::AppContext as _;
+
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let window = cx.add_empty_window();
+        let (runtime, source, destination, views) = window.update(|window, cx| {
+            let source = cx.new(|cx| Workspace::test_empty(window, cx));
+            let destination = cx.new(|cx| Workspace::test_empty(window, cx));
+            let host = Host::new(source.downgrade(), "fixture");
+            let installed = Box::leak(Box::new(manifest::Installed {
+                dir: "/synthetic".into(),
+                manifest: manifest::parse(&serde_json::json!({
+                    "protocol":1,"id":"fixture","title":"Fixture","command":["unused"],"surfaces":{"page":{}}
+                }).to_string()).unwrap(),
+                revision: 1,
+            }));
+            let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+            runtime.update(cx, |runtime, _| runtime.retired = true); // No worker process.
+            let views = [0, 1].map(|_| cx.new(|cx| {
+                DeclarativeView::new(runtime.clone(), host.clone(), SurfaceKind::Page, None, window, cx)
+            }));
+            (runtime, source, destination, views)
+        });
+        let old = Host::new(source.downgrade(), "fixture").scope();
+        let new = Host::new(destination.downgrade(), "fixture").scope();
+        assert_ne!(old, new);
+        let (id, inflight, queued, fixed) = window.update(|window, cx| {
+            runtime.update(cx, |runtime, cx| {
+                assert_eq!(runtime.views.len(), 2);
+                let id = runtime
+                    .views
+                    .iter()
+                    .find(|(_, item)| item.view.entity_id() == views[0].entity_id())
+                    .unwrap()
+                    .0
+                    .clone();
+                runtime.setting_running = true;
+                for (index, view) in [Some(id.clone()), Some(id.clone()), None]
+                    .into_iter()
+                    .enumerate()
+                {
+                    runtime.set_session(
+                        old.clone(),
+                        view,
+                        index.to_string(),
+                        "/fixture".into(),
+                        SessionSetting {
+                            id: "model".into(),
+                            value: serde_json::json!("model"),
+                        },
+                        cx,
+                    );
+                }
+                let inflight = runtime.settings.pop_front().unwrap();
+                let queued = runtime.settings.pop_front().unwrap();
+                let fixed = runtime.settings.pop_front().unwrap();
+                assert_eq!(inflight.route(runtime).unwrap().0, old);
+                runtime.rehost(&id, destination.downgrade(), window.window_handle(), cx);
+                assert!(!runtime.scopes.contains_key(&new));
+                for setting in [&inflight, &queued] {
+                    let (context, host) = setting.route(runtime).unwrap();
+                    assert_eq!(context, new);
+                    assert_eq!(host.scope(), new);
+                }
+                (id, inflight, queued, fixed)
+            })
+        });
+        runtime.update(&mut cx, |runtime, cx| {
+            assert_eq!(inflight.route(runtime).unwrap().0, new);
+            assert_eq!(queued.route(runtime).unwrap().0, new);
+            runtime.detach(&id, cx);
+            assert!(inflight.route(runtime).is_none());
+            assert!(queued.route(runtime).is_none());
+            assert_eq!(fixed.route(runtime).unwrap().0, old);
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn a_blocked_session_writer_bounds_secondary_commands_and_reset_frees_them() {
@@ -207,33 +277,5 @@ mod tests {
                 assert_eq!(runtime.settings_bytes, 0);
             });
         });
-    }
-
-    #[test]
-    fn queued_and_inflight_commands_follow_the_view_after_its_source_closes() {
-        let mut views = HashMap::from([("moved", "source"), ("other", "source")]);
-        let queued = [("source", Some("moved")), ("source", Some("moved"))];
-        assert_eq!(
-            live_context("source", Some("moved"), |view| views.get(view).copied()),
-            Some("source")
-        );
-        views.insert("moved", "destination");
-        // The source still owns a different surface. It must never receive
-        // either command's dispatch or completion after the transfer.
-        for (context, view) in queued {
-            assert_eq!(
-                live_context(context, view, |view| views.get(view).copied()),
-                Some("destination")
-            );
-        }
-        views.remove("moved");
-        assert_eq!(
-            live_context("source", Some("moved"), |view| views.get(view).copied()),
-            None
-        );
-        assert_eq!(
-            live_context("source", None, |view| views.get(view).copied()),
-            Some("source")
-        );
     }
 }

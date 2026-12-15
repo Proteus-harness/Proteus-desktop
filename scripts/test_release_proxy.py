@@ -1,5 +1,4 @@
 """Exercise proxy propagation through the real portable launcher and release gate."""
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,10 +9,13 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
+if __package__:
+    from ._fixture_source import load_file
+else:
+    from _fixture_source import load_file
+
 ASSETS = Path(__file__).resolve().parent / "portable"
-spec = importlib.util.spec_from_file_location("system_proxy", ASSETS / "system_proxy.py")
-proxy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(proxy)
+proxy = load_file("system_proxy", ASSETS / "system_proxy.py")
 
 
 class PortableProxyTests(unittest.TestCase):

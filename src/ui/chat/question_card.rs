@@ -12,7 +12,7 @@ use super::Chat;
 use super::actions::AnswerAction;
 use super::activity_dock::ActivityId;
 use super::requests::panel_card;
-use super::user_input::UserInputDrafts;
+use super::user_input::{UserInputDrafts, question_title};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::kit::Pressable as _;
@@ -45,13 +45,7 @@ impl UserInputDrafts {
         let last = page + 1 == count;
         let answered = self.is_answered(&rid, &question.id, cx);
         let input = self.text_input(&rid, &question.id, question.is_secret, window, cx);
-        let title = request
-            .title
-            .as_ref()
-            .filter(|title| !title.trim().is_empty())
-            .or_else(|| (!question.header.trim().is_empty()).then_some(&question.header))
-            .map(SharedString::from)
-            .unwrap_or_else(|| SharedString::new_static("Вопрос"));
+        let title = question_title(request, Some(question));
 
         let pager = (count > 1).then(|| {
             let (back, next) = (rid.clone(), rid.clone());
@@ -262,20 +256,13 @@ impl Chat {
     }
 
     fn toggle_shown_option(&mut self, target: OptionTarget<'_>, cx: &mut Context<Self>) -> bool {
-        let Some(pending) = self.session.pending.as_ref() else {
-            return false;
-        };
         let Some(ActivityId::Question(rid)) = self.activity_dock.selected() else {
             return false;
         };
         if self.answers_in_flight.contains(rid) {
             return false;
         }
-        let Some(request) = pending
-            .user_inputs
-            .iter()
-            .find(|request| &request.request_id == rid)
-        else {
+        let Some(request) = self.session.pending_user_input(rid) else {
             return false;
         };
         let Some(question) = request.questions.get(self.user_input.page(request)) else {

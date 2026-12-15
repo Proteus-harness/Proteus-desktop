@@ -7,9 +7,9 @@ import tempfile
 
 
 @contextmanager
-def staged_file(destination, directory, *, prefix=None, name=None):
-    """Replace only after the caller has finished writing and closed the file."""
-    with tempfile.TemporaryDirectory(dir=directory, prefix=prefix) as work:
+def staged_file(destination, *, prefix=None, name=None, directory=None):
+    """Stage beside the destination by default; replace only after writing finishes."""
+    with tempfile.TemporaryDirectory(dir=destination.parent if directory is None else directory, prefix=prefix) as work:
         staged = Path(work) / (name or destination.name)
         yield staged
         staged.replace(destination)

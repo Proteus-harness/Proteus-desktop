@@ -74,8 +74,8 @@ def validate_command(command, manifest):
         raise ValueError(f"{manifest}: command must be a nonempty string array")
 
 
-def _find_executable(command, *, cwd=None, path=None):
-    """Check the command in the eventual working directory or PATH."""
+def find_executable(command, *, cwd=None, path=None):
+    """Check cwd or PATH without resolving the resulting link or alias."""
     # Path normalizes these suffixes away, but the command requires a directory.
     if os.fspath(command).endswith(("/", "/.")):
         return None
@@ -86,12 +86,6 @@ def _find_executable(command, *, cwd=None, path=None):
         return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
     found = shutil.which(command, path=path)
     return Path(found) if found else None
-
-
-def executable(command, *, cwd=None, path=None):
-    """Return the canonical executable when the caller needs the backend path."""
-    found = _find_executable(command, cwd=cwd, path=path)
-    return found.resolve() if found is not None else None
 
 
 def _extension_program_available(command, directory, path):
@@ -210,7 +204,7 @@ def require_modules(base, *, path=None):
         try:
             command = json.loads(manifest.read_text())["command"]
             validate_command(command, manifest)
-            if _find_executable(command[0], cwd=base, path=path) is None:
+            if find_executable(command[0], cwd=base, path=path) is None:
                 raise ValueError(f"missing executable {command[0]}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"Module {manifest.parent.name}: {error}. {hint}") from error

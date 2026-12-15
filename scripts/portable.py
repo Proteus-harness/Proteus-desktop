@@ -50,6 +50,11 @@ def install_file(source, target, executable=False):
         target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def build_and_stage_binary(stage, root, package, binary, manifest, flags, environment):
+    artifact = build_binary(root, package, binary, flags, root / manifest, environ=environment)
+    install_file(artifact, stage / "bin" / binary, True)
+
+
 def remove_packaged_tree(path):
     # These components replace whole directories, not individual files.
     # Do not overlay fresh input on a partially removed old tree.
@@ -60,9 +65,7 @@ def remove_packaged_tree(path):
 def install_desktop(stage, flags, build_env):
     environment = prepare_desktop(NATIVE, flags, build_env)
     binary = COMPONENT_BINARIES["desktop"]
-    client = build_binary(NATIVE, "proteus-native", binary, flags,
-                          NATIVE / "Cargo.toml", environ=environment)
-    install_file(client, stage / "bin" / binary, True)
+    build_and_stage_binary(stage, NATIVE, "proteus-native", binary, "Cargo.toml", flags, environment)
     remove_packaged_tree(stage / "share/icons")
     install_file(NATIVE / "assets/icon.png", stage / "share/icons/proteus-native.png")
     install_file(NATIVE / "assets/proteus-logo.svg", stage / "share/icons/proteus-native.svg")
@@ -80,19 +83,14 @@ def install_core(stage, core, flags, build_env):
         # Keep Core's Cargo artifacts separate from the existing Desktop target.
         environment["CARGO_TARGET_DIR"] = str(Path(target) / "core")
     binary = COMPONENT_BINARIES["core"]
-    agent = build_binary(core, "proteus-core", binary, flags,
-                         core / "crates/proteus-core/Cargo.toml", environ=environment)
-    install_file(agent, stage / "bin" / binary, True)
+    build_and_stage_binary(stage, core, "proteus-core", binary, "crates/proteus-core/Cargo.toml", flags, environment)
     remove_packaged_tree(stage / "share/configs")
     copy_tracked(core, "configs", stage / "share/configs", required=False)
 
 
 def install_tui(stage, source, flags, build_env):
-    environment = prepare_tui(NATIVE, source, BUILD, build_env)
-    workspace = source / "packages/cli-rs"
-    client = build_binary(workspace, TUI_BINARY, TUI_BINARY, flags,
-                          workspace / "crates/cli/Cargo.toml", environ=environment)
-    install_file(client, stage / "bin" / TUI_BINARY, True)
+    workspace, environment = prepare_tui(NATIVE, source, BUILD, build_env)
+    build_and_stage_binary(stage, workspace, TUI_BINARY, TUI_BINARY, "crates/cli/Cargo.toml", flags, environment)
     name = SOURCE_NAMES["tui"]
     install_component_notices(stage, name, source)
     for origin, destination in OPENTUI_NOTICES.items():
@@ -221,15 +219,12 @@ def assemble(stage, selected, roots, profile, base_record=None):
         package_record.write(stage, record)
 
 
-def archive(portable=None, *, packaged_version=None):
-    portable = portable or PORTABLE
-    if packaged_version is None:
-        packaged_version = package_record.read(portable)["version"]
+def archive(portable, *, packaged_version):
     path = BUILD / f"{linux_archive_stem(portable.name, packaged_version)}.tar.gz"
     # Build on the same filesystem, then replace only after gzip close succeeds.
     # Ordinary file creation retains the process umask, unlike mkstemp's 0600.
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
-    with staged_file(path, BUILD, prefix=f".{path.name}.") as staged:
+    with staged_file(path, directory=BUILD, prefix=f".{path.name}.") as staged:
         with open_archive(staged) as tar:
             tar.add(portable, arcname="Proteus", filter=normalize_member)
         if mode is not None:

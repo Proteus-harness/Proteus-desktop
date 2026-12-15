@@ -175,7 +175,7 @@ impl Chat {
             })
         } else {
             self.history
-                .copy_cursor(&self.session.transcript)
+                .older_cursor()
                 .map(|cursor| -> Result<Source> {
                     Ok(Source::Core {
                         api: self

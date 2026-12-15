@@ -2,11 +2,9 @@
 import subprocess
 import sys
 
-
-def source_packages(checkout):
-    return checkout / "packages"
+PACKAGES_SUBDIR = "packages"
 
 
 def build_dev_packages(checkout, env):
     subprocess.run([sys.executable, str(checkout / "package.py"), "--dev"], check=True, env=env)
-    return source_packages(checkout)
+    return checkout / PACKAGES_SUBDIR

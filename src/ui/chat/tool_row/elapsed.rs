@@ -18,8 +18,9 @@ pub(in crate::ui::chat) struct CommandElapsed {
 impl CommandElapsed {
     pub(in crate::ui::chat) fn for_entry(entry: &Entry, connected: bool) -> Option<Self> {
         let tool = entry.tool.as_deref()?;
-        let status = super::display_status(&tool.status, connected);
-        if !super::is_running(status)
+        let status = tool.status.as_str();
+        if !connected
+            || !super::is_running(status)
             || !matches!(tool.name.as_str(), "exec_command" | "shell" | "write_stdin")
         {
             return None;

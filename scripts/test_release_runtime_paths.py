@@ -11,22 +11,17 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from _fixture_source import load_file, stub_module
+from _fixture_source import load_file, recorded_text_reads, stub_module, write_advertised_protocol
+from _fixture_source import write_text_fixture
 
 HERE = Path(__file__).parent
 
 
-def load(name):
-    return load_file(name, HERE / (name + ".py"))
-
-
-runtime = load("runtime_paths")
+runtime = load_file("runtime_paths", HERE / "runtime_paths.py")
 
 
 def binary(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\nexit 0\n")
-    path.chmod(0o755)
+    write_text_fixture(path, "#!/bin/sh\nexit 0\n", executable=True)
     return path
 
 
@@ -110,10 +105,7 @@ class ReadyTests(unittest.TestCase):
 
     def write_desktop_protocol(self, protocol):
         native = self.root / "native"
-        source = native / "src/declarative/protocol/advertised.rs"
-        source.parent.mkdir(parents=True)
-        source.write_text(f'pub const PROTOCOL: u32 = {protocol};\n'
-                          'pub const FEATURES: &[&str] = &["supported.v1"];')
+        write_advertised_protocol(native, protocol, ("supported.v1",), newline=False)
         return native
 
     @staticmethod
@@ -172,15 +164,7 @@ class ReadyTests(unittest.TestCase):
             self.write_feature_manifest(folder, "supported.v1")
             binary(folder / "bin/sample")
         expected = [first / "extension.json", second / "extension.json"]
-        reads = []
-        read_text = Path.read_text
-
-        def observe(path, *args, **kwargs):
-            if path.name == "extension.json":
-                reads.append(path)
-            return read_text(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", observe):
+        with recorded_text_reads(lambda path: path.name == "extension.json") as reads:
             self.assertEqual(runtime.require_extensions(first.parent, hint="fixture", native=native), first.parent)
             self.assertEqual(reads, expected)
             reads.clear()
@@ -211,10 +195,10 @@ class RunTests(unittest.TestCase):
         self.sources = stub_module("sources", ROOT=Path("/synthetic/desktop"),
                                    resolve=Mock(return_value=Path("/synthetic/extensions")))
         self.runtime = stub_module("runtime_paths", portable_destination=runtime.portable_destination,
-                                   executable=Mock(return_value=Path("/ready/proteus")),
+                                   find_executable=Mock(return_value=Path("/ready/proteus")),
                                    require_extensions=Mock(), require_modules=Mock())
         with patch.dict(sys.modules, {"sources": self.sources, "runtime_paths": self.runtime}):
-            self.runner = load("run")
+            self.runner = load_file("run", HERE / "run.py")
         self.prepare = self.enterContext(patch.object(
             self.runner, "prepare_desktop",
             side_effect=lambda root, **options: dict(options["environ"], ZIG="/prepared/zig"),
@@ -249,14 +233,14 @@ class RunTests(unittest.TestCase):
 
     def test_origin_does_not_require_local_backend_or_modules(self):
         self.runner.main(["--base", "/ready", "--", "--origin", "http://localhost:1", "--token", "fixture"])
-        self.runtime.executable.assert_not_called()
+        self.runtime.find_executable.assert_not_called()
         self.runtime.require_modules.assert_not_called()
         self.runtime.require_extensions.assert_called_once()
         self.assertEqual(self.call.call_args.args[0][-4:], ["--origin", "http://localhost:1", "--token", "fixture"])
 
     def test_codex_does_not_require_core_or_modules(self):
         self.runner.main(["/workspace", "--agent", "codex"])
-        self.runtime.executable.assert_not_called()
+        self.runtime.find_executable.assert_not_called()
         self.runtime.require_modules.assert_not_called()
         self.runtime.require_extensions.assert_called_once()
         self.assertEqual(self.call.call_args.args[0][-2:], ["--agent", "codex"])
@@ -279,7 +263,7 @@ class RunTests(unittest.TestCase):
     def test_overrides_and_explicit_extension_build(self):
         os.environ.update(PROTEUS_BIN="/custom/proteus", PROTEUS_EXTENSIONS_DIR="/custom/extensions")
         self.runner.main(["--base", "/ready"])
-        self.runtime.executable.assert_called_once_with("/custom/proteus", path="/ready/bin:/synthetic/bin")
+        self.runtime.find_executable.assert_called_once_with("/custom/proteus", path="/ready/bin:/synthetic/bin")
         self.assertEqual(self.runtime.require_extensions.call_args.args[0], Path("/custom/extensions"))
         self.runner.main(["--build-extensions", "--base", "/ready", "/workspace"])
         self.sources.resolve.assert_called_once_with("extensions")
@@ -293,7 +277,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.call.call_args.args[0][-2:], ["--", "--version"])
 
     def test_missing_ready_runtime_never_runs_cargo(self):
-        self.runtime.executable.return_value = None
+        self.runtime.find_executable.return_value = None
         with self.assertRaisesRegex(SystemExit, "ready backend"):
             self.runner.main([])
         self.call.assert_not_called()
@@ -344,7 +328,7 @@ class RunCliTests(unittest.TestCase):
         scripts = native / "scripts"
         scripts.mkdir(parents=True)
         for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
-                     "terminal_toolchain", "extension_packages"):
+                     "terminal_toolchain", "extension_packages", "package_record", "release_archive"):
             shutil.copyfile(HERE / f"{name}.py", scripts / f"{name}.py")
         cls.launcher = scripts / "run.py"
         # Keep toolchain selection real, without a Ghostty download or build.

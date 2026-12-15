@@ -3,8 +3,7 @@
 
 #[derive(Default)]
 pub(super) struct Preparation {
-    fields: Option<u64>,
-    images: Option<(u64, u32)>,
+    previous: Option<(u64, u32)>,
 }
 
 pub(super) struct Changed {
@@ -14,14 +13,12 @@ pub(super) struct Changed {
 
 impl Preparation {
     pub(super) fn for_frame(&mut self, revision: u64, scale: f32) -> Changed {
-        let images = (revision, scale.to_bits());
-        let changed = Changed {
-            fields: self.fields != Some(revision),
-            images: self.images != Some(images),
-        };
-        self.fields = Some(revision);
-        self.images = Some(images);
-        changed
+        let frame = (revision, scale.to_bits());
+        let previous = self.previous.replace(frame);
+        Changed {
+            fields: previous.is_none_or(|(prepared, _)| prepared != revision),
+            images: previous != Some(frame),
+        }
     }
 }
 

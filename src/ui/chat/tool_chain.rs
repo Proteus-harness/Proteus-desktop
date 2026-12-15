@@ -7,7 +7,6 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use super::Chat;
-use super::tool_row::status_icon;
 use crate::transcript::{Entry, tool_chain, tool_chain_key};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
@@ -146,7 +145,7 @@ pub(super) fn render_chain_header(
         .min_w_0()
         .chat_disclosure(cx)
         .debug_selector(|| "chat-tool-chain-header".into())
-        .child(div().flex_none().child(status_icon(status, connected)))
+        .child(div().flex_none().child(status.icon(connected)))
         .child(match activity {
             Some(caption) => h_flex()
                 .gap_1()

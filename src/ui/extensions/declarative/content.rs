@@ -203,40 +203,30 @@ fn context_with_languages<'a>(
     Cow::Owned(context.into())
 }
 
-/// Keep one immutable latest payload shared by the shell and runtime. Compare
-/// borrowed text before allocating; the wire copy belongs after queue admission.
-fn updated_content(
+/// Compare a body context or shared inline routes before choosing the
+/// immutable owner for the accepted payload.
+fn updated_content<C: AsRef<serde_json::Value>>(
     current: &Content,
     language: &str,
     source: impl AsRef<str> + Into<Arc<str>>,
-    context: Cow<'_, serde_json::Value>,
+    context: C,
+    own: impl FnOnce(C) -> Arc<serde_json::Value>,
 ) -> Option<Arc<Content>> {
-    let context = if std::ptr::eq(current.context.as_ref(), context.as_ref()) {
-        &current.context
-    } else {
-        &Arc::new(context.into_owned())
-    };
-    updated_with_context(current, language, source, context)
-}
-
-/// Every inline child of one accepted tree receives the same immutable
-/// routing snapshot. Keep its owner only when the payload actually changes.
-fn updated_with_context(
-    current: &Content,
-    language: &str,
-    source: impl AsRef<str> + Into<Arc<str>>,
-    context: &Arc<serde_json::Value>,
-) -> Option<Arc<Content>> {
+    let retained = std::ptr::eq(current.context.as_ref(), context.as_ref());
     if current.language == language
         && current.source.as_ref() == source.as_ref()
-        && current.context == *context
+        && (retained || current.context.as_ref() == context.as_ref())
     {
         return None;
     }
     Some(Arc::new(Content {
         language: language.into(),
         source: source.into(),
-        context: Arc::clone(context),
+        context: if retained {
+            Arc::clone(&current.context)
+        } else {
+            own(context)
+        },
         source_revision: Some(current.source_revision.unwrap_or_default().wrapping_add(1)),
     }))
 }
@@ -509,7 +499,9 @@ impl ContentView {
         cx: &mut Context<Self>,
     ) {
         let context = populate_context(&self.content.context, cx);
-        let next = updated_content(&self.content, language, source, context);
+        let next = updated_content(&self.content, language, source, context, |context| {
+            Arc::new(context.into_owned())
+        });
         self.update_payload(next, cx);
     }
 
@@ -530,7 +522,7 @@ impl ContentView {
         context: &Arc<serde_json::Value>,
         cx: &mut Context<Self>,
     ) {
-        let next = updated_with_context(&self.content, language, source, context);
+        let next = updated_content(&self.content, language, source, context, Arc::clone);
         self.update_payload(next, cx);
     }
 

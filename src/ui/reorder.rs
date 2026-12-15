@@ -410,6 +410,13 @@ impl State {
             .map(|(id, _)| id.clone())
     }
 
+    fn take_active_drag(&mut self) -> Option<SharedString> {
+        let id = self.active.take();
+        self.active_hold = None;
+        self.over = false;
+        id
+    }
+
     fn release(&mut self) {
         self.pressed = None;
         self.hold = None;
@@ -509,9 +516,7 @@ impl RenderOnce for List {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| State::default());
         if state.read(cx).active.is_some() && !cx.has_active_drag() {
             state.update(cx, |state, _| {
-                state.active = None;
-                state.active_hold = None;
-                state.over = false;
+                drop(state.take_active_drag());
                 state.release();
             });
         }
@@ -547,9 +552,7 @@ impl RenderOnce for List {
                 cx.stop_active_drag(window);
             }
             state.update(cx, |state, _| {
-                state.active = None;
-                state.active_hold = None;
-                state.over = false;
+                drop(state.take_active_drag());
                 state.release();
             });
         }
@@ -931,16 +934,15 @@ impl Element for Arrange {
             let removal = removal
                 .as_ref()
                 .filter(|target| ours && target.contains(event.position, window));
-            let active = release.read(cx).active.clone();
             // A platform may coalesce movement straight into mouse-up. The
             // release position remains authoritative even without another move.
             let before = release.read(cx).insertion_before(event.position);
             let armed = release.read(cx).armed;
-            release.update(cx, |state, _| {
+            let active = release.update(cx, |state, _| {
                 state.release();
                 if removal.is_none()
                     && dropped
-                    && let Some(id) = &active
+                    && let Some(id) = &state.active
                 {
                     let source: Vec<_> = state.rows.iter().map(|(id, _)| id.clone()).collect();
                     let order = preview_order(&source, Some(id), before.as_ref());
@@ -952,11 +954,7 @@ impl Element for Arrange {
                         });
                     }
                 }
-                if ours {
-                    state.active = None;
-                    state.active_hold = None;
-                    state.over = false;
-                }
+                ours.then(|| state.take_active_drag()).flatten()
             });
             if ours {
                 cx.stop_active_drag(window);

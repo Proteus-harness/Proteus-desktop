@@ -92,7 +92,7 @@ class TerminalToolchainTests(unittest.TestCase):
             for pin in (expected, None):
                 with self.subTest(pinned=pin is not None):
                     destination = root / f"archive-{pin is not None}"
-                    with patch.object(tools, "_archive_sha256", wraps=tools._archive_sha256) as digest:
+                    with patch.object(tools, "file_sha256", wraps=tools.file_sha256) as digest:
                         self.assertEqual(tools.download(url, destination, pin), expected)
                     hashed = [call.args[0] for call in digest.call_args_list]
                     temporary = destination.with_name(destination.name + ".download")
@@ -217,7 +217,7 @@ class TerminalToolchainTests(unittest.TestCase):
             self.warm_toolchain(root, zig, environment)
             for selection in ({}, {"ZIG": str(zig)}):
                 with self.subTest(explicit=bool(selection)), \
-                     patch.object(tools, "_version", wraps=tools._version) as version:
+                     patch.object(tools, "_zig_stdout", wraps=tools._zig_stdout) as version:
                     prepared = tools.prepare(root, environment | selection)
                     self.assertEqual(prepared["ZIG"], str(zig))
                 self.assertEqual([call.args[0] for call in version.call_args_list], [str(zig)])
@@ -288,11 +288,11 @@ class TerminalToolchainTests(unittest.TestCase):
             environment = {"ZIG": str(alias)}
             self.warm_toolchain(root, zig, environment)
             alias.symlink_to(zig.relative_to(root))
-            with patch.object(tools, "_version", wraps=tools._version) as version:
+            with patch.object(tools, "_zig_stdout", wraps=tools._zig_stdout) as version:
                 prepared = tools.prepare(root, environment)
             self.assertEqual(prepared["ZIG"], str(zig))
             self.assertEqual([call.args[0] for call in version.call_args_list], [str(alias), str(zig)])
-            with patch.object(tools, "_version", side_effect=[tools.ZIG_VERSION, "0.16.0"]):
+            with patch.object(tools, "_zig_stdout", side_effect=[tools.ZIG_VERSION, "0.16.0"]):
                 with self.assertRaisesRegex(RuntimeError, "Expected Zig 0.17.0"):
                     tools.prepare(root, environment)
 
@@ -309,7 +309,7 @@ class TerminalToolchainTests(unittest.TestCase):
                 patch.object(tools.platform, "system", return_value="Linux"),
                 patch.object(tools.platform, "machine", return_value="x86_64"),
                 patch.object(tools, "download") as download,
-                patch.object(tools, "_version", side_effect=["0.16.0", "0.16.0"]) as version,
+                patch.object(tools, "_zig_stdout", side_effect=["0.16.0", "0.16.0"]) as version,
             ):
                 with self.assertRaisesRegex(RuntimeError, "Expected Zig 0.17.0"):
                     tools.prepare(root, environment)
@@ -409,7 +409,7 @@ class TerminalToolchainTests(unittest.TestCase):
     def test_explicit_toolchain_is_authoritative(self):
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(tools, "_version", return_value="0.16.0"),
+            patch.object(tools, "_zig_stdout", return_value="0.16.0"),
             patch.object(tools, "download") as download,
         ):
             with self.assertRaisesRegex(RuntimeError, "ZIG must be version 0.17.0"):

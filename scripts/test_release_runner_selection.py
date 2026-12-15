@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, Mock, patch
 
-from _fixture_source import load_file, stub_module
+from _fixture_source import load_file, stub_module, write_advertised_protocol
 from runtime_paths import require_extensions
 
 
@@ -354,12 +354,7 @@ class RunnerTests(unittest.TestCase):
     def test_extension_conformance_preflights_the_desktop_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            contract = root / "src/declarative/protocol/advertised.rs"
-            contract.parent.mkdir(parents=True)
-            contract.write_text(
-                'pub const PROTOCOL: u32 = 4;\n'
-                'pub const FEATURES: &[&str] = &["ready.v1"];\n'
-            )
+            write_advertised_protocol(root, 4, ("ready.v1",))
             extensions = root / "extensions"
             package = extensions / "packages/example"
             program = package / "bin/ext"

@@ -128,14 +128,11 @@ def copy_tracked(repository, source, target, *, required=True):
     )
     if required and not tracked:
         raise SystemExit(f"No tracked module sources found in {repository / source}")
-    previous_parent = None
     # Unmerged index stages are adjacent names for the same worktree file.
     names = (match[0] for match in re.finditer(rb"[^\0]+", tracked))
-    for name, _ in groupby(names):
-        relative = Path(os.fsdecode(name))
-        destination = target / relative.relative_to(source)
-        parent = destination.parent
-        if parent != previous_parent:
-            parent.mkdir(parents=True, exist_ok=True)
-            previous_parent = parent
-        shutil.copy2(repository / relative, destination)
+    paths = (Path(os.fsdecode(name)) for name, _ in groupby(names))
+    copies = ((repository / path, target / path.relative_to(source)) for path in paths)
+    for directory, entries in groupby(copies, key=lambda pair: pair[1].parent):
+        directory.mkdir(parents=True, exist_ok=True)
+        for source_file, destination in entries:
+            shutil.copy2(source_file, destination)

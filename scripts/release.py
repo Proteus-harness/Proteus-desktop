@@ -18,7 +18,7 @@ from component_names import PINNED_COMPONENTS, SOURCE_NAMES
 from package_publication import publish, staged_file, update_lock
 from portable_tui import prepare_tui
 from release_archive import linux_archive_stem, normalize_member, open_archive
-from release_metadata import manifest, package_version, version, worktree_status
+from release_metadata import command, manifest, package_version, version, worktree_status
 from release_modules import split_release
 from sources import run_logged as run
 from release_symbols import release_symbol_files
@@ -26,10 +26,6 @@ from sources import ROOT, checkout_path, fetch_revision, release_source_path, re
 
 BUILD = ROOT / "build"
 SPECS = json.loads((ROOT / "repositories.json").read_text())
-
-
-def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
 
 def paths():
@@ -43,22 +39,20 @@ def paths():
 
 def prepare():
     """Ignore siblings and ambient source overrides; CI always builds committed pins."""
-    plan = []
-    for name, spec in SPECS.items():
-        require_source_pin(name, spec)
-        plan.append((name, spec, checkout_path(BUILD, name)))
+    plan = [(name, spec, require_source_pin(name, spec), checkout_path(BUILD, name))
+            for name, spec in SPECS.items()]
     # A cached checkout with local edits cannot pass check_sources. Stop
     # before fetching or moving any component (including earlier clean ones).
-    for name, _, destination in plan:
+    for name, _, _, destination in plan:
         if destination.exists() and worktree_status(destination)[1]:
             raise SystemExit(f"Release source checkout is dirty: {name}")
     lines = []
-    for name, spec, destination in plan:
+    for name, spec, revision, destination in plan:
         with source_checkout(destination, spec, run=run) as (checkout, _):
-            if git(checkout, "remote", "get-url", "origin") != spec["url"]:
+            if command(["git", "remote", "get-url", "origin"], checkout) != spec["url"]:
                 raise SystemExit(f"Unexpected source origin: {name}")
-            fetch_revision(checkout, spec["rev"], shallow=True, pinned=True, run=run)
-            run(["git", "checkout", "--detach", spec["rev"]], checkout)
+            fetch_revision(checkout, revision, shallow=True, pinned=True, run=run)
+            run(["git", "checkout", "--detach", revision], checkout)
         lines.append(f"{spec['env']}={destination}")
     if os.environ.get("GITHUB_ENV"):
         with open(os.environ["GITHUB_ENV"], "a") as output:
@@ -86,7 +80,7 @@ def check_sources(tag=None, *, checked_heads=None):
         if name != "desktop":
             spec = SPECS[name]
             expected = require_source_pin(name, spec)
-            checked_out = revision or git(path, "rev-parse", "HEAD")
+            checked_out = revision or command(["git", "rev-parse", "HEAD"], path)
             if checked_out != expected:
                 raise SystemExit(
                     f"Release source does not match repositories.json: {name}; "
@@ -95,7 +89,7 @@ def check_sources(tag=None, *, checked_heads=None):
             if not (path / spec["marker"]).is_file():
                 raise SystemExit(f"Missing source marker: {name}")
         if checked_heads is not None:
-            head = revision or git(path, "rev-parse", "HEAD")
+            head = revision or command(["git", "rev-parse", "HEAD"], path)
             previous = checked_heads.setdefault(name, head)
             if previous != head:
                 raise SystemExit(f"Release source changed during gates: {name}; "
@@ -116,11 +110,7 @@ def sdk_gate(core):
     # Keep the starter an independent Cargo workspace with its own Git pin/lock,
     # while reusing this runner's compiled dependencies rather than another target.
     env = os.environ.copy()
-    target = Path(env.get("CARGO_TARGET_DIR", "target"))
-    if not target.is_absolute():
-        target = core / target
-    target = target.resolve()
-    env["CARGO_TARGET_DIR"] = str(target)
+    env["CARGO_TARGET_DIR"] = str((core / env.get("CARGO_TARGET_DIR", "target")).resolve())
     starter_manifest = "examples/modules/rust-tool/Cargo.toml"
     starter = build_binary(
         core, "proteus-rust-tool-example", "proteus-rust-tool-example",
@@ -165,9 +155,9 @@ def gates(section="all"):
 
 def tui_gate(source):
     """Check the exact Rust frontend shipped alongside this Core, without JS plugins."""
-    env = prepare_tui(ROOT, source, BUILD)
+    workspace, env = prepare_tui(ROOT, source, BUILD)
     run(["cargo", "test", "--locked", "-p", "proteus-tui", "-p", "opencode-ui",
-         "-p", "opencode-tui", "--lib", "--bins"], source / "packages/cli-rs", env=env)
+         "-p", "opencode-tui", "--lib", "--bins"], workspace, env=env)
 
 
 def source_tar_member(member):
@@ -206,9 +196,8 @@ def component_roots(source):
 def source_archive(roots, destination, records):
     """Package one validated Git export at a time, without staging all sources at once."""
     with (tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary,
-          staged_file(destination, destination.parent, prefix=".source-archive.") as staged):
-        exported = Path(temporary) / "sources"
-        exported.mkdir()
+          staged_file(destination, prefix=".source-archive.") as staged):
+        exported = Path(temporary)
         with open_archive(staged) as archive:
             archive.add(exported, arcname="sources", recursive=False, filter=source_tar_member)
             # Match tarfile's recursive lexical order, regardless of source map order.
@@ -217,9 +206,7 @@ def source_archive(roots, destination, records):
                 component = exported / name
                 archive.add(component, arcname=f"sources/{name}", filter=source_tar_member)
                 shutil.rmtree(component)
-                # Each Git export is independent. After writing the tree we never
-                # look up old headers or link to inodes in the removed directory.
-                archive.members.clear()
+                # Never link the next Git export to inodes from this removed tree.
                 archive.inodes.clear()
 
 
@@ -259,11 +246,10 @@ def assets():
     if smoke_record.get("source_manifest") != embedded or smoke_record.get("status") != "passed":
         raise SystemExit("Portable smoke evidence does not match this release")
     expected_digest = smoke_record.get("archive_sha256")
-    if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
-        raise SystemExit("Portable smoke evidence has no valid archive SHA-256; rerun release smoke")
     summary_digest = smoke_record.get("license_summary_sha256")
-    if not isinstance(summary_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", summary_digest):
-        raise SystemExit("Portable smoke evidence has no valid license summary SHA-256; rerun release smoke")
+    for artifact, digest in (("archive", expected_digest), ("license summary", summary_digest)):
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise SystemExit(f"Portable smoke evidence has no valid {artifact} SHA-256; rerun release smoke")
     summary_bytes, actual_digest = package_record.read_license_summary(portable)
     if actual_digest != summary_digest:
         raise SystemExit("License summary differs from the successfully relocated archive")

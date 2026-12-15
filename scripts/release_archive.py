@@ -1,4 +1,4 @@
-"""Deterministic tar headers for a fixed bundle or release payload."""
+"""Write-only tar archives and deterministic release headers."""
 from contextlib import contextmanager
 import gzip
 import os
@@ -16,11 +16,10 @@ def normalize_member(member):
     return member
 
 
-class _ReleaseTar(tarfile.TarFile):
+class UnindexedTarWriter(tarfile.TarFile):
     def addfile(self, tarinfo, fileobj=None):
         super().addfile(tarinfo, fileobj)
-        # Write-only: no lookups of past headers. Keep the separate inode
-        # map so a later hard link can still point at its first member.
+        # Keep inode identities for hard links, not the previous headers.
         self.members.clear()
 
 
@@ -28,5 +27,5 @@ class _ReleaseTar(tarfile.TarFile):
 def open_archive(path):
     with (path.open("wb") as raw,
           gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=8, mtime=0) as compressed,
-          _ReleaseTar.open(fileobj=compressed, mode="w") as archive):
+          UnindexedTarWriter.open(fileobj=compressed, mode="w") as archive):
         yield archive

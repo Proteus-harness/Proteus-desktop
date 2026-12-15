@@ -1,5 +1,4 @@
-use super::ContentView;
-use super::{Content, updated_content};
+use super::{Content, ContentView};
 use gpui_kit::{App, Entity, Window};
 use serde_json::json;
 use std::borrow::Cow;
@@ -26,6 +25,34 @@ fn current(revision: Option<u64>) -> Content {
         context: json!({"languages": ["fixture"], "custom": {"preserve": true}}).into(),
         source_revision: revision,
     }
+}
+
+// Body-style projection for tests that do not mount a content view.
+fn updated_content(
+    current: &Content,
+    language: &str,
+    source: impl AsRef<str> + Into<std::sync::Arc<str>>,
+    context: Cow<'_, serde_json::Value>,
+) -> Option<std::sync::Arc<Content>> {
+    super::updated_content(current, language, source, context, |context| {
+        std::sync::Arc::new(context.into_owned())
+    })
+}
+
+#[test]
+fn equal_detached_context_does_not_materialize_a_payload_owner() {
+    let current = current(Some(7));
+    let distinct = current.context.as_ref().clone();
+    assert!(
+        super::updated_content(
+            &current,
+            &current.language,
+            current.source.as_ref(),
+            Cow::Borrowed(&distinct),
+            |_| panic!("equal content must not materialize a context owner"),
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -364,10 +391,10 @@ fn inline_siblings_share_one_snapshot_until_their_routes_change() {
     let left = ContentView::child_payload("math", "a", routes.clone());
     let right = ContentView::child_payload("latex", "b", routes.clone());
     assert!(Arc::ptr_eq(&left.context, &right.context));
-    let updated = super::updated_with_context(&left, "math", "a+b", &routes).unwrap();
+    let updated = super::updated_content(&left, "math", "a+b", &routes, Arc::clone).unwrap();
     assert!(Arc::ptr_eq(&updated.context, &right.context));
     let changed = super::inline_context(&[("math", "first"), ("latex", "third")]);
-    let rebound = super::updated_with_context(&updated, "math", "a+b", &changed).unwrap();
+    let rebound = super::updated_content(&updated, "math", "a+b", &changed, Arc::clone).unwrap();
     assert_eq!(rebound.source_revision, Some(2));
     assert!(Arc::ptr_eq(&rebound.context, &changed));
     assert_eq!(right.context["contributors"]["latex"], "second");

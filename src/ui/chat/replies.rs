@@ -74,7 +74,6 @@ struct Reply {
     text: Arc<str>,
     languages: Rc<[content::LanguageBinding]>,
     renderer: &'static str,
-    media_type: &'static str,
     view: Entity<content::ContentView>,
     _changes: Subscription,
     _resize: Subscription,
@@ -97,26 +96,26 @@ impl Reply {
     /// A corrected item may retain its row key but need a different renderer.
     /// Never send the new source to the view for the previous format.
     fn sync(&mut self, entry: &Entry, cx: &mut Context<Chat>) -> bool {
-        if self.role != entry.role || media_type(entry.role) != Some(self.media_type) {
+        let Some(media_type) = media_type(entry.role).filter(|_| self.role == entry.role) else {
             return false;
-        }
+        };
         if entry.role == Role::User
             && !Arc::ptr_eq(&self.text, &entry.text)
             && blank_user_text(&entry.text)
         {
             return false;
         }
-        self.set_text(&entry.text, cx);
+        self.set_text(&entry.text, media_type, cx);
         true
     }
 
-    fn set_text(&mut self, text: &Arc<str>, cx: &mut Context<Chat>) {
+    fn set_text(&mut self, text: &Arc<str>, media_type: &str, cx: &mut Context<Chat>) {
         if Arc::ptr_eq(&self.text, text) {
             return;
         }
         self.text = text.clone();
         self.view.update(cx, |view, cx| {
-            view.set_source(self.media_type, Arc::clone(text), cx);
+            view.set_source(media_type, Arc::clone(text), cx);
         });
     }
 }
@@ -157,12 +156,11 @@ impl Replies {
         if let Some(reply) = self.mounted.get_mut(&key)
             && reply.role == entry.role
             && reply.renderer == renderer
-            && reply.media_type == media_type
         {
             // A paused reader can leave an already mounted streaming body
             // below the list's overdraw. Catch up before measuring it again.
             // Unchanged sources are a pointer comparison only.
-            reply.set_text(text, cx);
+            reply.set_text(text, media_type, cx);
             if &reply.languages != languages {
                 reply.languages = languages.clone();
                 let view = reply.view.downgrade();
@@ -216,7 +214,6 @@ impl Replies {
                 text: text.clone(),
                 languages: languages.clone(),
                 renderer,
-                media_type,
                 view: view.clone(),
                 _changes: changes,
                 _resize: resize,
@@ -403,7 +400,6 @@ mod tests {
                             text,
                             languages: Rc::from([]),
                             renderer: "markdown-render",
-                            media_type: MARKDOWN,
                             _changes: cx.observe(&view, |_, _, _| {}),
                             _resize: cx.observe(&view, |_, _, _| {}),
                             view,
@@ -596,7 +592,6 @@ mod tests {
                             text,
                             languages: Rc::from([]),
                             renderer: "readiness-fixture",
-                            media_type: format,
                             view: renderer.clone(),
                             _changes: cx.observe(&renderer, |_, _, _| {}),
                             _resize: cx.observe(&renderer, |_, _, _| {}),

@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::requests::{approval_icon, request_fresh};
+use super::user_input::question_title;
 use super::{Chat, ComposerSlot};
 use crate::ui::extensions::{self, ActivityContribution, ActivitySummary, Host};
 use crate::ui::kit::{self, ButtonLabel as _};
@@ -102,7 +103,7 @@ impl DockState {
 
 struct Activity {
     id: ActivityId,
-    label: String,
+    label: SharedString,
     icon: Lucide,
     summary: Option<String>,
 }
@@ -161,28 +162,15 @@ impl Chat {
         if let Some(pending) = &self.session.pending {
             activities.extend(pending.approvals.iter().map(|request| Activity {
                 id: ActivityId::Approval(request.approval_id.clone()),
-                label: "Нужно разрешение".to_owned(),
+                label: SharedString::new_static("Нужно разрешение"),
                 icon: approval_icon(request),
                 summary: None,
             }));
-            activities.extend(pending.user_inputs.iter().map(|request| {
-                Activity {
-                    id: ActivityId::Question(request.request_id.clone()),
-                    label: request
-                        .title
-                        .clone()
-                        .filter(|title| !title.trim().is_empty())
-                        .or_else(|| {
-                            request
-                                .questions
-                                .first()
-                                .map(|question| question.header.clone())
-                                .filter(|title| !title.trim().is_empty())
-                        })
-                        .unwrap_or_else(|| "Вопрос".to_owned()),
-                    icon: Lucide::MessageCircleQuestionMark,
-                    summary: None,
-                }
+            activities.extend(pending.user_inputs.iter().map(|request| Activity {
+                id: ActivityId::Question(request.request_id.clone()),
+                label: question_title(request, request.questions.first()),
+                icon: Lucide::MessageCircleQuestionMark,
+                summary: None,
             }));
         }
         let old = self.activity_dock.selected.clone();
@@ -205,7 +193,7 @@ impl Chat {
             {
                 activities.push(Activity {
                     id: ActivityId::Extension(entry.id()),
-                    label,
+                    label: label.into(),
                     icon,
                     summary: current,
                 });

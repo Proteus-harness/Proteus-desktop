@@ -13,7 +13,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import storage_compatibility
-from _fixture_source import load_file, portable_fixture
+from _fixture_source import write_text_fixture as put
+from _fixture_source import load_file, portable_fixture, recorded_text_reads, write_advertised_protocol
 
 
 HERE = Path(__file__).resolve().parent
@@ -22,17 +23,6 @@ FEATURE = "documents.active_panes.v1"
 
 def forbidden(*args, **kwargs):
     raise AssertionError("Unexpected build, source or command execution")
-
-
-def load(name, filename):
-    return load_file(name, HERE / filename, register=True)
-
-
-def put(path, text="inert fixture", executable=False):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    if executable:
-        path.chmod(0o755)
 
 
 def desktop_files(stage):
@@ -94,27 +84,13 @@ def shipped_protocols(base):
             for path in (base / "share/extensions").glob("*/extension.json")}
 
 
-@contextlib.contextmanager
-def recorded_reads(matches, *, relative_to=None):
-    reads = []
-    read_text = Path.read_text
-
-    def observe(path, *args, **kwargs):
-        if matches(path):
-            reads.append(path if relative_to is None else path.relative_to(relative_to).as_posix())
-        return read_text(path, *args, **kwargs)
-
-    with patch.object(Path, "read_text", observe):
-        yield reads
-
-
 class PortableCompatibilityTests(unittest.TestCase):
     def test_ready_record_checks_each_manifest_once_without_enforcing_compatibility(self):
         base = self.portable.PORTABLE
         second = base / "share/extensions/another"
         put(second / "bin/tool", executable=True)
         put(second / "extension.json", json.dumps({"command": ["bin/tool"], "protocol": 99}))
-        with recorded_reads(lambda path: path.name in ("extension.json", "module.json"),
+        with recorded_text_reads(lambda path: path.name in ("extension.json", "module.json"),
                             relative_to=base) as reads:
             saved = self.state.read_record(base)
         self.assertEqual(saved["desktop_protocol"], 1)
@@ -196,9 +172,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.archive = Mock(wraps=p.archive)
 
     def set_native(self):
-        put(self.portable.NATIVE / "src/declarative/protocol/advertised.rs",
-            f"pub const PROTOCOL: u32 = {self.protocol};\n"
-            f"pub const FEATURES: &[&str] = &{json.dumps(self.features)};\n")
+        return write_advertised_protocol(self.portable.NATIVE, self.protocol, self.features, exist_ok=True)
 
     def run_main(self, args):
         # The full branch imports NOTICE_README during actual assemble.
@@ -381,7 +355,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             put(stage / sdk, revision)
 
         p.assemble_modules.side_effect = assemble_sdk
-        release = load("_compatibility_metadata", "release_metadata.py")
+        release = load_file("_compatibility_metadata", HERE / "release_metadata.py", register=True)
         release.command = lambda *args: "synthetic tool"
         release.source_record = lambda name, path: {"commit": revision, "dirty": False}
         release.version = lambda root: "1.0.0"
@@ -474,8 +448,7 @@ class PortableCompatibilityTests(unittest.TestCase):
     def test_desktop_preflight_and_postbuild_each_read_one_compatibility_snapshot(self):
         p = self.portable
         self.features = ["old.snapshot.v1"]
-        self.set_native()
-        protocol_file = p.NATIVE / "src/declarative/protocol/advertised.rs"
+        protocol_file = self.set_native()
 
         def rebuild(stage, flags, env):
             desktop_files(stage)
@@ -483,7 +456,7 @@ class PortableCompatibilityTests(unittest.TestCase):
             self.set_native()
 
         p.install_desktop.side_effect = rebuild
-        with recorded_reads(lambda path: path == protocol_file) as reads:
+        with recorded_text_reads(lambda path: path == protocol_file) as reads:
             self.run_main(["--components", "desktop"])
         self.assertEqual(reads, [protocol_file, protocol_file])
         saved = self.state.read_record(p.PORTABLE)
@@ -493,18 +466,17 @@ class PortableCompatibilityTests(unittest.TestCase):
     def test_full_release_manifest_and_runtime_preflight_use_one_read_each(self):
         native = self.portable.NATIVE
         self.features = [FEATURE, FEATURE]
-        self.set_native()
-        protocol_file = native / "src/declarative/protocol/advertised.rs"
+        protocol_file = self.set_native()
 
-        release = load("_compatibility_metadata", "release_metadata.py")
-        paths = load("_compatibility_paths", "runtime_paths.py")
+        release = load_file("_compatibility_metadata", HERE / "release_metadata.py", register=True)
+        paths = load_file("_compatibility_paths", HERE / "runtime_paths.py", register=True)
         release.command = lambda *args: "synthetic"
         release.source_record = lambda *args: {"commit": "synthetic", "dirty": False}
         release.version = lambda *args: "1.0.0"
         folder = self.portable.PORTABLE / "share/extensions"
         extension_files(folder, required=[FEATURE])
         with patch.dict(sys.modules, {"portable_state": self.state}), \
-             recorded_reads(lambda path: path == protocol_file) as reads:
+             recorded_text_reads(lambda path: path == protocol_file) as reads:
             manifest = release.manifest({"desktop": native, "core": self.root,
                                          "modules": self.root, "extensions": self.root, "tui": self.root})
             self.assertEqual(reads, [protocol_file])
@@ -593,7 +565,7 @@ class PortableCompatibilityTests(unittest.TestCase):
                 part.startswith("Proteus.next-") for part in path.parts
             )
 
-        with recorded_reads(staged_extension) as staged_reads:
+        with recorded_text_reads(staged_extension) as staged_reads:
             self.run_main(["--reuse-binaries"])
         self.assertEqual([path.parent.name for path in staged_reads], ["sample"])
         self.portable.publish.assert_called_once()
@@ -623,7 +595,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         )
         for index, (directory, check) in enumerate(calls):
             with self.subTest(gate=index):
-                with recorded_reads(lambda path: path.name == "extension.json") as reads:
+                with recorded_text_reads(lambda path: path.name == "extension.json") as reads:
                     check()
                 self.assertCountEqual(reads, [
                     directory / "sample/extension.json",
@@ -633,7 +605,7 @@ class PortableCompatibilityTests(unittest.TestCase):
 
     def test_desktop_update_reads_retained_base_extension_manifest_once(self):
         base_manifest = self.portable.PORTABLE / "share/extensions/sample/extension.json"
-        with recorded_reads(lambda path: path == base_manifest) as reads:
+        with recorded_text_reads(lambda path: path == base_manifest) as reads:
             self.run_main(["--components", "desktop"])
         self.assertEqual(reads, [base_manifest])
         self.portable.install_desktop.assert_called_once()
@@ -981,7 +953,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         del legacy["desktop_protocol"]
         path.write_text(json.dumps(legacy))
         base_manifest = p.PORTABLE / "share/extensions/sample/extension.json"
-        with recorded_reads(lambda path: path == base_manifest) as reads:
+        with recorded_text_reads(lambda path: path == base_manifest) as reads:
             self.assert_rejected_unchanged(
                 ["--components", "extensions"], "protocol provenance")
         p.run.assert_not_called()

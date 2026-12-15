@@ -74,13 +74,7 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let request = self
-            .session
-            .pending
-            .as_ref()?
-            .user_inputs
-            .iter()
-            .find(|request| request.request_id == id)?;
+        let request = self.session.pending_user_input(id)?;
         if self.answers_in_flight.contains(id) {
             return Some(sending("Отправляю ответ…", cx));
         }

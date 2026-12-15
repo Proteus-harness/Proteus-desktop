@@ -64,7 +64,8 @@ jobs:
                        libwayland-dev libvulkan-dev libegl1-mesa-dev)
           fi
           sudo apt-get install --no-install-recommends -y "${packages[@]}"
-      - name: Require working bubblewrap namespaces
+      - &require_bubblewrap
+        name: Require working bubblewrap namespaces
         run: |
           # This is an ephemeral hosted runner. Ubuntu AppArmor otherwise blocks
           # unprivileged user namespaces before our runtime sandbox can start.
@@ -120,14 +121,7 @@ jobs:
         env:
           VERIFY_SECTION: desktop
         run: *install_linux_dependencies
-      - name: Require working bubblewrap namespaces
-        run: |
-          # This is an ephemeral hosted runner. Ubuntu AppArmor otherwise blocks
-          # unprivileged user namespaces before our runtime sandbox can start.
-          if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          bwrap --unshare-all --die-with-parent --ro-bind / / --proc /proc --dev /dev -- /usr/bin/true
+      - *require_bubblewrap
       - *install_pinned_rust
       - *prepare_delivery
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

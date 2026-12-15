@@ -110,15 +110,17 @@ impl Chat {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.context_usage(&dir) })
+                .spawn(async move {
+                    api.context_usage(&dir)
+                        .map(|usage| usage.as_ref().and_then(ContextUsage::from_snapshot))
+                })
                 .await;
             this.update(cx, |this, cx| {
                 let completed = this.context_requests.finish(generation);
                 if completed.apply {
                     match result {
                         Ok(usage) => {
-                            this.session.context =
-                                usage.as_ref().and_then(ContextUsage::from_snapshot);
+                            this.session.context = usage;
                             cx.emit(ChatEvent::state_changed());
                         }
                         Err(error) => this.show_notice(format!("{error:#}"), cx),
@@ -213,7 +215,10 @@ impl Chat {
                     let first_input = receipt.get("accepted").and_then(serde_json::Value::as_bool)
                         == Some(true)
                         && api.finish_session_draft(&request.session_dir);
-                    Ok::<_, String>((receipt, first_input))
+                    let message_id = receipt
+                        .get("message_id")
+                        .and_then(|id| serde::Deserialize::deserialize(id).ok());
+                    Ok::<_, String>((message_id, first_input))
                 })
                 .await;
             let Ok(owner) = this.read_with(cx, |this, _| this.window_handle) else {
@@ -222,16 +227,13 @@ impl Chat {
             owner
                 .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        let message_id = result
-                            .as_ref()
-                            .ok()
-                            .and_then(|(receipt, _)| receipt.get("message_id"))
-                            .and_then(|id| serde_json::from_value(id.clone()).ok());
+                        let (message_id, first_input) =
+                            result.as_ref().copied().unwrap_or_default();
                         let restore =
                             this.session
                                 .feedback
                                 .complete(&request_id, result.is_ok(), message_id);
-                        if result.as_ref().is_ok_and(|(_, first_input)| *first_input) {
+                        if first_input {
                             cx.emit(ChatEvent::DraftSubmitted);
                         }
                         let Err(error) = result else {
@@ -501,12 +503,7 @@ impl Chat {
         if !self.supports_core() || self.answers_in_flight.contains(request_id) {
             return None;
         }
-        self.session
-            .pending
-            .as_ref()?
-            .user_inputs
-            .iter()
-            .find(|request| request.request_id == request_id)
+        self.session.pending_user_input(request_id)
     }
 
     /// Publish one immutable snapshot for both Chat and any command reply.

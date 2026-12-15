@@ -2,7 +2,7 @@
 //! the chat.
 
 use gpui_kit::*;
-use proteus_contracts::app_protocol::{AppExecutionState, AppRun, AppRunStatus, AppServerEvent};
+use proteus_contracts::app_protocol::{AppRun, AppRunStatus, AppServerEvent};
 use proteus_contracts::domain::Event as RuntimeEvent;
 
 use super::row_layout::{reconciles_rows, row_layout, spliced_tool_runs};
@@ -22,27 +22,13 @@ enum RowUpdate {
     General,
 }
 
-fn settled_error(before: &AppExecutionState, after: &AppExecutionState) -> Option<String> {
-    let AppRun {
-        run_id,
-        status,
-        error,
-        ..
-    } = after.last.as_ref()?;
-    if after.active.is_some()
-        || !before
-            .active
-            .as_ref()
-            .is_some_and(|active| active.run_id == *run_id)
-    {
-        return None;
-    }
-    let fallback = match status {
+fn settled_error(run: &AppRun) -> Option<String> {
+    let fallback = match run.status {
         AppRunStatus::Error => "Выполнение завершилось с ошибкой",
         AppRunStatus::Timeout => "Истекло время выполнения",
         _ => return None,
     };
-    Some(error.clone().unwrap_or_else(|| fallback.into()))
+    Some(run.error.clone().unwrap_or_else(|| fallback.into()))
 }
 
 /// Streams the session into the chat until the chat is dropped; dropping
@@ -207,10 +193,9 @@ impl Chat {
                 {
                     cx.emit(ChatEvent::DraftSubmitted);
                 }
-                let settled = session.snapshot_settles_run(&snapshot);
-                let error = settled
-                    .then(|| settled_error(&session.execution, &snapshot.execution))
-                    .flatten();
+                let settled = session.snapshot_settled_run(&snapshot);
+                let error = settled.and_then(settled_error);
+                let settled = settled.is_some();
                 let cancelled = self.history.request_pending();
                 let scroller = self.scroller.read(cx);
                 let trim = if scroller.reading_paused()
@@ -243,7 +228,7 @@ impl Chat {
             }
             AppServerEvent::ExecutionUpdated { execution } => {
                 let settled = session.running() && execution.active.is_none();
-                let error = settled_error(&session.execution, &execution);
+                let error = session.settled_run(&execution).and_then(settled_error);
                 if execution.active.is_none() {
                     session.generation.finish();
                 }

@@ -216,9 +216,9 @@ def selected(root):
     link = root / "current"
     if not os.path.lexists(link):
         return None
-    require(link.is_symlink() and link.readlink().parent == Path("versions"),
-            f"Занят путь {link}")
-    return snapshot(root, link.readlink().name)
+    target = link.readlink() if link.is_symlink() else None
+    require(target is not None and target.parent == Path("versions"), f"Занят путь {link}")
+    return snapshot(root, target.name)
 
 
 def snapshot(root, name):

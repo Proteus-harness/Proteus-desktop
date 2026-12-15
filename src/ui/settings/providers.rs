@@ -53,12 +53,21 @@ pub(super) fn declaration(fields: &[ConfigField]) -> (Option<&str>, &[ConfigFiel
 struct ProviderForm<'a> {
     kind: Option<&'a str>,
     compact: bool,
-    primary: Vec<&'a ConfigField>,
+    controls: &'a [ConfigField],
+    editable: bool,
     configured: usize,
     changed: bool,
     invalid: bool,
     missing: bool,
     extra: usize,
+}
+
+impl<'a> ProviderForm<'a> {
+    fn primary(&self) -> impl Iterator<Item = &'a ConfigField> {
+        self.controls
+            .iter()
+            .filter(|f| !f.advanced && editable_field(f))
+    }
 }
 
 fn provider_form<'a>(
@@ -70,14 +79,12 @@ fn provider_form<'a>(
     let (kind, controls) = declaration(fields);
     let mut form = ProviderForm {
         kind,
+        controls,
+        editable: editable_fields(fields),
         compact: kind.is_some(),
         ..Default::default()
     };
-    for field in controls.iter().filter(|field| editable_field(field)) {
-        if !field.advanced {
-            form.primary.push(field);
-            continue;
-        }
+    for field in controls.iter().filter(|f| f.advanced && editable_field(f)) {
         form.compact = false;
         let key = field.key.as_str();
         let value = current.and_then(|object| object.get(key));
@@ -186,7 +193,7 @@ impl SettingsView {
                         )
                     },
                 );
-            let json = self.is_json(MODEL_SLOT, id) && editable_fields(fields);
+            let json = self.is_json(MODEL_SLOT, id) && form.editable;
             let header = h_flex()
                 .px_4()
                 .py_2()
@@ -203,11 +210,11 @@ impl SettingsView {
                 // Explicit JSON mode has its own search anchor and return button.
                 rows.push(self.params_nested(MODEL_SLOT, id, cx));
             } else {
-                rows.extend(form.primary.iter().map(|field| {
+                rows.extend(form.primary().map(|field| {
                     self.render_field(&FieldPath::new(MODEL_SLOT, id, &field.key), field, cx)
                 }));
                 if !form.compact {
-                    rows.push(self.provider_advanced(id, fields, &form, cx));
+                    rows.push(self.provider_advanced(id, &form, cx));
                 }
             }
             parts.push(self.spotted(&spot::module(MODEL_SLOT, id), card(rows, cx), cx));
@@ -218,14 +225,12 @@ impl SettingsView {
     fn provider_advanced(
         &self,
         id: &str,
-        fields: &[ConfigField],
         form: &ProviderForm<'_>,
         cx: &Context<Self>,
     ) -> AnyElement {
         // A lost schema must not turn a previously open form into a raw
         // credential preview. Require a distinct, explicit JSON disclosure.
-        let raw =
-            !editable_fields(fields) && self.editors.json.contains_key(&module_key(MODEL_SLOT, id));
+        let raw = !form.editable && self.editors.json.contains_key(&module_key(MODEL_SLOT, id));
         let key = if raw {
             format!("provider-json:{}", form_scope(MODEL_SLOT, id, &[]))
         } else {
@@ -273,7 +278,7 @@ impl SettingsView {
             if raw {
                 rows.push(self.params_body(MODEL_SLOT, id, true, cx));
             } else {
-                for section in field_sections(declaration(fields).1) {
+                for section in field_sections(form.controls) {
                     let mut advanced = section.fields.into_iter().filter(|field| field.advanced).peekable();
                     if advanced.peek().is_none() {
                         continue;

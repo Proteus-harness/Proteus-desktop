@@ -9,7 +9,7 @@ from component_names import OPENTUI_NOTICES
 
 
 def prepare_tui(desktop, source, build, environ=None):
-    """Use the delivery toolchain, pinned native archive and the caller's Cargo cache."""
+    """Return the prepared workspace and environment using the pinned native archive."""
     if sys.platform != "linux":
         raise SystemExit("Building the Proteus portable with its native TUI requires Linux")
     workspace = source / "packages/cli-rs"
@@ -41,4 +41,4 @@ def prepare_tui(desktop, source, build, environ=None):
         if not library.is_absolute() or not (library / name).is_file():
             raise SystemExit(f"Missing OpenTUI artifact: {library / name}")
     env["OPENTUI_LIB_DIR"] = str(library)
-    return env
+    return workspace, env

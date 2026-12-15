@@ -161,50 +161,38 @@ impl Runtime {
             }
             return;
         }
-        let events_context = context.clone();
-        let events = self
-            .lifetime
-            .session()
-            .then(|| {
-                host.subscribe(cx, move |this, event, cx| {
-                    this.scope_event(&events_context, event, cx)
-                })
-            })
-            .flatten();
-        let session_context = context.clone();
-        let session_events = self
-            .lifetime
-            .session()
-            .then(|| {
-                host.subscribe_session(cx, move |this: &mut Self, event, _| {
-                    // Workspace subscriptions are local; never elect a
-                    // context which may not receive this source event.
-                    if this
+        let (events, session_events, source) = if self.lifetime.session() {
+            let events_context = context.clone();
+            let events = host.subscribe(cx, move |this, event, cx| {
+                this.scope_event(&events_context, event, cx)
+            });
+            let session_context = context.clone();
+            let session_events = host.subscribe_session(cx, move |this: &mut Self, event, _| {
+                // Workspace subscriptions are local; never elect a
+                // context which may not receive this source event.
+                if this
+                    .extension
+                    .manifest
+                    .accepts_session_update(&event.update)
+                    && this.session_events.admit(event.event_id)
+                {
+                    let selected = this
                         .extension
                         .manifest
-                        .accepts_session_update(&event.update)
-                        && this.session_events.admit(event.event_id)
-                    {
-                        let selected = this
-                            .extension
-                            .manifest
-                            .session_entry_tools
-                            .as_deref()
-                            .and_then(|names| event.update.only_tools(names));
-                        this.send(&Outgoing::SessionUpdate {
-                            context: &session_context,
-                            session_dir: &event.session_dir,
-                            update: selected.as_ref().unwrap_or(&event.update),
-                        });
-                    }
-                })
-            })
-            .flatten();
-        let source = self
-            .lifetime
-            .session()
-            .then(|| host.session_source(cx))
-            .flatten();
+                        .session_entry_tools
+                        .as_deref()
+                        .and_then(|names| event.update.only_tools(names));
+                    this.send(&Outgoing::SessionUpdate {
+                        context: &session_context,
+                        session_dir: &event.session_dir,
+                        update: selected.as_ref().unwrap_or(&event.update),
+                    });
+                }
+            });
+            (events, session_events, host.session_source(cx))
+        } else {
+            (None, None, None)
+        };
         self.scopes.insert(
             context.clone(),
             Scope {

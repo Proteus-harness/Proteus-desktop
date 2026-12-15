@@ -1,58 +1,23 @@
 //! One pass over the calls represented by a folded header.
-use super::super::tool_row::is_running;
+use super::super::tool_row::ToolStatus;
 use crate::transcript::Entry;
 
 pub(super) struct Summary {
     pub count: usize,
-    pub status: &'static str,
+    pub status: ToolStatus,
 }
 
 pub(super) fn summarize(entries: &[Entry]) -> Summary {
     let mut count = 0;
-    let mut status = Status::Done;
+    let mut status = ToolStatus::Done;
     for entry in entries {
         let Some(tool) = entry.tool.as_deref() else {
             continue;
         };
         count += 1;
-        status = status.max(Status::for_call(&tool.status));
+        status = status.max(ToolStatus::from_wire(&tool.status));
     }
-    Summary {
-        count,
-        status: status.as_str(),
-    }
-}
-
-/// Increasing priority, independent of the order of the calls in the chain.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Status {
-    Done,
-    Interrupted,
-    Failed,
-    WaitingApproval,
-    Running,
-}
-
-impl Status {
-    fn for_call(status: &str) -> Self {
-        match status {
-            status if is_running(status) => Self::Running,
-            "waiting_approval" => Self::WaitingApproval,
-            "failed" | "denied" => Self::Failed,
-            "done" => Self::Done,
-            _ => Self::Interrupted,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Interrupted => "interrupted",
-            Self::Failed => "failed",
-            Self::WaitingApproval => "waiting_approval",
-            Self::Running => "running",
-        }
-    }
+    Summary { count, status }
 }
 
 #[cfg(test)]
@@ -96,11 +61,11 @@ mod tests {
         ]);
         let waiting = summarize(&calls);
         assert_eq!(waiting.count, 303);
-        assert_eq!(waiting.status, "waiting_approval");
+        assert_eq!(waiting.status, ToolStatus::WaitingApproval);
         calls.push(tool("read_file", "approved"));
         calls.push(tool("search", "done"));
         let running = summarize(&calls);
         assert_eq!(running.count, 305);
-        assert_eq!(running.status, "running");
+        assert_eq!(running.status, ToolStatus::Running);
     }
 }

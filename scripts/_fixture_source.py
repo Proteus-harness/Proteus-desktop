@@ -1,14 +1,23 @@
 """Shared setup for source and portable test fixtures."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import cache
 from importlib.machinery import SourceFileLoader
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 from types import ModuleType
 from unittest.mock import patch
+
+
+def write_text_fixture(path, text="inert fixture", *, executable=False):
+    """Materialize a fixture without overriding ordinary file modes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if executable:
+        path.chmod(0o755)
 
 
 def fixture_git_env(root=None):
@@ -73,3 +82,28 @@ def portable_fixture(scripts, prefix, forbidden, *, require_node, check_origin=F
     with patch.dict(sys.modules, replacements):
         portable = load("portable", "portable.py")
     return portable, state, replacements
+
+
+@contextmanager
+def recorded_text_reads(matches, *, relative_to=None):
+    """Observe actual Path.read_text calls without replacing their results."""
+    reads = []
+    read_text = Path.read_text
+
+    def observe(path, *args, **kwargs):
+        if matches(path):
+            reads.append(path if relative_to is None else path.relative_to(relative_to).as_posix())
+        return read_text(path, *args, **kwargs)
+
+    with patch.object(Path, "read_text", observe):
+        yield reads
+
+
+def write_advertised_protocol(root, protocol, features=(), *, newline=True, exist_ok=False):
+    """Write the plain Rust declarations used by compatibility fixtures."""
+    advertised = root / "src/declarative/protocol/advertised.rs"
+    advertised.parent.mkdir(parents=True, exist_ok=exist_ok)
+    advertised.write_text(f"pub const PROTOCOL: u32 = {protocol};\n"
+                          f"pub const FEATURES: &[&str] = &{json.dumps(list(features))};"
+                          + ("\n" if newline else ""))
+    return advertised

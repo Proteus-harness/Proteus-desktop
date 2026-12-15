@@ -34,7 +34,7 @@ fn collapsed_card_uses_schema_labels_and_counts_only_hidden_settings() {
     current["server"] = json!("changed");
     let form = provider_form(&fields, Some(&current), Some(&saved), |_| false);
     assert_eq!(form.kind, Some("Подписка"));
-    assert_eq!(form.primary, [&fields[1]]);
+    assert!(form.primary().eq([&fields[1]]));
     assert_eq!((form.configured, form.extra), (2, 1));
     assert!(!form.changed && !form.invalid && !form.missing);
 
@@ -170,7 +170,7 @@ fn bound_subscriptions_do_not_offer_transport_edits_or_prepare_raw_profile_edito
                 let fields=&modules[index].config_schema.as_ref().unwrap().fields;
                 let form=provider_form(fields,Some(settings),Some(settings),|_|false);
                 assert!(form.compact);
-                assert_eq!(form.primary.len(),index);
+                assert_eq!(form.primary().count(),index);
                 assert_eq!((form.configured,form.extra),(0,0));
                 assert!(form.kind.is_some());
             }

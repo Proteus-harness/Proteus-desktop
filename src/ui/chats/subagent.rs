@@ -246,22 +246,10 @@ impl Workspace {
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        for (id, view) in self.retained_chat_documents() {
-            let chat = view.read(cx);
-            let Some(target) = chat.readonly_target() else {
-                continue;
-            };
-            if target.parent != parent && !(force && target.owner == parent) {
-                continue;
-            }
-            let (source, child) =
-                self.subagent_document_state(target, chat.readonly_child_thread_id(), cx);
-            let visible = self.document_visible(id, view.entity_id());
-            view.update(cx, |chat, cx| {
-                chat.readonly_thread_bound(child);
-                chat.readonly_source_changed(source, force, visible, cx)
-            });
-        }
+        self.refresh_subagent_targets(force, cx, |target, chat, cx| {
+            (target.parent == parent || (force && target.owner == parent))
+                .then(|| self.subagent_document_state(target, chat.readonly_child_thread_id(), cx))
+        });
     }
 
     pub(super) fn refresh_subagent_lifecycle(
@@ -341,18 +329,29 @@ impl Workspace {
         cx: &mut Context<Self>,
         matches: impl Fn(&Target, &Chat, &App) -> bool,
     ) {
+        self.refresh_subagent_targets(false, cx, |target, chat, cx| {
+            matches(target, chat, cx).then(|| (Some(status.to_owned()), None))
+        });
+    }
+
+    fn refresh_subagent_targets(
+        &self,
+        force: bool,
+        cx: &mut Context<Self>,
+        project: impl Fn(&Target, &Chat, &App) -> Option<(Option<String>, Option<String>)>,
+    ) {
         for (id, view) in self.retained_chat_documents() {
             let chat = view.read(cx);
-            if !chat
+            if let Some((source, child)) = chat
                 .readonly_target()
-                .is_some_and(|target| matches(target, chat, cx))
+                .and_then(|target| project(target, chat, cx))
             {
-                continue;
+                let visible = self.document_visible(id, view.entity_id());
+                view.update(cx, |chat, cx| {
+                    chat.readonly_thread_bound(child);
+                    chat.readonly_source_changed(source, force, visible, cx)
+                });
             }
-            let visible = self.document_visible(id, view.entity_id());
-            view.update(cx, |chat, cx| {
-                chat.readonly_source_changed(Some(status.to_owned()), false, visible, cx)
-            });
         }
     }
 

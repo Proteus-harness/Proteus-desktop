@@ -8,7 +8,7 @@ import package_record
 from runtime_paths import (binary_paths, desktop_compatibility, extension_manifests, validate_command, validate_extension_protocol,
                            verify_feature_requirements, verify_installed_extension_id)
 from storage_compatibility import verify_storage
-from extension_packages import source_packages
+from extension_packages import PACKAGES_SUBDIR
 
 from component_names import (COMPONENTS, DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, OPENTUI_NOTICES, SOURCE_NAMES,
                              TUI_AUDIO_LICENSE, TUI_BINARY, primary_license_files)
@@ -164,7 +164,7 @@ def _verify_extensions(record, specs, mismatch, *, desktop_update=None):
 
 
 def verify_extension_source(extensions, record):
-    manifests = extension_manifests(source_packages(extensions), require_visible=False)
+    manifests = extension_manifests(extensions / PACKAGES_SUBDIR, require_visible=False)
     _verify_extensions(
         record, ((path, json.loads(path.read_text())) for path in manifests),
         "Selected extensions use another protocol than the ready Desktop; explicitly select --components desktop extensions",

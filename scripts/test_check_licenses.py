@@ -1,5 +1,4 @@
 """Проверки лицензий на локальных синтетических крейтах, без Cargo."""
-import importlib.util
 import os
 import subprocess
 import sys
@@ -8,11 +7,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location(
-    "check_licenses", Path(__file__).with_name("check_licenses.py"),
-)
-check_licenses = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check_licenses)
+if __package__:
+    from ._fixture_source import load_file, recorded_text_reads
+else:
+    from _fixture_source import load_file, recorded_text_reads
+
+check_licenses = load_file("check_licenses", Path(__file__).with_name("check_licenses.py"))
 
 
 MIT_LICENSE = '''MIT License
@@ -283,15 +283,7 @@ class CheckLicensesTests(unittest.TestCase):
             '[workspace.package]\nlicense = "Apache-2.0"\n'
             '[package]\nname = "fixture"\nversion = "0.1.0"\nlicense.workspace = true\n'
         )
-        read = Path.read_text
-        calls = []
-
-        def read_text(path, *args, **kwargs):
-            if path == manifest:
-                calls.append(path)
-            return read(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", read_text):
+        with recorded_text_reads(lambda path: path == manifest) as calls:
             self.assertEqual(check_licenses.check(self.root), [])
         self.assertEqual(calls, [manifest])
 

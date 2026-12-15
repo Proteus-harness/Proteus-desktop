@@ -14,7 +14,8 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
-from _fixture_source import load_file
+from _fixture_source import load_file, write_advertised_protocol
+from _fixture_source import write_text_fixture
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -217,9 +218,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.native = self.root / "desktop"
         self.native.mkdir()
-        protocol = self.native / "src/declarative/protocol/advertised.rs"
-        protocol.parent.mkdir(parents=True)
-        protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &[];\n')
+        write_advertised_protocol(self.native, 4)
         self.portable = portable_module()
         self.portable.NATIVE = self.native
         self.portable.BUILD = self.native / "build"
@@ -240,9 +239,9 @@ class PortableSelectionTests(unittest.TestCase):
         self.prepare_desktop.side_effect = lambda root, flags, env: {
             **(os.environ if env is None else env), "ZIG": "/prepared/zig",
         }
-        self.prepare_tui.side_effect = lambda desktop, source, build, env: {
+        self.prepare_tui.side_effect = lambda desktop, source, build, env: (source / "packages/cli-rs", {
             **(os.environ if env is None else env), "OPENTUI_LIB_DIR": str(source / "native"),
-        }
+        })
         self.install_component_notices.side_effect = self.notices
         self.run.side_effect = self.fake_run
         self.install_file.side_effect = self.copy_file
@@ -260,11 +259,9 @@ class PortableSelectionTests(unittest.TestCase):
                  "install-shortcut", "share/system_proxy.py", "share/settings-migration.py", "share/icons/icon",
                  "share/configs/profile", "share/extensions/old/bin/ext")
         for name in files:
-            path = base / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("old " + name)
-            if name.startswith("bin/") or "/bin/" in name or name in ("proteus-native", "install-shortcut"):
-                path.chmod(0o755)
+            executable = (name.startswith("bin/") or "/bin/" in name
+                          or name in ("proteus-native", "install-shortcut"))
+            write_text_fixture(base / name, "old " + name, executable=executable)
         # Old, otherwise complete bundle, built before Core included the TUI.
         names = [self.portable.SOURCE_NAMES[c] for c in self.portable.COMPONENTS]
         for name in names:
@@ -324,9 +321,7 @@ class PortableSelectionTests(unittest.TestCase):
         else:
             self.write_json(destination / "share/modules/new/module.json", {"command": ["bin/new-module"]})
             path = destination / "bin/new-module"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("new selected binary")
-        path.chmod(0o755)
+        write_text_fixture(path, "new selected binary", executable=True)
 
     def invoke(self, *args, base=None):
         base = self.base if base is None else base

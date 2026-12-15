@@ -11,68 +11,53 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// What a control asks before it sends its action.
-#[derive(Clone, Copy)]
-pub(super) enum Ask<'a> {
-    Nothing,
-    Confirm(&'a Confirm),
-    Prompt(&'a Prompt),
-}
-
-impl<'a> Ask<'a> {
-    pub fn of(confirm: Option<&'a Confirm>, prompt: Option<&'a Prompt>) -> Self {
-        match (confirm, prompt) {
-            (Some(confirm), _) => Ask::Confirm(confirm),
-            (None, Some(prompt)) => Ask::Prompt(prompt),
-            (None, None) => Ask::Nothing,
-        }
-    }
-}
-
-/// Sends `action`, asking first as `ask` says.
-pub(super) fn send(
+/// A rendered button or menu item retains its own destination and payload.
+pub(super) fn action_handler(
     view: &WeakEntity<DeclarativeView>,
     action: &str,
-    value: Option<Value>,
-    ask: Ask,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (view, action) = (view.clone(), action.to_string());
-    let confirm = match ask {
-        Ask::Nothing => {
-            view.update(cx, |view, cx| view.act(action, value, cx)).ok();
-            return;
-        }
-        Ask::Prompt(prompt) => {
-            return super::prompt::open(view, action, value, prompt.clone(), window, cx);
-        }
-        Ask::Confirm(confirm) => confirm.clone(),
-    };
-    // The dialog builder runs on each draw; its pending action is consumed only on OK.
-    let pending = Rc::new(Cell::new(Some((action, value))));
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (view, pending) = (view.clone(), pending.clone());
-        alert
-            .title(confirm.title.clone())
-            .when_some(confirm.message.clone(), |alert, message| {
-                alert.description(message)
-            })
-            .ok_text(confirm.ok.clone().unwrap_or_else(|| "Да".into()))
-            .ok_variant(if confirm.danger {
-                ButtonVariant::Danger
-            } else {
-                ButtonVariant::Primary
-            })
-            .show_cancel(true)
-            .cancel_text("Отмена")
-            .on_ok(move |_, _, cx| {
-                if let Some((action, value)) = pending.take() {
-                    view.update(cx, |view, cx| view.act(action, value, cx)).ok();
-                }
-                true
-            })
-    });
+    value: &Option<Value>,
+    confirm: &Option<Confirm>,
+    prompt: &Option<Prompt>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+    let (view, action, value) = (view.clone(), action.to_owned(), value.clone());
+    let (confirm, prompt) = (confirm.clone(), prompt.clone());
+    move |_, window, cx| {
+        let (view, action, value) = (view.clone(), action.clone(), value.clone());
+        let confirm = match (&confirm, &prompt) {
+            (Some(confirm), _) => confirm.clone(),
+            (None, Some(prompt)) => {
+                return super::prompt::open(view, action, value, prompt.clone(), window, cx);
+            }
+            (None, None) => {
+                view.update(cx, |view, cx| view.act(action, value, cx)).ok();
+                return;
+            }
+        };
+        // The dialog builder runs on each draw; its pending action is consumed only on OK.
+        let pending = Rc::new(Cell::new(Some((action, value))));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (view, pending) = (view.clone(), pending.clone());
+            alert
+                .title(confirm.title.clone())
+                .when_some(confirm.message.clone(), |alert, message| {
+                    alert.description(message)
+                })
+                .ok_text(confirm.ok.clone().unwrap_or_else(|| "Да".into()))
+                .ok_variant(if confirm.danger {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Primary
+                })
+                .show_cancel(true)
+                .cancel_text("Отмена")
+                .on_ok(move |_, _, cx| {
+                    if let Some((action, value)) = pending.take() {
+                        view.update(cx, |view, cx| view.act(action, value, cx)).ok();
+                    }
+                    true
+                })
+        });
+    }
 }
 
 /// Fills a popup menu with the process's entries.
@@ -124,12 +109,12 @@ pub(super) fn fill(
         if item.disabled {
             return menu.item(row);
         }
-        let view = view.clone();
-        let (action, value) = (item.action.clone(), item.value.clone());
-        let (confirm, prompt) = (item.confirm.clone(), item.prompt.clone());
-        menu.item(row.on_click(move |_, window, cx| {
-            let ask = Ask::of(confirm.as_ref(), prompt.as_ref());
-            send(&view, &action, value.clone(), ask, window, cx)
-        }))
+        menu.item(row.on_click(action_handler(
+            view,
+            &item.action,
+            &item.value,
+            &item.confirm,
+            &item.prompt,
+        )))
     })
 }

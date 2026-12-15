@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from sources import ROOT, resolve
-from runtime_paths import executable, portable_destination, require_extensions, require_modules
+from runtime_paths import find_executable, portable_destination, require_extensions, require_modules
 from desktop_toolchain import prepare_desktop
 from extension_packages import build_dev_packages
 
@@ -75,9 +75,10 @@ def configure_runtime(config, application, env):
     hint = "Provide an existing portable with --base PATH or set PROTEUS_BIN to a ready backend."
     if uses_local_backend(application):
         override = env.get("PROTEUS_BIN")
-        backend = executable(str(base / "bin/proteus") if override is None else override, path=env["PATH"])
+        backend = find_executable(str(base / "bin/proteus") if override is None else override, path=env["PATH"])
         if backend is None:
             raise SystemExit(f"Ready Proteus backend not found. {hint}")
+        backend = backend.resolve()
         env["PROTEUS_BIN"] = str(backend)
         check_backend_modules(backend, base, explicit=override is not None, path=env["PATH"])
     if config.build_extensions:

@@ -316,7 +316,7 @@ impl DeclarativeView {
                         }
                     });
                 } else {
-                    let send = self.widget_action(action, cx);
+                    let send = WidgetAction::for_view(action, cx.weak_entity());
                     let stepper = cx.new(|_| {
                         super::steps::Stepper::new(
                             options.clone(),
@@ -440,7 +440,7 @@ impl DeclarativeView {
                         graph.set_data(Arc::clone(nodes), Arc::clone(edges), cx)
                     });
                 } else {
-                    let send = self.widget_action(action, cx);
+                    let send = WidgetAction::for_view(action, cx.weak_entity());
                     let graph = cx.new(|_| {
                         super::graph::Graph::new(Arc::clone(nodes), Arc::clone(edges), send)
                     });
@@ -730,7 +730,7 @@ impl DeclarativeView {
                         tree.set_rows(Arc::clone(rows), layout, cx);
                     });
                 } else {
-                    let send = self.widget_action(action, cx);
+                    let send = WidgetAction::for_view(action, cx.weak_entity());
                     let view = cx.weak_entity();
                     let natural = self.embedded;
                     let tree =
@@ -751,7 +751,7 @@ impl DeclarativeView {
                         lanes.set_rows(rows, cx);
                     });
                 } else {
-                    let send = self.widget_action(action, cx);
+                    let send = WidgetAction::for_view(action, cx.weak_entity());
                     let view = cx.weak_entity();
                     let lanes = cx.new(|cx| {
                         let mut lanes = Lanes::new(rows, view, cx, send);
@@ -768,7 +768,7 @@ impl DeclarativeView {
                         list.set_rows(rows, cx);
                     });
                 } else {
-                    let send = self.widget_action(action, cx);
+                    let send = WidgetAction::for_view(action, cx.weak_entity());
                     let view = cx.weak_entity();
                     let list = cx.new(|cx| List::new(rows, view, cx, send));
                     self.fields.lists.insert(id.clone(), list);
@@ -787,14 +787,5 @@ impl DeclarativeView {
                 }
             }
         }
-    }
-}
-
-impl DeclarativeView {
-    fn widget_action(&self, action: &str, cx: &mut Context<Self>) -> WidgetAction {
-        let this = cx.weak_entity();
-        WidgetAction::new(action, move |name, value, cx| {
-            let _ = this.update(cx, |this, cx| this.act(name, Some(value), cx));
-        })
     }
 }

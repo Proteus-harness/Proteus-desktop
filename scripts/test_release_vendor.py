@@ -12,6 +12,7 @@ import unittest
 
 from unittest.mock import patch
 
+from _fixture_source import recorded_text_reads
 from test_vendor import main, manifest
 
 
@@ -219,20 +220,13 @@ path = "src/lib.rs"
         seed = root / "Cargo.lock"
         seed.write_text("fixture lock")
         host = root / "Cargo.toml"
-        reads, seed_reads = [], []
+        seed_reads = []
         real_read_bytes = Path.read_bytes
 
         def read_bytes(path):
             if path == seed:
                 seed_reads.append(path)
             return real_read_bytes(path)
-
-        real_read_text = Path.read_text
-
-        def read_text(path, *args, **kwargs):
-            if path == host:
-                reads.append(path)
-            return real_read_text(path, *args, **kwargs)
 
         def write_host(level):
             host.write_text(f'[profile.dev]\nopt-level = {level}\n[patch.crates-io]\n'
@@ -241,7 +235,7 @@ path = "src/lib.rs"
         with (
             patch("test_vendor.ROOT", root),
             patch("test_vendor.manifest", new=partial(manifest, root=root)),
-            patch.object(Path, "read_text", read_text),
+            recorded_text_reads(lambda path: path == host) as reads,
             patch.object(Path, "read_bytes", read_bytes),
             contextlib.redirect_stdout(io.StringIO()),
         ):

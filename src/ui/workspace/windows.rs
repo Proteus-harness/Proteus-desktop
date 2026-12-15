@@ -434,27 +434,20 @@ impl WindowGroup {
     }
 
     pub(in crate::ui) fn persist(&self, id: EntityId, layout: &ChatSpaces, cx: &mut App) {
-        let saved = {
-            let mut group = self.0.borrow_mut();
-            if let Some((_, saved)) = group
-                .windows
-                .iter_mut()
-                .find(|(view, _)| view.entity_id() == id)
-            {
-                *saved = layout.clone();
-            }
-            group.saved_layout().zip(group.owner.clone())
-        };
-        if let Some((saved, owner)) = saved {
-            prefs::update(cx, |prefs| {
-                prefs.tabs = saved;
-                prefs.tabs_workspace = Some(owner);
-            });
+        if let Some((_, saved)) = self
+            .0
+            .borrow_mut()
+            .windows
+            .iter_mut()
+            .find(|(view, _)| view.entity_id() == id)
+        {
+            *saved = layout.clone();
         }
+        self.save_layout(cx);
     }
 
     pub(super) fn release(&self, id: EntityId, cx: &mut App) {
-        let saved = {
+        {
             let mut group = self.0.borrow_mut();
             group.windows.retain(|(view, _)| view.entity_id() != id);
             if group.windows.is_empty() {
@@ -462,13 +455,19 @@ impl WindowGroup {
                 drop(group.core.close());
             }
             if group.quitting {
-                None
-            } else {
-                group.saved_layout().zip(group.owner.clone())
+                return;
             }
-        };
+        }
         // Keep the last window's saved tabs for restart. Closing one window
         // removes only its tabs while the remaining windows keep their server.
+        self.save_layout(cx);
+    }
+
+    fn save_layout(&self, cx: &mut App) {
+        let saved = {
+            let group = self.0.borrow();
+            group.saved_layout().zip(group.owner.clone())
+        };
         if let Some((saved, owner)) = saved {
             prefs::update(cx, |prefs| {
                 prefs.tabs = saved;

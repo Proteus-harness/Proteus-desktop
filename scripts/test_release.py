@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from _fixture_source import fixture_git_env
+from _fixture_source import fixture_git_env, write_advertised_protocol
 import portable
 import release
 from release_symbols import build_id, debug_file
@@ -52,9 +52,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             (path / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0-alpha.2"\n')
             (path / "LICENSE").write_text("synthetic MIT notice\n")
             subprocess.run(["git", "init", "--template=", "-q", path], check=True)
-        protocol = roots["desktop"] / "src/declarative/protocol/advertised.rs"
-        protocol.parent.mkdir(parents=True)
-        protocol.write_text('pub const PROTOCOL: u32 = 4;\npub const FEATURES: &[&str] = &["fixture"];\n')
+        write_advertised_protocol(roots["desktop"], 4, ("fixture",))
         package = roots["harness"] / "crates/proteus-core"
         package.mkdir(parents=True)
         shutil.copyfile(roots["harness"] / "Cargo.toml", package / "Cargo.toml")
@@ -64,7 +62,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         for name, path in roots.items():
             cls.commit(path)
             (path / "ignored-secret.txt").write_text("must never enter source archive")
-            cls.revisions[name] = release.git(path, "rev-parse", "HEAD")
+            cls.revisions[name] = release.command(["git", "rev-parse", "HEAD"], path)
         cls._debug_fixture = None
 
     @classmethod
@@ -115,7 +113,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             for name, origin in self.source.items():
                 (origin / "new-input").write_text("next pin")
                 self.commit(origin)
-                self.specs[name]["rev"] = release.git(origin, "rev-parse", "HEAD")
+                self.specs[name]["rev"] = release.command(["git", "rev-parse", "HEAD"], origin)
 
             last = build / "sources/extensions"
             for filename in ("LICENSE", "local-note"):
@@ -129,8 +127,8 @@ class ReleaseSourcesTests(unittest.TestCase):
                     self.assertEqual(env_file.read_bytes(), original_env)
                     for name in self.source:
                         checkout = build / "sources" / name
-                        self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), self.revisions[name])
-                        self.assertEqual(release.git(checkout, "rev-parse", "FETCH_HEAD"), self.revisions[name])
+                        self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), self.revisions[name])
+                        self.assertEqual(release.command(["git", "rev-parse", "FETCH_HEAD"], checkout), self.revisions[name])
                     if old is None:
                         edit.unlink()
                     else:
@@ -139,7 +137,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             (last / "ignored-secret.txt").write_text("ignored build scratch")
             release.prepare()
             for name, spec in self.specs.items():
-                self.assertEqual(release.git(build / "sources" / name, "rev-parse", "HEAD"), spec["rev"])
+                self.assertEqual(release.command(["git", "rev-parse", "HEAD"], build / "sources" / name), spec["rev"])
 
     def stub_tool_versions(self):
         # Exercise real Git provenance, Cargo.toml and protocol reads without requiring Rust or Node.
@@ -162,7 +160,7 @@ class ReleaseSourcesTests(unittest.TestCase):
                 release.run(["git", "checkout", "-b", "non-default"], source)
                 (source / "branch-only.txt").write_text("pinned branch")
                 self.commit(source)
-                self.specs[name]["rev"] = release.git(source, "rev-parse", "HEAD")
+                self.specs[name]["rev"] = release.command(["git", "rev-parse", "HEAD"], source)
                 release.run(["git", "checkout", "-"], source)
             (source / "not-in-pin.txt").write_text("unrelated branch tip")
             self.commit(source)
@@ -172,11 +170,11 @@ class ReleaseSourcesTests(unittest.TestCase):
         for name, spec in self.specs.items():
             checkout = build / "sources" / name
             self.assertEqual(published[spec["env"]], str(checkout))
-            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), spec["rev"])
-            self.assertEqual(release.git(checkout, "rev-parse", "HEAD^{tree}"),
-                             release.git(self.source[name], "rev-parse", spec["rev"] + "^{tree}"))
-            self.assertEqual(release.git(checkout, "status", "--porcelain"), "")
-            self.assertEqual(release.git(checkout, "rev-parse", "--is-shallow-repository"), "true")
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), spec["rev"])
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD^{tree}"], checkout),
+                             release.command(["git", "rev-parse", spec["rev"] + "^{tree}"], self.source[name]))
+            self.assertEqual(release.command(["git", "status", "--porcelain"], checkout), "")
+            self.assertEqual(release.command(["git", "rev-parse", "--is-shallow-repository"], checkout), "true")
             self.assertFalse((checkout / "not-in-pin.txt").exists())
         with patch.dict(os.environ, published | {"GITHUB_ENV": str(env_file)}):
             self.assertEqual(set(release.check_sources()[0]), set(self.specs))
@@ -190,7 +188,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.specs[key].update(url=source.as_uri(), local="absent-development-sibling")
         release.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
                      "tag", "-a", "fixture-tag", "-m", "ordinary annotated tag"], origin)
-        tag = release.git(origin, "rev-parse", "refs/tags/fixture-tag")
+        tag = release.command(["git", "rev-parse", "refs/tags/fixture-tag"], origin)
         self.assertNotEqual(tag, self.revisions[name])
         spec["rev"] = tag
         env_file = self.desktop / "release.env"
@@ -207,20 +205,20 @@ class ReleaseSourcesTests(unittest.TestCase):
             # pinned path must refuse that same tag from its warm object store.
             with patch.dict(os.environ, {spec["env"]: ""}):
                 self.assertEqual(sources.resolve(name), checkout)
-            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), self.revisions[name])
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), self.revisions[name])
             (origin / "new.txt").write_text("later revision")
             self.commit(origin)
-            valid = release.git(origin, "rev-parse", "HEAD")
+            valid = release.command(["git", "rev-parse", "HEAD"], origin)
             spec["rev"] = valid
             (self.desktop / "repositories.json").write_text(json.dumps(self.specs))
             self.assertEqual(sources.resolve(name, pinned=True), checkout)
-            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), valid)
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), valid)
             spec["rev"] = tag
             (self.desktop / "repositories.json").write_text(json.dumps(self.specs))
             for attempt in (release.prepare, lambda: sources.resolve(name, pinned=True)):
                 with self.assertRaisesRegex(SystemExit, "not a commit object"):
                     attempt()
-                self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), valid)
+                self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), valid)
                 self.assertFalse(env_file.exists())
 
     def test_prepare_preflights_all_revision_shapes_before_git_or_env_publication(self):
@@ -259,7 +257,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             release.run(["git", "remote", "add", "origin", self.desktop.as_uri()], checkout)
             with self.assertRaisesRegex(SystemExit, "Unexpected source origin"):
                 release.prepare()
-            self.assertEqual(release.git(checkout, "remote", "get-url", "origin"), self.desktop.as_uri())
+            self.assertEqual(release.command(["git", "remote", "get-url", "origin"], checkout), self.desktop.as_uri())
             self.assertFalse(env_file.exists())
 
     def test_local_fallback_stages_only_the_pinned_tree(self):
@@ -267,10 +265,10 @@ class ReleaseSourcesTests(unittest.TestCase):
         content = source / "tracked.txt"
         content.write_text("historical snapshot")
         self.commit(source)
-        pin = release.git(source, "rev-parse", "HEAD")
+        pin = release.command(["git", "rev-parse", "HEAD"], source)
         content.write_text("newer snapshot")
         self.commit(source)
-        newer = release.git(source, "rev-parse", "HEAD")
+        newer = release.command(["git", "rev-parse", "HEAD"], source)
 
         repositories = self.desktop / "repositories.json"
         target = self.desktop / "build/sources/extensions"
@@ -293,20 +291,20 @@ class ReleaseSourcesTests(unittest.TestCase):
 
             select(pin)
             self.assertEqual(sources.resolve("extensions"), target)
-            self.assertEqual(release.git(target, "rev-parse", "HEAD"), pin)
-            self.assertEqual(release.git(target, "rev-list", "--all", "--count"), "1")
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], target), pin)
+            self.assertEqual(release.command(["git", "rev-list", "--all", "--count"], target), "1")
             self.assertEqual((target / "tracked.txt").read_text(), "historical snapshot")
 
             select(newer)
             self.assertEqual(sources.resolve("extensions"), target)
             self.assertEqual((target / "tracked.txt").read_text(), "newer snapshot")
             reject_missing()
-            self.assertEqual(release.git(target, "rev-parse", "HEAD"), newer)
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], target), newer)
             self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_pinned_resolution_ignores_development_overrides(self):
         source = self.source["extensions"]
-        pin = release.git(source, "rev-parse", "HEAD")
+        pin = release.command(["git", "rev-parse", "HEAD"], source)
         (source / "tracked.txt").write_text("development version")
         self.commit(source)
         checkout = self.desktop / "build/sources/extensions"
@@ -318,7 +316,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         with patch.object(sources, "ROOT", self.desktop), patch.dict(os.environ, {env: str(source)}):
             self.assertEqual(sources.resolve("extensions"), source)
             self.assertEqual(sources.resolve("extensions", pinned=True), checkout)
-            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), pin)
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), pin)
 
     def test_clean_exact_sources_and_matching_tag_are_accepted(self):
         self.assertEqual(release.check_sources("v0.1.0-alpha.2"), (self.source, "0.1.0-alpha.2"))
@@ -356,19 +354,19 @@ class ReleaseSourcesTests(unittest.TestCase):
         for text in ("intermediate", "new release"):
             (origin / "input.txt").write_text(text)
             self.commit(origin)
-            revisions.append(release.git(origin, "rev-parse", "HEAD"))
+            revisions.append(release.command(["git", "rev-parse", "HEAD"], origin))
         intermediate, new = revisions
         for root, expected_count in zip(roots, ("1", "3")):
             checkout = select(root, new)
-            self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), new)
+            self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), new)
             self.assertEqual((checkout / "input.txt").read_text(), "new release")
-            self.assertEqual(release.git(checkout, "rev-list", "--count", "HEAD"), expected_count)
+            self.assertEqual(release.command(["git", "rev-list", "--count", "HEAD"], checkout), expected_count)
             present = subprocess.run(["git", "cat-file", "-e", intermediate], cwd=checkout,
                                      stderr=subprocess.DEVNULL).returncode == 0
             self.assertEqual(present, expected_count == "3")
             with patch.object(sources, "_run_git", side_effect=AssertionError("unexpected fetch")):
                 self.assertEqual(select(root, old), checkout)
-                self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), old)
+                self.assertEqual(release.command(["git", "rev-parse", "HEAD"], checkout), old)
 
     def test_explicit_source_home_path_matches_absolute_checkout(self):
         checkout = self.source["harness"].with_name("Core checkout with spaces")
@@ -393,20 +391,20 @@ class ReleaseSourcesTests(unittest.TestCase):
                 release.check_sources()
 
     def test_gates_reject_desktop_changing_to_another_clean_commit(self):
-        old = release.git(self.desktop, "rev-parse", "HEAD")
+        old = release.command(["git", "rev-parse", "HEAD"], self.desktop)
         moved = []
 
         def move_once(*args, **kwargs):
             if not moved:
                 (self.desktop / "changed-after-first-check").write_text("different release inputs")
                 self.commit(self.desktop)
-                moved.append(release.git(self.desktop, "rev-parse", "HEAD"))
+                moved.append(release.command(["git", "rev-parse", "HEAD"], self.desktop))
 
         with patch.object(release, "run", side_effect=move_once), \
              self.assertRaisesRegex(SystemExit, f"Release source changed during gates: desktop; started at {old}") as error:
             release.gates("extensions")
         self.assertIn(moved[0], str(error.exception))
-        self.assertEqual(release.git(self.desktop, "status", "--porcelain"), "")
+        self.assertEqual(release.command(["git", "status", "--porcelain"], self.desktop), "")
         with patch.object(release, "run"):
             release.gates("extensions")
 
@@ -434,7 +432,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         package = root / "Cargo.toml"
         package.write_text(package.read_text().replace("alpha.2", "alpha.3"))
         self.commit(root)
-        self.specs["modules"]["rev"] = release.git(root, "rev-parse", "HEAD")
+        self.specs["modules"]["rev"] = release.command(["git", "rev-parse", "HEAD"], root)
         with self.assertRaisesRegex(SystemExit, "Modules release version"):
             release.check_sources()
 
@@ -478,7 +476,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         self.assertEqual(list(record["sources"]), list(expected_roots))
 
         for name, root in expected_roots.items():
-            self.assertEqual(record["sources"][name]["commit"], release.git(root, "rev-parse", "HEAD"))
+            self.assertEqual(record["sources"][name]["commit"], release.command(["git", "rev-parse", "HEAD"], root))
         # A checkout advances after manifest validation. Its new content must not
         # be attributed to the old commit in the shipped source archive.
         self.commit(self.source["harness"])
@@ -486,7 +484,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         target = self.desktop / "build/sources.tar.gz"
         target.parent.mkdir()
         for root in expected_roots.values():
-            release.git(root, "config", "--local", "tar.umask", "user")
+            release.command(["git", "config", "--local", "tar.umask", "user"], root)
 
         def export(path, stamp, umask):
             previous = os.umask(umask)
@@ -889,7 +887,7 @@ class MetadataTests(unittest.TestCase):
                 write_manifest=DEFAULT,
                 prepare_tui=DEFAULT, build_binary=DEFAULT,
             ) as mocks:
-                mocks["prepare_tui"].return_value = {"OPENTUI_LIB_DIR": str(native)}
+                mocks["prepare_tui"].return_value = (sources["tui"] / "packages/cli-rs", {"OPENTUI_LIB_DIR": str(native)})
                 mocks["build_binary"].return_value = sources["tui"] / "LICENSE"
                 portable.assemble(stage, portable.COMPONENTS, sources, "debug")
             actual = {path.relative_to(licenses).as_posix(): path.read_text()

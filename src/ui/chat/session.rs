@@ -7,6 +7,7 @@ use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::{
     AppExecutionState, AppPendingRequests, AppRun, AppRunStatus, AppServerEvent, AppSessionSnapshot,
 };
+use proteus_contracts::contracts::UserInputRequest;
 use proteus_contracts::domain::{Event, EventEnvelope, SessionId, ThreadId};
 
 use super::history::History;
@@ -53,6 +54,15 @@ pub(super) struct Activity<'a> {
 }
 
 impl Session {
+    /// First matching user input in the current server snapshot.
+    pub(super) fn pending_user_input(&self, id: &str) -> Option<&UserInputRequest> {
+        self.pending
+            .as_ref()?
+            .user_inputs
+            .iter()
+            .find(|request| request.request_id == id)
+    }
+
     /// Durable session identity, independent of stream/reconnect generations.
     pub(super) fn durable_id(&self) -> Option<SessionId> {
         self.snapshot_identity.as_ref().map(|(id, _)| *id)
@@ -158,25 +168,29 @@ impl Session {
     /// A baseline can confirm settlement of a run this chat actually observed.
     /// Keep generation identity across reconnect, but never infer a completion
     /// from another server generation or an unrelated historical last run.
-    pub(super) fn snapshot_settles_run(&self, snapshot: &AppSessionSnapshot) -> bool {
-        self.snapshot_identity
-            .as_ref()
-            .is_some_and(|(session, stream)| {
-                *session == snapshot.session_id && stream == &snapshot.stream_id
-            })
-            && snapshot.execution.active.is_none()
-            && self.execution.active.as_ref().is_some_and(|active| {
-                snapshot.execution.last.as_ref().is_some_and(|last| {
-                    last.run_id == active.run_id
-                        && matches!(
-                            last.status,
-                            AppRunStatus::Success
-                                | AppRunStatus::Error
-                                | AppRunStatus::Canceled
-                                | AppRunStatus::Timeout
-                        )
-                })
-            })
+    pub(super) fn snapshot_settled_run<'a>(
+        &self,
+        snapshot: &'a AppSessionSnapshot,
+    ) -> Option<&'a AppRun> {
+        let (session_id, stream_id) = self.snapshot_identity.as_ref()?;
+        if *session_id != snapshot.session_id || stream_id != &snapshot.stream_id {
+            return None;
+        }
+        self.settled_run(&snapshot.execution)
+    }
+
+    pub(super) fn settled_run<'a>(&self, execution: &'a AppExecutionState) -> Option<&'a AppRun> {
+        let last = execution.last.as_ref()?;
+        (execution.active.is_none()
+            && self.execution.active.as_ref()?.run_id == last.run_id
+            && matches!(
+                last.status,
+                AppRunStatus::Success
+                    | AppRunStatus::Error
+                    | AppRunStatus::Canceled
+                    | AppRunStatus::Timeout
+            ))
+        .then_some(last)
     }
 
     /// Keep snapshot routing, transient feedback and bounded history atomic.

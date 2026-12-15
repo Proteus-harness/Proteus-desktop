@@ -49,7 +49,7 @@ def check_vendor_mit(crate):
     return None
 
 
-def walk_sources(root, excluded):
+def walk_source_names(root, excluded):
     # An incomplete checkout must never produce "licenses ok". Both glob
     # and walk's default callback can silently skip unreadable directories.
     def failed(error):
@@ -57,26 +57,22 @@ def walk_sources(root, excluded):
 
     for directory, subdirs, files in os.walk(root, onerror=failed):
         subdirs[:] = [name for name in subdirs if name not in excluded]
-        yield Path(directory), subdirs, files
+        yield Path(directory), chain(subdirs, files)
 
 
 def package_manifests(root):
     # Git administrative data is not part of the source checkout.
-    excluded = {"build", "target", ".git"}
-    for directory, subdirs, files in walk_sources(root, excluded):
+    for directory, names in walk_source_names(root, {"build", "target", ".git"}):
         # walk already saw the names. Only a possible manifest needs pathlib's
         # native literal matching, including on case-insensitive mounts.
-        if any(name.casefold() == "cargo.toml" for name in chain(subdirs, files)):
+        if any(name.casefold() == "cargo.toml" for name in names):
             yield from directory.glob("Cargo.toml")
 
 
 def apache_sources(crate):
     # An Apache crate still checks source under build, but not under target.
-    excluded = {"target", ".git"}
-    for directory, subdirs, files in walk_sources(crate, excluded):
-        for name in chain(subdirs, files):
-            if os.path.normcase(name).endswith(".rs"):
-                yield directory / name
+    for directory, names in walk_source_names(crate, {"target", ".git"}):
+        yield from (directory / name for name in names if os.path.normcase(name).endswith(".rs"))
 
 
 def check(root):

@@ -328,9 +328,7 @@ impl Render for ChatListView {
             .row_context(self.row_context.clone())
             .copy_source(self.copy_source.clone())
             .footer(self.footer.clone(), move |_, cx| {
-                chat.read(cx)
-                    .render_feedback(thinking, indent_activity, cx)
-                    .unwrap_or_else(|| Empty.into_any_element())
+                chat.read(cx).render_feedback(thinking, indent_activity, cx)
             })
             .running(self.running)
             .into_any_element()
@@ -340,83 +338,72 @@ impl Render for ChatListView {
 impl Chat {
     /// A local send receipt is visible in the first frame after Enter. The
     /// canonical thread stays server-owned and replaces it on its own echo.
-    fn render_feedback(
-        &self,
-        thinking: bool,
-        indent_activity: bool,
-        cx: &App,
-    ) -> Option<AnyElement> {
+    fn render_feedback(&self, thinking: bool, indent_activity: bool, cx: &App) -> AnyElement {
         if self.archived() {
-            return None;
+            return Empty.into_any_element();
         }
         let receipt = self.session.feedback.latest_receipt();
         if receipt.is_none() && !thinking {
-            return None;
+            return Empty.into_any_element();
         }
         let theme = cx.theme();
-        Some(
-            h_flex()
-                .w_full()
-                .justify_center()
-                .px_6()
-                .child(
-                    v_flex()
-                        .w_full()
-                        .max_w(prefs::chat_width(cx))
-                        .max_h(prefs::scaled(176.))
-                        .overflow_hidden()
-                        .gap_2()
-                        .children(receipt.map(|(send, previous)| {
-                            let preview = send.preview();
-                            h_flex()
-                                .id(SharedString::from(format!("sending-{}", send.id)))
-                                .w_full()
-                                .justify_end()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(theme.chat_secondary_foreground)
-                                .when(!preview.is_empty(), |receipt| {
-                                    receipt.child(
-                                        div().min_w_0().child(crate::ui::fade::faded(preview)),
-                                    )
-                                })
-                                .when(!send.images.is_empty(), |receipt| {
-                                    receipt.child(
-                                        h_flex()
-                                            .flex_none()
-                                            .gap_1()
-                                            .child(Icon::new(Lucide::Image).xsmall())
-                                            .child(send.images.len().to_string()),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "sending-status-{}",
-                                            send.id
-                                        )))
+        h_flex()
+            .w_full()
+            .justify_center()
+            .px_6()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(prefs::chat_width(cx))
+                    .max_h(prefs::scaled(176.))
+                    .overflow_hidden()
+                    .gap_2()
+                    .children(receipt.map(|(send, previous)| {
+                        let preview = send.preview();
+                        h_flex()
+                            .id(SharedString::from(format!("sending-{}", send.id)))
+                            .w_full()
+                            .justify_end()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.chat_secondary_foreground)
+                            .when(!preview.is_empty(), |receipt| {
+                                receipt
+                                    .child(div().min_w_0().child(crate::ui::fade::faded(preview)))
+                            })
+                            .when(!send.images.is_empty(), |receipt| {
+                                receipt.child(
+                                    h_flex()
                                         .flex_none()
-                                        .child(if previous == 0 {
-                                            send.status().to_owned()
-                                        } else {
-                                            format!("{} · +{previous}", send.status())
-                                        }),
+                                        .gap_1()
+                                        .child(Icon::new(Lucide::Image).xsmall())
+                                        .child(send.images.len().to_string()),
                                 )
-                        }))
-                        .when(thinking, |footer| {
-                            footer.child(
-                                h_flex()
-                                    .debug_selector(|| "chat-activity-tail".into())
-                                    .min_w_0()
-                                    .when(indent_activity, |row| row.pl_4())
-                                    .font_family(theme.font_family.clone())
-                                    .text_sm()
-                                    .child(self.thinking_caption.clone()),
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sending-status-{}", send.id)))
+                                    .flex_none()
+                                    .child(if previous == 0 {
+                                        send.status().to_owned()
+                                    } else {
+                                        format!("{} · +{previous}", send.status())
+                                    }),
                             )
-                        }),
-                )
-                .into_any_element(),
-        )
+                    }))
+                    .when(thinking, |footer| {
+                        footer.child(
+                            h_flex()
+                                .debug_selector(|| "chat-activity-tail".into())
+                                .min_w_0()
+                                .when(indent_activity, |row| row.pl_4())
+                                .font_family(theme.font_family.clone())
+                                .text_sm()
+                                .child(self.thinking_caption.clone()),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 }
 

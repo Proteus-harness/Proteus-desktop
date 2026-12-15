@@ -69,53 +69,49 @@ fn details(tool: &AppTranscriptTool, budget: usize, cx: &App) -> Div {
     };
     let args = tool_args(tool);
     let mut remaining = budget;
-    let rows = match args.as_object() {
-        Some(args) => args
-            .iter()
-            .take(ARGUMENTS)
-            .map(|(key, value)| {
-                let key = preview_key(key);
-                let value = preview(value, remaining.min(220));
-                remaining = remaining.saturating_sub(key.chars().count() + value.chars().count());
-                (key.trim_matches('"').to_owned(), value)
-            })
-            .take_while(|(_, value)| !value.is_empty())
-            .collect::<Vec<_>>(),
-        None => vec![("Аргументы".into(), preview(args, budget))],
+    let row = |key: String, value: String| {
+        v_flex()
+            .min_w_0()
+            .child(div().text_color(cx.theme().muted_foreground).child(key))
+            .child(
+                div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(value),
+            )
     };
-    v_flex()
-        .gap_1()
-        .text_xs()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(crate::tool_display::display_name(&tool.name).to_owned()),
-                )
-                .child(div().text_color(cx.theme().muted_foreground).child(status)),
-        )
-        .children(rows.into_iter().map(|(key, value)| {
-            v_flex()
-                .min_w_0()
-                .child(div().text_color(cx.theme().muted_foreground).child(key))
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(value),
-                )
-        }))
-        .when(
-            args.as_object().is_some_and(|args| args.len() > ARGUMENTS) || remaining == 0,
-            |body| {
-                body.child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Полные параметры — в раскрытом вызове"),
-                )
-            },
-        )
+    let mut body = v_flex().gap_1().text_xs().child(
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::tool_display::display_name(&tool.name).to_owned()),
+            )
+            .child(div().text_color(cx.theme().muted_foreground).child(status)),
+    );
+    if let Some(args) = args.as_object() {
+        for (key, value) in args.iter().take(ARGUMENTS) {
+            let key = preview_key(key);
+            let value = preview(value, remaining.min(220));
+            remaining = remaining.saturating_sub(key.chars().count() + value.chars().count());
+            if value.is_empty() {
+                break;
+            }
+            body = body.child(row(key.trim_matches('"').to_owned(), value));
+        }
+    } else {
+        body = body.child(row("Аргументы".into(), preview(args, budget)));
+    }
+    body.when(
+        args.as_object().is_some_and(|args| args.len() > ARGUMENTS) || remaining == 0,
+        |body| {
+            body.child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Полные параметры — в раскрытом вызове"),
+            )
+        },
+    )
 }
 
 /// A bounded nested JSON preview, including actual values rather than only

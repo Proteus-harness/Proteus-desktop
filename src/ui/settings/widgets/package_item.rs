@@ -4,7 +4,6 @@
 //! enclosing item_row, so both pages keep the same geometry.
 
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::ui::prefs;
@@ -24,7 +23,11 @@ pub(in crate::ui::settings) fn package_heading_with_icon(
     title: impl IntoElement,
     tags: impl IntoIterator<Item = AnyElement>,
 ) -> Div {
-    let tags = tags.into_iter().collect::<Vec<_>>();
+    let mut tags = tags.into_iter().peekable();
+    let tag_row = tags
+        .peek()
+        .is_some()
+        .then(|| h_flex().min_w_0().flex_wrap().gap_1().children(tags));
     h_flex()
         .flex_1()
         .min_w_0()
@@ -37,9 +40,7 @@ pub(in crate::ui::settings) fn package_heading_with_icon(
                 .min_w_0()
                 .gap_1()
                 .child(h_flex().min_w_0().text_sm().font_medium().child(title))
-                .when(!tags.is_empty(), |text| {
-                    text.child(h_flex().min_w_0().flex_wrap().gap_1().children(tags))
-                }),
+                .children(tag_row),
         )
 }
 

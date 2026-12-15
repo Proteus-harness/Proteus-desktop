@@ -546,7 +546,7 @@ fn deliver_settlement(session: &mut Session, history: &mut History, event: AppSe
     let AppServerEvent::SessionSnapshot { snapshot } = event else {
         unreachable!();
     };
-    let settled = session.snapshot_settles_run(&snapshot);
+    let settled = session.snapshot_settled_run(&snapshot).is_some();
     session.apply_snapshot(*snapshot, history);
     settled
 }

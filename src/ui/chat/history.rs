@@ -269,9 +269,14 @@ impl History {
         !std::mem::replace(&mut window.unseen_edit, true)
     }
 
-    /// Independent readers keep this exact revision without changing the UI window.
-    pub(super) fn copy_cursor(&self, live: &Transcript) -> Option<AppTranscriptCursor> {
-        self.request(Direction::Older, live)
+    /// Request the page before the displayed window, without moving it.
+    pub(super) fn older_cursor(&self) -> Option<AppTranscriptCursor> {
+        let cursor = self.cursor.as_ref()?;
+        let before = self.window_start();
+        (before != 0).then(|| AppTranscriptCursor {
+            before,
+            ..cursor.clone()
+        })
     }
 
     pub(super) fn turn_cursor(&self) -> Option<&AppTranscriptCursor> {
@@ -402,29 +407,14 @@ impl History {
     }
 
     fn request(&self, direction: Direction, live: &Transcript) -> Option<AppTranscriptCursor> {
+        if direction == Direction::Older {
+            return self.older_cursor();
+        }
         let cursor = self.cursor.as_ref()?;
-        let before = match direction {
-            Direction::Older => {
-                let start = self
-                    .archive
-                    .as_ref()
-                    .map_or(cursor.before, |window| window.start);
-                if start == 0 {
-                    return None;
-                }
-                start
-            }
-            Direction::Newer => {
-                let end = self.archive.as_ref()?.end();
-                // The overlap with the live tail is already in memory.
-                if end >= cursor.before {
-                    return None;
-                }
-                (end + PAGE_ROWS).min(cursor.before + live.entries().len())
-            }
-        };
-        Some(AppTranscriptCursor {
-            before,
+        let end = self.archive.as_ref()?.end();
+        // The overlap with the live tail is already in memory.
+        (end < cursor.before).then(|| AppTranscriptCursor {
+            before: (end + PAGE_ROWS).min(cursor.before + live.entries().len()),
             ..cursor.clone()
         })
     }
@@ -1023,13 +1013,12 @@ impl Chat {
     }
 
     pub(super) fn fill_startup_tail(&mut self, cx: &mut Context<Self>) {
-        let direction = Direction::Older;
         if !self.history.request_pending()
             && self.history.can_fill_startup_tail(&self.session.transcript)
             && self.scroller.read(cx).accepting_tail_fill()
-            && let Some(cursor) = self.history.request(direction, &self.session.transcript)
+            && let Some(cursor) = self.history.older_cursor()
             && self
-                .request_history_page(cursor, direction, true, cx)
+                .request_history_page(cursor, Direction::Older, true, cx)
                 .is_some()
         {
             return;

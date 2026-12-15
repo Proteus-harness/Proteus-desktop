@@ -559,25 +559,31 @@ fn setting_switch(
 }
 
 fn scale_help(shortcuts: &Shortcuts) -> String {
-    let bindings = [
+    let mut help = String::new();
+    for (command, title) in [
         (Command::ZoomIn, "Увеличить"),
         (Command::ZoomOut, "Уменьшить"),
         (Command::ZoomReset, "Вернуть 100%"),
-    ]
-    .into_iter()
-    .filter_map(|(command, title)| {
+    ] {
         let chords = shortcuts.chords(command);
-        (!chords.is_empty()).then(|| {
-            let keys = chords.iter().map(|chord| label(chord)).collect::<Vec<_>>();
-            format!("{title}: {}", keys.join(" / "))
-        })
-    })
-    .collect::<Vec<_>>();
-    if bindings.is_empty() {
-        "Для масштаба сочетания клавиш не назначены.".into()
-    } else {
-        bindings.join("; ")
+        let Some((first, rest)) = chords.split_first() else {
+            continue;
+        };
+        if !help.is_empty() {
+            help.push_str("; ");
+        }
+        help.push_str(title);
+        help.push_str(": ");
+        help.push_str(&label(first));
+        for chord in rest {
+            help.push_str(" / ");
+            help.push_str(&label(chord));
+        }
     }
+    if help.is_empty() {
+        help.push_str("Для масштаба сочетания клавиш не назначены.");
+    }
+    help
 }
 
 fn theme_choice(

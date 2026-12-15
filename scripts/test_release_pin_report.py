@@ -22,7 +22,7 @@ class ReleasePinReportTests(unittest.TestCase):
         status = Mock(side_effect=[("3" * 40, False), (checked_out, False)])
         fallback = Mock(side_effect=AssertionError("HEAD already came from worktree_status"))
         with patch.multiple(release, ROOT=desktop, SPECS={"harness": {"rev": expected}},
-                            paths=lambda: {"harness": harness}, worktree_status=status, git=fallback):
+                            paths=lambda: {"harness": harness}, worktree_status=status, command=fallback):
             with self.assertRaises(SystemExit) as failure:
                 release.check_sources()
 

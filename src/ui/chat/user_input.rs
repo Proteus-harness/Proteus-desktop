@@ -3,10 +3,28 @@ use std::collections::HashMap;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppPendingRequests;
-use proteus_contracts::contracts::{UserInputAnswer, UserInputRequest, UserInputResponse};
+use proteus_contracts::contracts::{
+    UserInputAnswer, UserInputQuestion, UserInputRequest, UserInputResponse,
+};
 
 use super::Chat;
 use crate::ui::kit;
+
+/// The dock supplies the first question; the card supplies its current page.
+/// Check for blank captions without trimming the text that will be shown.
+pub(super) fn question_title(
+    request: &UserInputRequest,
+    question: Option<&UserInputQuestion>,
+) -> SharedString {
+    request
+        .title
+        .as_deref()
+        .into_iter()
+        .chain(question.map(|question| question.header.as_str()))
+        .find(|title| !title.trim().is_empty())
+        .map(SharedString::from)
+        .unwrap_or_else(|| SharedString::new_static("Вопрос"))
+}
 
 /// Answers being composed for pending `request_user_input` calls, one
 /// question of a request on screen at a time.
@@ -142,20 +160,6 @@ impl UserInputDrafts {
         input
     }
 
-    fn values(&self, request: &str, question: &str, cx: &App) -> Vec<String> {
-        let Some(draft) = self.question(request, question) else {
-            return Vec::new();
-        };
-        let mut values = draft.selected.clone();
-        if let Some((input, _)) = &draft.text {
-            let text = kit::trimmed_input(input.read(cx));
-            if !text.is_empty() {
-                values.push(text);
-            }
-        }
-        values
-    }
-
     pub fn is_answered(&self, request: &str, question: &str, cx: &App) -> bool {
         self.question(request, question).is_some_and(|draft| {
             !draft.selected.is_empty()
@@ -172,7 +176,14 @@ impl UserInputDrafts {
             .questions
             .iter()
             .filter_map(|question| {
-                let values = self.values(&request.request_id, &question.id, cx);
+                let draft = self.question(&request.request_id, &question.id)?;
+                let mut values = draft.selected.clone();
+                if let Some((input, _)) = &draft.text {
+                    let text = kit::trimmed_input(input.read(cx));
+                    if !text.is_empty() {
+                        values.push(text);
+                    }
+                }
                 (!values.is_empty()).then(|| (question.id.clone(), UserInputAnswer::new(values)))
             })
             .collect();

@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 
 from json_lines import output_lines
-from extension_packages import source_packages
+from extension_packages import PACKAGES_SUBDIR
 import package_record
 from package_publication import staged_file
 from component_names import OPENTUI_NOTICES, SOURCE_NAMES, TUI_BINARY, primary_license_files
@@ -189,7 +189,7 @@ def verify_extension_inventory(extensions, installed):
     def names(root):
         return {path.parent.name for path in extension_manifests(root, require_visible=False)}
 
-    packaged = source_packages(extensions)
+    packaged = extensions / PACKAGES_SUBDIR
     expected = names(packaged)
     if not expected:
         raise SystemExit(f"No release extension manifests under {packaged}")
@@ -202,13 +202,11 @@ def verify_extension_inventory(extensions, installed):
 def verify_release_notices(licenses):
     for name in SOURCE_NAMES.values():
         assert any(primary_license_files(licenses / name)), name
-    for name, notices in EXTRA_NOTICES.items():
+    for name, notices in (*EXTRA_NOTICES.items(), (SOURCE_NAMES["tui"], OPENTUI_NOTICES.values())):
+        component = licenses / name
         for relative in notices:
-            path = licenses / name / relative
+            path = component / relative
             assert path.is_file(), f"Missing packaged notice: {path}"
-    for relative in OPENTUI_NOTICES.values():
-        path = licenses / SOURCE_NAMES["tui"] / relative
-        assert path.is_file(), f"Missing packaged notice: {path}"
 
 
 def verify_terminal_client(portable, source_manifest, workspace, env):
@@ -465,7 +463,7 @@ def publish_report(path, report):
         path.write_text(data)
         return
     path = path.resolve()  # publish to the target, without replacing a caller's symlink
-    with staged_file(path, path.parent, name="report.json") as staged:
+    with staged_file(path, name="report.json") as staged:
         staged.write_text(data)
         if info:
             staged.chmod(info.st_mode & 0o777)

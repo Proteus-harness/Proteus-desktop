@@ -78,37 +78,57 @@ pub(super) fn displayed_patch(tool: &AppTranscriptTool) -> Option<&str> {
         .flatten()
 }
 
-pub(super) fn status_icon(status: &str, connected: bool) -> AnyElement {
-    match display_status(status, connected) {
-        "done" => Icon::new(IconName::Check)
-            .xsmall()
-            .tone(IconTone::Success)
-            .into_any_element(),
-        "failed" | "denied" => Icon::new(IconName::CircleX)
-            .xsmall()
-            .tone(IconTone::Danger)
-            .into_any_element(),
-        "waiting_approval" => Icon::new(IconName::CircleAlert)
-            .xsmall()
-            .tone(IconTone::Warning)
-            .into_any_element(),
-        status if is_running(status) => Spinner::new().xsmall().into_any_element(),
-        // Settled or unconfirmed state does not animate.
-        _ => Icon::new(Lucide::CircleStop)
-            .xsmall()
-            .tone(IconTone::Muted)
-            .into_any_element(),
-    }
+/// An icon category, ordered by the priority of a folded tool chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ToolStatus {
+    Done,
+    Interrupted,
+    Failed,
+    WaitingApproval,
+    Running,
 }
 
-/// A lost stream cannot confirm whether a pending call is still running.
-/// Only presentation pauses: reconnect restores the authoritative status,
-/// including children that may outlive the root run.
-fn display_status(status: &str, connected: bool) -> &str {
-    if !connected && (is_running(status) || status == "waiting_approval") {
-        "unknown"
-    } else {
-        status
+impl ToolStatus {
+    pub(super) fn from_wire(status: &str) -> Self {
+        match status {
+            status if is_running(status) => Self::Running,
+            "waiting_approval" => Self::WaitingApproval,
+            "failed" | "denied" => Self::Failed,
+            "done" => Self::Done,
+            _ => Self::Interrupted,
+        }
+    }
+
+    /// A lost stream cannot confirm live work. Keep settled icons as-is.
+    fn visible(self, connected: bool) -> Self {
+        if !connected && matches!(self, Self::Running | Self::WaitingApproval) {
+            Self::Interrupted
+        } else {
+            self
+        }
+    }
+
+    pub(super) fn icon(self, connected: bool) -> AnyElement {
+        match self.visible(connected) {
+            Self::Done => Icon::new(IconName::Check)
+                .xsmall()
+                .tone(IconTone::Success)
+                .into_any_element(),
+            Self::Failed => Icon::new(IconName::CircleX)
+                .xsmall()
+                .tone(IconTone::Danger)
+                .into_any_element(),
+            Self::WaitingApproval => Icon::new(IconName::CircleAlert)
+                .xsmall()
+                .tone(IconTone::Warning)
+                .into_any_element(),
+            Self::Running => Spinner::new().xsmall().into_any_element(),
+            // Settled or unconfirmed state does not animate.
+            Self::Interrupted => Icon::new(Lucide::CircleStop)
+                .xsmall()
+                .tone(IconTone::Muted)
+                .into_any_element(),
+        }
     }
 }
 
@@ -167,7 +187,7 @@ pub(super) fn render_tool(
         .font_family(cx.theme().font_family.clone())
         .text_sm()
         .min_w_0()
-        .child(status_icon(&tool.status, chat.session.connected))
+        .child(ToolStatus::from_wire(&tool.status).icon(chat.session.connected))
         .child(
             h_flex()
                 .min_w_0()
@@ -577,7 +597,7 @@ pub(super) fn code_block(id: ElementId, text: String, cx: &App) -> Div {
 
 #[cfg(test)]
 mod status_tests {
-    use super::{display_status, more_label};
+    use super::{ToolStatus, more_label};
 
     #[test]
     fn footer_counts_actual_missing_lines_and_handles_a_single_clipped_line() {
@@ -598,13 +618,15 @@ mod status_tests {
     #[test]
     fn disconnected_pending_calls_are_unknown_and_reconnect_restores_their_status() {
         for canonical in ["running", "approved", "waiting_approval"] {
-            assert_eq!(display_status(canonical, false), "unknown");
-            assert_eq!(display_status(canonical, true), canonical);
+            let status = ToolStatus::from_wire(canonical);
+            assert_eq!(status.visible(false), ToolStatus::Interrupted);
+            assert_eq!(status.visible(true), status);
         }
-        // A lost connection cannot rewrite already confirmed outcomes either.
+        // Settled outcomes keep their presentation.
         for canonical in ["done", "failed", "denied", "interrupted", "canceled"] {
-            assert_eq!(display_status(canonical, false), canonical);
-            assert_eq!(display_status(canonical, true), canonical);
+            let status = ToolStatus::from_wire(canonical);
+            assert_eq!(status.visible(false), status);
+            assert_eq!(status.visible(true), status);
         }
     }
 }
