@@ -41,3 +41,6 @@ HOOK_LAUNCHERS = {
     "proteus-hook-worker": "share/modules/hook-process/worker.mjs",
     "proteus-claude-hooks-inspect": "share/modules/claude-command-hooks/inspect.mjs",
 }
+
+# The packaged hook worker test imports this shared helper relative to share/.
+HOOK_WIRE_FIXTURE = "tests/fixtures/worker-wire.mjs"

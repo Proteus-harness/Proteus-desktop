@@ -5,7 +5,7 @@ import shutil
 import stat
 import subprocess
 
-from component_names import HOOK_LAUNCHERS
+from component_names import HOOK_LAUNCHERS, HOOK_WIRE_FIXTURE
 from sources import copy_tracked
 from runtime_paths import NODE_MINIMUM
 
@@ -37,6 +37,11 @@ def assemble(core, modules, portable):
     adapter = portable / "share/modules/claude-command-hooks"
     sdk = portable / "share/modules/hook-process"
     copy_tracked(modules, "hook/claude-command-hooks", adapter)
+    if (adapter / "tests/worker.test.mjs").is_file():
+        wire = portable / "share" / HOOK_WIRE_FIXTURE
+        if wire.resolve() != portable.resolve() / "share" / HOOK_WIRE_FIXTURE:
+            raise SystemExit("Unexpected link in portable hook fixture path")
+        copy_tracked(modules, HOOK_WIRE_FIXTURE, wire)
     copy_tracked(core, "examples/modules/hook-process", sdk)
     for repository, target in ((modules, adapter), (core, sdk)):
         shutil.copy2(repository / "LICENSE", target / "LICENSE")

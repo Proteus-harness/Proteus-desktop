@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from component_names import HOOK_WIRE_FIXTURE
+
 
 def probe(portable):
     if not __debug__:
@@ -18,6 +20,9 @@ def probe(portable):
         # Copy only the delivered hook assets; no repository or build dependency.
         for name in ("claude-command-hooks", "hook-process"):
             shutil.copytree(portable / "share/modules" / name, staging / "share/modules" / name)
+        fixture = Path("share") / HOOK_WIRE_FIXTURE
+        (staging / fixture).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(portable / fixture, staging / fixture)
         (staging / "bin").mkdir()
         name = "proteus-claude-hooks-inspect"
         shutil.copy2(portable / "bin" / name, staging / "bin" / name)

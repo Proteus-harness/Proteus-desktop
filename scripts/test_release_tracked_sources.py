@@ -64,10 +64,17 @@ class TrackedSourcesTests(unittest.TestCase):
         self.put(self.core, f"{sdk}/worker.mjs", worker)
         self.put(self.modules, f"{adapter}/sdk-pin.json", pin)
         self.put(self.modules, f"{adapter}/inspect.mjs", b"// inert fixture")
+        fixture = "tests/fixtures/worker-wire.mjs"
+        self.put(self.modules, f"{adapter}/tests/worker.test.mjs", b"// uses worker-wire")
+        self.put(self.modules, fixture, b"// shared wire")
+        self.put(self.modules, "tests/fixtures/unrelated.mjs", b"// unrelated")
         self.put(self.modules, f"{adapter}/untracked.txt", b"not for portable")
         self.git(self.core, "add", "--", sdk)
         self.git(self.modules, "add", "--", f"{adapter}/sdk-pin.json", f"{adapter}/inspect.mjs")
+        self.git(self.modules, "add", "--", f"{adapter}/tests", "tests/fixtures")
         portable_modules.assemble(self.core, self.modules, self.stage)
+        self.assertEqual((self.stage / "share" / fixture).read_bytes(), b"// shared wire")
+        self.assertFalse((self.stage / "share/tests/fixtures/unrelated.mjs").exists())
         self.assertEqual((self.stage / "share/modules/hook-process/worker.mjs").read_bytes(), worker)
         self.assertEqual((self.stage / "share/modules/hook-process/LICENSE").read_text(), "core")
         self.assertEqual((self.stage / "share/modules/claude-command-hooks/LICENSE").read_text(), "modules")
@@ -118,6 +125,17 @@ class TrackedSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "No tracked module sources"):
             portable_modules.assemble(self.core, self.modules, self.stage)
 
+    def test_reused_hook_fixture_cannot_write_through_a_link_outside_the_stage(self):
+        self.put(self.modules, "hook/claude-command-hooks/tests/worker.test.mjs", b"// worker")
+        self.put(self.modules, "tests/fixtures/worker-wire.mjs", b"// wire")
+        self.git(self.modules, "add", "--", "hook", "tests")
+        (self.stage / "share").mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.stage / "share/tests").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(SystemExit, "Unexpected link in portable hook fixture path"):
+            portable_modules.assemble(self.core, self.modules, self.stage)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_hook_launcher_requires_files_copied_from_the_index(self):
         sdk, adapter = "examples/modules/hook-process", "hook/claude-command-hooks"
