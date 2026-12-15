@@ -303,8 +303,15 @@ impl SettingsView {
         let submitted_revision = self.edit_revision;
         let previous = self.baseline.clone();
         self.catalogs.operation = Some(Operation::Global);
+        let selected = self.selected_provider().map(str::to_owned);
         profile.submit(request, cx, move |this, result, cx| {
+            let activate = result.is_ok()
+                && this.page == PageId::Providers
+                && this.selected_provider() == selected.as_deref();
             this.finish_provider_registration(result, submitted_revision, &previous, cx);
+            if activate {
+                this.select_provider(&id);
+            }
         });
         cx.notify();
     }

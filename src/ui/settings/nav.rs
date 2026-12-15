@@ -1,5 +1,5 @@
 // Адаптировано из Zed: crates/settings_ui/src/settings_ui.rs (render_nav).
-//! Settings navigation follows the catalog, then the user's extension order.
+//! The sidebar lists sections, not the individual tabs within them.
 
 use crate::ui::kit::ButtonLabel as _;
 use std::collections::HashSet;
@@ -13,7 +13,6 @@ use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 
 use super::SettingsView;
 use super::widgets::changed_dot;
-use crate::declarative::manifest::Installed;
 use crate::settings::catalog::{
     PageId, SESSION_STORAGE_SLOT, area_page, builtin_page_groups, page_text, slot_page,
 };
@@ -58,63 +57,37 @@ fn page_icon_name(page: &PageId) -> Lucide {
     }
 }
 
-// A manifest-backed row uses the same catalog entry for its label, hint and glyph.
-enum NavSource {
-    Builtin(PageId),
-    Extension(&'static Installed),
-}
-
-impl NavSource {
-    fn parts(self, snapshot: Option<&ConfigBuilderSnapshot>) -> (PageId, String, String, Lucide) {
-        match self {
-            Self::Builtin(page) => {
-                let (title, description) = page_text(snapshot, &page);
-                let (title, description) = (title.to_owned(), description.to_owned());
-                let icon = page_icon_name(&page);
-                (page, title, description, icon)
-            }
-            Self::Extension(entry) => (
-                PageId::Extension(entry.id().to_owned()),
-                entry.manifest.title.clone(),
-                entry.manifest.description.clone(),
-                extensions::icon(entry),
-            ),
-        }
-    }
+fn parts(
+    page: PageId,
+    snapshot: Option<&ConfigBuilderSnapshot>,
+) -> (PageId, String, String, Lucide) {
+    let (title, description) = page_text(snapshot, &page);
+    let (title, description) = (title.to_owned(), description.to_owned());
+    let icon = page_icon_name(&page);
+    (page, title, description, icon)
 }
 
 impl SettingsView {
-    /// Enabled extensions in the user's order, plus the open page of a
-    /// switched off one so it does not vanish under the pointer.
-    pub(super) fn extension_page_entries<'a>(
-        &'a self,
-        cx: &'a App,
-    ) -> impl Iterator<Item = &'static Installed> + 'a {
-        extensions::ordered(cx).into_iter().filter(move |entry| {
-            extensions::is_enabled(entry.id(), cx)
-                || matches!(&self.page, PageId::Extension(id) if id.as_str() == entry.id())
-        })
+    pub(super) fn nav_page(&self) -> &PageId {
+        match &self.page {
+            PageId::Extension(_) => &PageId::Extensions,
+            page => page,
+        }
     }
 
-    /// Every page of the navigation in its order.
-    pub(super) fn page_list(&self, cx: &App) -> Vec<PageId> {
-        let mut pages: Vec<_> = builtin_page_groups(self.snapshot())
+    pub(super) fn page_list(&self) -> Vec<PageId> {
+        builtin_page_groups(self.snapshot())
             .into_iter()
             .flat_map(|(_, pages)| pages)
-            .collect();
-        pages.extend(
-            self.extension_page_entries(cx)
-                .map(|entry| PageId::Extension(entry.id().to_owned())),
-        );
-        pages
+            .collect()
     }
 
     /// Moves the selection through the navigation list, wrapping around.
     pub(super) fn step_page(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let pages = self.page_list(cx);
+        let pages = self.page_list();
         let current = pages
             .iter()
-            .position(|page| *page == self.page)
+            .position(|page| page == self.nav_page())
             .unwrap_or(0);
         let next = (current as isize + offset).rem_euclid(pages.len() as isize) as usize;
         self.select_page(pages[next].clone(), window, cx);
@@ -138,9 +111,9 @@ impl SettingsView {
         });
         let theme = cx.theme();
         let snapshot = self.snapshot();
-        let item = |source: NavSource, changed: &HashSet<PageId>| {
-            let (page, title, description, icon) = source.parts(snapshot);
-            let selected = self.page == page;
+        let item = |page: PageId, changed: &HashSet<PageId>| {
+            let (page, title, description, icon) = parts(page, snapshot);
+            let selected = self.nav_page() == &page;
             let dot = changed.contains(&page);
             kit::button(ElementId::Name(format!("settings-nav-{page:?}").into()))
                 .faded_label(title)
@@ -242,7 +215,7 @@ impl SettingsView {
                     .map(area_page)
                     .chain(self.editors.invalid_parameter_slots().map(slot_page))
                     .collect();
-                let builtin = |page| item(NavSource::Builtin(page), &changed);
+                let builtin = |page| item(page, &changed);
                 let mut list = self
                     .nav_keys(v_flex().id("settings-pages"))
                     .flex_1()
@@ -257,12 +230,8 @@ impl SettingsView {
                 }
                 crate::ui::wheel::middle::column(
                     "settings-page-list",
-                    list.children(
-                        self.extension_page_entries(cx)
-                            .map(|entry| item(NavSource::Extension(entry), &changed)),
-                    )
-                    .overflow_y_scrollbar()
-                    .vertical_gutter(rems(0.5), rems(1.)),
+                    list.overflow_y_scrollbar()
+                        .vertical_gutter(rems(0.5), rems(1.)),
                 )
                 .fade_on(theme.sidebar)
             } else {
@@ -361,7 +330,7 @@ impl SettingsView {
 fn builtin_navigation_uses_the_page_headings_and_hints() {
     for (_, pages) in builtin_page_groups(None) {
         for page in pages {
-            let (page, label, hint, _) = NavSource::Builtin(page).parts(None);
+            let (page, label, hint, _) = parts(page, None);
             assert_eq!(label, crate::settings::catalog::page_title(None, &page));
             assert!(!hint.trim().is_empty(), "missing hint for {page:?}");
         }

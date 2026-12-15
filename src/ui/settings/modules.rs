@@ -258,9 +258,12 @@ impl SettingsView {
         } else {
             spot::module(&export.slot, &export.id)
         };
-        let destination = Destination::new(page.clone())
+        let mut destination = Destination::new(page.clone())
             .open(super::slots::implementation_disclosures(&export.slot))
             .spot(key);
+        if page == PageId::Providers {
+            destination.provider = Some(export.id.clone());
+        }
         trailing.push(self.settings_link(
             hashed_id("open-slot", &(&export.slot, &export.id)),
             page_title(Some(snapshot), &page),

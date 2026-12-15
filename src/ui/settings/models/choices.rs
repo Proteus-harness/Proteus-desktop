@@ -86,6 +86,18 @@ fn levels<'a>(
 }
 
 impl SettingsView {
+    pub(in crate::ui::settings) fn provider_model_ids<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        ids(
+            self.chat_models.options(),
+            &self.draft,
+            &self.baseline,
+            provider,
+        )
+    }
+
     pub(in crate::ui) fn follow_chat_models(
         &mut self,
         chat: &Entity<Chat>,
@@ -106,7 +118,7 @@ impl SettingsView {
             if config.as_ref().map(Arc::as_ptr) != this.chat_models.config.as_ref().map(Arc::as_ptr)
             {
                 this.chat_models.config.clone_from(config);
-                if this.page == PageId::Models {
+                if matches!(this.page, PageId::Models | PageId::Providers) {
                     cx.notify();
                 }
             }

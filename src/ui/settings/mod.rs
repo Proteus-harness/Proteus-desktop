@@ -41,6 +41,7 @@ mod sizes;
 mod skills;
 mod slots;
 mod spot;
+mod tabs;
 mod tags;
 mod tools;
 mod widgets;
@@ -115,6 +116,7 @@ pub struct SettingsView {
     /// visible through unrelated edits until Save or an explicit reset.
     catalog_conflict: Option<SharedString>,
     page: PageId,
+    tabs: tabs::Tabs,
     /// Scroll positions of the visited pages.
     scrolls: HashMap<PageId, ScrollHandle>,
     focus_reveal: std::rc::Rc<reveal::Owner>,
@@ -228,6 +230,7 @@ impl SettingsView {
             phone_refresh: None,
             catalog_conflict: None,
             page,
+            tabs: tabs::Tabs::default(),
             scrolls: HashMap::new(),
             focus_reveal: Default::default(),
             search,
@@ -531,6 +534,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.disclosures.retain_open(&self.open);
+        self.sync_tabs();
         self.release_closed_instructions(cx);
         self.sync_extension_surfaces(window, cx);
         self.prepare_editors(window, cx);

@@ -93,6 +93,8 @@ fn registration_ack_preserves_external_connections_and_newer_invalid_editor() {
             };
             let old_route_entity = old_route.entity_id();
             let raw = ("model".into(), "raw".into());
+            view.select_provider("raw");
+            view.prepare_editors(window,cx);
             let old_raw_entity = view.editors.json[&raw].input.entity_id();
             let previous = view.baseline.clone();
             let submitted_revision = view.edit_revision;
@@ -153,6 +155,8 @@ fn registration_ack_preserves_external_connections_and_newer_invalid_editor() {
             assert_eq!(model.read(cx).value().as_ref(), "external-id");
             view.page = PageId::Providers;
             view.prepare_editors(window, cx);
+            view.select_provider("original");
+            view.prepare_editors(window,cx);
             let TextInput::Line(route_input) = &view.editors.fields[&route].input else {
                 panic!("route input")
             };

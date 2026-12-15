@@ -246,7 +246,7 @@ impl SettingsView {
         }
         let snapshot = self.snapshot();
         search_pages(snapshot, &mut finder);
-        for entry in self.extension_page_entries(cx) {
+        for entry in crate::ui::extensions::ordered(cx) {
             finder.add(
                 Hit::from_extension(entry),
                 &[entry.id(), &entry.manifest.description],
@@ -353,9 +353,11 @@ impl SettingsView {
                 .config_schema
                 .as_ref()
                 .and_then(|schema| super::providers::declaration(&schema.fields).0);
+            let mut hit = Hit::new(&module.id, &providers, PageId::Providers)
+                .spot(spot::module(MODEL_SLOT, &module.id));
+            hit.target.provider = Some(module.id.clone());
             finder.add_named(
-                Hit::new(&module.id, &providers, PageId::Providers)
-                    .spot(spot::module(MODEL_SLOT, &module.id)),
+                hit,
                 &[&fold(kind.unwrap_or_default())],
                 &[module.description.as_deref().unwrap_or("")],
             );
@@ -669,6 +671,9 @@ impl Scope<'_> {
                 }
             }
             if let Some(target) = target {
+                if self.slot == MODEL_SLOT {
+                    target.provider = Some(self.module.to_owned());
+                }
                 target.open.clone_from(way);
                 target.spot = Some(spot::field(&path));
             }

@@ -353,10 +353,10 @@ impl SettingsView {
             return Vec::new();
         };
         match &self.page {
-            PageId::Providers => snapshot
-                .model_modules
-                .iter()
-                .map(|module| module_key(MODEL_SLOT, &module.id))
+            PageId::Providers => self
+                .selected_provider()
+                .into_iter()
+                .map(|id| module_key(MODEL_SLOT, id))
                 .collect(),
             PageId::Modes if self.is_open(super::slots::POLICY_RULES) => {
                 catalog::selected_module(snapshot, &self.draft, POLICY_SLOT)

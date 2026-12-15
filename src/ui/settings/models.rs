@@ -86,6 +86,7 @@ impl SettingsView {
         let changed = configured != target.configured(&self.baseline);
         let mut providers = spot::Destination::new(PageId::Providers);
         if let Some(model) = configured {
+            providers.provider = Some(model.provider.clone());
             providers = providers.spot(spot::module(MODEL_SLOT, &model.provider));
         }
         let hint = if changed {

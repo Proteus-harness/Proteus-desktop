@@ -156,7 +156,10 @@ impl SettingsView {
                 cx,
             ));
         }
-        for module in &snapshot.model_modules {
+        if let Some(module) = self
+            .selected_provider()
+            .and_then(|id| snapshot.model_modules.iter().find(|m| m.id == id))
+        {
             let id = module.id.as_str();
             let fields = module
                 .config_schema
@@ -218,8 +221,36 @@ impl SettingsView {
                 }
             }
             parts.push(self.spotted(&spot::module(MODEL_SLOT, id), card(rows, cx), cx));
+            parts.push(self.provider_model_list(id, cx));
         }
         parts
+    }
+
+    fn provider_model_list(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+        let mut rows = self
+            .provider_model_ids(id)
+            .map(|model| {
+                let name = model.to_owned();
+                h_flex()
+                    .px_4()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .child(mono_line(name.clone(), cx).flex_1().text_sm())
+                    .child(kit::copy_button(
+                        hashed_id("copy-provider-model", &(id, model)),
+                        "Скопировать ID модели",
+                        move |_| Some(name.clone()),
+                    ))
+                    .into_any_element()
+            })
+            .peekable();
+        let body = if rows.peek().is_none() {
+            note("Для этого подключения пока нет известных моделей.", cx).into_any_element()
+        } else {
+            card(rows, cx)
+        };
+        super::widgets::section("Модели провайдера", None, None, body, cx).into_any_element()
     }
 
     fn provider_advanced(

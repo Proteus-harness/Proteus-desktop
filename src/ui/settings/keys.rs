@@ -127,8 +127,8 @@ impl SettingsView {
 
     /// Moves through the page list without wrapping, focus staying on it.
     fn walk_pages(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let pages = self.page_list(cx);
-        let current = pages.iter().position(|page| *page == self.page);
+        let pages = self.page_list();
+        let current = pages.iter().position(|page| page == self.nav_page());
         let next = match (offset, current) {
             (isize::MIN, _) | (_, None) => 0,
             (isize::MAX, _) => pages.len().saturating_sub(1),
@@ -137,7 +137,7 @@ impl SettingsView {
                 .min(pages.len().saturating_sub(1)),
         };
         if let Some(page) = pages.get(next).cloned()
-            && page != self.page
+            && &page != self.nav_page()
         {
             self.select_page(page, window, cx);
             window.focus(&self.nav_focus, cx);

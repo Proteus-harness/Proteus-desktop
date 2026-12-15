@@ -29,6 +29,7 @@ const MARGIN: f32 = 48.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Destination {
     pub(super) page: PageId,
+    pub(super) provider: Option<String>,
     /// Disclosures that must be open before layout and scrolling.
     pub(super) open: Vec<String>,
     pub(super) spot: Option<String>,
@@ -38,6 +39,7 @@ impl Destination {
     pub(super) fn new(page: PageId) -> Self {
         Self {
             page,
+            provider: None,
             open: Vec::new(),
             spot: None,
         }
@@ -180,6 +182,9 @@ impl SettingsView {
             self.tool_search.update(cx, |state: &mut InputState, cx| {
                 state.set_value("", window, cx)
             });
+        }
+        if let Some(id) = &hit.provider {
+            self.select_provider(id);
         }
         self.select_page(hit.page.clone(), window, cx);
         self.spot = hit.spot.clone().map(|key| Spot {

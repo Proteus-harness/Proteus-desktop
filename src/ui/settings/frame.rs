@@ -94,13 +94,20 @@ impl SettingsView {
                         .size_full()
                         .min_w_0()
                         .min_h_0()
-                        .items_center()
-                        .px(page_gutter())
-                        .pt_8()
-                        .pb_10()
+                        .children(self.render_tabs(cx))
                         // The extension owns its scroll container; constrain
                         // the page without adding a second scrolling surface.
-                        .child(page_column(cx).h_full().min_h_0().child(page.view.clone())),
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .items_center()
+                                .px(page_gutter())
+                                .pt_8()
+                                .pb_10()
+                                .child(page_column(cx).h_full().min_h_0().child(page.view.clone())),
+                        ),
                 )
                 .into_any_element();
         }
@@ -218,6 +225,7 @@ impl SettingsView {
             crate::ui::wheel::middle::Target::Area(handle),
         );
         self.page_keys(v_flex().size_full())
+            .children(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(scroll))
             .when(self.page.is_agent(), |frame| {
                 frame.child(self.render_save_bar(cx))
