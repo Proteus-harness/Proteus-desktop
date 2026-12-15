@@ -2,7 +2,7 @@
 //! Virtual rows keep their individual heights as branches open and close.
 //! Trees embedded in another scroll area can animate the entire branch.
 
-use super::rows::RowTarget;
+use super::rows::{RowTarget, cursor_motion};
 use super::widget_action::WidgetAction;
 use crate::declarative::tree::Row;
 use crate::ui::motion;
@@ -367,25 +367,20 @@ impl Tree {
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let last = self.rows.len().saturating_sub(1);
-        match event.keystroke.key.as_str() {
-            "up" => self.cursor = self.step(self.cursor.saturating_sub(1), -1),
-            "down" => self.cursor = self.step((self.cursor + 1).min(last), 1),
-            "home" => self.cursor = self.step(0, 1),
-            "end" => self.cursor = self.step(last, -1),
-            "pageup" => self.cursor = self.step(self.cursor.saturating_sub(12), -1),
-            "pagedown" => self.cursor = self.step((self.cursor + 12).min(last), 1),
-            "space" => {
+        let key = event.keystroke.key.as_str();
+        match (key, cursor_motion(key, self.cursor, self.rows.len())) {
+            (_, Some((cursor, toward))) => self.cursor = self.step(cursor, toward),
+            ("space", None) => {
                 self.act("select", cx);
                 cx.stop_propagation();
                 return;
             }
-            "enter" => {
+            ("enter", None) => {
                 self.act("open", cx);
                 cx.stop_propagation();
                 return;
             }
-            "left" => {
+            ("left", None) => {
                 let Some(row) = self.rows.get(self.cursor) else {
                     return;
                 };
@@ -403,7 +398,7 @@ impl Tree {
                     None => return,
                 }
             }
-            "right" => {
+            ("right", None) => {
                 let Some(row) = self.rows.get(self.cursor) else {
                     return;
                 };

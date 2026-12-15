@@ -150,21 +150,16 @@ impl<K: Kind> Rows<K> {
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let last = self.rows.len().saturating_sub(1);
-        self.cursor = match event.keystroke.key.as_str() {
-            "up" => self.cursor.saturating_sub(1),
-            "down" => (self.cursor + 1).min(last),
-            "home" => 0,
-            "end" => last,
-            "pageup" => self.cursor.saturating_sub(12),
-            "pagedown" => (self.cursor + 12).min(last),
-            "enter" => {
+        let key = event.keystroke.key.as_str();
+        match (key, cursor_motion(key, self.cursor, self.rows.len())) {
+            (_, Some((cursor, _))) => self.cursor = cursor,
+            ("enter", None) => {
                 self.act_at(self.cursor, "open", cx);
                 cx.stop_propagation();
                 return;
             }
             _ => return,
-        };
+        }
         self.scroll.scroll_to_item(self.cursor, K::SCROLL);
         if let Some(event) = K::MOVED {
             self.act_at(self.cursor, event, cx);
@@ -244,6 +239,20 @@ impl<K: Kind> Render for Rows<K> {
         .fade_on(super::view::list_background(&self.view, cx))
         .without_scrollbar()
     }
+}
+
+/// The requested row and direction. Trees use the direction to skip headers.
+pub(super) fn cursor_motion(key: &str, cursor: usize, len: usize) -> Option<(usize, isize)> {
+    let last = len.saturating_sub(1);
+    Some(match key {
+        "up" => (cursor.saturating_sub(1), -1),
+        "down" => ((cursor + 1).min(last), 1),
+        "home" => (0, 1),
+        "end" => (last, -1),
+        "pageup" => (cursor.saturating_sub(12), -1),
+        "pagedown" => ((cursor + 12).min(last), 1),
+        _ => return None,
+    })
 }
 
 /// The extension's selected row wins. Without one, retain the local cursor

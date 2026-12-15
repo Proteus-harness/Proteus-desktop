@@ -591,6 +591,18 @@ fn muted() -> Tone {
 }
 
 impl Node {
+    /// Direct children of a layout that adds no child scope of its own.
+    pub(crate) fn layout_children(&self) -> &[Node] {
+        match self {
+            Node::Stack { children, .. }
+            | Node::Card { children, .. }
+            | Node::Fill { children }
+            | Node::Bar { children, .. }
+            | Node::Split { children, .. } => children,
+            _ => &[],
+        }
+    }
+
     pub fn visit<'a>(&'a self, each: &mut impl FnMut(&'a Node)) {
         self.any(&mut |node| {
             each(node);
@@ -617,19 +629,15 @@ impl Node {
         let mut descend = |child: &'a Node| child.find_map(depth + 1, visit);
         match self {
             Node::SettingRow { control, .. } => descend(control),
-            Node::Stack { children, .. }
-            | Node::Card { children, .. }
-            | Node::Fill { children }
-            | Node::Disclosure { children, .. }
-            | Node::Bar { children, .. }
-            | Node::PanelEditor { children }
-            | Node::Split { children, .. } => children.iter().find_map(descend),
+            Node::Disclosure { children, .. } | Node::PanelEditor { children } => {
+                children.iter().find_map(descend)
+            }
             Node::Sortable { items, .. } => items
                 .iter()
                 .flat_map(|item| &item.children)
                 .find_map(descend),
             Node::Tabs { tabs, .. } => tabs.iter().flat_map(|tab| &tab.children).find_map(descend),
-            _ => None,
+            _ => self.layout_children().iter().find_map(descend),
         }
     }
 

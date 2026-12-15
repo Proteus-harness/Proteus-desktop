@@ -1021,12 +1021,7 @@ impl DeclarativeView {
             Node::Disclosure {
                 id, open, children, ..
             } if self.fields.disclosures.get(id).copied().unwrap_or(*open) => children.as_slice(),
-            Node::Stack { children, .. }
-            | Node::Fill { children }
-            | Node::Card { children, .. }
-            | Node::Bar { children, .. }
-            | Node::PanelEditor { children }
-            | Node::Split { children, .. } => children.as_slice(),
+            Node::PanelEditor { children } => children.as_slice(),
             Node::Tabs { tabs, .. } => {
                 let key: &str = if path.is_empty() { ROOT } else { path };
                 let selected = self.selected_tab(key, tabs.len());
@@ -1036,7 +1031,7 @@ impl DeclarativeView {
                     })
                 });
             }
-            _ => &[],
+            _ => node.layout_children(),
         };
         children
             .iter()

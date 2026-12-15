@@ -26,10 +26,37 @@ const SETTLED: Pixels = px(0.5);
 /// How much faster scrolling goes while Ctrl is held.
 const FAST: f32 = 5.;
 
-#[derive(Default)]
-struct Glide {
+/// Identifies the window and gesture that own a queued frame.
+#[derive(Clone, Copy, Default)]
+struct FrameOwner {
     window: Option<WindowId>,
     generation: u64,
+}
+
+impl FrameOwner {
+    fn owns(self, window: &Window) -> bool {
+        self.window == Some(window.window_handle().window_id())
+    }
+
+    fn accepts(self, window: &Window, generation: u64) -> bool {
+        self.owns(window) && self.generation == generation
+    }
+
+    fn reset(self, window: Option<WindowId>) -> Self {
+        Self {
+            window,
+            generation: self.generation.wrapping_add(1),
+        }
+    }
+
+    fn rebind(self, window: &Window) -> Option<Self> {
+        (!self.owns(window)).then(|| self.reset(Some(window.window_handle().window_id())))
+    }
+}
+
+#[derive(Default)]
+struct Glide {
+    frame: FrameOwner,
     remaining: Point<Pixels>,
     modifiers: Modifiers,
     last_frame: Option<Instant>,
@@ -81,11 +108,11 @@ impl Glide {
 
 fn stop_glide(window: &Window) {
     GLIDE.with_borrow_mut(|glide| {
-        if glide.running && glide.window == Some(window.window_handle().window_id()) {
+        if glide.running && glide.frame.owns(window) {
             // A callback already scheduled for the old gesture must not
             // dispatch another notch over the newly grabbed scrollbar.
             *glide = Glide {
-                generation: glide.generation.wrapping_add(1),
+                frame: glide.frame.reset(None),
                 ..Default::default()
             };
         }
@@ -112,8 +139,7 @@ pub(crate) fn replaying_notch_frame() -> bool {
 }
 
 pub(crate) fn notch_pending(window: &Window) -> bool {
-    let id = window.window_handle().window_id();
-    GLIDE.with_borrow(|glide| glide.running && glide.window == Some(id))
+    GLIDE.with_borrow(|glide| glide.running && glide.frame.owns(window))
 }
 
 /// An invisible layer for the window root that turns wheel lines into a glide,
@@ -204,10 +230,9 @@ pub(super) fn layer() -> impl IntoElement {
                 }
                 let delta = event.delta.pixel_delta(window.line_height()) * speed;
                 let start = GLIDE.with_borrow_mut(|glide| {
-                    if glide.window != Some(window.window_handle().window_id()) {
+                    if let Some(frame) = glide.frame.rebind(window) {
                         *glide = Glide {
-                            window: Some(window.window_handle().window_id()),
-                            generation: glide.generation.wrapping_add(1),
+                            frame,
                             ..Default::default()
                         };
                     }
@@ -217,7 +242,7 @@ pub(super) fn layer() -> impl IntoElement {
                 });
                 if start {
                     GLIDE.with_borrow_mut(|glide| glide.last_frame = Some(Instant::now()));
-                    let generation = GLIDE.with_borrow(|glide| glide.generation);
+                    let generation = GLIDE.with_borrow(|glide| glide.frame.generation);
                     window.on_next_frame(move |window, cx| step(window, cx, generation));
                 }
             });
@@ -245,9 +270,7 @@ fn replay_as(event: ScrollEvent, mode: Replay, window: &mut Window, cx: &mut App
 
 /// Scrolls by this frame's share of the remaining distance.
 fn step(window: &mut Window, cx: &mut App, generation: u64) {
-    if GLIDE.with_borrow(|glide| {
-        glide.window != Some(window.window_handle().window_id()) || glide.generation != generation
-    }) {
+    if GLIDE.with_borrow(|glide| !glide.frame.accepts(window, generation)) {
         return;
     }
     let now = Instant::now();
@@ -324,8 +347,10 @@ mod window_tests {
             .update(|window, _| window.window_handle());
         GLIDE.with_borrow_mut(|glide| {
             *glide = Glide {
-                window: Some(b.window_id()),
-                generation: 2,
+                frame: FrameOwner {
+                    window: Some(b.window_id()),
+                    generation: 2,
+                },
                 remaining: point(px(0.), px(200.)),
                 running: true,
                 ..Default::default()
@@ -342,7 +367,7 @@ mod window_tests {
         cx.update_window(b, |_, window, _| stop_glide(window))
             .unwrap();
         assert!(!GLIDE.with_borrow(|glide| glide.running));
-        assert_ne!(GLIDE.with_borrow(|glide| glide.generation), 2);
+        assert_ne!(GLIDE.with_borrow(|glide| glide.frame.generation), 2);
         assert_eq!(GLIDE.with_borrow(|glide| glide.remaining.y), px(0.));
         GLIDE.with_borrow_mut(|glide| *glide = Glide::default());
     }

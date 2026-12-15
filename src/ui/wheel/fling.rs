@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
+use super::FrameOwner;
+
 /// Silence after which the fingers count as lifted: a few missed touchpad
 /// reports, which come every 7-12 ms while the fingers move.
 const PAUSE: Duration = Duration::from_millis(30);
@@ -36,8 +38,7 @@ enum State {
 
 #[derive(Default)]
 struct Fling {
-    window: Option<WindowId>,
-    generation: u64,
+    frame: FrameOwner,
     state: State,
     last_report: Option<Instant>,
     reports: usize,
@@ -64,10 +65,9 @@ pub(super) fn track(
 ) {
     let now = Instant::now();
     let start = FLING.with_borrow_mut(|fling| {
-        if fling.window != Some(window.window_handle().window_id()) {
+        if let Some(frame) = fling.frame.rebind(window) {
             *fling = Fling {
-                window: Some(window.window_handle().window_id()),
-                generation: fling.generation.wrapping_add(1),
+                frame,
                 ..Default::default()
             };
         }
@@ -95,7 +95,7 @@ pub(super) fn track(
         !explicit_end && !std::mem::replace(&mut fling.looping, true)
     });
     if start {
-        let generation = FLING.with_borrow(|fling| fling.generation);
+        let generation = FLING.with_borrow(|fling| fling.frame.generation);
         window.on_next_frame(move |window, cx| tick(window, cx, generation));
     }
 }
@@ -103,9 +103,7 @@ pub(super) fn track(
 pub(super) fn end(window: &mut Window) {
     let now = Instant::now();
     let generation = FLING.with_borrow_mut(|fling| {
-        if fling.window != Some(window.window_handle().window_id())
-            || fling.state != (State::Tracking { explicit_end: true })
-        {
+        if !fling.frame.owns(window) || fling.state != (State::Tracking { explicit_end: true }) {
             return None;
         }
         if fling
@@ -116,7 +114,7 @@ pub(super) fn end(window: &mut Window) {
             return None;
         }
         if start_glide(fling, now) && !std::mem::replace(&mut fling.looping, true) {
-            Some(fling.generation)
+            Some(fling.frame.generation)
         } else {
             None
         }
@@ -147,9 +145,7 @@ pub(super) fn stop() {
 }
 
 fn tick(window: &mut Window, cx: &mut App, generation: u64) {
-    if FLING.with_borrow(|fling| {
-        fling.window != Some(window.window_handle().window_id()) || fling.generation != generation
-    }) {
+    if FLING.with_borrow(|fling| !fling.frame.accepts(window, generation)) {
         return;
     }
     let now = Instant::now();

@@ -774,15 +774,6 @@ impl DeclarativeView {
                     self.fields.lists.insert(id.clone(), list);
                 }
             }
-            Node::Stack { children, .. }
-            | Node::Card { children, .. }
-            | Node::Fill { children }
-            | Node::Bar { children, .. }
-            | Node::Split { children, .. } => {
-                for child in children {
-                    self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
-                }
-            }
             Node::Tabs { tabs, .. } => {
                 for tab in tabs {
                     for child in &tab.children {
@@ -790,7 +781,11 @@ impl DeclarativeView {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                for child in node.layout_children() {
+                    self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
+                }
+            }
         }
     }
 }
