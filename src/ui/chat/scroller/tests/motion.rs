@@ -271,6 +271,45 @@ fn a_wheel_turn_inside_the_last_few_tall_rows_stays_local() {
 }
 
 #[test]
+fn coalesced_wheel_events_only_need_the_live_screen_and_its_overdraw() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    let (state, view) = fixture(
+        cx,
+        HistoryRange {
+            start: 49_950,
+            rows: 50,
+            total: 50_000,
+        },
+        ListOffset {
+            item_ix: 49,
+            offset_in_item: px(0.),
+        },
+        |_| 240.,
+    );
+    cx.update(|_, cx| state.update(cx, |state, _| state.archived = false));
+    // At a low frame rate more than one step can arrive just before
+    // reversing. The distance from the tail still fits the same screen.
+    for delta in [150., 150., 150., 475.] {
+        cx.update(|_, cx| {
+            state.update(cx, |state, _| state.user_scroll(point(px(0.), px(delta))));
+        });
+        draw(cx, &view);
+    }
+    cx.update(|_, cx| {
+        state.update(cx, |state, _| {
+            assert_eq!(state.wheel.pending(), px(-275.));
+            assert!(state.gap(None) + px(275.) <= px(600.) + OVERDRAW);
+            assert_eq!(state.page_edges(), (false, false));
+            // Keep the full lead as soon as that combined distance grows.
+            state.user_scroll(point(px(0.), px(100.)));
+            assert!(state.gap(None) + px(375.) > px(600.) + OVERDRAW);
+            assert_eq!(state.page_edges(), (true, false));
+        })
+    });
+}
+
+#[test]
 fn the_live_tail_keeps_early_paging_for_sustained_motion_and_folded_heads() {
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();

@@ -604,12 +604,12 @@ impl ChatScroller {
                     && self.middle.origin().is_none()
                     && bounds_for_row(count).is_some_and(|tail| {
                         let travel = tail.bottom() - viewport.bottom() + EDGE * 2. + pending.abs();
-                        // A few tall messages can fill a screen before the
-                        // wheel turns around. If the queue fits one ordinary
-                        // step, keep that screen and its overdraw local too.
+                        // Slow frames can batch several wheel ticks. Count
+                        // their pixels in the trip, even when the queue
+                        // needs two frames, up to a full overdraw of lead.
                         travel <= OVERDRAW * 2.
                             || (count - start <= PREFETCH_ROWS
-                                && pending.abs() <= OVERDRAW / 2.
+                                && pending.abs() < OVERDRAW
                                 && travel <= viewport.size.height + OVERDRAW)
                     });
                 let older = !self.following
