@@ -14,7 +14,7 @@ use crate::ui::{Lucide, motion, prefs};
 impl Render for Chat {
     /// The conversation: thread, pending requests and composer.
     /// Files dropped anywhere on it attach to the draft.
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_readonly_history(cx);
         let thread_entering = self
             .transcript_entered_at
@@ -203,9 +203,7 @@ impl Render for Chat {
                     cx.stop_propagation();
                 }
             }))
-            .when(self.readonly.is_none(), |view| {
-                view.child(self.render_composer(window, cx))
-            })
+            .children(self.composer_host.as_ref().map(|host| host.view.clone()))
             .child(self.scrollbar.clone())
     }
 }
@@ -470,6 +468,54 @@ mod tests {
         // Reflecting the new position must not notify the list recursively.
         app.update(|cx| cx.notify(thread.entity_id()));
         assert_eq!(changes.get(), 3);
+    }
+
+    #[::core::prelude::v1::test]
+    fn scrolling_reuses_the_composer_but_chat_updates_rebuild_it() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let builds = Rc::new(Cell::new(0));
+        let chat = app.open_window(size(px(800.), px(600.)), |window, cx| {
+            window.set_view_retention(true);
+            let count = builds.clone();
+            Chat::base(
+                None,
+                WeakEntity::new_invalid(),
+                crate::ui::chat::Session::new("/synthetic/composer-scroll".into()),
+                Rc::new(move |_, slot, _| {
+                    if slot == super::super::ComposerSlot::ControlsStart {
+                        count.set(count.get() + 1);
+                    }
+                    None
+                }),
+                window,
+                cx,
+            )
+        });
+        let scroller = chat
+            .read_with(&app, |chat, _| chat.scroller.clone())
+            .unwrap();
+        let scroll = |app: &mut TestAppContext| {
+            app.update(|cx| scroller.update(cx, |_, cx| cx.notify()));
+        };
+        for _ in 0..3 {
+            scroll(&mut app);
+        }
+        let settled = builds.get();
+        assert_ne!(settled, 0);
+        for _ in 0..6 {
+            scroll(&mut app);
+        }
+        assert_eq!(builds.get(), settled);
+        chat.update(&mut app, |chat, _, cx| {
+            chat.attachments_loading = true;
+            cx.notify();
+        })
+        .unwrap();
+        assert!(builds.get() > settled);
     }
 
     #[::core::prelude::v1::test]

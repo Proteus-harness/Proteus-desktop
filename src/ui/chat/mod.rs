@@ -178,6 +178,7 @@ impl ChatEvent {
 /// The interactive workspace supplies both the extension slots and the
 /// window-bound input listener. A saved child document has neither.
 struct ComposerHost {
+    view: Entity<composer::ComposerPanel>,
     extras: ComposerExtras,
     _events: Subscription,
 }
@@ -673,7 +674,9 @@ impl Chat {
                 }
             },
         );
+        let chat = cx.weak_entity();
         self.composer_host = Some(ComposerHost {
+            view: cx.new(|_| composer::ComposerPanel(chat)),
             extras,
             _events: events,
         });

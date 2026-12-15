@@ -24,13 +24,25 @@ use crate::ui::{format, prefs};
 mod gap;
 pub(super) use gap::INPUT_GAP;
 
+/// Keep input controls and extension badges outside the scrolling subtree.
+/// The chat owns the draft and all its event handlers. Reading it through
+/// render_part still invalidates this panel on a chat change.
+pub(super) struct ComposerPanel(pub(super) WeakEntity<Chat>);
+
+impl Render for ComposerPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(chat) = self.0.upgrade() else {
+            return Empty.into_any_element();
+        };
+        chat.render_part(cx, |chat, cx| {
+            chat.render_composer(window, cx).into_any_element()
+        })
+    }
+}
+
 impl Chat {
     /// The composer with pending activity and widgets above the input.
-    pub(super) fn render_composer(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let caption_color = theme.muted_foreground;
         let input_background = kit::composer_background(theme);
