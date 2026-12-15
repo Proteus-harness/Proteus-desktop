@@ -4,6 +4,21 @@ use gpui_kit::{App, Entity, Window};
 use serde_json::json;
 use std::borrow::Cow;
 
+#[test]
+fn parked_bodies_preserve_views_with_nested_controls_or_table_scroll() {
+    let passive = json!({"type": "rich_text", "id": "prose", "html": "<p>Hello</p>"});
+    let root = |leaf| serde_json::from_value(json!({"type": "stack", "children": [leaf]})).unwrap();
+    assert!(super::rebuildable_prose(&root(passive.clone())));
+    for node in [
+        json!({"type": "rich_text", "id": "table", "html": "<table></table>"}),
+        json!({"type": "code", "id": "code", "text": "let a = 1;", "language": "rust"}),
+        json!({"type": "content", "id": "diagram", "language": "mermaid", "source": "graph LR"}),
+        json!({"type": "disclosure", "id": "details", "label": "Details", "children": [passive]}),
+    ] {
+        assert!(!super::rebuildable_prose(&root(node)));
+    }
+}
+
 fn current(revision: Option<u64>) -> Content {
     Content {
         language: "fixture".into(),
@@ -489,6 +504,27 @@ impl ContentView {
 
     pub(in crate::ui) fn test_payload(&self) -> (&str, Option<u64>) {
         (self.content.source.as_ref(), self.content.source_revision)
+    }
+
+    pub(in crate::ui) fn test_set_settled_body(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.extension = "markdown-render";
+        self.body = true;
+        self.body_layout = Some(std::rc::Rc::new(std::cell::Cell::new(Some(
+            super::BodyLayout {
+                height: gpui_kit::px(0.),
+                ready: true,
+            },
+        ))));
+        self.rendered.update(cx, |view, cx| {
+            assert!(view.show_with_revision(
+                serde_json::from_value(json!({"type": "stack", "children": []})).unwrap(),
+                0,
+                Default::default(),
+                self.content.source_revision,
+                false,
+                cx,
+            ));
+        });
     }
 }
 

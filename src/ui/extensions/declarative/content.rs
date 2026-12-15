@@ -303,6 +303,20 @@ pub(in crate::ui) struct ContentView {
 }
 
 impl ContentView {
+    /// Only built-in prose without nested views or table scroll state can
+    /// be recreated from its source without dropping local controls.
+    pub(in crate::ui) fn can_rebuild_body(&self, cx: &App) -> bool {
+        let view = self.rendered.read(cx);
+        self.extension == "markdown-render"
+            && self.body
+            && view.popup_tree().is_some_and(rebuildable_prose)
+            && self
+                .body_layout
+                .as_ref()
+                .is_some_and(|layout| layout.get().is_some_and(|measured| measured.ready))
+            && !view.layout_pending(cx)
+    }
+
     fn new(
         host: Host,
         id: String,
@@ -547,6 +561,15 @@ impl ContentView {
         self.rendered
             .update(cx, |view, cx| view.rehost(workspace, window, cx));
         cx.notify();
+    }
+}
+
+fn rebuildable_prose(root: &crate::declarative::widget::Node) -> bool {
+    use crate::declarative::widget::Node;
+    match root {
+        Node::Stack { children, .. } => children.iter().all(rebuildable_prose),
+        Node::RichText { html, inlines, .. } => inlines.is_empty() && !html.contains("<table"),
+        _ => false,
     }
 }
 

@@ -30,7 +30,79 @@ pub(super) struct OpenChat {
     _events: Subscription,
 }
 
+const RECENT_PARKED_CHATS: usize = 4;
+
+/// Hidden main chats for which replies still hold the full visited cache.
+/// Weak references let navigation close chats and move them across windows.
+#[derive(Default)]
+pub(super) struct ParkedReplies {
+    visible: Vec<WeakEntity<Chat>>,
+    hidden: Vec<WeakEntity<Chat>>,
+}
+
+impl ParkedReplies {
+    fn show<'a>(&mut self, visible: impl Iterator<Item = &'a Entity<Chat>> + Clone) -> bool {
+        if visible
+            .clone()
+            .map(|chat| chat.entity_id())
+            .eq(self.visible.iter().map(|chat| chat.entity_id()))
+        {
+            return false;
+        }
+        let visible: Vec<_> = visible.map(|chat| chat.downgrade()).collect();
+        self.hidden
+            .retain(|chat| chat.is_upgradable() && !visible.contains(chat));
+        self.hidden.extend(
+            std::mem::replace(&mut self.visible, visible)
+                .into_iter()
+                .filter(|chat| chat.is_upgradable() && !self.visible.contains(chat)),
+        );
+        true
+    }
+
+    fn trim(&mut self, owner: EntityId, cx: &mut App) {
+        let older = self.hidden.len().saturating_sub(RECENT_PARKED_CHATS);
+        let mut index = 0;
+        self.hidden.retain(|chat| {
+            let is_recent = index >= older;
+            index += 1;
+            is_recent
+                || chat.upgrade().is_some_and(|view| {
+                    !view.update(cx, |chat, cx| chat.trim_parked_replies(owner, cx))
+                })
+        });
+    }
+}
+
 impl Workspace {
+    pub(in crate::ui) fn trim_parked_chat_replies(
+        &mut self,
+        panes: &[&tabs::Pane],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = panes
+            .iter()
+            .filter_map(|pane| self.chats.get(pane.active.as_ref()?).map(|chat| &chat.view));
+        if !self.parked_replies.show(visible)
+            || self.parked_replies.hidden.len() <= RECENT_PARKED_CHATS
+            || gpui_kit::base::TextSelection::has_selection(window, cx)
+        {
+            return;
+        }
+        // Drop the old views after the new panes paint. Their cache reads
+        // and invalidations are independent of the workspace's render pass.
+        let workspace = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            if gpui_kit::base::TextSelection::has_selection(window, cx) {
+                return;
+            }
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.parked_replies.trim(cx.entity_id(), cx);
+            });
+        });
+    }
+
     pub(super) fn active_chat_view(&self) -> Option<&Entity<Chat>> {
         self.chats
             .get(self.active_chat.as_ref()?)

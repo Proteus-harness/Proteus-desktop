@@ -51,7 +51,9 @@ impl Workspace {
             self.tab_drag = false;
             self.tab_drop = None;
         }
-        self.sync_tab_strips(&layout);
+        let panes = layout.panes();
+        self.trim_parked_chat_replies(&panes, window, cx);
+        self.sync_tab_strips(panes);
         let now = Instant::now();
         let running = self.tab_motion.tick(now);
         let frames = self.tab_area.get().and_then(|area| {
@@ -193,8 +195,7 @@ impl Workspace {
     }
 
     /// Scrolls a newly active tab into view in its strip.
-    fn sync_tab_strips(&mut self, layout: &TabLayout) {
-        let panes = layout.panes();
+    fn sync_tab_strips(&mut self, panes: Vec<&Pane>) {
         self.tab_strips
             .retain(|id, _| panes.iter().any(|pane| pane.id == *id));
         let now = Instant::now();

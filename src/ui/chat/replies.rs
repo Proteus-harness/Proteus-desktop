@@ -3,6 +3,7 @@
 
 use crate::tabs::ChatKey;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ pub(super) enum Part {
 
 const PLAIN: &str = "text/plain";
 const MARKDOWN: &str = "text/markdown";
+const NEARBY_REPLIES: usize = 24;
 
 pub(super) struct ReplyRoutes {
     generation: u64,
@@ -264,11 +266,172 @@ impl Replies {
             reply.sync(&entries[row], cx)
         });
     }
+
+    fn trim_outside(
+        &mut self,
+        nearby: Range<usize>,
+        rows: &HashMap<u64, usize>,
+        cx: &mut Context<Chat>,
+    ) -> bool {
+        let before = self.mounted.len();
+        self.mounted.retain(|key, reply| {
+            let Some(&row) = rows.get(key) else {
+                return true;
+            };
+            if nearby.contains(&row)
+                || reply.role == Role::Reasoning
+                || !reply.view.read(cx).can_rebuild_body(cx)
+            {
+                return true;
+            }
+            // A retained GPUI row records the views it drew. Invalidate that
+            // recording before dropping our last strong reply handle.
+            App::notify(cx, reply.view.entity_id());
+            false
+        });
+        if self.mounted.len() == before {
+            return false;
+        }
+        self.mounted.shrink_to_fit();
+        true
+    }
+}
+
+impl Chat {
+    /// Release previously visited prose outside the return viewport. The
+    /// transcript, native list's geometry and the surrounding reply entities
+    /// stay available when the reader shows this tab again.
+    pub(in crate::ui) fn trim_parked_replies(
+        &mut self,
+        owner: EntityId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.workspace.entity_id() != owner || self.replies.mounted.len() <= NEARBY_REPLIES {
+            return true;
+        }
+        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
+        if self.session.running() || entries.iter().any(|entry| entry.streaming) {
+            return false;
+        }
+        let Some(viewport) = self.scroller.read(cx).parked_reply_viewport() else {
+            return true;
+        };
+        let nearby = reply_neighborhood(
+            viewport,
+            self.replies
+                .mounted
+                .keys()
+                .filter_map(|key| self.row_positions.get(key).copied()),
+        );
+        if self.replies.trim_outside(nearby, &self.row_positions, cx) {
+            self.thread_view.update(cx, |_, cx| cx.notify());
+        }
+        true
+    }
+}
+
+fn reply_neighborhood(
+    viewport: Range<usize>,
+    mounted: impl Iterator<Item = usize>,
+) -> Range<usize> {
+    let mut rows: Vec<_> = mounted.collect();
+    rows.sort_unstable();
+    let first = rows.partition_point(|row| *row < viewport.start);
+    let last = rows.partition_point(|row| *row < viewport.end);
+    let start = rows
+        .get(first.saturating_sub(NEARBY_REPLIES))
+        .copied()
+        .unwrap_or(viewport.start)
+        .min(viewport.start);
+    let end = rows
+        .get(last + NEARBY_REPLIES - 1)
+        .or_else(|| rows.last())
+        .map_or(viewport.end, |row| viewport.end.max(row + 1));
+    start..end
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn parking_keeps_mounted_replies_near_the_viewport_across_sparse_rows() {
+        assert_eq!(reply_neighborhood(150..155, (0..320).step_by(5)), 30..271);
+        assert_eq!(reply_neighborhood(0..5, [2, 6, 9].into_iter()), 0..10);
+        assert_eq!(reply_neighborhood(5..10, [7].into_iter()), 5..10);
+        assert_eq!(reply_neighborhood(5..10, std::iter::empty()), 5..10);
+    }
+
+    #[::core::prelude::v1::test]
+    fn parked_trim_releases_the_old_surface_and_keeps_the_return_surface() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        let (chat, old, nearby) = visual.update(|window, cx| {
+            let chat = cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    super::super::Session::new("/synthetic/parked-replies".into()),
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            });
+            let (old, nearby) = chat.update(cx, |chat, cx| {
+                let mut mount = |key| {
+                    let text: Arc<str> = "settled source".into();
+                    let view = content::ContentView::test_unstarted(
+                        Content {
+                            language: MARKDOWN.into(),
+                            source: text.clone(),
+                            context: serde_json::Value::Null.into(),
+                            source_revision: Some(0),
+                        },
+                        window,
+                        cx,
+                    );
+                    view.update(cx, |view, cx| view.test_set_settled_body(cx));
+                    let weak = view.downgrade();
+                    chat.replies.mounted.insert(
+                        key,
+                        Reply {
+                            role: Role::Assistant,
+                            text,
+                            languages: Rc::from([]),
+                            renderer: "markdown-render",
+                            media_type: MARKDOWN,
+                            _changes: cx.observe(&view, |_, _, _| {}),
+                            _resize: cx.observe(&view, |_, _, _| {}),
+                            view,
+                        },
+                    );
+                    weak
+                };
+                let old = mount(1);
+                let nearby = mount(2);
+                let positions = HashMap::from([(1, 0), (2, 100)]);
+                assert!(chat.replies.trim_outside(75..125, &positions, cx));
+                assert!(!chat.replies.mounted.contains_key(&1));
+                assert_eq!(
+                    chat.replies.mounted[&2].view.entity_id(),
+                    nearby.entity_id()
+                );
+                (old, nearby)
+            });
+            (chat, old, nearby)
+        });
+        assert!(old.upgrade().is_none());
+        visual.update(|_, cx| {
+            let Some(Part::Content(view)) = chat.read(cx).replies.rendered(2) else {
+                panic!("the return viewport must retain its content view");
+            };
+            assert_eq!(view.entity_id(), nearby.entity_id());
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn retained_layout_refreshes_routes_only_after_a_renderer_change() {

@@ -486,6 +486,25 @@ impl ChatScroller {
             })
     }
 
+    /// A parked chat keeps its measured viewport. An incomplete layout cannot
+    /// tell us which reply bodies are safe to release.
+    pub(super) fn parked_reply_viewport(&self) -> Option<Range<usize>> {
+        let count = self.row_count();
+        self.list
+            .with_item_bounds(|start, viewport, bounds_for_row| {
+                if viewport.size.height <= px(0.) || start >= count {
+                    return None;
+                }
+                for row in start..count {
+                    let bounds = bounds_for_row(row)?;
+                    if bounds.bottom() >= viewport.bottom() {
+                        return Some(start..row + 1);
+                    }
+                }
+                Some(start..count)
+            })
+    }
+
     pub(super) fn timeline_position(&self) -> (Option<Pixels>, u64) {
         (self.size.map(|size| size.height), self.turn_revision)
     }
