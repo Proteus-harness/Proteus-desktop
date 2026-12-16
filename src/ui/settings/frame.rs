@@ -21,6 +21,14 @@ use crate::ui::motion::{Spinner, late_in, switch_in};
 use crate::ui::prefs;
 
 impl SettingsView {
+    pub(super) fn frame_key(&self) -> String {
+        match self.page {
+            PageId::Providers if self.creating_provider() => "Providers:new".to_owned(),
+            PageId::Providers => format!("Providers:{:?}", self.selected_provider()),
+            _ => format!("{:?}", self.page),
+        }
+    }
+
     pub(super) fn render_frame(
         &self,
         extension: Option<&'static Installed>,
@@ -151,7 +159,9 @@ impl SettingsView {
                 )
             },
         );
-        let key = format!("{:?}", self.page);
+        // Each connection is its own page for animation and scroll layout,
+        // even though all of them share the same sidebar destination.
+        let key = self.frame_key();
         let heading = caption("settings-page-title", title.to_owned())
             .description((!description.trim().is_empty()).then(|| description.to_owned()));
         let column = page_column(cx)

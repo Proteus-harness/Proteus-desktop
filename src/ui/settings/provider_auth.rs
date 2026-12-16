@@ -51,6 +51,12 @@ pub(super) struct State {
     entries: HashMap<String, Entry>,
 }
 
+impl State {
+    pub(super) fn invalidate_discovery(&mut self) {
+        self.revision = None;
+    }
+}
+
 impl Drop for State {
     fn drop(&mut self) {
         for entry in self.entries.values() {

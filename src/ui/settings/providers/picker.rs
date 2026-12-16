@@ -1,8 +1,8 @@
 //! Presentation in the chat picker, independent of the agent's model presets.
 //! The extension reads the same window-scoped values under picker[provider].
 use super::*;
+use crate::ui::settings::widgets::selector_menu;
 use crate::ui::{prefs, reorder};
-use gpui_kit::base::Popover;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -108,7 +108,7 @@ impl SettingsView {
                         move |_| Some(copy.clone()),
                     ))
                     .when(!levels.is_empty(), |row| {
-                        row.child(effort_menu(&provider, id, levels, hidden, cx))
+                        row.child(effort_menu(&provider, id, levels, hidden))
                     })
                     .child(
                         kit::switch(hashed_id("model-visible", &key))
@@ -176,66 +176,80 @@ fn effort_menu(
     model: &str,
     levels: Vec<&str>,
     hidden: Option<&BTreeSet<String>>,
-    cx: &App,
-) -> Popover {
-    let key = (provider, model);
-    let choices: Vec<_> = levels
-        .into_iter()
-        .map(|level| {
-            (
-                level.to_owned(),
-                !hidden.is_some_and(|set| set.contains(level)),
-            )
-        })
-        .collect();
-    let count = choices.iter().filter(|(_, visible)| *visible).count();
-    let label = format!("Effort · {count}/{}", choices.len());
-    let trigger = kit::button(hashed_id("model-effort", &key))
-        .settings_selector(cx)
-        .small()
-        .icon(Lucide::ChevronDown)
-        .faded_label(label);
-    let popup = Popover::new(hashed_id("model-efforts", &key))
-        .anchor(Anchor::TopRight)
-        .offset(px(4.))
-        .trigger(trigger);
+) -> AnyElement {
+    let id = hashed_id("model-effort", &(provider, model));
+    let visible = levels
+        .iter()
+        .filter(|level| !hidden.is_some_and(|set| set.contains(**level)))
+        .count();
+    let label = format!("Effort · {visible}/{}", levels.len());
+    let levels: Vec<_> = levels.into_iter().map(str::to_owned).collect();
     let (provider, model) = (provider.to_owned(), model.to_owned());
-    popup.content(move |_, _, cx| {
-        let rows = choices.into_iter().map(|(level, on)| {
-            let provider = provider.clone();
-            let model = model.clone();
-            h_flex()
-                .px_2()
-                .py_1()
-                .items_center()
-                .gap_3()
-                .child(mono_line(level.clone(), cx).flex_1().text_sm())
-                .child(
-                    kit::switch(hashed_id("effort-visible", &level))
-                        .checked(on)
-                        .on_click(move |checked, _, cx| {
-                            Picker::update(&provider, cx, |picker| {
-                                picker.set_effort(&model, &level, *checked)
-                            })
-                        }),
-                )
-        });
-        kit::popup_surface(cx).p_1().w(prefs::scaled(228.)).child(
-            v_flex()
-                .id("visible-efforts")
-                .max_h(prefs::scaled(320.))
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Уровни рассуждения в чате"),
-                )
-                .children(rows),
-        )
+    selector_menu(id, label, move |mut menu, _, _| {
+        for level in &levels {
+            menu = menu.item(effort_item(provider.clone(), model.clone(), level.clone()));
+        }
+        menu
     })
+}
+
+// A menu lives longer than the settings render that opened it. Read the
+// current value in its render closure, not the snapshot on the trigger.
+fn effort_item(provider: String, model: String, level: String) -> PopupMenuItem {
+    let id = hashed_id("effort-visible", &(&provider, &model, &level));
+    let toggle = {
+        let (provider, model, level) = (provider.clone(), model.clone(), level.clone());
+        move |cx: &mut App| {
+            Picker::update(&provider, cx, |picker| {
+                let hidden = picker
+                    .hidden_efforts
+                    .get(&model)
+                    .is_some_and(|set| set.contains(&level));
+                picker.set_effort(&model, &level, hidden);
+            });
+        }
+    };
+    let activate = toggle.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let hidden = prefs::visual(cx)
+            .package_visual_settings
+            .get("model")
+            .and_then(|pkg| pkg.get("picker"))
+            .and_then(|all| all.get(&provider))
+            .and_then(|p| p.get("hidden_efforts"))
+            .and_then(|all| all.get(&model))
+            .and_then(Value::as_array)
+            .is_some_and(|levels| levels.iter().any(|entry| entry == &level));
+        // Clicks on either the label or the switch keep the multi-select open.
+        // The menu item itself handles keyboard activation and the outer inset.
+        let toggle = toggle.clone();
+        let switch = toggle.clone();
+        h_flex()
+            .id((id.clone(), "row"))
+            .aria_label(level.clone())
+            .aria_selected(!hidden)
+            .w(prefs::scaled(176.))
+            .gap_3()
+            .items_center()
+            .min_h(prefs::scaled(26.))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                toggle(cx);
+                window.refresh();
+            })
+            .child(mono_line(level.clone(), cx).min_w_0().flex_1().text_sm())
+            .child(
+                kit::switch(id.clone())
+                    .checked(!hidden)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        switch(cx);
+                        window.refresh();
+                    }),
+            )
+    })
+    .on_click(move |_, _, cx| activate(cx))
 }
 
 #[cfg(test)]

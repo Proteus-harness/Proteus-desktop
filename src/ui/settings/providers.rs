@@ -13,7 +13,7 @@ use super::{
 };
 use crate::settings::{
     FieldPath,
-    catalog::{MODEL_SLOT, PageId, editable_field, editable_fields},
+    catalog::{MODEL_SLOT, editable_field, editable_fields},
     choice_title, field_sections, form_scope,
 };
 use crate::ui::{

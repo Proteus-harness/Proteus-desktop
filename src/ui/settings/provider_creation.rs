@@ -50,6 +50,7 @@ impl SettingsView {
             return;
         }
         let installed = installed.clone();
+        self.provider_auth.invalidate_discovery();
         let generation = self.provider_templates.generation.wrapping_add(1);
         self.provider_templates = Templates {
             generation,
@@ -121,10 +122,37 @@ impl SettingsView {
                     ));
                 }
                 if templates.choices.is_empty() {
-                    menu = menu.label("Нет доступных подключений");
+                    menu = menu.label(if templates.problems.is_empty() {
+                        "Нет установленных провайдеров"
+                    } else {
+                        "Не удалось загрузить провайдеров"
+                    });
                 }
-                for problem in &templates.problems {
-                    menu = menu.label(problem.clone());
+                if !templates.problems.is_empty() {
+                    let details = view.clone();
+                    let problems = templates.problems.join(" · ");
+                    menu = menu.item(PopupMenuItem::new("Ошибки проверки модулей…").on_click(
+                        move |_, _, cx| {
+                            let _ = details.update(cx, |this, cx| {
+                                this.show_feedback(problems.clone(), true, cx);
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                if templates.choices.is_empty() || !templates.problems.is_empty() {
+                    let retry = view.clone();
+                    menu = menu.item(PopupMenuItem::new("Проверить снова").on_click(
+                        move |_, _, cx| {
+                            let _ = retry.update(cx, |this, cx| {
+                                // Repairs to a bundle don't change the catalog receipts.
+                                this.provider_templates.installed = None;
+                                this.clear_feedback();
+                                this.prepare_provider_templates(cx);
+                                cx.notify();
+                            });
+                        },
+                    ));
                 }
                 let view = view.clone();
                 menu.separator()
