@@ -8,9 +8,11 @@ use std::{
 
 use gpui_kit::{component::scroll::ScrollbarHandle, *};
 
+use super::super::row_layout::{HistoryRange, ScrollTarget};
+
 #[path = "scrollbar/geometry.rs"]
 mod geometry;
-use geometry::Geometry;
+use geometry::{Geometry, HistoryDamage};
 #[path = "scrollbar/height_cache.rs"]
 mod height_cache;
 #[path = "scrollbar/height_map.rs"]
@@ -32,20 +34,6 @@ pub(super) mod scroll_trace;
 /// Stable prior for never measured rows. Learning one row replaces only its
 /// own estimate; it never rescales every other message in the history.
 const UNKNOWN_ROW_HEIGHT: Pixels = px(100.);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HistoryRange {
-    pub start: usize,
-    pub rows: usize,
-    pub total: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ScrollTarget {
-    /// `total` addresses the bottom, rather than the top of the last message.
-    pub row: usize,
-    pub fraction: f32,
-}
 
 #[derive(Clone, Copy, Default)]
 struct State {
@@ -139,10 +127,7 @@ impl HistoryScrollbar {
     }
 
     pub(super) fn document_tail_loaded(&self) -> bool {
-        self.state
-            .get()
-            .range
-            .is_some_and(|range| range.start + range.rows == range.total)
+        self.state.get().range.is_some_and(HistoryRange::at_tail)
     }
 
     pub(super) fn document_start(&self) -> usize {
@@ -184,9 +169,7 @@ impl HistoryScrollbar {
             // previous request ending cannot release that newer position.
             if state.pending.is_none()
                 && !state.displayed.is_some_and(|(target, _)| {
-                    range.is_some_and(|range| {
-                        (range.start..range.start + range.rows).contains(&target.row)
-                    })
+                    range.is_some_and(|range| range.resident().contains(&target.row))
                 })
             {
                 state.displayed = None;
@@ -256,9 +239,23 @@ impl HistoryScrollbar {
         cancelled
     }
 
-    pub(super) fn invalidate_history_rows(&self, rows: std::ops::Range<usize>) {
-        self.geometry.borrow_mut().invalidate_document_rows(rows);
-        self.invalidate_measurements();
+    pub(super) fn invalidate_history_rows(&self, rows: std::ops::Range<usize>) -> bool {
+        let mut geometry = self.geometry.borrow_mut();
+        let mounted = self
+            .state
+            .get()
+            .range
+            .is_some_and(|range| geometry.represents(range));
+        let damage = geometry.invalidate_document_rows(rows);
+        // Fence old callbacks when the page changes or a resident row can
+        // change. Remote edits may affect global estimates but do not revoke
+        // an in-flight observation of this already mounted page.
+        if !mounted || damage == HistoryDamage::Resident {
+            self.invalidate_measurements();
+            true
+        } else {
+            damage == HistoryDamage::Document
+        }
     }
 
     /// Width/font/renderer changes invalidate estimates outside the viewport,
@@ -297,8 +294,7 @@ impl HistoryScrollbar {
     ) -> AnyElement {
         let complete = context_complete
             && self.state.get().range.is_none_or(|range| {
-                (index != 0 || range.start == 0)
-                    && (index + 1 != range.rows || range.start + range.rows == range.total)
+                (index != 0 || range.start == 0) && (index + 1 != range.rows || range.at_tail())
             });
         if complete {
             self.measure_row(index, child)
@@ -349,7 +345,7 @@ impl HistoryScrollbar {
             return false;
         };
         let mut state = self.state.get();
-        if target.row < range.start || target.row >= range.start + range.rows {
+        if target.row < range.start || target.row >= range.resident().end {
             state.waiting = true;
             state.local = None;
             self.state.set(state);
@@ -375,7 +371,7 @@ impl HistoryScrollbar {
     pub(super) fn prepare_fraction(&self) {
         let state = self.state.get();
         if let (Some(target), Some(range)) = (state.local, state.range)
-            && (range.start..range.start + range.rows).contains(&target.row)
+            && range.resident().contains(&target.row)
         {
             self.list
                 .scroll_to_fraction(target.row - range.start, target.fraction);
@@ -389,11 +385,7 @@ impl HistoryScrollbar {
         let (Some(target), Some(range)) = (state.local, state.range) else {
             return false;
         };
-        let Some(index) = target
-            .row
-            .checked_sub(range.start)
-            .filter(|i| *i < range.rows)
-        else {
+        let Some(index) = range.local(target.row) else {
             state.local = None;
             self.state.set(state);
             return false;
@@ -482,7 +474,7 @@ impl HistoryScrollbar {
 
     fn at_bottom(&self, range: HistoryRange) -> bool {
         let viewport = self.list.viewport_bounds();
-        range.start + range.rows == range.total
+        range.at_tail()
             && viewport.size.height > px(0.)
             && self
                 .list

@@ -225,7 +225,12 @@ impl Transcript {
         };
         // Do not add a tail buffer to the common singleton arrival path.
         if len == 1 {
-            let change = self.apply_runtime(first.envelope.thread_id, &first.envelope.event);
+            let change = self.apply_assistant_delta(
+                first.envelope.thread_id,
+                first.message_id,
+                first.offset,
+                first.text,
+            );
             self.stamp(change, first.envelope.timestamp_ms);
             return TextRunOutcome::new(Changes::One(change), change);
         }

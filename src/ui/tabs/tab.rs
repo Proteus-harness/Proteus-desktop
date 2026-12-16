@@ -8,10 +8,12 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::document::Target as DocumentTarget;
 use super::menu::TabMenu;
 use crate::shortcuts::Command;
 use crate::tabs;
 use crate::ui::chat::ChatState;
+use crate::ui::drag;
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
@@ -20,7 +22,6 @@ use crate::ui::motion::Spinner;
 use crate::ui::prefs;
 use crate::ui::tip::{Tip as _, TooltipAnchor};
 use crate::ui::workspace::Workspace;
-use crate::ui::{drag, extensions};
 
 pub(in crate::ui) const BAR_HEIGHT: f32 = 38.;
 /// Inset the painted surface, keeping the full strip height as the hit target.
@@ -115,42 +116,6 @@ impl Workspace {
     }
 
     fn tab_label(&self, id: &str, chat_state: Option<ChatState>, cx: &App) -> TabLabel {
-        if id == super::super::operations::TAB {
-            return TabLabel {
-                icon: Icon::new(Lucide::ListChecks),
-                title: "Задачи".into(),
-                tooltip: None,
-            };
-        }
-        if let Some(target) = super::super::terminal::Target::parse(id) {
-            return TabLabel {
-                icon: Icon::new(Lucide::Terminal),
-                title: target.terminal.title.into(),
-                tooltip: Some("Терминал команды агента".into()),
-            };
-        }
-        if let Some(target) = super::super::chat::readonly::Target::parse(id) {
-            // A reused path is not the same saved child.
-            let title = self
-                .sessions
-                .iter()
-                .find(|summary| {
-                    summary.proteus_session_id == Some(target.session.session_id)
-                        && summary.key.proteus_dir() == Some(target.session.session_dir.as_path())
-                })
-                .map(|summary| {
-                    prefs::current(cx)
-                        .sessions
-                        .title(&summary.key)
-                        .unwrap_or_else(|| crate::ui::format::session_title_text(summary))
-                })
-                .unwrap_or("Чат субагента");
-            return TabLabel {
-                icon: Icon::new(Lucide::MessageSquare),
-                title: title.into(),
-                tooltip: Some("Сохранённая история · только просмотр".into()),
-            };
-        }
         if let Some(key) = tabs::chat_key(id) {
             let tooltip = match chat_state {
                 Some(ChatState::Busy(text) | ChatState::Trouble(text)) => Some(text.into()),
@@ -162,19 +127,51 @@ impl Workspace {
                 tooltip,
             };
         }
-        match extensions::document(id, cx) {
-            Some((entry, argument)) => TabLabel {
+        match DocumentTarget::resolve(id, cx) {
+            Some(DocumentTarget::Operations) => TabLabel {
+                icon: Icon::new(Lucide::ListChecks),
+                title: "Задачи".into(),
+                tooltip: None,
+            },
+            Some(DocumentTarget::AgentTerminal(target)) => TabLabel {
+                icon: Icon::new(Lucide::Terminal),
+                title: target.into_title().into(),
+                tooltip: Some("Терминал команды агента".into()),
+            },
+            Some(DocumentTarget::SavedSubagent(target)) => {
+                // A reused path is not the same saved child.
+                let title = self
+                    .sessions
+                    .iter()
+                    .find(|summary| {
+                        summary.proteus_session_id == Some(target.session.session_id)
+                            && summary.key.proteus_dir()
+                                == Some(target.session.session_dir.as_path())
+                    })
+                    .map(|summary| {
+                        prefs::current(cx)
+                            .sessions
+                            .title(&summary.key)
+                            .unwrap_or_else(|| crate::ui::format::session_title_text(summary))
+                    })
+                    .unwrap_or("Чат субагента");
+                TabLabel {
+                    icon: Icon::new(Lucide::MessageSquare),
+                    title: title.into(),
+                    tooltip: Some("Сохранённая история · только просмотр".into()),
+                }
+            }
+            Some(DocumentTarget::Extension(document)) => TabLabel {
                 icon: Icon::new(IconName::File),
-                title: self.document_titles.get(id).cloned().unwrap_or_else(|| {
-                    entry.manifest.surfaces.document.as_ref().map_or_else(
-                        || argument.clone().into(),
-                        |doc| extensions::document_title(doc, &argument),
-                    )
-                }),
-                tooltip: std::path::Path::new(&argument)
+                title: self
+                    .document_titles
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| document.title()),
+                tooltip: std::path::Path::new(document.argument)
                     .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
-                    .map(|_| argument.clone().into()),
+                    .map(|_| document.argument.to_owned().into()),
             },
             None => TabLabel {
                 icon: Icon::new(IconName::File),

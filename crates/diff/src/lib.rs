@@ -6,7 +6,7 @@ mod parse;
 mod tests;
 
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 /// File information supplied alongside a patch, including files for which
 /// the server cannot return text (binary, over the size limit, unavailable).
@@ -55,11 +55,11 @@ pub struct File {
 
 /// Raw clipboard text for this file, independently owned from its parsed lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FilePatch(Option<std::sync::Arc<String>>);
+pub struct FilePatch(Option<Arc<String>>);
 
 impl FilePatch {
     fn new(text: String) -> Self {
-        Self((!text.is_empty()).then(|| std::sync::Arc::new(text)))
+        Self((!text.is_empty()).then(|| Arc::new(text)))
     }
 
     pub fn as_str(&self) -> &str {
@@ -162,7 +162,17 @@ fn merge_metadata(files: &mut Vec<File>, info: &[FileInfo]) {
 /// Parse the original patch once. Supplemental metadata also keeps files
 /// without a textual diff visible as ordinary file cards.
 pub fn parse(patch: &str, info: &[FileInfo]) -> Vec<File> {
-    let mut files = parse::files(patch);
+    finish(parse::files(patch, None), info)
+}
+
+/// Share the clipboard bytes when one file consumes the entire document.
+/// Partial blocks stay independent: reusing one old file must not retain
+/// an unrelated document's other files or omitted marker bytes.
+pub fn parse_shared(patch: &Arc<String>, info: &[FileInfo]) -> Vec<File> {
+    finish(parse::files(patch, Some(patch)), info)
+}
+
+fn finish(mut files: Vec<File>, info: &[FileInfo]) -> Vec<File> {
     merge_metadata(&mut files, info);
     for file in &mut files {
         file.finish();

@@ -116,17 +116,17 @@ impl Raster {
         if self.failed() {
             return None;
         }
-        if let Some(image) = RASTERS.with(|cache| cache.borrow_mut().get_raster(&self.key, &owner))
-        {
+        let pixels = self.key.size.pixels();
+        let bytes = self.key.source.len();
+        if let Some(image) = RASTERS.with(|cache| {
+            cache
+                .borrow_mut()
+                .get_or_reserve(&self.key, pixels, bytes, &owner)
+        }) {
             return Some(image);
         }
         // A cache miss gets a new native image identity. Old paint-frame Arcs
         // may outlive eviction/atlas cleanup but are never rehydrated here.
-        RASTERS.with(|cache| {
-            cache
-                .borrow_mut()
-                .reserve(self.key.size.pixels(), self.key.source.len())
-        });
         let image = match renderer.render_parsed(
             &self.svg,
             SvgSize::ExactSize(size(
@@ -140,16 +140,11 @@ impl Raster {
                 return None;
             }
         };
-        RASTERS.with(|cache| {
-            cache.borrow_mut().insert_raster(
-                self.key.clone(),
-                image.clone(),
-                self.key.size.pixels(),
-                self.key.source.len(),
-                &owner,
-            )
-        });
-        Some(image)
+        Some(RASTERS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.prune();
+            cache.insert_with(self.key.clone(), pixels, bytes, &owner, || image)
+        }))
     }
 }
 

@@ -29,7 +29,7 @@ const PREFIX: &str = "agent-terminal:";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::ui) struct Target {
+struct Target {
     pub owner: String,
     pub session_dir: PathBuf,
     pub terminal: ToolTerminalRef,
@@ -41,10 +41,23 @@ impl Target {
             serde_json::to_string(self).expect("terminal target")
         )
     }
-    pub fn parse(id: &str) -> Option<Self> {
-        let target: Self = serde_json::from_str(id.strip_prefix(PREFIX)?).ok()?;
+}
+
+/// An original tab ID paired only with the values parsed and checked from it.
+pub(in crate::ui) struct Address<'a> {
+    id: &'a str,
+    target: Target,
+}
+
+impl<'a> Address<'a> {
+    pub(in crate::ui) fn parse(id: &'a str) -> Option<Self> {
+        let target: Target = serde_json::from_str(id.strip_prefix(PREFIX)?).ok()?;
         (crate::tabs::chat_key(&target.owner).is_some() && target.session_dir.is_absolute())
-            .then_some(target)
+            .then_some(Self { id, target })
+    }
+
+    pub(in crate::ui) fn into_title(self) -> String {
+        self.target.terminal.title
     }
 }
 
@@ -118,7 +131,10 @@ impl Workspace {
         {
             self.documents.remove(&id);
         }
-        if self.ensure_agent_terminal(&id, window, cx).is_none() {
+        if Address::parse(&id)
+            .and_then(|address| self.ensure_agent_terminal(address, cx))
+            .is_none()
+        {
             return;
         }
         let parent = self
@@ -140,11 +156,9 @@ impl Workspace {
 
     pub(in crate::ui) fn ensure_agent_terminal(
         &mut self,
-        id: &str,
-        _window: &mut Window,
+        Address { id, target }: Address<'_>,
         cx: &mut Context<Self>,
     ) -> Option<SurfaceView> {
-        let target = Target::parse(id)?;
         if self.spaces.active_root() != Some(target.owner.as_str()) {
             return None;
         }

@@ -4,7 +4,7 @@
 use super::editors::{EditorRevision, TextInput};
 use super::{LoadState, SettingsView, spot::model_target};
 use crate::settings::Draft;
-use crate::settings::models::{ModelTarget, ModelText, edit_model_text, model_text};
+use crate::settings::models::{ModelAccess, ModelTarget, ModelText, edit_model_text, model_text};
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderModelPreset;
@@ -30,17 +30,39 @@ impl ModelEditors {
         self.fields.retain(|(key, _), _| key != target);
     }
 
-    pub(super) fn registered(&mut self, previous: &Draft, current: &Draft, submitted: u64) {
+    /// Keep a newer invalid field even if the owner disappeared. It cannot
+    /// follow a different provider silently or be saved without correction.
+    pub(super) fn registered(
+        &mut self,
+        previous: &Draft,
+        current: &Draft,
+        submitted: u64,
+        keep_invalid: bool,
+    ) -> bool {
+        let mut conflict = false;
         self.fields.retain(|(target, field), input| {
-            let old = target
-                .configured(previous)
-                .map(|model| model_text(model, *field));
-            let new = target
-                .configured(current)
-                .map(|model| model_text(model, *field));
-            input.revision.registered(submitted, old != new);
-            new.is_some()
+            let old = target.configured(previous);
+            let new = target.configured(current);
+            let later_invalid =
+                keep_invalid && input.error.is_some() && input.revision.edited_after(submitted);
+            if later_invalid {
+                let same_owner = match (old, new) {
+                    (Some(old), Some(new)) => {
+                        old.provider == new.provider && old.model == new.model
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                conflict |= !same_owner;
+            }
+            input.revision.registered(
+                submitted,
+                old.map(|model| model_text(model, *field))
+                    != new.map(|model| model_text(model, *field)),
+            );
+            new.is_some() || later_invalid
         });
+        conflict
     }
 
     pub fn has_errors(&self) -> bool {
@@ -50,7 +72,10 @@ impl ModelEditors {
 
 impl SettingsView {
     pub(super) fn prepare_model_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.snapshot().filter(|snapshot| snapshot.models_writable) else {
+        let Some(snapshot) = self
+            .snapshot()
+            .filter(|snapshot| ModelAccess::can_edit_catalogue(snapshot))
+        else {
             return;
         };
         let targets = std::iter::once(ModelTarget::Root).chain(
@@ -60,7 +85,7 @@ impl SettingsView {
                 .map(|role| ModelTarget::Role(role.name.clone())),
         );
         let mut missing = Vec::new();
-        for target in targets.filter(|target| target.choice_writable(snapshot)) {
+        for target in targets.filter(|target| target.access(snapshot) == ModelAccess::Preset) {
             if target != ModelTarget::Root && !self.is_open(&model_target(&target)) {
                 continue;
             }
@@ -99,6 +124,19 @@ impl SettingsView {
                     _subscription: subscription,
                 },
             );
+        }
+    }
+
+    pub(super) fn select_profile_alias(
+        &mut self,
+        target: &ModelTarget,
+        alias: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let LoadState::Ready(snapshot) = &self.state
+            && target.select_alias(&mut self.draft, snapshot, alias)
+        {
+            self.draft_changed(cx);
         }
     }
 

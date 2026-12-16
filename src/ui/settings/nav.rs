@@ -14,7 +14,7 @@ use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use super::SettingsView;
 use super::widgets::changed_dot;
 use crate::settings::catalog::{
-    PageId, SESSION_STORAGE_SLOT, area_page, builtin_page_groups, page_text, slot_page,
+    PageId, SESSION_STORAGE_SLOT, builtin_page_groups, changed_pages, page_text, slot_page,
 };
 use crate::ui::divider;
 use crate::ui::extensions;
@@ -208,11 +208,7 @@ impl SettingsView {
                     ),
             )
             .child(if self.query.is_empty() {
-                let changed: HashSet<PageId> = self
-                    .draft
-                    .areas(&self.baseline)
-                    .iter()
-                    .map(area_page)
+                let changed: HashSet<PageId> = changed_pages(&self.draft, &self.baseline)
                     .chain(self.editors.invalid_parameter_slots().map(slot_page))
                     .collect();
                 let builtin = |page| item(page, &changed);

@@ -287,6 +287,7 @@ impl Workspace {
     }
 
     fn subagent_matches(&self, target: &Target, parent: &str, child: &str, cx: &App) -> bool {
+        use crate::transcript::subagent::matching_task_child;
         self.chats.get(parent).is_some_and(|chat| {
             chat.view
                 .read(cx)
@@ -299,14 +300,7 @@ impl Workspace {
                         agent.child_thread_id == child
                             && agent.session.as_ref() == Some(&target.session)
                     }) || entry.tool.as_ref().is_some_and(|tool| {
-                        tool.metadata
-                            .get("child_thread_id")
-                            .and_then(|id| id.as_str())
-                            == Some(child)
-                            && crate::transcript::subagent::task_session_matches(
-                                tool,
-                                &target.session,
-                            )
+                        matching_task_child(tool, &target.session, Some(child)).is_some()
                     })
                 })
         })
@@ -394,7 +388,7 @@ fn document_binding<'a>(
     entries: &'a [crate::transcript::Entry],
     session: &AppSubagentSession,
 ) -> Option<(&'a str, &'a str)> {
-    use crate::transcript::subagent::{status, task_session_matches, task_status};
+    use crate::transcript::subagent::{matching_task_child, status, task_status};
     let mut newest_task = None;
     for entry in entries.iter().rev() {
         if let Some(agent) = &entry.subagent
@@ -405,11 +399,7 @@ fn document_binding<'a>(
         }
         if newest_task.is_none()
             && let Some(tool) = &entry.tool
-            && task_session_matches(tool, session)
-            && let Some(child) = tool
-                .metadata
-                .get("child_thread_id")
-                .and_then(|id| id.as_str())
+            && let Some(child) = matching_task_child(tool, session, None)
         {
             newest_task = Some((child, task_status(tool)));
         }

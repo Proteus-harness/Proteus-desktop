@@ -7,8 +7,6 @@
 //! by the client itself stays plain. Hints are the tooltips of controls,
 //! shown as the hints preference asks.
 
-use std::cell::Cell;
-
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::FocusableExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -18,9 +16,9 @@ use gpui_kit::{
     App, ElementId, Hsla, MouseButton, Rems, SharedString, StatefulInteractiveElement, Styled,
 };
 
+pub(super) use super::keys::{keyboard, keyboard_input};
 use super::prefs;
-use super::tip::{Tip as _, TooltipContent};
-use crate::preferences::Hints;
+use super::tip::button_hints;
 use crate::shortcuts::{self, Command};
 
 mod controls;
@@ -43,7 +41,7 @@ pub(crate) use frame::{
 pub(crate) use icon_button::icon_button;
 pub(crate) use selection::SelectionCopyMenu;
 pub(crate) use setting_reset::setting_reset;
-pub(crate) use settings_row::{SettingsRow, settings_row};
+pub(crate) use settings_row::{RowFit, SettingsRow, settings_row};
 pub(crate) use surface::{surface, surface_highlight};
 pub(crate) use typography::MetricText;
 pub(crate) use workspace_surface::WorkspaceSurface;
@@ -132,21 +130,6 @@ pub(crate) fn settings_selector_border(cx: &App) -> Hsla {
     cx.theme().foreground.opacity(0.14)
 }
 
-thread_local! {
-    static KEYBOARD: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Any keystroke enables keyboard presentation until a pointer press.
-/// Pointer movement deliberately has no hook here. Return whether retained
-/// windows need redrawing; native focus and input routing are unchanged.
-pub(crate) fn keyboard_input(keyboard: bool) -> bool {
-    KEYBOARD.replace(keyboard) != keyboard
-}
-
-pub(crate) fn keyboard() -> bool {
-    KEYBOARD.get()
-}
-
 pub(crate) fn button(id: impl Into<ElementId>) -> Button {
     use gpui_kit::IntoElement as _;
     button_hints(
@@ -154,7 +137,7 @@ pub(crate) fn button(id: impl Into<ElementId>) -> Button {
             .secondary()
             .border_0()
             .shadow_none()
-            .focus_ring(KEYBOARD.get())
+            .focus_ring(keyboard())
             .render_label(|label, clipped, _, _| {
                 super::fade::faded(label)
                     .report_clipping(clipped)
@@ -166,11 +149,11 @@ pub(crate) fn button(id: impl Into<ElementId>) -> Button {
 }
 
 pub(crate) fn switch(id: impl Into<ElementId>) -> Switch {
-    Switch::new(id).focus_ring(KEYBOARD.get())
+    Switch::new(id).focus_ring(keyboard())
 }
 
 pub(crate) fn checkbox(id: impl Into<ElementId>) -> Checkbox {
-    Checkbox::new(id).focus_ring(KEYBOARD.get())
+    Checkbox::new(id).focus_ring(keyboard())
 }
 
 /// Keep the native field's fill and geometry, with no decorative edge.
@@ -390,86 +373,6 @@ pub(crate) fn step_focus(
     false
 }
 
-/// Filter independent semantic parts without flattening their visual roles.
-fn tooltip_content(
-    hints: Hints,
-    title: Option<(&str, bool)>,
-    description: Option<&str>,
-    keys: Option<&str>,
-) -> Option<TooltipContent> {
-    let title = title
-        .filter(|(text, clipped)| !text.is_empty() && hints.title.shows(*clipped))
-        .map(|(text, _)| text);
-    let description =
-        description.filter(|text| hints.description && !text.is_empty() && Some(*text) != title);
-    let shortcut = keys.filter(|text| hints.shortcut && !text.is_empty());
-    (title.is_some() || description.is_some() || shortcut.is_some()).then(|| TooltipContent {
-        title: title.map(Into::into),
-        description: description.map(Into::into),
-        shortcut: shortcut.map(Into::into),
-        context: None,
-    })
-}
-
-/// Configuration paths are secondary semantic context, governed by the
-/// description flag rather than the keyboard-shortcut flag.
-pub(crate) fn caption_hint_content(
-    hints: Hints,
-    title: &str,
-    clipped: bool,
-    description: Option<&str>,
-    context: Option<&str>,
-) -> Option<TooltipContent> {
-    let content = tooltip_content(hints, Some((title, clipped)), description, None);
-    let context = context.filter(|context| hints.description && !context.is_empty());
-    if content.is_none() && context.is_none() {
-        return None;
-    }
-    Some(TooltipContent {
-        context: context.map(Into::into),
-        ..content.unwrap_or_default()
-    })
-}
-
-fn button_title<'a>(
-    visible: Option<&'a str>,
-    clipped: bool,
-    accessible: Option<&'a str>,
-) -> Option<(&'a str, bool)> {
-    visible
-        .map(|label| (label, clipped))
-        // An icon-only name is absent from the visible caption, so the
-        // default clipped-title policy must still make it discoverable.
-        .or_else(|| accessible.map(|name| (name, true)))
-}
-
-pub(super) fn button_hints(
-    button: Button,
-    description: Option<SharedString>,
-    keys: Option<SharedString>,
-) -> Button {
-    button.render_with(move |button, context, _, _| {
-        let description = description.clone();
-        let keys = keys.clone();
-        button.tip_content_observing_focus(
-            context.on_hover,
-            Some(context.focus_handle),
-            move |cx| {
-                tooltip_content(
-                    prefs::visual(cx).hints,
-                    button_title(
-                        context.label.as_deref(),
-                        context.label_clipped.get(),
-                        context.accessibility_label.as_deref(),
-                    ),
-                    description.as_deref(),
-                    keys.as_deref(),
-                )
-            },
-        )
-    })
-}
-
 /// The first shortcut of a window command, as people read it.
 pub(crate) fn command_keys(command: Command, cx: &App) -> Option<String> {
     let chords = prefs::current(cx).shortcuts.chords(command);
@@ -495,21 +398,15 @@ impl Hint for Button {
 
 #[cfg(test)]
 mod hint_tests {
-    use super::{button_title, caption_hint_content, tooltip_content};
     use crate::preferences::{Hints, TitleHint};
-    use crate::ui::tip::TooltipContent;
+    use crate::ui::tip::{TooltipContent, button_title};
 
     fn content(
         title: Option<&str>,
         description: Option<&str>,
         shortcut: Option<&str>,
     ) -> TooltipContent {
-        TooltipContent {
-            title: title.map(Into::into),
-            description: description.map(Into::into),
-            shortcut: shortcut.map(Into::into),
-            context: None,
-        }
+        TooltipContent::expected(title, description, shortcut, None)
     }
 
     #[test]
@@ -524,7 +421,7 @@ mod hint_tests {
             (true, true, false),
             (true, true, true),
         ] {
-            let parts = tooltip_content(
+            let parts = TooltipContent::filtered(
                 Hints {
                     title: if title {
                         TitleHint::Always
@@ -538,6 +435,7 @@ mod hint_tests {
                 Some(("Сохранить", false)),
                 Some("Сохранить настройки"),
                 Some("Ctrl+Enter"),
+                None,
             );
             if !title && !description && !shortcut {
                 assert_eq!(parts, None);
@@ -558,16 +456,17 @@ mod hint_tests {
     fn icon_names_remain_discoverable_without_overriding_visible_labels() {
         let name = button_title(None, false, Some("Новый чат"));
         assert_eq!(
-            tooltip_content(Hints::default(), name, None, None),
+            TooltipContent::filtered(Hints::default(), name, None, None, None),
             Some(content(Some("Новый чат"), None, None))
         );
         assert_eq!(
-            tooltip_content(
+            TooltipContent::filtered(
                 Hints {
                     title: TitleHint::Never,
                     ..Hints::default()
                 },
                 name,
+                None,
                 None,
                 None
             ),
@@ -589,42 +488,44 @@ mod hint_tests {
             ..Hints::default()
         };
         assert_eq!(
-            caption_hint_content(
+            TooltipContent::filtered(
                 hints,
-                "Модель",
-                false,
+                Some(("Модель", false)),
                 Some("Выбор модели"),
+                None,
                 Some("model.name")
             ),
-            Some(TooltipContent {
-                context: Some("model.name".into()),
-                ..content(None, Some("Выбор модели"), None)
-            })
+            Some(TooltipContent::expected(
+                None,
+                Some("Выбор модели"),
+                None,
+                Some("model.name")
+            ))
         );
         assert_eq!(
-            caption_hint_content(
+            TooltipContent::filtered(
                 Hints {
                     description: false,
                     shortcut: true,
                     ..hints
                 },
-                "Модель",
-                true,
+                Some(("Модель", true)),
                 Some("Выбор модели"),
+                None,
                 Some("model.name")
             ),
             None
         );
         assert_eq!(
-            caption_hint_content(
+            TooltipContent::filtered(
                 Hints {
                     title: TitleHint::Always,
                     description: false,
                     ..hints
                 },
-                "Модель",
-                false,
+                Some(("Модель", false)),
                 Some("Выбор модели"),
+                None,
                 Some("model.name")
             ),
             Some(content(Some("Модель"), None, None))
@@ -635,28 +536,29 @@ mod hint_tests {
     fn clipped_title_and_matching_description_form_one_tooltip() {
         let hints = Hints::default();
         assert_eq!(
-            tooltip_content(hints, Some(("Сохранить", false)), None, None),
+            TooltipContent::filtered(hints, Some(("Сохранить", false)), None, None, None),
             None
         );
         assert_eq!(
-            tooltip_content(hints, Some(("Сохранить", true)), None, None),
+            TooltipContent::filtered(hints, Some(("Сохранить", true)), None, None, None),
             Some(content(Some("Сохранить"), None, None))
         );
         assert_eq!(
-            tooltip_content(
+            TooltipContent::filtered(
                 hints,
                 Some(("Сохранить", true)),
                 Some("Сохранить"),
-                Some("Ctrl+S")
+                Some("Ctrl+S"),
+                None
             ),
             Some(content(Some("Сохранить"), None, Some("Ctrl+S")))
         );
         assert_eq!(
-            tooltip_content(hints, Some(("", true)), Some(""), Some("")),
+            TooltipContent::filtered(hints, Some(("", true)), Some(""), Some(""), None),
             None
         );
         assert_eq!(
-            tooltip_content(
+            TooltipContent::filtered(
                 Hints {
                     title: TitleHint::Never,
                     description: false,
@@ -665,6 +567,7 @@ mod hint_tests {
                 },
                 None,
                 Some("Сохранить"),
+                None,
                 None
             ),
             None
@@ -674,14 +577,15 @@ mod hint_tests {
     #[test]
     fn multiline_description_remains_description_rather_than_becoming_a_title() {
         assert_eq!(
-            tooltip_content(
+            TooltipContent::filtered(
                 Hints {
                     title: TitleHint::Always,
                     ..Hints::default()
                 },
                 Some(("Модель", false)),
                 Some("Первая строка\nВторая строка"),
-                Some("Ctrl+M")
+                Some("Ctrl+M"),
+                None
             ),
             Some(content(
                 Some("Модель"),

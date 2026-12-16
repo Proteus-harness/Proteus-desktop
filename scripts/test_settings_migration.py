@@ -1,4 +1,5 @@
 """Settings transfer must survive home changes without exporting account state."""
+from contextlib import contextmanager
 import errno
 from functools import cache
 import io
@@ -154,7 +155,12 @@ class SettingsMigrationTests(unittest.TestCase):
         (bundled / 'fragments').mkdir(parents=True)
         launcher.write_bytes((SCRIPT.parent / 'portable/proteus-native').read_bytes())
         (share / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
-        (share / 'system_proxy.py').write_text('print("fixture launcher continued")\n')
+        (share / 'install.py').write_bytes((SCRIPT.parent / 'install.py').read_bytes())
+        (share / 'system_proxy.py').write_bytes((SCRIPT.parent / 'portable/system_proxy.py').read_bytes())
+        native = portable / 'bin/proteus-native'
+        native.parent.mkdir()
+        native.write_text('#!/bin/sh\necho "fixture launcher continued"\n')
+        native.chmod(0o755)
         installed = self.agent / 'configs'
         (installed / 'fragments').mkdir()
         legacy_marker = installed / '.stock-tool-policies-v1'
@@ -175,21 +181,23 @@ class SettingsMigrationTests(unittest.TestCase):
         for path in (named, fragment, custom):
             (installed / path).write_bytes(custom_bytes if path == custom else before)
 
-        def upgrade():
+        def upgrade(*args):
             result = subprocess.run(
-                ['sh', str(launcher), '--explicit-profile-fixture'],
-                env={**os.environ, 'HOME': str(self.source),
+                ['sh', str(launcher), *args],
+                env={'PATH': os.environ['PATH'], 'HOME': str(self.source),
                      'PROTEUS_CONFIG_HOME': str(self.agent),
+                     'https_proxy': 'http://offline.invalid',
                      'XDG_STATE_HOME': str(self.root / 'state')},
                 check=True, capture_output=True, text=True,
             )
             self.assertEqual(result.stdout.strip(), 'fixture launcher continued')
+            return result
 
         for template in (before, workers):
             (bundled / 'config.toml').write_bytes(template)
             for path in (named, fragment, custom):
                 (bundled / path).write_bytes(template)
-            upgrade()
+            upgrade('--explicit-profile-fixture')
             self.assertFalse(legacy_marker.exists())
             self.assertFalse(marker.exists())
             for path in (named, fragment):
@@ -217,7 +225,7 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual((installed / named).read_bytes(), old_named)
             self.assertEqual((installed / fragment).read_bytes(), old_fragment)
             self.assertFalse((self.source / '.local/state/Proteus-settings-backups').exists())
-        upgrade()
+        upgrade('--explicit-profile-fixture')
         self.assertTrue(legacy_marker.is_file())
         self.assertTrue(marker.is_file())
         for path in (named, fragment):
@@ -226,8 +234,19 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual((installed / opted_out).read_bytes(), opted_out_bytes)
         marker.unlink()
         # Rechecking an already-current installation can finish even with no writes.
-        upgrade()
+        upgrade('--explicit-profile-fixture')
         self.assertTrue(marker.is_file())
+
+        # A failed named-profile update must not block the default profile repair.
+        marker.unlink()
+        unsupported = b'schema_version = 2\n' + before
+        (installed / named).write_bytes(unsupported)
+        (bundled / named).write_bytes(b'schema_version = 2\n' + after)
+        self.profile.write_text('model = "restored"\n')
+        self.assertIn('schema_version', upgrade().stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual((installed / named).read_bytes(), unsupported)
+        self.assertEqual(tomllib.loads(self.profile.read_text())['modules']['session_storage'], 'conversation')
 
     def test_incomplete_stock_scan_keeps_all_profiles_pending_until_retry(self):
         share = self.root / 'portable/share'
@@ -326,7 +345,8 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual((backup / 'manifest.json').read_bytes(), (
             json.dumps({str(saved[0]): str(target_profile)}, indent=2) + '\n'
         ).encode())
-        self.assertFalse((backup / '.manifest.json.next').exists())
+        self.assertFalse(list(backup.glob('.settings-*')))
+        self.assertEqual((backup / 'manifest.json').stat().st_mode & 0o777, 0o600)
         result = self.run_script('restore', home=self.target)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Restored 0', result.stdout)
@@ -362,17 +382,21 @@ class SettingsMigrationTests(unittest.TestCase):
         changed = b'model = "changed"\n'
         added = b'model = "fixture"\n'
 
-        write_text = Path.write_text
+        stage = apply_settings.__globals__['staged_settings_file']
 
-        def fail_backup_manifest(path, *_args, **_kwargs):
-            self.assertIn('Proteus-settings-backups', path.parts)
-            self.assertEqual(existing.read_bytes(), changed)
-            self.assertEqual(created.read_bytes(), added)
-            write_text(path, '{"partial":')
-            raise OSError('synthetic backup manifest write failure')
+        @contextmanager
+        def fail_backup_manifest(path, publish):
+            with stage(path, publish) as draft:
+                if path.name == 'manifest.json':
+                    self.assertIn('Proteus-settings-backups', path.parts)
+                    self.assertEqual(existing.read_bytes(), changed)
+                    self.assertEqual(created.read_bytes(), added)
+                    draft.write(b'{"partial":')
+                    raise OSError('synthetic backup manifest write failure')
+                yield draft
 
         state = self.root / 'state'
-        with patch.object(Path, 'write_text', fail_backup_manifest):
+        with patch.dict(apply_settings.__globals__, staged_settings_file=fail_backup_manifest):
             with self.assertRaisesRegex(OSError, 'synthetic backup manifest write failure'):
                 apply_settings(state, {existing: changed, created: added}, False)
         self.assertEqual(existing.read_bytes(), previous)
@@ -414,6 +438,35 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual({path.name: path.read_bytes() for path in backups},
                          {'0': previous[first], '2': previous[last]})
         self.assertTrue(all(path.stat().st_mode & 0o777 == 0o600 for path in previous))
+
+    def test_failed_rollback_preserves_cause_and_restores_earlier_files(self):
+        apply_settings = migration_helpers()['apply_settings']
+        state = self.root / 'state'
+        first, created, last = (self.root / f'{name}.toml' for name in ('first', 'new', 'last'))
+        first.write_bytes(b'old first')
+        last.write_bytes(b'old last')
+        real_replace = os.replace
+        original = OSError('interrupted after rename')
+
+        def replace(source, target):
+            if target == last:
+                if Path(source).is_relative_to(state):
+                    raise OSError('cannot recover last')
+                real_replace(source, target)
+                raise original
+            return real_replace(source, target)
+
+        with patch.object(os, 'replace', replace), self.assertRaises(OSError) as caught:
+            apply_settings(state, dict.fromkeys((first, created, last), b'updated'), False)
+        self.assertIs(caught.exception, original)
+        self.assertEqual(first.read_bytes(), b'old first')
+        self.assertFalse(created.exists())
+        saved, = (state / 'Proteus-settings-backups').glob('*/*')
+        self.assertEqual(saved.read_bytes(), b'old last')
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        notes = '\n'.join(getattr(original, '__notes__', ()))
+        for text in (str(last), str(saved), 'cannot recover last'):
+            self.assertIn(text, notes)
 
     def test_export_and_restore_agree_on_transformed_member_and_manifest_limits(self):
         helpers = migration_helpers()
@@ -635,6 +688,35 @@ class SettingsMigrationTests(unittest.TestCase):
                          {'context': 'simple', 'session_storage': 'conversation'})
         self.assertEqual(modern.read_bytes(), before)
 
+    def test_restore_plans_sibling_profiles_before_upgrading_either(self):
+        child = self.profile.with_name('a.config.toml')  # exported before config.toml
+        child.write_text('prompt = "custom"\n')
+        self.profile.write_text('include = "a.config.toml"\n[components.session-storage]\ncommand = "custom"\n')
+        self.assertEqual(self.run_script('export').returncode, 0)
+        for home in (self.target, self.source / '..' / self.target.name):
+            result = self.run_script('restore', home=home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('choose an existing storage export', result.stderr)
+            self.assertFalse(self.target.exists())
+
+    def test_late_default_cannot_replace_an_inherited_selection(self):
+        sibling = self.profile.with_name('late.config.toml')
+        sibling.write_text('prompt = "custom"\n')
+        shared = self.profile.with_name('shared.toml')
+        shared.write_text('[modules]\nsession_storage = "sqlite"\n')
+        self.profile.write_text('include = ["shared.toml", "late.config.toml"]\n')
+        args = SimpleNamespace(home=self.source, agent_config=None, desktop_config=None,
+                               operation='upgrade-storage', archive=None, dry_run=False)
+        with self.assertRaisesRegex(ValueError, 'late.config.toml would override inherited storage'):
+            migration_helpers()['upgrade_storage'](args)
+        self.assertFalse((self.source / '.local/state').exists())
+        self.assertEqual(sibling.read_text(), 'prompt = "custom"\n')
+        self.profile.write_text('include = ["late.config.toml", "shared.toml"]\n')
+        with patch('sys.stdout', new=io.StringIO()):
+            migration_helpers()['upgrade_storage'](args)
+        self.assertEqual(self.profile.read_text(), 'include = ["late.config.toml", "shared.toml"]\n')
+        self.assertEqual(tomllib.loads(sibling.read_text())['modules']['session_storage'], 'conversation')
+
     def test_startup_migrates_only_the_stock_go_model_binding(self):
         convert = migration_helpers()['with_native_go']
         stock = ('[components.opencode-model]\ncommand = "proteus-opencode-module"\n'
@@ -652,6 +734,20 @@ class SettingsMigrationTests(unittest.TestCase):
                        b'include = ["parent.toml"]\n' + stock,
                        stock + b'[components.opencode-model.exports.workflow.opencode_loop]\n'):
             self.assertEqual(convert(custom), custom)
+
+    def test_empty_overrides_follow_portable_locations_not_working_directory(self):
+        env = {'HOME': str(self.source), 'PROTEUS_CONFIG_HOME': '', 'XDG_CONFIG_HOME': '', 'XDG_STATE_HOME': ''}
+        subprocess.run([sys.executable, SCRIPT, 'export', self.archive], env=env, cwd=self.root,
+                       check=True, capture_output=True)
+        with tarfile.open(self.archive) as archive:
+            self.assertEqual(json.load(archive.extractfile('manifest.json'))['roots'],
+                             {'agent': str(self.agent), 'desktop': str(self.desktop)})
+        env['HOME'] = str(self.target)
+        subprocess.run([sys.executable, SCRIPT, 'restore', self.archive], env=env, cwd=self.root,
+                       check=True, capture_output=True)
+        self.assertTrue((self.target / self.profile.relative_to(self.source)).is_file())
+        self.assertTrue((self.target / '.local/state/Proteus-settings-backups').is_dir())
+        self.assertFalse((self.root / 'Proteus-settings-backups').exists())
 
     def test_home_override_isolates_environment_and_explicit_root_takes_precedence(self):
         external = self.root / 'external agent'

@@ -52,6 +52,14 @@ struct Anchor {
     track: Pixels,
 }
 
+/// A document-only edit changes scrollbar estimates, not the mounted rows.
+#[derive(PartialEq, Eq)]
+pub(super) enum HistoryDamage {
+    Unchanged,
+    Document,
+    Resident,
+}
+
 #[derive(Default)]
 pub(super) struct Geometry {
     range: Option<HistoryRange>,
@@ -111,9 +119,7 @@ impl Geometry {
         snapshot: super::height_store::Snapshot,
         total: usize,
     ) -> bool {
-        let protected = self
-            .range
-            .map_or(0..0, |range| range.start..range.start + range.rows);
+        let protected = self.range.map_or(0..0, HistoryRange::resident);
         if !self.cache.import(snapshot, total, protected) {
             return false;
         }
@@ -205,7 +211,7 @@ impl Geometry {
             let old = self.range;
             let cache = self.cache.clone();
             cache.read(|map| {
-                let rows = range.start..range.start + range.rows;
+                let rows = range.resident();
                 let estimate = |row| map.lookup(row).map(|(height, _)| px(height as f32));
                 if old.is_some_and(|old| old.start == range.start)
                     && self.heights.len() == range.rows
@@ -274,7 +280,7 @@ impl Geometry {
         });
         let resize = cache.read(|map| map.total_rows() != range.total);
         if resize || !updates.is_empty() {
-            let protected = range.start..range.start + range.rows;
+            let protected = range.resident();
             cache.mutate(protected.clone(), updates.len() * 2 + 2, |map, allowed| {
                 map.resize(range.total);
                 for (row, height) in updates {
@@ -362,7 +368,7 @@ impl Geometry {
             pixel: self.prefix.last().copied().unwrap_or(0.),
             track: 0.,
         };
-        if range.start + range.rows == range.total {
+        if range.at_tail() {
             right.pixel = (right.pixel
                 + f64::from(f32::from(self.tail + self.padding - self.viewport)))
             .max(0.);
@@ -451,20 +457,34 @@ impl Geometry {
             let end = rows.end.min(range.rows);
             let start = rows.start.min(end);
             self.invalidate_document_rows(range.start + start..range.start + end);
+            // Local invalidation can also mean the footer or its blank tail.
+            self.invalidated = true;
         }
     }
 
-    pub fn invalidate_document_rows(&mut self, rows: std::ops::Range<usize>) {
-        if let Some(range) = self.range {
+    pub fn invalidate_document_rows(&mut self, rows: std::ops::Range<usize>) -> HistoryDamage {
+        let Some(range) = self.range else {
+            self.invalidated = true;
+            return HistoryDamage::Resident;
+        };
+        let protected = range.resident();
+        let affected = rows.start.max(protected.start)..rows.end.min(protected.end);
+        let previous_revision = if affected.is_empty() {
+            Some(self.cache.revision())
+        } else {
             self.stale.resize(self.heights.len(), false);
-            for row in rows.start.max(range.start)..rows.end.min(range.start + range.rows) {
-                self.stale[row - range.start] = true;
-            }
-            let protected = range.start..range.start + range.rows;
-            self.cache
-                .mutate(protected, 2, |map, _| map.invalidate(rows));
-        }
+            self.stale[affected.start - range.start..affected.end - range.start].fill(true);
+            None
+        };
+        self.cache
+            .mutate(protected, 2, |map, _| map.invalidate(rows));
+        let damage = match previous_revision {
+            None => HistoryDamage::Resident,
+            Some(revision) if revision != self.cache.revision() => HistoryDamage::Document,
+            Some(_) => return HistoryDamage::Unchanged,
+        };
         self.invalidated = true;
+        damage
     }
 
     pub fn rebase(&mut self, keep_prefix: Option<usize>) {
@@ -504,10 +524,10 @@ impl Geometry {
         let range = self.range?;
         let global = if value < self.mapping.left.track {
             Some(value / self.mapping.left.track * self.before)
-        } else if value >= self.mapping.right.track && range.start + range.rows < range.total {
+        } else if value >= self.mapping.right.track && range.resident().end < range.total {
             let room = f64::from(f32::from(self.max)) - self.mapping.right.track;
             (room > 0.).then(|| {
-                self.cache.read(|map| map.prefix(range.start + range.rows))
+                self.cache.read(|map| map.prefix(range.resident().end))
                     + (value - self.mapping.right.track) / room * self.after
             })
         } else {

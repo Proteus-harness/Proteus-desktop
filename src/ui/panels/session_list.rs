@@ -210,19 +210,8 @@ impl SessionList {
             self.scroll.clone().with_uniform_item_height(hint);
         }
         let revealed = self.new_rows_at_more(&slots);
-        let prefix = self
-            .slots
-            .iter()
-            .zip(&slots)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let (prefix, suffix) = crate::order::shared_ends_by(&self.slots, &slots, LayoutSlot::eq);
         if prefix != self.slots.len() || prefix != slots.len() {
-            let suffix = self.slots[prefix..]
-                .iter()
-                .rev()
-                .zip(slots[prefix..].iter().rev())
-                .take_while(|(a, b)| a == b)
-                .count();
             let replacement = &slots[prefix..slots.len() - suffix];
             let removed = prefix..self.slots.len() - suffix;
             let top = self.scroll.logical_scroll_top();

@@ -181,7 +181,8 @@ pub struct Locations {
 impl Locations {
     pub fn local() -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("Не задан HOME")?);
-        let config = crate::preferences::config_dir().context("Не найдена папка настроек")?;
+        let extensions =
+            crate::declarative::manifest::root().context("Не найдена папка настроек")?;
         let agent_home = std::env::var_os("PROTEUS_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".proteus"));
@@ -191,7 +192,7 @@ impl Locations {
             .unwrap_or_else(|| home.join(".cache"));
         Ok(Self {
             cache: cache.join(crate::APP_ID).join("catalogs"),
-            extensions: config.join("extensions"),
+            extensions,
             bundled_extensions: crate::declarative::manifest::bundled_root(),
             plugins: agent_home.join("plugins"),
             skills: agent_home.join("skills"),

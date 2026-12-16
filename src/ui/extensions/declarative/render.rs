@@ -75,7 +75,12 @@ impl DeclarativeView {
                         |cell| cell.w(prefs::scaled(160.)),
                     )
                     .child(content);
-                kit::settings_row(title, content, *below)
+                let fit = if *below {
+                    kit::RowFit::Below
+                } else {
+                    kit::RowFit::Fixed
+                };
+                kit::settings_row(title, content, fit)
                     .minimum_control_width(if matches!(control.as_ref(), Node::Input { .. }) {
                         64.
                     } else {

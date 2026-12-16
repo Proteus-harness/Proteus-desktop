@@ -60,10 +60,10 @@ pub(in crate::ui) fn controls(
     let has_agent = binding_owner.is_some();
     let origin = state.selection.origin;
 
-    let agent_file = crate::ui::kit::settings_row(
+    let agent_file = kit::settings_row(
         file_label(agent, "По умолчанию"),
         config_selector(agent.cloned(), open_agent, cx),
-        false,
+        kit::RowFit::Fixed,
     );
     let visual_name = file_name(selected.map(PathBuf::as_path), "Встроенное");
     let visual_tooltip = selected.map_or_else(

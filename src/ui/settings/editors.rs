@@ -113,7 +113,7 @@ impl TextInput {
     }
 }
 
-/// Registration updates mounted backing. Refresh only untouched buffers in
+/// An acknowledgement updates mounted backing. Refresh only untouched buffers in
 /// prepare; an intervening edit cancels the pending refresh.
 #[derive(Default)]
 pub(super) struct EditorRevision {
@@ -129,6 +129,10 @@ impl EditorRevision {
 
     pub(super) fn registered(&mut self, submitted: u64, changed: bool) {
         self.refresh |= changed && self.last_edit <= submitted;
+    }
+
+    pub(super) fn edited_after(&self, revision: u64) -> bool {
+        self.last_edit > revision
     }
 
     pub(super) fn needs_refresh(&self) -> bool {
@@ -174,8 +178,8 @@ pub(super) struct Editors {
     pub models: super::model_editors::ModelEditors,
     pub fields: HashMap<FieldPath, TextField>,
     pub json: HashMap<ModuleKey, JsonField>,
-    /// Forms of profile MCP servers by position in `tools.mcp_servers`.
-    pub mcp: HashMap<usize, McpForm>,
+    /// Forms keyed by their local MCP row identity, not a mutable position.
+    pub mcp: HashMap<super::mcp_rows::Id, McpForm>,
 }
 
 impl Editors {
@@ -184,7 +188,8 @@ impl Editors {
         previous: &crate::settings::Draft,
         current: &crate::settings::Draft,
         submitted: u64,
-    ) {
+        keep_invalid_model: bool,
+    ) -> bool {
         for (path, field) in &mut self.fields {
             if !field.pending_only {
                 field
@@ -198,8 +203,9 @@ impl Editors {
                 previous.module_config(slot, module) != current.module_config(slot, module),
             );
         }
-        self.models.registered(previous, current, submitted);
         self.modes.registered(previous, current, submitted);
+        self.models
+            .registered(previous, current, submitted, keep_invalid_model)
     }
 
     pub fn has_errors(&self) -> bool {

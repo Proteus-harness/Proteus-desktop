@@ -17,8 +17,8 @@ pub(super) use badge::DraggedBadge;
 pub(in crate::ui) use declarative::content;
 pub(in crate::ui) use declarative::{ActivityContribution, ActivitySummary};
 pub(super) use declarative::{
-    build_badge, build_document, build_page, build_panel, catalog, find, folder,
-    preview as build_preview, problems, rescan as rescan_files, set_panel_hidden,
+    build_badge, build_document, build_panel, build_settings_surface, catalog, find, folder,
+    folder_of, problems, rescan as rescan_files, set_panel_hidden,
 };
 pub(super) use host::{Host, HostEvent, OpenDocument};
 
@@ -100,13 +100,23 @@ pub(super) fn icon(extension: &Installed) -> Lucide {
     declarative::icon(extension.manifest.icon.as_deref())
 }
 
-pub(super) fn page_embedded(extension: &Installed) -> bool {
-    extension
-        .manifest
-        .surfaces
-        .page
-        .as_ref()
-        .is_some_and(|page| page.embedded)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsSurface {
+    FullPage,
+    Embedded,
+    Preview,
+}
+
+impl SettingsSurface {
+    pub(super) fn page(extension: &Installed) -> Option<Self> {
+        extension.manifest.surfaces.page.as_ref().map(|page| {
+            if page.embedded {
+                Self::Embedded
+            } else {
+                Self::FullPage
+            }
+        })
+    }
 }
 
 /// Archive, filesystem and catalog discovery work belongs on a worker.
@@ -191,27 +201,10 @@ pub(super) fn is_enabled(id: &str, cx: &App) -> bool {
 
 /// Every extension in the user's order.
 pub(super) fn ordered(cx: &App) -> Vec<&'static Installed> {
-    ordered_installations(catalog(), &prefs::visual(cx).extensions)
-}
-
-// Without a saved order, strictly ascending ids need no first-id deduplication.
-fn can_use_catalog_order(catalog: &[&Installed], saved: &[String]) -> bool {
-    saved.is_empty() && catalog.windows(2).all(|pair| pair[0].id() < pair[1].id())
-}
-
-fn ordered_installations(
-    all: Vec<&'static Installed>,
-    extensions: &crate::preferences::ExtensionPreferences,
-) -> Vec<&'static Installed> {
-    if can_use_catalog_order(&all, &extensions.order) {
-        return all;
-    }
-    let ids: Vec<&'static str> = all.iter().map(|entry| entry.id()).collect();
-    extensions
-        .ordered(&ids)
-        .into_iter()
-        .filter_map(|id| all.iter().find(|entry| entry.id() == id).copied())
-        .collect()
+    let saved = &prefs::visual(cx).extensions.order;
+    declarative::with_catalog(|catalog| {
+        crate::order::saved_then_rest(saved, catalog.iter().copied(), Installed::id, Some)
+    })
 }
 
 /// Ids of every extension, in catalog order.
@@ -261,30 +254,33 @@ pub(super) fn fits(place: BadgePlace, entry: &Installed) -> bool {
 
 /// Enabled, non-hidden badge placements in saved order, from one catalog snapshot.
 pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
-    let catalog = catalog();
     let extensions = &prefs::visual(cx).extensions;
-    let placed = |entry: &Installed, id| {
-        let place = badge_place(entry, cx);
-        (place != BadgePlace::Hidden).then_some((place, id))
-    };
-    if can_use_catalog_order(&catalog, &extensions.badge_order) {
-        return catalog
-            .into_iter()
-            .filter(|entry| entry.manifest.surfaces.badge.is_some())
-            .filter(|entry| extensions.is_enabled(entry.id()))
-            .filter_map(|entry| placed(entry, entry.id()))
-            .collect();
-    }
-    let known: Vec<_> = badge_ids_in(&catalog).collect();
-    extensions
-        .badges_ordered(&known)
-        .into_iter()
-        .filter(|id| extensions.is_enabled(id))
-        .filter_map(|id| {
-            let entry = catalog.iter().copied().find(|entry| entry.id() == id)?;
-            placed(entry, id)
+    declarative::with_catalog(|catalog| {
+        let badges = catalog
+            .iter()
+            .copied()
+            .filter(|entry| entry.manifest.surfaces.badge.is_some());
+        let unique_sorted = catalog.windows(2).all(|pair| pair[0].id() < pair[1].id());
+        crate::order::saved_then_rest(&extensions.badge_order, badges, Installed::id, |entry| {
+            // Keep first-ID lookup in an ambiguous snapshot: a later badge
+            // declaration can qualify the ID, but cannot replace its owner.
+            let entry = if unique_sorted {
+                entry
+            } else {
+                catalog
+                    .iter()
+                    .copied()
+                    .find(|candidate| candidate.id() == entry.id())
+                    .unwrap_or(entry)
+            };
+            let id = entry.id();
+            if !extensions.is_enabled(id) {
+                return None;
+            }
+            let place = badge_place(entry, cx);
+            (place != BadgePlace::Hidden).then_some((place, id))
         })
-        .collect()
+    })
 }
 
 /// Enabled extensions with a panel, in catalog order.
@@ -299,12 +295,38 @@ pub(super) fn panel(id: &str, cx: &App) -> Option<&'static Installed> {
     find(id).filter(|entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
 }
 
+/// One resolved presentation of an extension-owned document address.
+pub(super) struct Document<'a> {
+    pub entry: &'static Installed,
+    surface: &'static DocumentSurface,
+    pub argument: &'a str,
+}
+
+impl Document<'_> {
+    pub(super) fn title(&self) -> SharedString {
+        self.surface
+            .label
+            .as_deref()
+            .unwrap_or("{argument}")
+            .replace("{argument}", self.argument)
+            .replace(
+                "{filename}",
+                self.argument.rsplit('/').next().unwrap_or(self.argument),
+            )
+            .into()
+    }
+}
+
 /// Document surface of an enabled extension for a tab id.
-pub(super) fn document(tab: &str, cx: &App) -> Option<(&'static Installed, String)> {
+pub(super) fn document<'a>(tab: &'a str, cx: &App) -> Option<Document<'a>> {
     let (extension, argument) = crate::tabs::split_document(tab)?;
     let entry = find(extension).filter(|entry| is_enabled(entry.id(), cx))?;
-    entry.manifest.surfaces.document.as_ref()?;
-    Some((entry, argument.to_string()))
+    let surface = entry.manifest.surfaces.document.as_ref()?;
+    Some(Document {
+        entry,
+        surface,
+        argument,
+    })
 }
 
 #[cfg(test)]
@@ -340,18 +362,5 @@ pub(super) fn next_document(
     let last = max_tab_suffix(&prefix).unwrap_or(0);
     Some(format!("{prefix}{}", last + 1))
 }
-pub(super) fn document_title(surface: &DocumentSurface, argument: &str) -> SharedString {
-    surface
-        .label
-        .as_deref()
-        .unwrap_or("{argument}")
-        .replace("{argument}", argument)
-        .replace(
-            "{filename}",
-            argument.rsplit('/').next().unwrap_or(argument),
-        )
-        .into()
-}
-
 #[cfg(test)]
 mod package_tests;

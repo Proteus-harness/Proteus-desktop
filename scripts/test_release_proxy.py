@@ -80,6 +80,55 @@ class PortableProxyTests(unittest.TestCase):
                 env = proxy.environment({})
             self.assertFalse(any(key.lower() in proxy.PROXIES for key in env))
 
+    def test_launch_does_not_replace_a_profile_created_during_seed(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            share, configs = base / "share", base / "user/configs"
+            bundled = share / "configs"
+            bundled.mkdir(parents=True)
+            shutil.copy2(ASSETS.parent / "install.py", share)
+            (bundled / "config.toml").write_text("stock")
+            (bundled / ".stock-tool-policies-v2").touch()
+
+            def concurrent(path, dest):
+                self.assertEqual(Path(path).read_text(), "stock")
+                self.assertFalse(dest.exists())
+                dest.write_text("custom")
+                raise FileExistsError
+
+            with patch.object(os, "link", side_effect=concurrent) as link:
+                proxy.seed_profiles(share, configs)
+                link.assert_called_once()
+            self.assertEqual(list(configs.iterdir()), [configs / "config.toml"])
+            self.assertEqual((configs / "config.toml").read_text(), "custom")
+            # The complete launch path must not import the installer a second time.
+            with patch("runpy.run_path", side_effect=AssertionError):
+                proxy.seed_profiles(share, configs)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux package")
+    def test_seeding_without_hard_links_never_replaces_a_concurrent_profile(self):
+        import ctypes
+        import errno
+        if not hasattr(ctypes.CDLL(None), "renameat2"):
+            self.skipTest("libc without renameat2")
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            share, configs = base / "share", base / "user/configs"
+            (share / "configs").mkdir(parents=True)
+            shutil.copy2(ASSETS.parent / "install.py", share)
+            for name in ("new", "custom"):
+                (share / "configs" / name).write_text("stock")
+
+            def unavailable(path, dest):
+                if dest.name == "custom":
+                    dest.write_text("custom")
+                raise OSError(errno.EOPNOTSUPP, "no hard links")
+
+            with patch.object(os, "link", side_effect=unavailable):
+                proxy.seed_profiles(share, configs)
+            self.assertEqual({f.name: f.read_text() for f in configs.iterdir()},
+                             {"new": "stock", "custom": "custom"})
+
     def test_launcher_forwards_arguments_and_config_environment_to_child(self):
         with tempfile.TemporaryDirectory(prefix="proteus-launcher-test-") as temporary:
             root = Path(temporary)
@@ -92,6 +141,7 @@ class PortableProxyTests(unittest.TestCase):
                 target = portable / ("share" if relative.endswith(".py") else "") / relative
                 shutil.copy2(ASSETS / relative, target)
             shutil.copy2(ASSETS.parent / "settings-migration.py", portable / "share")
+            shutil.copy2(ASSETS.parent / "install.py", portable / "share")
             binary = portable / "bin/proteus-native"
             binary.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
                               "print(json.dumps({'args':sys.argv[1:],'proxy':os.environ.get('HTTPS_PROXY'),"
@@ -109,7 +159,7 @@ class PortableProxyTests(unittest.TestCase):
             env["HOME"] = str(root / "synthetic home")
             tools = root / "launcher tools"
             tools.mkdir()
-            for name in ("dirname", "readlink", "mkdir", "basename", "cp", "python3"):
+            for name in ("dirname", "readlink", "python3"):
                 (tools / name).symlink_to(sys.executable if name == "python3" else shutil.which(name))
             env["PATH"] = str(tools)
             for key in ("PROTEUS_CODEX_EXECUTABLE", "npm_config_prefix", "NPM_CONFIG_PREFIX"):

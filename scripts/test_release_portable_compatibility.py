@@ -193,6 +193,17 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertEqual(list(self.portable.BUILD.glob("Proteus.next-*")), [])
         self.assertFalse(self.portable.PORTABLE.with_suffix(".previous").exists())
 
+    def test_seed_launcher_requires_its_own_publisher_when_retained(self):
+        base = self.portable.PORTABLE
+        (base / "proteus-native").write_text("#!/bin/sh\nexec python3 proxy --seed-profiles\n")
+        installer = base / "share/install.py"
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                installer.unlink(missing_ok=True)
+                if empty:
+                    installer.touch()
+                self.assert_rejected_unchanged(["--reuse-binaries"], "share/install.py")
+
     def test_core_refresh_cannot_publish_only_empty_config_directories(self):
         def install(stage, core, flags, env):
             core_files(stage)
@@ -344,6 +355,38 @@ class PortableCompatibilityTests(unittest.TestCase):
         p.write_manifest = manifest
         self.assert_rejected_unchanged(["--full", "--pinned"], "Staged tui does not match pinned revision")
 
+    def test_reused_hooks_require_their_delivered_sdk_not_a_checkout(self):
+        base = self.portable.PORTABLE
+        adapter = base / "share/modules/claude-command-hooks"
+        sdk = base / "share/modules/hook-process"
+        worker = sdk / "worker.mjs"
+        for folder in (sdk, adapter):
+            put(folder / "LICENSE", "fixture")
+        for launcher, entry in self.state.HOOK_LAUNCHERS.items():
+            put(base / "bin" / launcher, "#!/bin/sh\nexit 0\n", executable=True)
+            put(base / entry, "// fixture")
+        put(adapter / "src/entry.mjs", "// fixture")
+        pin = adapter / "sdk-pin.json"
+        valid = json.dumps({"sha256": {"worker.mjs": hashlib.sha256(worker.read_bytes()).hexdigest()}})
+        put(pin, valid)
+        worker.write_bytes(b"partial update")
+        self.assert_rejected_unchanged(["--reuse-binaries"], "Portable hook SDK pin mismatch")
+        worker.write_bytes(b"// fixture")
+        pin.write_text('{"sha256":{}}')
+        self.assert_rejected_unchanged(["--reuse-binaries"], "Missing portable hook SDK pin")
+
+        def repair(_core, _modules, stage):
+            shutil.copytree(base / "share/modules", stage / "share/modules", dirs_exist_ok=True)
+            for name in self.state.HOOK_LAUNCHERS:
+                shutil.copy2(base / "bin" / name, stage / "bin" / name)
+            (stage / pin.relative_to(base)).write_text(valid)
+
+        self.portable.assemble_modules.side_effect = repair
+        self.run_main(["--components", "modules"])
+        self.run_main(["--reuse-binaries"])
+        self.assertEqual(pin.read_text(), valid)
+        self.portable.assemble_modules.assert_called_once()
+
     def test_partial_updates_keep_the_source_of_the_packaged_hook_sdk(self):
         p = self.portable
         core = self.state.SOURCE_NAMES["core"]
@@ -411,19 +454,20 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.portable.publish.assert_called_once()
         self.assertEqual(shipped_protocols(self.portable.PORTABLE), {1})
 
-    def test_incomplete_settings_helper_blocks_publish_but_desktop_update_repairs_it(self):
-        helper = self.portable.PORTABLE / "share/settings-migration.py"
-        for kind in ("absent", "empty"):
-            with self.subTest(kind=kind):
-                helper.unlink(missing_ok=True)
-                if kind == "empty":
-                    helper.touch()
-                self.assert_rejected_unchanged(["--components", "core"], "settings-migration.py")
-                self.portable.install_core.assert_not_called()
-                self.portable.source_resolver.assert_not_called()
-                self.run_main(["--components", "desktop"])
-                self.assertTrue(helper.read_bytes())
-                self.portable.publish.reset_mock()
+    def test_incomplete_launcher_helper_blocks_publish_but_desktop_update_repairs_it(self):
+        for name in ("system_proxy.py", "settings-migration.py"):
+            helper = self.portable.PORTABLE / "share" / name
+            for kind in ("absent", "empty"):
+                with self.subTest(name=name, kind=kind):
+                    helper.unlink(missing_ok=True)
+                    if kind == "empty":
+                        helper.touch()
+                    self.assert_rejected_unchanged(["--components", "core"], name)
+                    self.portable.install_core.assert_not_called()
+                    self.portable.source_resolver.assert_not_called()
+                    self.run_main(["--components", "desktop"])
+                    self.assertTrue(helper.read_bytes())
+                    self.portable.publish.reset_mock()
 
     def test_incomplete_desktop_assembly_preserves_working_settings_helper(self):
         def broken(stage, flags, env):
@@ -558,6 +602,24 @@ class PortableCompatibilityTests(unittest.TestCase):
                 installed = self.portable.PORTABLE / "share" / path
                 self.assertEqual(json.loads(installed.read_text())["command"], spec["command"][:1])
                 self.portable.publish.assert_called_once()
+
+    def test_reuse_checks_raw_argv_before_normalizing_executable_paths(self):
+        for component, path in (("modules", "modules/sample/module.json"),
+                                ("extensions", "extensions/sample/extension.json")):
+            base = shutil.copytree(self.portable.PORTABLE, self.root / f"argv-{component}")
+            manifest = base / "share" / path
+            spec = json.loads(manifest.read_text())
+            program, = spec["command"]
+            for argv, error in (([program + "/"], "missing executable"),
+                                ([program + "/."], "missing executable"),
+                                ([program, "one\0two"], "must not contain NUL")):
+                with self.subTest(component=component, argv=argv):
+                    manifest.write_text(json.dumps({**spec, "command": argv}))
+                    self.portable.publish.reset_mock()
+                    self.assert_rejected_unchanged(["--reuse-binaries", "--base", str(base)], error)
+            # Keep the broken base repairable by replacing the affected group.
+            self.run_main(["--components", component, "--debug", "--base", str(base)])
+            self.portable.publish.assert_called_once()
 
     def test_reuse_checks_each_staged_extension_manifest_once(self):
         def staged_extension(path):
@@ -821,12 +883,21 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertEqual(reads.count("module"), 1)
         self.assertEqual(reads.count("proteus-native"), 1)
 
-    def test_modules_only_skips_old_workers_without_changing_the_result(self):
+    def test_modules_only_skips_replaced_payloads_without_changing_the_result(self):
         base = self.root / "ready-base"
         seed(base, self.state)
         old = "bin/module"
         old_contents = b"old executable" * 65536
         (base / old).write_bytes(old_contents)
+        license_file = "share/modules/sample/licenses/old/LICENSE"
+        hook_file = "share/modules/hook-process/sdk.mjs"
+        runtime_file = "share/modules/opencode-runtime/nested/active.txt"
+        unusual = base / "share/modules/sample/tools/readonly"
+        put(unusual, "keep ordinary staging for unusual directories")
+        unusual.parent.chmod(0o1755)
+        put(base / license_file, "old license")
+        put(base / hook_file, "old hook SDK")
+        put(base / runtime_file, "retained runtime data")
         node = "share/opencode-runtime/workflow/opencode-runtime/worker.mjs"
         launcher = "bin/proteus-opencode-module"
         descriptor = "share/modules/opencode-runtime/module.json"
@@ -840,7 +911,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         args = ["--components", "modules"]
         self.portable.shutil.copytree(base, destination, dirs_exist_ok=True, symlinks=True)
 
-        with patch.object(self.portable, "_ignore_replaced_module_workers", return_value=None):
+        with patch.object(self.portable, "_ignore_replaced_modules", return_value=None):
             with self.copied_from(destination) as copied_before:
                 self.run_main(args)
         self.assertEqual(copied_before[old], len(old_contents))
@@ -850,13 +921,15 @@ class PortableCompatibilityTests(unittest.TestCase):
 
         with self.copied_from(destination) as copied_after:
             self.run_main(args)
-        self.assertEqual(sum(copied_before.values()) - sum(copied_after.values()), len(old_contents))
-        self.assertNotIn(old, copied_after)
-        self.assertIn("share/modules/sample/module.json", copied_after)
+        removed = {old, "share/modules/sample/module.json", license_file, hook_file}
+        self.assertEqual(copied_before.keys() - copied_after.keys(), removed)
+        self.assertTrue(removed.isdisjoint(copied_after))
+        self.assertIn(unusual.relative_to(base).as_posix(), copied_after)
+        self.assertEqual(copied_after[runtime_file], copied_before[runtime_file])
         self.assertEqual(snapshot(destination), expected)
         self.assertEqual(snapshot(base), before)
         self.assertEqual((destination / "bin/alias").readlink(), Path("unrelated"))
-        for name in (node, launcher, descriptor, "bin/unrelated"):
+        for name in (node, launcher, descriptor, runtime_file, "bin/unrelated"):
             self.assertEqual(expected[name], before[name])
 
     def test_mixed_refresh_skips_old_workers_only_when_modules_go_first(self):

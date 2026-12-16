@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure ordinary portable release builds without deleting incremental caches."""
 import argparse
+from contextlib import chdir
 import hashlib
 import importlib.util
 import json
@@ -35,8 +36,8 @@ def save(path, value):
         staged.replace(path)
 
 
-def capture(command, cwd):
-    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout
+def capture(command, cwd, env=None):
+    return subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
 
 
 def revision(path):
@@ -46,9 +47,9 @@ def revision(path):
     }
 
 
-def complexity(path):
+def complexity(path, env=None):
     metadata = json.loads(capture(['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
-                                  '--filter-platform', 'x86_64-unknown-linux-gnu'], path))
+                                  '--filter-platform', 'x86_64-unknown-linux-gnu'], path, env))
     nodes = metadata['resolve']['nodes']
     members = set(metadata['workspace_members'])
     return {
@@ -64,6 +65,8 @@ def complexity(path):
 
 def artifact(path):
     files = size = 0
+    bin_dir = path / 'bin'
+    regular_bins = {}
     for item in path.rglob('*'):
         try:
             entry = item.lstat()  # Count regular file entries, not symlink targets.
@@ -72,14 +75,21 @@ def artifact(path):
         if stat.S_ISREG(entry.st_mode):
             files += 1
             size += entry.st_size
-    # Unlike the payload totals, the binary list intentionally follows aliases.
-    return {'files': files, 'bytes': size,
-            'binaries': {item.name: item.stat().st_size for item in (path / 'bin').iterdir() if item.is_file()}}
+            if item.parent == bin_dir:
+                regular_bins[item.name] = entry.st_size
+    # Keep bin's directory order and follow aliases not counted above.
+    binaries = {}
+    for item in bin_dir.iterdir():
+        if item.name in regular_bins:
+            binaries[item.name] = regular_bins[item.name]
+        elif item.is_file():
+            binaries[item.name] = item.stat().st_size
+    return {'files': files, 'bytes': size, 'binaries': binaries}
 
 
 def source_checks(manifest, components, inputs):
     """Compare declared revisions only for inputs used by this build, not reused binaries."""
-    from component_names import SOURCE_NAMES
+    from component_names import SOURCE_NAMES, built_sources
 
     def compare(name, output):
         source = inputs[name]
@@ -93,6 +103,8 @@ def source_checks(manifest, components, inputs):
 
     sources = manifest['sources']
     checks = {name: compare(name, sources[SOURCE_NAMES[name]]) for name in components}
+    if 'tui' in built_sources(components):
+        checks['tui'] = compare('tui', sources.get(SOURCE_NAMES['tui']))
     if 'modules' in components:
         # A full build takes the SDK from Core. An old partial manifest without
         # this field says nothing about which SDK was actually copied.
@@ -193,7 +205,7 @@ def measure(args, index, environment):
 
 def main():
     sys.path.insert(0, str(ROOT / 'scripts'))
-    from component_names import COMPONENTS, PINNED_COMPONENTS
+    from component_names import COMPONENTS, source_keys
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -217,18 +229,22 @@ def main():
     sys.path.insert(1, str(args.core_source / 'examples/performance/common'))
     sampler = sampler_record(args.core_source)
     args.output.mkdir(parents=True, exist_ok=False)
-    from sources import resolve
-    keys = {component: key for key, component in PINNED_COMPONENTS.items()}
-    sources = {name: resolve(keys[name]) for name in args.components if name != 'desktop'}
-    if 'desktop' in args.components:
-        sources['desktop'] = ROOT
     environment = os.environ.copy()
     environment['CARGO_BUILD_JOBS'] = str(args.jobs)
+    sources = {}
+    tui = None
+    if keys := source_keys(args.components):
+        from portable_tui import tui_workspace
+        from sources import source_resolver
+        # Relative source and target overrides belong to the measured child's cwd.
+        with chdir(ROOT):
+            resolve = source_resolver()
+            sources = {name: resolve(key) for name, key in keys.items()}
+            if 'tui' in sources:
+                tui = tui_workspace(ROOT, sources['tui'], environment)
+    if 'desktop' in args.components:
+        sources['desktop'] = ROOT
     source_revisions = {key: revision(path) for key, path in sources.items()}
-    if 'modules' in sources and 'core' not in sources:
-        # Portable copies the hook SDK from Core even on modules-only updates.
-        # This source is read-only: it is not a Cargo graph for this build.
-        source_revisions['core'] = revision(resolve(keys['core']))
     args.source_revisions = source_revisions
     record = {
         'process_sampler': sampler,
@@ -249,7 +265,9 @@ def main():
         if result['exit_code']:
             raise SystemExit(result['exit_code'])
         print(f"Run {index}: {result['time']['wall_seconds']} s, tree peak PSS {result['sampled_tree']['sampled_simultaneous_peaks_kib']['pss_kib']} KiB", flush=True)
-    record['complexity'] = {key: complexity(path) for key, path in sources.items()}
+    record['complexity'] = {key: complexity(sources[key]) for key in args.components}
+    if tui is not None:
+        record['complexity']['tui'] = complexity(*tui)
     save(args.output / 'report.json', record)
 
 

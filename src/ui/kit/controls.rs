@@ -8,7 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Hint, tooltip_content};
+use super::Hint;
 use crate::ui::prefs;
 use crate::ui::tip::{Tip as _, TooltipContent};
 
@@ -24,7 +24,9 @@ pub(crate) type Clipboard = Hinted<NativeClipboard>;
 
 impl<T: IntoElement + 'static> Hint for Hinted<T> {
     fn hint_keys(mut self, text: &str, keys: Option<&str>, cx: &App) -> Self {
-        if let Some(content) = tooltip_content(prefs::visual(cx).hints, None, Some(text), keys) {
+        if let Some(content) =
+            TooltipContent::filtered(prefs::visual(cx).hints, None, Some(text), keys, None)
+        {
             self.hint = Some(content);
         }
         self

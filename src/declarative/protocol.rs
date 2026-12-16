@@ -38,13 +38,13 @@ pub enum Outgoing<'a> {
         context: String,
         session_dir: Option<PathBuf>,
         state: Option<Box<super::session::State>>,
-        entries: super::session::SnapshotEntries,
+        entries: super::session::Entries<'a>,
     },
     // The writer encodes this before returning; only the frame bytes are queued.
     SessionUpdate {
         context: &'a str,
         session_dir: &'a std::path::Path,
-        update: &'a super::session::Update,
+        update: super::session::WireUpdate<'a>,
     },
     /// First message: how to reach the agent server on its own.
     Hello {
@@ -139,19 +139,42 @@ pub struct Content {
 pub struct RenderContent {
     language: String,
     pub(super) source: Arc<str>,
-    context: Value,
+    context: RenderContext,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_revision: Option<u64>,
 }
 
+// Keep the immutable producer context; a window only owns its theme overlay.
+#[derive(Clone, Debug)]
+struct RenderContext {
+    base: Option<Arc<Value>>,
+    theme: Value,
+}
+
+impl Serialize for RenderContext {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let base = self.base.as_deref().and_then(Value::as_object);
+        let fields = base.into_iter().flatten().map(|(key, value)| {
+            (
+                key.as_str(),
+                if key == "theme" { &self.theme } else { value },
+            )
+        });
+        let append = base.is_none_or(|object| !object.contains_key("theme"));
+        // Match Map::insert with preserve_order: replace in place, or append.
+        serializer.collect_map(fields.chain(append.then_some(("theme", &self.theme))))
+    }
+}
+
 impl Content {
     pub fn for_render(&self, theme: Value) -> RenderContent {
-        let mut context = self.context.as_object().cloned().unwrap_or_default();
-        context.insert("theme".into(), theme);
         RenderContent {
             language: self.language.clone(),
             source: self.source.clone(),
-            context: Value::Object(context),
+            context: RenderContext {
+                base: self.context.is_object().then(|| Arc::clone(&self.context)),
+                theme,
+            },
             source_revision: self.source_revision,
         }
     }
@@ -162,7 +185,7 @@ impl RenderContent {
         Self {
             language: String::new(),
             source: "".into(),
-            context: Value::Object(serde_json::Map::from_iter([("theme".into(), theme)])),
+            context: RenderContext { base: None, theme },
             source_revision: None,
         }
     }
@@ -489,19 +512,22 @@ mod tests {
             surface: SurfaceKind::Content,
             hidden: false,
             argument: Some("entry-1-block-2".into()),
-            content: Some(RenderContent {
-                language: "future-figure".into(),
-                source: "original source\n".into(),
-                context: serde_json::json!({}),
-                source_revision: None,
-            }),
+            content: Some(
+                Content {
+                    language: "future-figure".into(),
+                    source: "original source\n".into(),
+                    context: Value::Null.into(),
+                    source_revision: None,
+                }
+                .for_render(Value::Null),
+            ),
             session_dir: Some("/fixture/chat-one".into()),
             render_request_id: None,
         };
         let value = serde_json::to_value(message).unwrap();
         assert_eq!(
             value["content"],
-            json!({"language":"future-figure","source":"original source\n","context":{}})
+            json!({"language":"future-figure","source":"original source\n","context":{"theme":null}})
         );
         assert_eq!(value["view"], "content:entry-1-block-2");
         let error = parse(r#"{"type":"content_error","view":"content:entry-1-block-2","session_dir":"/fixture/chat-one","error":"unsupported source","sequence":4}"#).unwrap();
@@ -515,9 +541,14 @@ mod tests {
         for source in [Arc::<str>::from(text.to_owned()), shared.clone()] {
             for context in [
                 Value::Null,
+                json!(true),
+                json!("not an object"),
                 json!([1, 2]),
-                json!({"a": "before", "z": "after"}),
-                json!({"a": "before", "theme": "replace", "z": "after"}),
+                json!({}),
+                json!({"z": "before", "a": "after"}),
+                json!({"z": "before", "theme": null, "a": "after"}),
+                json!({"theme": {"old": [1, 2]}, "z": "after"}),
+                json!({"z": "before", "theme": "replace"}),
             ] {
                 for source_revision in [None, Some(0), Some(u64::MAX)] {
                     let content = Content {
@@ -526,23 +557,56 @@ mod tests {
                         context: context.clone().into(),
                         source_revision,
                     };
-                    let theme = json!({"palette": ["α", 0.5]});
-                    let payload = content.for_render(theme.clone());
-                    assert!(Arc::ptr_eq(&payload.source, &content.source));
-                    assert_eq!(payload.language, content.language);
+                    for theme in [Value::Null, json!({}), json!({"palette": ["α", 0.5]})] {
+                        let payload = content.for_render(theme.clone());
+                        assert!(Arc::ptr_eq(&payload.source, &content.source));
+                        assert_eq!(payload.language, content.language);
+                        match &payload.context.base {
+                            Some(base) => assert!(Arc::ptr_eq(base, &content.context)),
+                            None => assert!(!content.context.is_object()),
+                        }
 
-                    let mut former = content.clone();
-                    if !former.context.is_object() {
-                        former.context = json!({}).into();
+                        let mut former = content.clone();
+                        if !former.context.is_object() {
+                            former.context = json!({}).into();
+                        }
+                        Arc::make_mut(&mut former.context)["theme"] = theme;
+                        assert_eq!(
+                            serde_json::to_vec(&payload).unwrap(),
+                            serde_json::to_vec(&former).unwrap()
+                        );
                     }
-                    Arc::make_mut(&mut former.context)["theme"] = theme;
-                    assert_eq!(
-                        serde_json::to_vec(&payload).unwrap(),
-                        serde_json::to_vec(&former).unwrap()
-                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn queued_render_keeps_its_original_route_and_preview_only_carries_the_theme() {
+        let mut content = Content {
+            language: "text/markdown".into(),
+            source: "initial".into(),
+            context: json!({"languages": ["a"], "theme":{"producer": true}}).into(),
+            source_revision: Some(4),
+        };
+        let routes = Arc::downgrade(&content.context);
+        let theme = json!({"window": "old"});
+        let queued = content.for_render(theme.clone());
+        content.context = json!({"languages":["b"]}).into();
+
+        assert_eq!(
+            serde_json::to_value(&queued).unwrap(),
+            json!({
+                "language": "text/markdown", "source": "initial", "source_revision": 4,
+                "context": {"languages":["a"], "theme": {"window":"old"}}
+            })
+        );
+        drop(queued);
+        assert!(routes.upgrade().is_none());
+        assert_eq!(
+            serde_json::to_value(RenderContent::preview(theme)).unwrap(),
+            json!({"language":"","source":"","context":{"theme":{"window":"old"}}})
+        );
     }
 
     #[test]

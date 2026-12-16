@@ -385,6 +385,10 @@ impl SourceBlock {
         }
     }
 
+    pub(super) fn language(&self) -> &str {
+        &self.language
+    }
+
     pub(super) fn set_source(&mut self, source: &str, cx: &mut Context<Self>) {
         if self.source.as_ref() != source {
             self.source = SharedString::from(source);

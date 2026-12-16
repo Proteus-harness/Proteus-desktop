@@ -50,6 +50,13 @@ class ReleaseSmokeReportTests(unittest.TestCase):
             (root / "packages/docs/demo").mkdir(parents=True)
             (root / "packages/docs/demo/extension.json").write_text("{}")
             smoke_portable.verify_extension_inventory(root, installed)
+            for filename, value in (("extension.json", '{"title":"Updated"}'), ("LICENSE-GPL", "license")):
+                with self.subTest(filename=filename):
+                    (root / "packages/one" / filename).write_text(value)
+                    with self.assertRaisesRegex(SystemExit, "one/" + filename):
+                        smoke_portable.verify_extension_inventory(root, installed)
+                    (installed / "one" / filename).write_text(value)
+                    smoke_portable.verify_extension_inventory(root, installed)
             (installed / ".extra").mkdir()
             hidden = installed / ".extra/extension.json"
             hidden.write_text("{}")

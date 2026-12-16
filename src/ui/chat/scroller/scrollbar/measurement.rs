@@ -315,6 +315,71 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn hidden_live_edits_expire_document_facts_without_revoking_archive_observations() {
+        let bar = super::super::HistoryScrollbar::new(
+            ListState::new(3, ListAlignment::Top, px(400.)),
+            px(0.),
+        );
+        let archive = HistoryRange {
+            start: 30,
+            rows: 2,
+            total: 100,
+        };
+        let tail = HistoryRange {
+            start: 98,
+            ..archive
+        };
+        let measured_page = |range| {
+            bar.set_range(Some(range), false);
+            {
+                let mut observations = bar.measurements.borrow_mut();
+                let epoch = observations.epoch;
+                for index in 0..range.rows {
+                    observations.fraction_ready[index] = true;
+                    observations.record(range, epoch, index, px(32.));
+                }
+            }
+            bar.did_layout();
+        };
+        measured_page(tail);
+        measured_page(archive);
+        let before = bar.geometry.borrow().facts_revision();
+        let callback = bar.measurements.borrow().epoch;
+
+        assert!(bar.invalidate_history_rows(98..usize::MAX));
+        assert!(!bar.invalidate_history_rows(98..usize::MAX));
+        assert_eq!(bar.native_height(archive.start), Some(px(32.)));
+        {
+            let mut observations = bar.measurements.borrow_mut();
+            observations.record(archive, callback, 0, px(34.));
+        }
+        bar.did_layout();
+        assert!(bar.geometry.borrow().facts_revision() > before);
+        assert_eq!(bar.native_height(archive.start), Some(px(34.)));
+
+        // An interval including the final resident row (the live boundary
+        // predecessor) is not remote. Fence its old callback and seek height.
+        assert!(bar.invalidate_history_rows(31..usize::MAX));
+        let mut observations = bar.measurements.borrow_mut();
+        observations.record(archive, callback, 1, px(999.));
+        assert!(observations.drain().next().is_none());
+        drop(observations);
+        assert_eq!(bar.native_height(31), None);
+
+        // A page can be selected before its geometry mounts.
+        bar.set_range(
+            Some(HistoryRange {
+                start: 50,
+                ..archive
+            }),
+            true,
+        );
+        let callback = bar.measurements.borrow().epoch;
+        assert!(bar.invalidate_history_rows(98..usize::MAX));
+        assert_ne!(bar.measurements.borrow().epoch, callback);
+    }
+
+    #[::core::prelude::v1::test]
     fn measurements_are_deduplicated_and_stale_layouts_cannot_publish() {
         let range = HistoryRange {
             start: 50,

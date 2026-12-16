@@ -425,7 +425,7 @@ fn patch_row(
 
 fn displayed_patch<'a>(session: &'a Session, history: &'a History) -> Option<&'a str> {
     let entry = history.displayed(&session.transcript).entries().first()?;
-    crate::tool_display::patch_text(super::tool_row::tool_args(entry.tool.as_ref()?))
+    crate::tool_display::patch_text(crate::transcript::tool_args(entry.tool.as_ref()?))
 }
 
 #[test]

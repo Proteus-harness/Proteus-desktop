@@ -255,7 +255,8 @@ fn retained_enum_menu_uses_the_current_schema_after_a_save_ack() {
             view: view.downgrade(),
         };
         view.update(cx, |view, cx| {
-            let submitted = view.edit_revision;
+            let submitted = view.draft.clone();
+            let submitted_revision = view.edit_revision;
             view.edit_field(
                 &FieldPath::new("context", "fixture", "note"),
                 Some(json!("kept")),
@@ -282,7 +283,11 @@ fn retained_enum_menu_uses_the_current_schema_after_a_save_ack() {
                 }],
                 ..Default::default()
             });
-            view.accept_save(snapshot, submitted);
+            view.accept_save(
+                snapshot,
+                submitted_revision,
+                ProfileChange::Save(&submitted),
+            );
         });
         old_menu.select_choice(Some(json!(1)), cx);
         old_menu.select_choice(Some(json!(2)), cx);

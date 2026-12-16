@@ -25,7 +25,11 @@ pub(super) fn prepare(locations: &Locations, entry: &Entry, files: &Contents) ->
     );
     ensure!(
         manifest.id == entry.id && manifest.version == entry.version,
-        "id и версия module.json должны совпадать с каталогом"
+        "Несовпадение с каталогом: ожидалось {}@{}, в module.json указано {}@{}",
+        entry.id,
+        entry.version,
+        manifest.id,
+        manifest.version
     );
     let executable = manifest.command.first().context("У модуля нет команды")?;
     schema::relative(Path::new(executable))?;
@@ -255,6 +259,19 @@ mod tests {
             std::fs::read(retained.join("sentinel")).unwrap(),
             b"keep previous artifact"
         );
+    }
+
+    #[test]
+    fn package_version_mismatch_names_both_versions_before_publication() {
+        let fixture = Fixture::new();
+        let (mut entry, files) = package(&fixture, "0.2.0", b"worker", &"0".repeat(64));
+        entry.version = "0.3.1".into();
+        let error = prepare(&fixture.locations(), &entry, &files)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("demo@0.3.1") && error.contains("demo@0.2.0"));
+        assert!(!fixture.locations().modules.exists());
     }
 
     #[test]

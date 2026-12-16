@@ -2,11 +2,12 @@
 use std::ops::Range;
 
 use super::Chat;
-use super::scroller::{HistoryRange, ScrollTarget};
+use super::row_layout::{Direction, HistoryRange, ScrollTarget};
 use crate::transcript::{Change, Transcript, window_changes};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::{
-    AppTranscriptCursor, AppTranscriptMessage, AppTranscriptPage,
+    AppTranscriptCursor, AppTranscriptMessage, AppTranscriptPage, HISTORY_PAGE_ROWS as PAGE_ROWS,
+    MAX_HISTORY_PAGE_ROWS as BROWSE_ROWS,
 };
 
 mod context;
@@ -14,16 +15,8 @@ mod folded;
 use context::ContextSeek;
 mod height_key;
 
-pub(super) use proteus_contracts::app_protocol::HISTORY_PAGE_ROWS as PAGE_ROWS;
-use proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS as BROWSE_ROWS;
 const CACHE_ROWS: usize = 200;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Direction {
-    Older,
-    Newer,
-}
 
 /// A nonempty reply must end exactly at the requested revision's exclusive edge.
 /// Each reader separately checks its current window, limits and identity.
@@ -40,7 +33,7 @@ fn seek_context(range: HistoryRange, target: ScrollTarget) -> Option<Direction> 
         None
     } else if target.row == range.start && range.start > 0 {
         Some(Direction::Older)
-    } else if target.row + 1 == range.start + range.rows && range.start + range.rows < range.total {
+    } else if target.row + 1 == range.resident().end && range.resident().end < range.total {
         Some(Direction::Newer)
     } else {
         None
@@ -284,8 +277,7 @@ impl History {
     }
 
     pub(super) fn at_live_tail(&self, live: &Transcript) -> bool {
-        self.range(live)
-            .is_none_or(|range| range.start + range.rows == range.total)
+        self.range(live).is_none_or(HistoryRange::at_tail)
     }
 
     pub(super) fn range(&self, live: &Transcript) -> Option<HistoryRange> {
@@ -836,7 +828,7 @@ impl Chat {
         };
         if target.row >= range.total {
             self.show_latest(cx);
-        } else if (range.start..range.start + range.rows).contains(&target.row) {
+        } else if range.resident().contains(&target.row) {
             self.cancel_history_seek(cx);
             if target.fraction != 0. {
                 self.history.context_seek = Some(ContextSeek::new(target));
@@ -898,7 +890,7 @@ impl Chat {
             && self
                 .history
                 .range(&self.session.transcript)
-                .is_some_and(|range| !(range.start..range.start + range.rows).contains(&latest.row))
+                .is_some_and(|range| !range.resident().contains(&latest.row))
         {
             self.history.seek = scrollbar.take_target();
             return true;

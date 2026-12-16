@@ -8,7 +8,8 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
 
-use super::{Chat, tool_row::tool_args};
+use super::Chat;
+use crate::transcript::tool_args;
 use crate::ui::tip::Tip;
 
 const ARGUMENTS: usize = 6;

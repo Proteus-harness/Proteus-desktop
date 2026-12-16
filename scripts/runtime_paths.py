@@ -69,15 +69,23 @@ def verify_installed_extension_id(path, declared_id):
         raise SystemExit(f"Extension {folder}: manifest id {declared_id!r} does not match installed folder {folder!r}.")
 
 
+def _requires_directory(command):
+    # pathlib drops both suffixes, but exec still requires a directory there.
+    return os.fspath(command).endswith(("/", "/."))
+
+
 def validate_command(command, manifest):
     if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
         raise ValueError(f"{manifest}: command must be a nonempty string array")
+    if any("\0" in arg for arg in command):
+        raise ValueError(f"{manifest}: command must not contain NUL")
+    if not command[0] or _requires_directory(command[0]):
+        raise ValueError(f"missing executable {command[0]}")
 
 
 def find_executable(command, *, cwd=None, path=None):
     """Check cwd or PATH without resolving the resulting link or alias."""
-    # Path normalizes these suffixes away, but the command requires a directory.
-    if os.fspath(command).endswith(("/", "/.")):
+    if _requires_directory(command):
         return None
     candidate = Path(command).expanduser()
     if candidate.is_absolute() or "/" in command or "\\" in command:
@@ -180,8 +188,7 @@ def binary_paths(stage, *, include_bin=True):
             raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
         try:
             command = json.loads(manifest.read_text())["command"]
-            if not isinstance(command, list) or not command:
-                raise ValueError("missing executable")
+            validate_command(command, manifest)
             relative = Path(command[0])
             if not relative.parts or relative.is_absolute() or ".." in relative.parts:
                 raise ValueError(f"invalid executable path: {relative}")

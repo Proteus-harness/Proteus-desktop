@@ -30,7 +30,10 @@ fn snapshot(bytes: &[u8]) -> ToolTerminalSnapshot {
 #[::core::prelude::v1::test]
 fn document_identity_preserves_exact_session_uuid_and_owner() {
     let first = target();
-    assert_eq!(Target::parse(&first.id()), Some(first.clone()));
+    assert_eq!(
+        Address::parse(&first.id()).map(|parsed| parsed.target),
+        Some(first.clone())
+    );
     let mut other = first.clone();
     other.session_dir = "/another/session".into();
     assert_ne!(first.id(), other.id());
@@ -39,8 +42,8 @@ fn document_identity_preserves_exact_session_uuid_and_owner() {
     assert_ne!(first.id(), other.id());
     other = first;
     other.session_dir = "relative".into();
-    assert!(Target::parse(&other.id()).is_none());
-    assert!(Target::parse("agent-terminal:19").is_none());
+    assert!(Address::parse(&other.id()).is_none());
+    assert!(Address::parse("agent-terminal:19").is_none());
 }
 #[::core::prelude::v1::test]
 fn read_validation_is_binary_safe_bounded_and_explicit_about_gaps() {
@@ -123,13 +126,15 @@ fn hidden_closed_replaced_and_foreign_connection_views_cannot_poll() {
     let target = target();
     let id = target.id();
     let workspace = window.update(|window, cx| cx.new(|cx| Workspace::test_empty(window, cx)));
-    let surface = window.update(|window, cx| {
+    let surface = window.update(|_, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.test_set_api(api.clone());
             workspace.spaces.select(&target.owner);
             workspace.layout = workspace.spaces.active_layout().clone();
             workspace.layout.open(&id, |_| false);
-            workspace.ensure_agent_terminal(&id, window, cx).unwrap()
+            workspace
+                .ensure_agent_terminal(Address::parse(&id).unwrap(), cx)
+                .unwrap()
         })
     });
     let view = surface.view.downcast::<Remote>().unwrap();

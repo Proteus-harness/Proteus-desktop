@@ -15,7 +15,7 @@ use super::widgets::{
 use crate::declarative::manifest::Installed;
 use crate::preferences::BadgePlace;
 use crate::settings::catalog::PageId;
-use crate::ui::extensions;
+use crate::ui::extensions::{self, SettingsSurface};
 use crate::ui::kit;
 use crate::ui::prefs;
 
@@ -55,35 +55,40 @@ const BADGE_PLACES: [(BadgePlace, &str); BadgePlace::SHOWN.len() + 1] = [
     (BadgePlace::Hidden, "Скрыт"),
 ];
 
-pub(super) type SurfaceSlot = Option<(&'static str, extensions::SurfaceView)>;
+pub(super) type SurfaceSlot = Option<(SettingsSurface, &'static str, AnyView)>;
 
 fn sync_surface(
     slot: &mut SurfaceSlot,
-    entry: Option<&'static Installed>,
-    build: impl FnOnce(&'static str) -> extensions::SurfaceView,
+    next: Option<(SettingsSurface, &'static Installed)>,
+    build: impl FnOnce(SettingsSurface, &'static Installed) -> AnyView,
 ) {
-    let next = entry.map(Installed::id);
-    if slot.as_ref().map(|(id, _)| *id) != next {
-        *slot = next.map(|id| (id, build(id)));
+    // A new revision can keep an open surface, but a different layout owns a
+    // different runtime and must not reuse that surface.
+    if slot.as_ref().map(|(kind, id, _)| (*kind, *id))
+        != next.map(|(kind, entry)| (kind, entry.id()))
+    {
+        *slot = next.map(|(kind, entry)| (kind, entry.id(), build(kind, entry)));
     }
 }
 
 impl SettingsView {
-    pub(super) fn sync_extension_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = || match &self.page {
-            PageId::Extension(id) => extensions::find(id),
-            _ => None,
-        };
+    pub(super) fn sync_extension_surfaces(
+        &mut self,
+        selected: Option<&'static Installed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let host = |id| extensions::Host::new(self.workspace.clone(), id);
-        let page = selected().filter(|entry| {
-            entry.manifest.surfaces.page.is_some()
-                && (extensions::page_embedded(entry) || extensions::is_enabled(entry.id(), cx))
+        let page = selected.and_then(|entry| {
+            let kind = SettingsSurface::page(entry)?;
+            (kind == SettingsSurface::Embedded || extensions::is_enabled(entry.id(), cx))
+                .then_some((kind, entry))
         });
-        sync_surface(&mut self.extension_view, page, |id| {
-            extensions::build_page(host(id), window, cx)
+        sync_surface(&mut self.extension_view, page, |kind, entry| {
+            extensions::build_settings_surface(host(entry.id()), entry, kind, window, cx)
         });
 
-        let preview = selected().filter(|entry| {
+        let preview = selected.filter(|entry| {
             let key = preview_key(entry.id());
             let open = self.is_open(&key);
             entry.manifest.surfaces.preview.is_some()
@@ -91,26 +96,29 @@ impl SettingsView {
                     || (self
                         .extension_preview
                         .as_ref()
-                        .is_some_and(|(old, _)| *old == entry.id())
+                        .is_some_and(|(_, old, _)| *old == entry.id())
                         && crate::ui::motion::moving(&super::reveal_key(&key), open, cx)))
         });
-        sync_surface(&mut self.extension_preview, preview, |id| {
-            extensions::build_preview(host(id), window, cx)
+        let preview = preview.map(|entry| (SettingsSurface::Preview, entry));
+        sync_surface(&mut self.extension_preview, preview, |kind, entry| {
+            extensions::build_settings_surface(host(entry.id()), entry, kind, window, cx)
         });
     }
 
-    /// Switch beside the page title; required pages have none.
-    pub(super) fn extension_switch(&self, id: &str, cx: &App) -> Option<AnyElement> {
-        let entry = extensions::find(id)?;
+    /// Switch beside the page title.
+    pub(super) fn extension_switch(&self, entry: &'static Installed, cx: &App) -> AnyElement {
         let id = entry.id();
-        Some(
-            extension_enabled_switch("extension-page-enabled", id, extensions::is_enabled(id, cx))
-                .into_any_element(),
-        )
+        extension_enabled_switch("extension-page-enabled", id, extensions::is_enabled(id, cx))
+            .into_any_element()
     }
 
-    pub(super) fn extension_page(&self, id: &str, cx: &Context<Self>) -> Vec<AnyElement> {
-        let Some(entry) = extensions::find(id) else {
+    pub(super) fn extension_page(
+        &self,
+        id: &str,
+        entry: Option<&'static Installed>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(entry) = entry else {
             return vec![
                 card(
                     [
@@ -153,11 +161,10 @@ impl SettingsView {
             );
         }
         let mut details = Vec::new();
-        if crate::ui::extensions::page_embedded(entry)
-            && let Some((page_id, page)) = &self.extension_view
+        if let Some((SettingsSurface::Embedded, page_id, page)) = &self.extension_view
             && *page_id == id
         {
-            details.push(page.view.clone().into_any_element());
+            details.push(page.clone().into_any_element());
         }
         Self::append_surface_rows(&mut details, entry, cx);
         if !details.is_empty() {
@@ -217,12 +224,12 @@ impl SettingsView {
             let body = crate::ui::motion::reveal(super::reveal_key(&key), open, cx, || {
                 self.extension_preview
                     .as_ref()
-                    .filter(|(preview_id, _)| *preview_id == id)
-                    .map(|(_, preview)| {
+                    .filter(|(_, preview_id, _)| *preview_id == id)
+                    .map(|(_, _, preview)| {
                         div()
                             .px_4()
                             .pb_3()
-                            .child(preview.view.clone())
+                            .child(preview.clone())
                             .into_any_element()
                     })
                     .unwrap_or_else(|| div().into_any_element())
@@ -348,7 +355,7 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if surfaces.page.is_some() && !extensions::page_embedded(entry) {
+        if SettingsSurface::page(entry) == Some(SettingsSurface::FullPage) {
             rows.push(info(
                 "Страница".into(),
                 "Показывается здесь, пока расширение включено.",
@@ -359,7 +366,7 @@ impl SettingsView {
 
     fn origin_section(&self, entry: &'static Installed, cx: &Context<Self>) -> Div {
         let id = entry.id();
-        let mut rows = match extensions::folder(id) {
+        let mut rows = match extensions::folder_of(entry) {
             None => {
                 let repository =
                     crate::catalog::open::EXTENSIONS_REPOSITORY.trim_end_matches(".git");

@@ -463,6 +463,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         }
         for name, root in expected_roots.items():
             (root / "LICENSE").write_text(name + " synthetic license")
+            (root / ("длинное-имя" * 12)).write_text("preserve PAX names")
             content = root / "fixture.bin"
             content.write_bytes(bytes(range(256)) * 1024)
             content.chmod(0o755)
@@ -494,16 +495,9 @@ class ReleaseSourcesTests(unittest.TestCase):
             finally:
                 os.umask(previous)
 
-        scratch_payloads = []
-        extractall = tarfile.TarFile.extractall
-
-        def observe_tree(archive, directory, **kwargs):
-            extractall(archive, directory, **kwargs)
-            scratch_payloads.append(len(list(directory.glob("*/fixture.bin"))))
-
-        with patch.object(tarfile.TarFile, "extractall", observe_tree):
+        # The Git stream feeds the final archive, not another on-disk copy of every file.
+        with patch.object(tarfile.TarFile, "makefile", side_effect=AssertionError("extracted a file")):
             export(target, 123456789, 0o022)
-        self.assertEqual(scratch_payloads, [1] * len(expected_roots))
         second = target.with_name("another-sources.tar.gz")
         export(second, 987654321, 0o077)
         self.assertEqual(target.read_bytes(), second.read_bytes())
@@ -522,10 +516,22 @@ class ReleaseSourcesTests(unittest.TestCase):
                 self.assertEqual(content.mode, 0o755)
                 self.assertEqual(archive.getmember(f"{prefix}/LICENSE").mode, 0o644)
                 self.assertEqual(archive.extractfile(content).read(), bytes(range(256)) * 1024)
+                long_name = f"{prefix}/" + "длинное-имя" * 12
+                self.assertEqual(archive.extractfile(long_name).read(), b"preserve PAX names")
                 link = archive.getmember(f"{prefix}/fixture-link")
                 self.assertTrue(link.issym())
                 self.assertEqual(link.linkname, "fixture.bin")
             self.assertFalse(any("ignored-secret" in name or "/.git/" in name for name in names))
+
+    def test_source_archive_rejects_escaping_links_before_publication(self):
+        (self.desktop / "outside").symlink_to("../../outside")
+        self.commit(self.desktop)
+        target = self.desktop / "build/sources.tar.gz"
+        target.parent.mkdir()
+        target.write_bytes(b"previous")
+        with self.assertRaises(tarfile.LinkOutsideDestinationError):
+            release.source_archive({"desktop": self.desktop}, target, {"Proteus-desktop": {"commit": "HEAD"}})
+        self.assertEqual(target.read_bytes(), b"previous")
 
     def test_source_archive_failure_does_not_replace_previous_archive(self):
         self.stub_tool_versions()
@@ -596,6 +602,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         self.assertTrue(all(args == (self.desktop,) for args, _ in read_version.call_args_list))
         distribution = archive.parent / "release"
         self.split_release.assert_called_once()
+        self.assertEqual(self.split_release.call_args.kwargs, {"modules_source": self.source["modules"]})
         staged, parent, version = self.split_release.call_args.args
         self.assertEqual((staged, version), (parent / archive.name, record["version"]))
         self.assertEqual((distribution / "install.py").read_bytes(),
@@ -1061,47 +1068,57 @@ class SmokeInterpreterTests(unittest.TestCase):
                                      "Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
 
 
-class DesktopGateSourceTests(unittest.TestCase):
-    def test_desktop_gate_uses_checked_extensions_not_dev_sibling(self):
+class GateSourceTests(unittest.TestCase):
+    def test_release_runners_use_checked_sources_not_dev_siblings_or_fixtures(self):
         with tempfile.TemporaryDirectory(prefix="release checked source ") as directory:
             parent = Path(directory)
             root = parent / "desktop"
-            checked = root / "build/sources/extensions"
-            sibling = parent / "development-extensions"
-            for path in (checked, sibling):
-                path.mkdir(parents=True)
-                (path / "package.py").write_text("# inert source marker\n")
-            env_name = "PROTEUS_EXTENSIONS_SOURCE"
-            spec = {"env": env_name, "local": "../development-extensions", "marker": "package.py"}
-            (root / "repositories.json").write_text(json.dumps({"extensions": spec}))
-            pins = {"harness": parent / "core", "modules": parent / "modules", "extensions": checked,
-                    "tui": parent / "tui"}
+            pins = {"harness": parent / "core", "tui": parent / "tui"}
+            specs = {}
+            for key in ("extensions", "modules"):
+                pins[key] = root / "build/sources" / key
+                sibling = parent / f"development-{key}"
+                for path in (pins[key], sibling):
+                    path.mkdir(parents=True)
+                    (path / "package.py").write_text("# inert source marker\n")
+                specs[key] = {"env": f"PROTEUS_{key.upper()}_SOURCE",
+                              "local": f"../development-{key}", "marker": "package.py"}
+            (root / "repositories.json").write_text(json.dumps(specs))
+            overrides = dict.fromkeys(("PROTEUS_TEST_MODULE_BINARIES", "PROTEUS_TEST_REFERENCE_MODULE",
+                                       "PROTEUS_TEST_SESSION_STORAGE_MODULE"), "local override")
             resolved = []
 
-            def observe(command, _cwd=None, **settings):
-                if list(command[1:]) == ["scripts/test.py", "--build-extensions"]:
-                    with patch.dict(os.environ, settings.get("env", os.environ), clear=True):
-                        resolved.append(sources.resolve("extensions"))
+            def observe(command, cwd=None, **settings):
+                if command[1:2] == ["scripts/test.py"] and cwd in (root, pins["harness"]):
+                    dependency = "extensions" if cwd == root else "modules"
+                    with patch.dict(os.environ, settings["env"], clear=True):
+                        resolved.append(sources.resolve(dependency))
+                        if dependency == "modules":
+                            self.assertFalse(overrides.keys() & os.environ.keys())
+                        self.assertEqual(os.environ["CARGO_BUILD_JOBS"], "3")
                 else:
                     self.assertNotIn("env", settings)
 
+            caller = {"PROTEUS_RELEASE_TAG": "v0.1.0-test", "CARGO_BUILD_JOBS": "3", **overrides}
             with (
                 patch.object(release, "ROOT", root),
                 patch.object(sources, "ROOT", root),
-                patch.object(release, "SPECS", {"extensions": spec}),
+                patch.object(release, "SPECS", specs),
                 patch.object(release, "check_sources", return_value=(pins, "0.1.0-test")) as check,
                 patch.object(release, "sdk_gate"),
                 patch.object(release, "tui_gate"),
                 patch.object(release, "run", side_effect=observe),
-                patch.dict(os.environ, {"PROTEUS_RELEASE_TAG": "v0.1.0-test"}, clear=True),
+                patch.dict(os.environ, caller, clear=True),
             ):
-                self.assertEqual(sources.resolve("extensions"), sibling)
-                for section in ("desktop", "all"):
+                for key in specs:
+                    self.assertEqual(sources.resolve(key), parent / f"development-{key}")
+                for section in ("desktop", "core", "all"):
                     release.gates(section)
-                self.assertNotIn(env_name, os.environ)
-                self.assertEqual(check.call_count, 4)
+                self.assertEqual(dict(os.environ), caller)
+                self.assertEqual(check.call_count, 6)
 
-            self.assertEqual(resolved, [checked, checked])
+            self.assertEqual(resolved, [pins[k] for k in ("extensions", "modules", "modules", "extensions")])
+
 
 if __name__ == "__main__":
     unittest.main()

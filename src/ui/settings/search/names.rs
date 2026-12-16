@@ -3,6 +3,22 @@
 
 use crate::preferences::Preference;
 use crate::settings::catalog::{CONTEXT_SLOT, PageId, SESSION_STORAGE_SLOT};
+use crate::settings::models::ModelText;
+
+pub(super) fn model_field(field: ModelText) -> &'static [&'static str] {
+    match field {
+        ModelText::Model => &[
+            "модель",
+            "model",
+            "id модели",
+            "model id",
+            "точный id модели",
+        ],
+        ModelText::Effort => &["reasoning.effort", "effort", "уровень рассуждений"],
+        ModelText::Budget => &["reasoning.budget_tokens", "бюджет рассуждения"],
+        ModelText::Efforts => &["reasoning_efforts", "доступные уровни effort"],
+    }
+}
 
 pub(super) fn page(page: &PageId) -> &'static [&'static str] {
     match page {

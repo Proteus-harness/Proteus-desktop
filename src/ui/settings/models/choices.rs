@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::*;
-use crate::settings::Draft;
+use crate::settings::{Draft, models::ModelAccess};
 use crate::ui::chat::{Chat, ChatEvent};
 use crate::ui::kit::ButtonLabel as _;
 use proteus_contracts::app_protocol::config::{ConfigSummary, ModelOption};
@@ -184,7 +184,7 @@ impl SettingsView {
         };
         if !self
             .snapshot()
-            .is_some_and(|s| s.models_writable && target.choice_writable(s))
+            .is_some_and(|s| target.access(s) == ModelAccess::Preset)
         {
             return;
         }
@@ -246,10 +246,10 @@ impl SettingsView {
                     this.editors.models.manual.remove(&key);
                     cx.notify();
                 }));
-            return field_row(
+            return kit::settings_row(
                 field.title(),
                 content.children((effort || model_ids().next().is_some()).then_some(back)),
-                Fit::Fill,
+                kit::RowFit::Fill,
             )
             .into_any_element();
         }
@@ -283,7 +283,6 @@ impl SettingsView {
             value: Choice::Manual,
             checked: false,
         });
-        let view = cx.weak_entity();
         let target = target.clone();
         let menu = super::super::widgets::select_menu_in(
             hashed_id("model-picker", &key),
@@ -298,11 +297,9 @@ impl SettingsView {
                 selected
             },
             options,
-            move |choice, window, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.choose_value(&target, field, choice, window, cx)
-                });
-            },
+            self.draft_choice(cx, move |this, choice, window, cx| {
+                this.choose_value(&target, field, choice, window, cx)
+            }),
         );
         let hint = effort.then(|| {
             "Более глубокое рассуждение может занять больше времени. Длина сводки задаётся отдельно провайдером.".into()

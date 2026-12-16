@@ -114,11 +114,12 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
     let timeline = chat.thread_view.read(cx).timeline.downgrade();
     let visible = chat.scroller.read(cx).timeline_rows();
     cx.spawn(async move |chat, cx| {
-        // The foreground needs only the identity verdict, not the page payload.
+        // Only this row's identity is needed. Older servers may still return a page.
         let matched = cx
             .background_executor()
             .spawn(async move {
-                api.history_page(&dir, &requested).is_ok_and(|page| {
+                let page = api.history_page_with_limit(&dir, &requested, 1);
+                page.is_ok_and(|page| {
                     page.revision == requested.revision
                         && row
                             .checked_sub(page.start)

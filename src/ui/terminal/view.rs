@@ -4,7 +4,6 @@ use crate::{
     api::Api,
     terminal::{Display, Grid},
 };
-use gpui_kit::Size;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -86,17 +85,7 @@ impl Remote {
         }
     }
 
-    fn fit(&mut self, cell: Size<Pixels>, cx: &mut Context<Self>) {
-        let Some(area) = self.area.get() else {
-            return;
-        };
-        let columns = ((area.width.as_f32() - 2. * cells::PADDING) / cell.width.as_f32())
-            .floor()
-            .max(0.) as usize;
-        let rows = ((area.height.as_f32() - 2. * cells::PADDING) / cell.height.as_f32())
-            .floor()
-            .max(0.) as usize;
-        let grid = Grid::new(columns, rows);
+    fn fit(&mut self, grid: Grid, cx: &mut Context<Self>) {
         if self.grid != grid {
             self.grid = grid;
             if let Some(display) = &mut self.display {
@@ -121,19 +110,12 @@ impl Render for Remote {
         let family = theme.mono_font_family.clone();
         let size = theme.mono_font_size;
         let cell = cells::cell_size(&font(family.clone()), size, window);
-        self.fit(cell, cx);
-        let area = self.area.clone();
         let entity = cx.entity_id();
-        let probe = canvas(
-            move |bounds, _, cx| {
-                if area.replace(Some(bounds.size)) != Some(bounds.size) {
-                    cx.notify(entity);
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let (grid, probe) =
+            cells::viewport(self.area.clone(), cell, move |_, cx| cx.notify(entity));
+        if let Some(grid) = grid {
+            self.fit(grid, cx);
+        }
         let screen = self
             .display
             .as_ref()
@@ -172,13 +154,9 @@ impl Render for Remote {
                 cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
             )
             .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-                view.scroll_rest +=
-                    event.delta.pixel_delta(cell.height).y.as_f32() / cell.height.as_f32();
-                let lines = view.scroll_rest.trunc();
-                if lines != 0. {
-                    view.scroll_rest -= lines;
+                if let Some(lines) = cells::wheel_lines(&mut view.scroll_rest, event, cell.height) {
                     if let Some(display) = &view.display {
-                        display.scroll(lines as i32);
+                        display.scroll(lines);
                     }
                     cx.notify();
                 }

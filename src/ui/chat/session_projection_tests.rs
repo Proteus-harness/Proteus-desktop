@@ -1,5 +1,8 @@
 use super::Session;
-use crate::declarative::{protocol::Outgoing, session::Update};
+use crate::declarative::{
+    protocol::Outgoing,
+    session::{Entries, Update},
+};
 use crate::transcript::{Change, Role};
 use crate::ui::chats::session_projection;
 use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
@@ -77,29 +80,28 @@ fn session_projection_shares_tool_payloads_and_preserves_wire_bytes() {
     let wire = Outgoing::SessionUpdate {
         context: "window",
         session_dir,
-        update: &update,
+        update: update.wire(None),
     };
     let before = serde_json::to_vec(&wire).unwrap();
+    let Update::Entries { entries, .. } = &update else {
+        panic!("expected entries update");
+    };
+    assert!(Arc::ptr_eq(
+        entries[0].tool.as_ref().unwrap(),
+        session.transcript.entries()[1].tool.as_ref().unwrap(),
+    ));
     for index in 0..8 {
         let subscriber = wire.clone();
         let Outgoing::SessionUpdate {
             context,
             session_dir: directory,
-            update: shared,
+            ..
         } = &subscriber
         else {
             panic!("expected session update");
         };
         assert_eq!(*context, "window");
         assert!(std::ptr::eq(*directory, session_dir));
-        assert!(std::ptr::eq(*shared, &update));
-        let Update::Entries { entries, .. } = shared else {
-            panic!("expected entries update");
-        };
-        assert!(Arc::ptr_eq(
-            entries[0].tool.as_ref().unwrap(),
-            session.transcript.entries()[1].tool.as_ref().unwrap(),
-        ));
         // The other clones borrow the same complete serialization input.
         if index == 0 {
             assert_eq!(serde_json::to_vec(&subscriber).unwrap(), before);
@@ -133,7 +135,11 @@ fn selected_tool_projection_preserves_indices_without_unrelated_payloads() {
     let expected_input = proteus_contracts::app_protocol::AppToolState::from(
         session.transcript.entries()[2].tool.as_deref().unwrap(),
     );
-    let entries = serde_json::to_value(session_projection::tool_entries(&session, &names)).unwrap();
+    let entries = serde_json::to_value(Entries::snapshot(
+        session.transcript.entries(),
+        Some(&names),
+    ))
+    .unwrap();
     let expected = json!([
         {"role": "user"},
         null,
@@ -154,12 +160,12 @@ fn selected_tool_projection_preserves_indices_without_unrelated_payloads() {
     for index in [1, 2] {
         let single = session_projection::changed(&session, Change::Updated(index)).unwrap();
         assert_eq!(
-            serde_json::to_value(single.only_tools(&names).unwrap()).unwrap(),
+            serde_json::to_value(single.wire(Some(&names))).unwrap(),
             json!({"type": "entries", "start": index, "removed": 1,
                    "entries": [expected[index]]})
         );
     }
-    let wire = serde_json::to_value(update.only_tools(&names).unwrap()).unwrap();
+    let wire = serde_json::to_value(update.wire(Some(&names))).unwrap();
     assert_eq!(
         wire,
         json!({"type": "entries", "start": 1, "removed": 4,

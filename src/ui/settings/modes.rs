@@ -15,8 +15,8 @@ use proteus_contracts::domain::{
 use serde_json::Value;
 
 use super::widgets::{
-    Fit, MenuOption, Tone, card, chip, choice_rows, disclosure, field_row, hashed_id, note, row,
-    section, select_menu,
+    MenuOption, Tone, card, chip, choice_rows, disclosure, hashed_id, note, row, section,
+    select_menu_in,
 };
 use super::{
     SettingsView,
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::settings::modes::{self, ModeList};
 use crate::ui::fade::faded;
-use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
+use crate::ui::kit::{self, ButtonLabel as _, Hint as _, RowFit};
 use crate::ui::prefs;
 
 pub(super) fn mode_key(id: &str) -> String {
@@ -255,16 +255,16 @@ impl SettingsView {
                 cx,
             )
             .into_any_element(),
-            field_row(
+            kit::settings_row(
                 "Название",
                 kit::input(&fields.title).small().w_full(),
-                Fit::Fill,
+                RowFit::Fill,
             )
             .into_any_element(),
-            field_row(
+            kit::settings_row(
                 div().text_sm().child("Дополнительные инструкции"),
                 self.text_area(&fields.instructions, cx),
-                Fit::Below,
+                RowFit::Below,
             )
             .into_any_element(),
         ];
@@ -296,7 +296,6 @@ impl SettingsView {
             .permission_mode
             .as_ref()
             .map_or("Как в конфиге", permission_title);
-        let view = cx.weak_entity();
         let target = id.to_owned();
         rows.push(
             row(
@@ -304,15 +303,13 @@ impl SettingsView {
                 mode.permission_mode.as_ref().map(|value| {
                     crate::settings::catalog::permission_description(value.as_str()).into()
                 }),
-                select_menu(
+                select_menu_in(
                     hashed_id("behavior-permission", &id),
                     label,
                     options,
-                    move |value, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.set_behavior_permission(&target, value, cx);
-                        });
-                    },
+                    self.draft_choice(cx, move |this, value, _, cx| {
+                        this.set_behavior_permission(&target, value, cx);
+                    }),
                 ),
                 false,
                 cx,
@@ -330,19 +327,16 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let overridden = kind.values(mode).is_some();
-        let view = cx.weak_entity();
         let target = id.to_owned();
         let sources = [(false, "Как в конфиге"), (true, "Свой список")];
         let (label, options) = choice_rows(&sources, overridden, |_| true);
-        let choice = select_menu(
+        let choice = select_menu_in(
             hashed_id("behavior-list-source", &(id, kind)),
             label.unwrap_or_default(),
             options,
-            move |override_list, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.override_behavior_list(&target, kind, override_list, cx)
-                });
-            },
+            self.draft_choice(cx, move |this, override_list, _, cx| {
+                this.override_behavior_list(&target, kind, override_list, cx)
+            }),
         );
         let mut rows = vec![
             row(
@@ -384,7 +378,7 @@ impl SettingsView {
             };
             let view = cx.weak_entity();
             let target = id.to_owned();
-            let revision = self.tag_revision();
+            let revision = self.draft_revision();
             rows.push(
                 div()
                     .px_4()
@@ -398,7 +392,7 @@ impl SettingsView {
                             revision,
                             apply: Rc::new(move |_, expected, edit, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.tag_revision() == revision
+                                    this.draft_revision() == revision
                                         && this.apply_behavior_tag_edit(
                                             &target, kind, expected, edit, cx,
                                         )

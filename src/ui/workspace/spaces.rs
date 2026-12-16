@@ -148,13 +148,7 @@ impl Workspace {
         let session_opened = self.sync_chats(None, cx);
         self.notice = notice;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
-        // An area switch still changes extension context when the tab ID stays
-        // the same, but a changed active tab has already announced the session.
-        if !session_opened {
-            cx.emit(HostEvent::SessionOpened);
-        }
-        cx.emit(HostEvent::NavigationChanged);
-        cx.notify();
+        Self::announce_space_navigation(session_opened, cx);
         true
     }
 
@@ -213,9 +207,17 @@ impl Workspace {
         self.parked_spaces
             .retain(|root, _| root.as_ref().is_none_or(|root| !ids.contains(root)));
         self.layout = self.spaces.active_layout().clone();
-        self.sync_chats(None, cx);
+        let session_opened = self.sync_chats(None, cx);
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
-        cx.emit(HostEvent::SessionOpened);
+        Self::announce_space_navigation(session_opened, cx);
+    }
+
+    fn announce_space_navigation(session_opened: bool, cx: &mut Context<Self>) {
+        // A changed active chat was already announced by sync_chats.
+        // With an unchanged ID, the area can still change extension context.
+        if !session_opened {
+            cx.emit(HostEvent::SessionOpened);
+        }
         cx.emit(HostEvent::NavigationChanged);
         cx.notify();
     }

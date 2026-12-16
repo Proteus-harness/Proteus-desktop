@@ -14,7 +14,9 @@ mod visual_preferences;
 pub(super) use crate::ui::extensions::host::Lifetime;
 use scopes::Scope;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::{Rc, Weak};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,14 +33,32 @@ use crate::declarative::protocol::{
 };
 use crate::ui::extensions::host::{Host, HostEvent, OpenDocument};
 
+/// One UI-thread owner for the runtime's admitted installation and retirement.
+#[derive(Clone, Copy)]
+pub(super) enum PackageBinding {
+    Current(&'static Installed),
+    Retired(&'static Installed),
+}
+
+impl PackageBinding {
+    pub(super) fn installed(self) -> &'static Installed {
+        match self {
+            Self::Current(installation) | Self::Retired(installation) => installation,
+        }
+    }
+
+    pub(super) fn accepts(self, expected: &Installed) -> bool {
+        matches!(self, Self::Current(current) if std::ptr::eq(current, expected))
+    }
+}
+
 pub(super) struct Runtime {
     generation: u64,
     settings: VecDeque<commands::Setting>,
     settings_bytes: usize,
     session_events: scopes::EventCursor,
     setting_running: bool,
-    extension: &'static Installed,
-    retired: bool,
+    package: Rc<Cell<PackageBinding>>,
     host: Host,
     lifetime: Lifetime,
     scopes: HashMap<String, Scope>,
@@ -64,7 +84,8 @@ struct Attached {
     argument: Option<String>,
     content: Option<Arc<Content>>,
     context: String,
-    host: Host,
+    // Only a move to a scope not installed yet needs its own destination.
+    pending_host: Option<Host>,
     window: AnyWindowHandle,
     route_generation: u64,
     /// At most one source render is in the process. `content` is the latest
@@ -82,13 +103,20 @@ impl Attached {
     }
 }
 
+fn restrict_package_host(extension: &Installed, host: &mut Host) {
+    if !extension.manifest.dependencies.core {
+        host.restrict_core();
+    }
+}
+
 impl Runtime {
     pub(super) fn new(
         extension: &'static Installed,
-        host: Host,
+        mut host: Host,
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        restrict_package_host(extension, &mut host);
         let lifetime = host.runtime_scope().lifetime;
         Self {
             generation: 0,
@@ -96,8 +124,7 @@ impl Runtime {
             settings_bytes: 0,
             session_events: scopes::EventCursor::default(),
             setting_running: false,
-            extension,
-            retired: false,
+            package: Rc::new(Cell::new(PackageBinding::Current(extension))),
             host,
             lifetime,
             scopes: HashMap::new(),
@@ -115,12 +142,28 @@ impl Runtime {
         }
     }
 
+    pub(super) fn extension(&self) -> &'static Installed {
+        self.package.get().installed()
+    }
+
+    pub(super) fn weak_package(&self) -> Weak<Cell<PackageBinding>> {
+        Rc::downgrade(&self.package)
+    }
+
+    pub(super) fn accepts_package(&self, expected: &Installed) -> bool {
+        self.package.get().accepts(expected)
+    }
+
+    fn retire_package(&self) {
+        self.package.set(PackageBinding::Retired(self.extension()));
+    }
+
     pub(super) fn title(&self) -> &'static str {
-        &self.extension.manifest.title
+        &self.extension().manifest.title
     }
 
     pub(super) fn accepts_views(&self) -> bool {
-        !self.retired
+        matches!(self.package.get(), PackageBinding::Current(_))
     }
 
     pub(super) fn attach(
@@ -135,7 +178,7 @@ impl Runtime {
         cx: &mut Context<Self>,
     ) {
         let context = host.scope();
-        self.ensure_scope(host.clone(), window, cx);
+        self.ensure_scope(host, window, cx);
         self.views.insert(
             view.clone(),
             Attached {
@@ -145,7 +188,7 @@ impl Runtime {
                 argument,
                 content,
                 context,
-                host,
+                pending_host: None,
                 window,
                 route_generation: 0,
                 queue: ContentQueue::default(),
@@ -169,7 +212,7 @@ impl Runtime {
         }
         // The retained view belongs to Desktop, not to one package revision.
         attached.hidden = hidden;
-        if Self::sends_panel_visibility(self.extension) {
+        if Self::sends_panel_visibility(self.extension()) {
             self.render(view, cx);
         }
     }
@@ -188,7 +231,7 @@ impl Runtime {
                 self.pending_closes.push_back(id);
             }
             self.prune_scopes(cx);
-            if self.views.is_empty() && (self.retired || !self.lifetime.session()) {
+            if self.views.is_empty() && (!self.accepts_views() || !self.lifetime.session()) {
                 // Temporary and retired processes belong to attached surfaces.
                 self.generation += 1;
                 self.transport = None;
@@ -219,10 +262,10 @@ impl Runtime {
     /// Starts the process again, e.g. after the user fixed it.
     pub(super) fn restart(&mut self, cx: &mut Context<Self>) {
         super::super::bump_render_generation(cx);
-        let current = if self.retired {
+        let current = if !self.accepts_views() {
             super::installed(self.extension_id())
         } else {
-            Some(self.extension)
+            Some(self.extension())
         };
         self.use_package(current, cx);
     }
@@ -231,7 +274,7 @@ impl Runtime {
         if self.transport_running() || !self.launch_allowed(cx) {
             return;
         }
-        let extension = self.extension;
+        let extension = self.extension();
         let generation = self.generation;
         self.transport = Some(cx.spawn(async move |this, cx| {
             // The host lives in the workspace, which may be updating while
@@ -281,7 +324,7 @@ impl Runtime {
     }
 
     fn launch_allowed(&self, cx: &App) -> bool {
-        !self.retired
+        self.accepts_views()
             && self.process.is_none()
             && self.error.is_none()
             && (self.lifetime.session() || !self.views.is_empty())
@@ -296,7 +339,7 @@ impl Runtime {
             .map_or(&self.host, |scope| &scope.host);
         let (server, workspace) = host.runtime_scope().connection(
             || {
-                host.api(cx).map(|api| Server {
+                host.session_api(cx, None).map(|(_, api)| Server {
                     origin: api.origin().to_string(),
                     token: api.token().to_string(),
                 })
@@ -311,14 +354,14 @@ impl Runtime {
         current: Option<&'static Installed>,
         cx: &mut Context<Self>,
     ) {
-        if self.retired || current.is_some_and(|extension| std::ptr::eq(extension, self.extension))
+        if !self.accepts_views() || current.is_some_and(|extension| self.accepts_package(extension))
         {
             return;
         }
         if self.process.is_some() && !self.views.is_empty() {
             // Existing surfaces own this process until their last detach.
             // New surfaces choose the package that is currently installed.
-            self.retired = true;
+            self.retire_package();
             return;
         }
         self.use_package(current, cx);
@@ -335,17 +378,34 @@ impl Runtime {
         );
         match current {
             Some(extension) => {
-                self.extension = extension;
-                self.retired = false;
+                self.bind_package(extension);
                 self.error = None;
                 self.start(cx);
             }
             None => {
-                self.retired = true;
+                self.retire_package();
                 self.error = Some("расширение удалено".into());
             }
         }
         cx.notify();
+    }
+
+    fn bind_package(&mut self, extension: &'static Installed) {
+        if !extension.manifest.dependencies.core {
+            // Reused runtime routes do not acquire the permissions of a more
+            // permissive package. For a narrower package revoke every retained
+            // route before any new child or asynchronous completion can use it.
+            self.host.restrict_core();
+            for scope in self.scopes.values_mut() {
+                scope.restrict_core();
+            }
+            for attached in self.views.values_mut() {
+                if let Some(host) = &mut attached.pending_host {
+                    host.restrict_core();
+                }
+            }
+        }
+        self.package.set(PackageBinding::Current(extension));
     }
 
     fn finish_launch(
@@ -391,6 +451,7 @@ impl Runtime {
     }
 
     fn render(&mut self, view: &str, cx: &mut Context<Self>) {
+        let extension = self.extension();
         let Some(process) = &self.process else {
             return;
         };
@@ -454,7 +515,7 @@ impl Runtime {
             context: attached.context.clone(),
             view: view.into(),
             surface: attached.surface,
-            hidden: attached.hidden && Self::sends_panel_visibility(self.extension),
+            hidden: attached.hidden && Self::sends_panel_visibility(extension),
             argument: attached.argument.clone(),
             content,
             session_dir,
@@ -564,7 +625,7 @@ impl Runtime {
     }
 
     fn narrow_badge(&self) -> bool {
-        self.extension
+        self.extension()
             .manifest
             .surfaces
             .badge
@@ -854,7 +915,7 @@ impl Runtime {
                 if self.lifetime == Lifetime::Preview {
                     return;
                 }
-                if self.extension.manifest.surfaces.document.is_none() {
+                if self.extension().manifest.surfaces.document.is_none() {
                     self.error = Some("расширение не объявило документы".into());
                 } else {
                     if let Some(view) = &view {
@@ -885,7 +946,7 @@ impl Runtime {
     }
 
     pub(super) fn extension_id(&self) -> &'static str {
-        self.extension.manifest.id.as_str()
+        self.extension().manifest.id.as_str()
     }
 
     fn session_dir(&self, view: &str, cx: &App) -> Option<PathBuf> {

@@ -26,6 +26,7 @@ from extension_packages import PACKAGES_SUBDIR
 import package_record
 from package_publication import staged_file
 from component_names import OPENTUI_NOTICES, SOURCE_NAMES, TUI_BINARY, primary_license_files
+from install import reports_version
 from release_metadata import EXTRA_NOTICES
 from runtime_paths import binary_paths, extension_manifests
 from release_symbols import build_id, is_elf
@@ -132,10 +133,8 @@ def relocated_operations(cli, workspace, work, env):
 
 def check_release_version(output, expected):
     # Core and Native print "<label> <version> (<build revision>)".
-    # Compare the version field, not the product name or the build metadata.
     first_line = output.strip().partition("\n")[0]
-    fields = first_line.partition(" (")[0].split()
-    assert fields[-1:] == [expected], f"Expected release {expected!r}; --version reported {output!r}"
+    assert reports_version(first_line, expected), f"Expected release {expected!r}; --version reported {output!r}"
 
 
 def conversation_records(session):
@@ -197,6 +196,15 @@ def verify_extension_inventory(extensions, installed):
     if delivered != expected:
         raise SystemExit(f"Release extension inventory differs: "
                          f"missing={sorted(expected - delivered)}, extra={sorted(delivered - expected)}")
+    # Packages copy these files unchanged. Wire tests exercise the shipped
+    # commands, but cannot tell if the same ID carries an older surface or notice.
+    for name in sorted(expected):
+        source = packaged / name
+        for filename in ("extension.json", *primary_license_files(source)):
+            target = installed / name / filename
+            if (not target.is_file()
+                    or package_record.file_sha256(target) != package_record.file_sha256(source / filename)):
+                raise SystemExit(f"Release extension package differs from source: {name}/{filename}")
 
 
 def verify_release_notices(licenses):

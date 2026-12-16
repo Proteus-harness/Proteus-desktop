@@ -54,7 +54,11 @@ fn delayed_reload_cannot_revert_a_saved_value_in_the_next_save_request() {
                 .unwrap()["a"] = json!(2);
         });
         assert!(view.can_save(), "Save stays available during the read");
-        view.accept_save(module_snapshot(2, 1), view.edit_revision);
+        view.accept_save(
+            module_snapshot(2, 1),
+            view.edit_revision,
+            ProfileChange::Save(&Draft::default()),
+        );
         assert!(!view.dirty());
 
         view.finish_load(
@@ -99,7 +103,7 @@ fn catalog_ack_invalidates_old_reads_without_reclassifying_local_edits() {
             "addons": {"plugins": [{"path": "catalog"}]}, "mcp_servers": []
         }))
         .unwrap();
-        view.accept_catalog_save(accepted, edit_revision, ProfileChange::Catalog(&change));
+        view.accept_save(accepted, edit_revision, ProfileChange::Catalog(&change));
         assert_eq!(view.edit_revision, edit_revision);
         assert_ne!(view.profile_revision, profile_revision);
 
@@ -125,8 +129,13 @@ fn equal_value_acks_advance_the_profile_revision_in_both_ack_branches() {
             if newer_edit {
                 view.update_draft(cx, |draft| draft.set_tool("newer-tool", true));
             }
+            let submitted = Draft::from_snapshot(&snapshot("initial"));
             let current_edit_revision = view.edit_revision;
-            view.accept_save(snapshot("initial"), edit_revision);
+            view.accept_save(
+                snapshot("initial"),
+                edit_revision,
+                ProfileChange::Save(&submitted),
+            );
             assert_eq!(view.edit_revision, current_edit_revision);
             assert_ne!(view.profile_revision, profile_revision);
             view.feedback = Some(Feedback {
@@ -274,5 +283,81 @@ fn active_read_rejects_another_load_before_changing_view_state() {
             (view.profile_revision, view.edit_revision),
             (profile_revision, edit_revision)
         );
+    });
+}
+
+#[::core::prelude::v1::test]
+fn retained_profile_choices_only_apply_to_the_original_page_and_draft() {
+    let mut cx = context();
+    let (window, view) = new_view(&mut cx);
+    window.update(|window, cx| {
+        for change in ["none", "ack", "edit", "discard", "navigate"] {
+            let select = view.update(cx, |view, cx| {
+                view.accept(snapshot("initial"));
+                view.page = PageId::Models;
+                view.draft_choice(cx, |this, (), _, cx| {
+                    this.update_draft(cx, |draft| draft.model = None)
+                })
+            });
+            view.update(cx, |view, cx| match change {
+                "ack" => view.accept_save(
+                    snapshot("initial"),
+                    view.edit_revision,
+                    ProfileChange::Save(&Draft::default()),
+                ),
+                "edit" => view.draft_changed(cx),
+                "discard" => view.discard(cx),
+                "navigate" => view.page = PageId::Modes,
+                _ => {}
+            });
+            select((), window, cx);
+            view.update(cx, |view, _| {
+                assert_eq!(view.draft.model.is_none(), change == "none", "{change}");
+            });
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn save_ack_updates_other_tabs_without_repeating_or_undoing_accepted_edits() {
+    let mut cx = context();
+    let (window, view) = new_view(&mut cx);
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            use crate::settings::FieldPath;
+            let a = FieldPath::new("tool", "files", "a");
+            let b = FieldPath::new("tool", "files", "b");
+            view.accept(module_snapshot(1, 1));
+            view.set_page(PageId::Tools, cx);
+            view.draft
+                .edit_value(&a, Some(json!(2)), None, &view.baseline);
+            view.draft_changed(cx);
+            let submitted = view.draft.clone();
+            let submitted_revision = view.edit_revision;
+            view.set_page(PageId::Chat, cx);
+            view.draft.reset_value(&a, &view.baseline);
+            view.draft_changed(cx);
+            view.accept_save(
+                module_snapshot(2, 9),
+                submitted_revision,
+                ProfileChange::Save(&submitted),
+            );
+            view.select_page(PageId::Tools, window, cx);
+            assert_eq!(
+                view.draft.value(&a),
+                Some(&json!(1)),
+                "explicit undo after Save"
+            );
+            assert_eq!(
+                view.draft.value(&b),
+                Some(&json!(9)),
+                "accepted sibling survives"
+            );
+            assert!(view.profile_conflict.is_none());
+            assert_eq!(
+                view.draft.changes(&view.baseline).module_config["tool"]["files"],
+                json!({"a": 1, "b": 9}),
+            );
+        });
     });
 }

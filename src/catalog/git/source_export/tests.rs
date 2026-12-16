@@ -114,6 +114,32 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn release_metadata_reads_exact_commit_without_a_checkout() {
+    let fixture = Fixture::new();
+    let selected = fixture.refresh();
+    let file = fixture.repository.join("Cargo.toml");
+    let original = fs::read(&file).unwrap();
+    fs::write(&file, b"changed").unwrap();
+    fixture.git(&["add", "."]);
+    fixture.commit();
+    let next = fixture.refresh();
+    fs::rename(&fixture.repository, fixture.root.join("moved")).unwrap();
+    let read = |revision, path| read_source_file(&fixture.cache, &fixture.source, revision, path);
+    assert_eq!(read(&selected, "Cargo.toml").unwrap(), original);
+    assert_eq!(read(&next, "Cargo.toml").unwrap(), b"changed");
+    assert!(read("main", "Cargo.toml").is_err());
+    assert!(read(&selected, "components/demo/LICENSE").is_err());
+    assert!(read(&selected, "missing").is_err());
+    assert!(
+        !fixture
+            .cache
+            .join(fixture.source.key())
+            .join("Cargo.toml")
+            .exists()
+    );
+}
+
+#[test]
 fn source_export_retains_selected_revision_workspace_modes_and_links_after_refresh() {
     let fixture = Fixture::new();
     let selected = fixture.refresh();

@@ -496,23 +496,34 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
     window.update(|window, cx| {
         slot.update(cx, |slot, cx| {
             let initial = Arc::clone(&slot.content);
-            assert!(Arc::ptr_eq(&slot.inline_routes(&first), &context));
-            assert_eq!(slot.inline_routes(&rerouted), changed);
+            let routes = Routes::default();
+            routes.languages.set(first.to_vec()).unwrap();
+            let inline = routes.context(Placement::Inline, Some(slot), cx);
+            let block = routes.context(Placement::Block, None, cx);
+            assert!(Arc::ptr_eq(inline, &context));
+            assert!(Arc::ptr_eq(
+                block,
+                routes.context(Placement::Document, None, cx)
+            ));
+            assert_eq!(block["contributors"]["math"], "first");
+            assert!(block.get("presentation").is_none());
+            assert_eq!(inline["presentation"], "inline");
+            assert_eq!(slot.child_routes(&rerouted), changed);
             for _ in 0..20 {
                 // Measurement and paint use the same view; accepted output
                 // may also rebuild its parent's inline definitions unchanged.
                 let _ = slot.render(window, cx);
-                slot.set_inline_source("math", "α + β", &context, cx);
+                slot.set_child_source("math", "α + β", &context, cx);
                 assert!(Arc::ptr_eq(&slot.content, &initial));
             }
-            slot.set_inline_source("math", "α + β", &changed, cx);
+            slot.set_child_source("math", "α + β", &changed, cx);
             assert_eq!(slot.content.source_revision, Some(1));
             assert_eq!(slot.content.source.as_ref(), "α + β");
             assert!(Arc::ptr_eq(&slot.content.context, &changed));
             let routed = Arc::clone(&slot.content);
-            slot.set_inline_source("math", "α + β", &changed, cx);
+            slot.set_child_source("math", "α + β", &changed, cx);
             assert!(Arc::ptr_eq(&slot.content, &routed));
-            slot.set_inline_source("math", "α + γ", &changed, cx);
+            slot.set_child_source("math", "α + γ", &changed, cx);
             assert_eq!(slot.content.source_revision, Some(2));
             assert_eq!(slot.content.source.as_ref(), "α + γ");
             assert!(Arc::ptr_eq(&slot.content.context, &changed));
@@ -709,6 +720,10 @@ fn native_rich_text_prepares_behind_fallback_and_keeps_ready_replacements_visibl
 
             content.show_source = true;
             show(content, "next-tree", &html, cx);
+            assert!(
+                !content.rendered.read(cx).ready(cx),
+                "the previously ready tree cannot make a new field ready"
+            );
             let _ = content.render(window, cx);
             assert!(
                 !content
@@ -873,15 +888,24 @@ fn package_selection_and_content_are_from_the_same_revision() {
     assert_eq!(select(snapshot.clone(), |_| true), Some("b"));
     assert_eq!(select(snapshot.clone(), |id| id != "b"), Some("a"));
     assert_eq!(
-        super::first_format("text/x-diagram", super::contributors(snapshot, |_| true)),
-        Some("b"),
+        super::select_body_routes(
+            ["text/x-diagram", "text/x-chart"],
+            super::contributors(snapshot, |_| true)
+        ),
+        ([Some("b"), None], vec![("diagram", "b"), ("diagram", "a")]),
     );
 
     let next = super::super::super::ordered_installations(replaced, &prefs);
     assert_eq!(select(next.clone(), |_| true), Some("a"));
     assert_eq!(
-        super::first_format("text/x-diagram", super::contributors(next, |_| true)),
-        Some("a"),
+        super::select_body_routes(
+            ["text/x-diagram", "text/x-chart"],
+            super::contributors(next, |_| true)
+        ),
+        (
+            [Some("a"), Some("b")],
+            vec![("chart", "b"), ("diagram", "a")]
+        ),
     );
 }
 
@@ -949,6 +973,14 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
     // unstarted child follows the real pending branch, not the error fallback.
     outer_runtime.update(visual, |runtime, _| runtime.error = None);
     child_runtime.update(visual, |runtime, _| runtime.error = None);
+    visual.update(|_, cx| {
+        let renderer = child.read(cx).extension;
+        let content = Box::leak(Box::new(ContentSurface {
+            languages: vec!["disclosure-inert-fixture-language".into()],
+            formats: vec![],
+        }));
+        cx.set_global(TestContributors(vec![(renderer, content)]));
+    });
     let (surface, root, preview) = visual.update(|window, cx| {
         let surface = outer.update(cx, |outer, _| {
             outer.body = true;
@@ -968,7 +1000,7 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
             // One more occurrence of the same wire id, under a closed parent.
             // Its preparation cannot reparent the first occurrence's gate.
             let preview = visible.clone();
-            let root = Rc::new(Node::Stack {
+            let root = Node::Stack {
                 direction: Direction::Column,
                 gap: Gap::None,
                 transition: None,
@@ -987,8 +1019,8 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
                         }],
                     },
                 ],
-            });
-            let shared = Rc::new(Node::Stack {
+            };
+            let shared = Node::Stack {
                 direction: Direction::Column,
                 gap: Gap::None,
                 transition: None,
@@ -1002,13 +1034,19 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
                         children: vec![preview.clone()],
                     },
                 ],
-            });
-            surface.show(shared.clone(), 0, Default::default(), cx);
+            };
+            assert!(surface.show(shared, 0, Default::default(), cx));
             surface.prepare(window, cx);
-            // Substitute a real inert child without modifying the catalog. The
-            // same production preparation binds its parent readiness.
-            surface.fields.contents.get_mut("delayed").unwrap().view = Some(child.clone());
-            surface.prepare_fields(&shared, window, cx);
+            // Install the inert child matching this App's renderer. Production
+            // preparation still decides reuse and binds its parent readiness.
+            let slot = surface.fields.contents.get_mut("delayed").unwrap();
+            assert!(matches!(
+                &*slot,
+                super::super::rich_text::Content::Source(_)
+            ));
+            *slot = super::super::rich_text::Content::rendered(child.clone(), cx);
+            let accepted = surface.snapshot().unwrap();
+            surface.prepare_fields(accepted.node(), window, cx);
             (root, preview)
         });
         (surface, root, preview)
@@ -1051,11 +1089,12 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
         !shared.is_ready(),
         "a visible shared leaf cannot inherit the later hidden branch's gate"
     );
-    visual.update(|window, cx| {
+    let root = visual.update(|window, cx| {
         surface.update(cx, |surface, cx| {
-            surface.show(root.clone(), 0, Default::default(), cx);
+            assert!(surface.show(root, 0, Default::default(), cx));
             surface.prepare(window, cx);
-        });
+            surface.snapshot().unwrap()
+        })
     });
     let (open, open_height) = draw(visual, Observation::default());
     assert!(
@@ -1064,7 +1103,12 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
     );
     surface.update(visual, |surface, cx| {
         surface.fields.disclosures.insert("details".into(), false);
-        assert!(surface.fields.contents["delayed"].view.is_some());
+        assert_eq!(
+            surface.fields.contents["delayed"]
+                .view()
+                .map(Entity::entity_id),
+            Some(child.entity_id())
+        );
         // The drag-preview path calls node() on deep-cloned widget nodes.
         let _ = surface.node(&preview, "preview", cx);
         cx.notify();
@@ -1073,7 +1117,7 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
         !open.is_ready(),
         "a copied preview cannot hide the real occurrence"
     );
-    let Node::Stack { children, .. } = root.as_ref() else {
+    let Node::Stack { children, .. } = root.node() else {
         unreachable!();
     };
     surface.update(visual, |surface, _| {

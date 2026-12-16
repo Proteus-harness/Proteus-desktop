@@ -1,7 +1,7 @@
 //! Public projection of the active client's session. Transcript text is
 //! intentionally left to the agent API; metadata updates are incremental.
 
-use std::sync::Arc;
+use std::{collections::HashSet, fmt, sync::Arc};
 
 use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::{
@@ -11,6 +11,7 @@ use proteus_contracts::app_protocol::{
 use serde::{Serialize, Serializer};
 
 use crate::context_usage::ContextUsage;
+use crate::transcript::{Entry as TranscriptEntry, Role};
 
 /// Live estimates are independent of the provider's final usage totals.
 #[derive(Clone, Debug, Serialize)]
@@ -35,122 +36,204 @@ pub struct State {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct Entry {
+pub struct Entry<Tool = Arc<AppTranscriptTool>, Subagent = Arc<AppTranscriptSubagent>> {
     pub role: &'static str,
-    // A session update captures the same immutable payload as the transcript.
-    // Subscribers can clone it without recopying tool output or every child's
-    // previous tool. Transcript mutations already detach these Arcs on write.
-    pub tool: Option<Arc<AppTranscriptTool>>,
-    pub subagent: Option<Arc<AppTranscriptSubagent>>,
+    // A pending session update holds the same immutable payload as the
+    // transcript. Mutations detach these Arcs only when a reader exists.
+    pub tool: Option<Tool>,
+    pub subagent: Option<Subagent>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-pub enum SnapshotEntries {
-    All(Vec<Entry>),
-    Tools(Vec<Option<ToolEntry>>),
+type BorrowedEntry<'a> = Entry<&'a Arc<AppTranscriptTool>, &'a Arc<AppTranscriptSubagent>>;
+
+impl Entry {
+    pub fn capture(row: &TranscriptEntry) -> Self {
+        let entry = transcript_entry(row);
+        Self {
+            role: entry.role,
+            tool: entry.tool.cloned(),
+            subagent: entry.subagent.cloned(),
+        }
+    }
+
+    fn borrowed(&self) -> BorrowedEntry<'_> {
+        Entry {
+            role: self.role,
+            tool: self.tool.as_ref(),
+            subagent: self.subagent.as_ref(),
+        }
+    }
 }
 
-/// The input and status of a selected tool, or a user boundary. Other rows
-/// are null so run boundaries and subsequent patch indices stay aligned.
-#[derive(Clone, Debug, Serialize)]
-pub struct ToolEntry {
+fn transcript_entry(row: &TranscriptEntry) -> BorrowedEntry<'_> {
+    Entry {
+        role: match row.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Reasoning => "reasoning",
+            Role::System => "system",
+        },
+        tool: row.tool.as_ref(),
+        subagent: row.subagent.as_ref(),
+    }
+}
+
+/// A synchronous wire view, not a second copy of the transcript. A bootstrap
+/// borrows the chat's current rows; a live update borrows its frozen rows.
+#[derive(Clone)]
+pub struct Entries<'a> {
+    source: EntrySource<'a>,
+    tools: Option<ToolFilter<'a>>,
+}
+
+#[derive(Clone)]
+enum EntrySource<'a> {
+    Transcript(&'a [TranscriptEntry]),
+    Live(&'a [Entry]),
+}
+
+#[derive(Clone)]
+enum ToolFilter<'a> {
+    Slice(&'a [String]),
+    Indexed(Arc<HashSet<&'a str>>),
+}
+
+impl<'a> ToolFilter<'a> {
+    fn new(names: Option<&'a [String]>, rows: usize) -> Option<Self> {
+        let names = names?;
+        // Multiple serialization passes share one index on broad lists;
+        // a one-row delta or the single stock plan tool needs no allocation.
+        Some(if names.len() > 16 && rows > 16 {
+            Self::Indexed(Arc::new(names.iter().map(String::as_str).collect()))
+        } else {
+            Self::Slice(names)
+        })
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Slice(names) => names.iter().any(|candidate| candidate == name),
+            Self::Indexed(names) => names.contains(name),
+        }
+    }
+}
+
+impl fmt::Debug for Entries<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let len = match self.source {
+            EntrySource::Transcript(rows) => rows.len(),
+            EntrySource::Live(rows) => rows.len(),
+        };
+        // A borrowed source also has text and attachments that aren't on wire.
+        f.debug_struct("Entries")
+            .field("len", &len)
+            .field("selected_tools", &self.tools.is_some())
+            .finish()
+    }
+}
+
+impl<'a> Entries<'a> {
+    pub fn snapshot(rows: &'a [TranscriptEntry], names: Option<&'a [String]>) -> Self {
+        Self {
+            source: EntrySource::Transcript(rows),
+            tools: ToolFilter::new(names, rows.len()),
+        }
+    }
+
+    fn serialize_rows<S: Serializer>(
+        &self,
+        serializer: S,
+        rows: impl Iterator<Item = BorrowedEntry<'a>>,
+    ) -> Result<S::Ok, S::Error> {
+        if let Some(tools) = &self.tools {
+            serializer.collect_seq(rows.map(|row| ToolEntry::project(row, tools)))
+        } else {
+            serializer.collect_seq(rows)
+        }
+    }
+}
+
+impl Serialize for Entries<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.source {
+            EntrySource::Transcript(rows) => {
+                self.serialize_rows(serializer, rows.iter().map(transcript_entry))
+            }
+            EntrySource::Live(rows) => {
+                self.serialize_rows(serializer, rows.iter().map(Entry::borrowed))
+            }
+        }
+    }
+}
+
+/// Keep user boundaries and input/status of exact tool names; all other
+/// rows are null so the extension can apply subsequent edits by index.
+#[derive(Serialize)]
+struct ToolEntry<'a> {
     role: &'static str,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_tool_input"
-    )]
-    tool: Option<Arc<AppTranscriptTool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<ToolInput<'a>>,
 }
 
-impl ToolEntry {
-    pub fn project(
-        role: &'static str,
-        tool: Option<&Arc<AppTranscriptTool>>,
-        names: &[String],
-    ) -> Option<Self> {
-        let tool = tool.filter(|tool| names.contains(&tool.name));
-        (role == "user" || tool.is_some()).then(|| Self {
-            role,
-            tool: tool.cloned(),
+#[derive(Serialize)]
+struct ToolInput<'a> {
+    call_id: &'a str,
+    name: &'a str,
+    status: &'a str,
+    args: &'a serde_json::Value,
+    effective_args: Option<&'a serde_json::Value>,
+}
+
+impl<'a> ToolEntry<'a> {
+    fn project(row: BorrowedEntry<'a>, tools: &ToolFilter<'_>) -> Option<Self> {
+        let tool = row
+            .tool
+            .filter(|tool| tools.contains(&tool.name))
+            .map(|tool| ToolInput {
+                call_id: &tool.call_id,
+                name: &tool.name,
+                status: &tool.status,
+                args: &tool.args,
+                effective_args: tool.effective_args.as_ref(),
+            });
+        (row.role == "user" || tool.is_some()).then_some(Self {
+            role: row.role,
+            tool,
         })
     }
 }
 
-fn serialize_tool_input<S: Serializer>(
-    tool: &Option<Arc<AppTranscriptTool>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    // The same wire fields as AppToolState, borrowing the payload for the
-    // synchronous encoder instead of copying its potentially large inputs.
-    #[derive(Serialize)]
-    struct ToolInput<'a> {
-        call_id: &'a str,
-        name: &'a str,
-        status: &'a str,
-        args: &'a serde_json::Value,
-        effective_args: Option<&'a serde_json::Value>,
-    }
-    tool.as_ref()
-        .map(|tool| ToolInput {
-            call_id: &tool.call_id,
-            name: &tool.name,
-            status: &tool.status,
-            args: &tool.args,
-            effective_args: tool.effective_args.as_ref(),
-        })
-        .serialize(serializer)
-}
-
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Update {
+pub enum Update<Rows = Vec<Entry>, SessionState = Box<State>> {
     State {
-        state: Box<State>,
+        state: SessionState,
     },
     Entries {
         start: usize,
         removed: usize,
-        entries: Vec<Entry>,
-    },
-    // Pushes and individual updates fit in the space of the batch Vec.
-    // Keep even a filtered-out row as [null] so subsequent indices agree.
-    #[serde(rename = "entries")]
-    SingleToolEntry {
-        start: usize,
-        removed: usize,
-        entries: [Option<ToolEntry>; 1],
-    },
-    #[serde(rename = "entries")]
-    ToolEntries {
-        start: usize,
-        removed: usize,
-        entries: Vec<Option<ToolEntry>>,
+        entries: Rows,
     },
 }
 
+pub type WireUpdate<'a> = Update<Entries<'a>, &'a State>;
+
 impl Update {
-    pub fn only_tools(&self, names: &[String]) -> Option<Self> {
-        let Self::Entries {
-            start,
-            removed,
-            entries,
-        } = self
-        else {
-            return None;
-        };
-        let project = |entry: &Entry| ToolEntry::project(entry.role, entry.tool.as_ref(), names);
-        Some(match entries.as_slice() {
-            [entry] => Self::SingleToolEntry {
+    pub fn wire<'a>(&'a self, names: Option<&'a [String]>) -> WireUpdate<'a> {
+        match self {
+            Self::State { state } => Update::State { state },
+            Self::Entries {
+                start,
+                removed,
+                entries,
+            } => Update::Entries {
                 start: *start,
                 removed: *removed,
-                entries: [project(entry)],
+                entries: Entries {
+                    source: EntrySource::Live(entries),
+                    tools: ToolFilter::new(names, entries.len()),
+                },
             },
-            _ => Self::ToolEntries {
-                start: *start,
-                removed: *removed,
-                entries: entries.iter().map(project).collect(),
-            },
-        })
+        }
     }
 }

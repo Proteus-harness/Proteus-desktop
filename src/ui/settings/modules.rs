@@ -23,8 +23,8 @@ use super::widgets::{
 };
 use crate::settings::Draft;
 use crate::settings::catalog::{
-    CONTEXT_PROVIDER_SLOT, HOOK_SLOT, PackState, PageId, TOOL_SLOT, export_selected, pack_summary,
-    page_title, slot_page, slot_title,
+    CONTEXT_PROVIDER_SLOT, HOOK_SLOT, PackState, PageId, TOOL_SLOT, export_page, export_selected,
+    pack_summary, page_title, slot_page, slot_title,
 };
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
@@ -382,24 +382,25 @@ impl SettingsView {
         if let Some(label) = export_badge(snapshot, &self.draft, export) {
             trailing.push(chip(label, Tone::Success, cx).into_any_element());
         }
-        let page = slot_page(&export.slot);
-        let key = if export.slot == CONTEXT_PROVIDER_SLOT {
-            spot::export(&export.slot, &export.id)
-        } else {
-            spot::module(&export.slot, &export.id)
-        };
-        let mut destination = Destination::new(page.clone())
-            .open(super::slots::implementation_disclosures(&export.slot))
-            .spot(key);
-        if page == PageId::Providers {
-            destination.provider = Some(export.id.clone());
+        if let Some(page) = export_page(snapshot, &export.slot) {
+            let key = if export.slot == CONTEXT_PROVIDER_SLOT {
+                spot::export(&export.slot, &export.id)
+            } else {
+                spot::module(&export.slot, &export.id)
+            };
+            let mut destination = Destination::new(page.clone())
+                .open(super::slots::implementation_disclosures(&export.slot))
+                .spot(key);
+            if page == PageId::Providers {
+                destination.provider = Some(export.id.clone());
+            }
+            trailing.push(self.settings_link(
+                hashed_id("open-slot", &(&export.slot, &export.id)),
+                page_title(Some(snapshot), &page),
+                destination,
+                cx,
+            ));
         }
-        trailing.push(self.settings_link(
-            hashed_id("open-slot", &(&export.slot, &export.id)),
-            page_title(Some(snapshot), &page),
-            destination,
-            cx,
-        ));
         self.spotted(
             &spot::export(&export.slot, &export.id),
             export_row(export, trailing, cx),

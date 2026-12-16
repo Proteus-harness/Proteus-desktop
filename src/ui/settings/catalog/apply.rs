@@ -104,27 +104,15 @@ impl SettingsView {
             .and_then(|snapshot| snapshot.target_path.as_deref())
             .map(PathBuf::from)
             .unwrap_or_default();
-        let previous = install::receipt(installed, &source, &entry, &profile)
-            .cloned()
-            .or_else(|| {
-                let present = self
-                    .catalogs
-                    .inventory
-                    .find(&source, entry.kind, &entry.id)?;
-                let locations = Locations::local().ok()?;
-                (entry.kind == Kind::ClientExtension
-                    && present.path == locations.extensions.join(&entry.id))
-                .then(|| Installed {
-                    source: source.clone(),
-                    entry: entry.id.clone(),
-                    version: present.version.clone().unwrap_or_default(),
-                    kind: entry.kind,
-                    profile: None,
-                    target: crate::catalog::Target::Folder {
-                        path: present.path.clone(),
-                    },
-                })
-            });
+        let previous = current.installed.cloned();
+        let extension = if entry.kind == Kind::ClientExtension {
+            install::ObservedExtension {
+                occupied: extensions::folder(&entry.id).is_some(),
+                repair_path: current.present.map(|package| package.path.clone()),
+            }
+        } else {
+            Default::default()
+        };
         if previous.as_ref().is_some_and(|old| {
             matches!(&old.target, crate::catalog::Target::Component { exports, .. }
                 if crate::catalog::connections::model_templates_only(exports))
@@ -136,11 +124,6 @@ impl SettingsView {
             return;
         }
         let catalog = current.catalog.clone();
-        let taken = extensions::ids()
-            .into_iter()
-            .filter(|id| extensions::folder(id).is_some())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
         let expected_profile = profile.clone();
         self.catalogs.operation = Some(super::Operation::Entry(source.clone(), entry.id.clone()));
         self.catalogs.message = Some((
@@ -169,7 +152,7 @@ impl SettingsView {
                             &entry,
                             old.as_ref(),
                             &profile,
-                            &taken,
+                            extension,
                         )
                     };
                     let installed = if entry.source.is_some() { prepare() } else {
@@ -390,7 +373,7 @@ impl SettingsView {
         match result {
             Ok(snapshot) => {
                 saved(cx);
-                self.accept_catalog_save(snapshot, submitted_revision, change);
+                self.accept_save(snapshot, submitted_revision, change);
                 self.load_addons(cx);
                 self.refresh_catalog_inventory(cx);
                 self.catalog_message(Ok(done));

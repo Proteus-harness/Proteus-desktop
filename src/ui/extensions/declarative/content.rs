@@ -1,7 +1,14 @@
 //! Generic retained chat and document content. Registration belongs to
 //! packages; the native shell only owns source, copy, fallback and lifetime.
 
-use std::{borrow::Cow, cell::Cell, collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    cell::{Cell, OnceCell},
+    collections::HashSet,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::*;
@@ -54,25 +61,6 @@ pub(in crate::ui) fn languages(cx: &App) -> Vec<LanguageBinding> {
     language_entries(active_contributors(cx)).collect()
 }
 
-pub(in crate::ui) fn language_renderer(language: &str, cx: &App) -> Option<&'static str> {
-    language_entries(active_contributors(cx))
-        .find(|(name, _)| *name == language)
-        .map(|(_, id)| id)
-}
-
-fn first_format(
-    media_type: &str,
-    mut contributors: impl Iterator<Item = (&'static str, &'static ContentSurface)>,
-) -> Option<&'static str> {
-    contributors.find_map(|(id, content)| {
-        content
-            .formats
-            .iter()
-            .any(|format| format == media_type)
-            .then_some(id)
-    })
-}
-
 fn first_document_renderer<'a>(
     kind: &str,
     contributors: impl Iterator<Item = (&'static str, &'a ContentSurface)>,
@@ -89,10 +77,91 @@ fn first_document_renderer<'a>(
     fallback
 }
 
-/// Document media types take precedence over language registrations, even
-/// when a fallback language contributor occurs earlier in extension order.
-pub(super) fn document_renderer(kind: &str, cx: &App) -> Option<&'static str> {
-    first_document_renderer(kind, active_contributors(cx))
+/// One accepted tree selects every nested renderer and its language context
+/// from the same enabled, ordered packages. Plain text never opens the catalog.
+#[derive(Default)]
+pub(super) struct Routes {
+    contributors: OnceCell<Vec<(&'static str, &'static ContentSurface)>>,
+    languages: OnceCell<Vec<LanguageBinding>>,
+    blocks: OnceCell<Arc<serde_json::Value>>,
+    inlines: OnceCell<Arc<serde_json::Value>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Placement {
+    Inline,
+    Block,
+    Document,
+}
+
+// A readiness fixture can declare its inert renderer in its own App without
+// modifying the process-wide installation catalog used by other tests.
+#[cfg(test)]
+struct TestContributors(Vec<(&'static str, &'static ContentSurface)>);
+
+#[cfg(test)]
+impl Global for TestContributors {}
+
+impl Routes {
+    fn entries(&self, cx: &App) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> {
+        self.contributors
+            .get_or_init(|| {
+                #[cfg(test)]
+                if let Some(fixture) = cx.try_global::<TestContributors>() {
+                    return fixture.0.clone();
+                }
+                active_contributors(cx).collect()
+            })
+            .iter()
+            .copied()
+    }
+
+    fn bindings(&self, cx: &App) -> &[LanguageBinding] {
+        self.languages
+            .get_or_init(|| language_entries(self.entries(cx)).collect())
+    }
+
+    pub(super) fn renderer(
+        &self,
+        language: &str,
+        placement: Placement,
+        cx: &App,
+    ) -> Option<&'static str> {
+        if matches!(placement, Placement::Document) {
+            // Even a late format outranks every language in a document.
+            return first_document_renderer(language, self.entries(cx));
+        }
+        self.bindings(cx)
+            .iter()
+            .find(|(name, _)| *name == language)
+            .map(|(_, id)| *id)
+    }
+
+    pub(super) fn context(
+        &self,
+        placement: Placement,
+        current: Option<&ContentView>,
+        cx: &App,
+    ) -> &Arc<serde_json::Value> {
+        let slot = match placement {
+            Placement::Inline => &self.inlines,
+            Placement::Block | Placement::Document => &self.blocks,
+        };
+        slot.get_or_init(|| {
+            let bindings = self.bindings(cx);
+            if let Some(view) = current {
+                return view.child_routes(bindings);
+            }
+            match placement {
+                Placement::Inline => inline_context(bindings),
+                Placement::Block | Placement::Document => {
+                    context_with_languages(&serde_json::Value::Null, bindings)
+                        .into_owned()
+                        .into()
+                }
+            }
+        })
+    }
 }
 
 /// Select multiple body formats and their nested languages from one catalog order.
@@ -100,9 +169,16 @@ pub(in crate::ui) fn body_routes<const N: usize>(
     formats: [&str; N],
     cx: &App,
 ) -> ([Option<&'static str>; N], Vec<LanguageBinding>) {
+    select_body_routes(formats, active_contributors(cx))
+}
+
+fn select_body_routes<const N: usize>(
+    formats: [&str; N],
+    contributors: impl Iterator<Item = (&'static str, &'static ContentSurface)>,
+) -> ([Option<&'static str>; N], Vec<LanguageBinding>) {
     let mut renderers = [None; N];
     let mut languages = Vec::new();
-    for (id, content) in active_contributors(cx) {
+    for (id, content) in contributors {
         for (format, renderer) in formats.iter().zip(&mut renderers) {
             if renderer.is_none() && content.formats.iter().any(|claimed| claimed == *format) {
                 *renderer = Some(id);
@@ -360,6 +436,10 @@ impl ContentView {
         }
     }
 
+    pub(super) fn matches_renderer(&self, language: &str, renderer: Option<&str>) -> bool {
+        renderer == Some(self.extension) && self.content.language == language
+    }
+
     pub(super) fn set_layout_parent(&self, parent: Option<&crate::ui::layout_readiness::Token>) {
         if let Some(parent) = parent {
             let linked = self.layout_ready.set_parent(parent);
@@ -417,41 +497,26 @@ impl ContentView {
         true
     }
 
-    /// Nested content routing is generic; a renderer never names a package.
+    /// Resolve the live package even when the tree has a routing snapshot.
+    /// A concurrent uninstall must leave a source fallback, not panic.
     pub(super) fn child(
         host: Host,
         id: String,
         language: &str,
         source: &str,
-        body: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        let content = Self::child_payload(
-            language,
-            source,
-            populate_context(&serde_json::Value::Null, cx).into_owned(),
-        );
-        cx.new(|cx| {
-            let mut view = Self::new(host, id, content, window, cx);
-            view.body = body;
-            view
-        })
-    }
-
-    pub(super) fn inline(
-        host: Host,
-        id: String,
-        language: &str,
-        source: &str,
-        context: &Arc<serde_json::Value>,
+        routes: &Routes,
+        placement: Placement,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
-        // A package removed after the routing snapshot leaves its text fallback.
         let runtime = super::runtime(&host, window, cx)?;
+        let context = routes.context(placement, None, cx);
         let content = Self::child_payload(language, source, Arc::clone(context));
-        Some(cx.new(|cx| Self::with_runtime(runtime, host, id, content, window, cx)))
+        Some(cx.new(|cx| {
+            let mut view = Self::with_runtime(runtime, host, id, content, window, cx);
+            view.body = matches!(placement, Placement::Document);
+            view
+        }))
     }
 
     fn child_payload(
@@ -505,9 +570,9 @@ impl ContentView {
         self.update_payload(next, cx);
     }
 
-    /// A retained inline slot already has the previous tree's inline-only
-    /// context. Validate that routing once before sharing it with siblings.
-    pub(super) fn inline_routes(&self, languages: &[LanguageBinding]) -> Arc<serde_json::Value> {
+    /// Only nested views seed these contexts; producer-specific body data
+    /// and inline presentation never pass to an ordinary block.
+    pub(super) fn child_routes(&self, languages: &[LanguageBinding]) -> Arc<serde_json::Value> {
         let current = &self.content.context;
         match context_with_languages(current, languages) {
             Cow::Borrowed(_) => Arc::clone(current),
@@ -515,7 +580,7 @@ impl ContentView {
         }
     }
 
-    pub(super) fn set_inline_source(
+    pub(super) fn set_child_source(
         &mut self,
         language: &str,
         source: &str,
@@ -539,8 +604,19 @@ impl ContentView {
     }
 
     pub(in crate::ui) fn refresh_source_context(&mut self, cx: &mut Context<Self>) {
-        let content = self.content.clone();
-        self.set_source(&content.language, Arc::clone(&content.source), cx);
+        self.refresh_routes(&languages(cx), cx);
+    }
+
+    fn refresh_routes(&mut self, routes: &[LanguageBinding], cx: &mut Context<Self>) {
+        let content = &self.content;
+        let next = updated_content(
+            content,
+            &content.language,
+            Arc::clone(&content.source),
+            context_with_languages(&content.context, routes),
+            |context| Arc::new(context.into_owned()),
+        );
+        self.update_payload(next, cx);
     }
 
     pub(in crate::ui) fn rehost(
@@ -705,9 +781,8 @@ pub(in crate::ui) struct FormattedText {
     workspace: WeakEntity<crate::ui::workspace::Workspace>,
     format: String,
     source: SharedString,
-    contributor: Option<&'static str>,
-    view: Option<Entity<ContentView>>,
-    changes: Option<Subscription>,
+    generation: Option<u64>,
+    mounted: Option<(Entity<ContentView>, Subscription)>,
 }
 
 impl FormattedText {
@@ -720,48 +795,66 @@ impl FormattedText {
             workspace,
             format: format.into(),
             source: source.into(),
-            contributor: None,
-            view: None,
-            changes: None,
+            generation: None,
+            mounted: None,
         }
+    }
+
+    /// A README can keep its Markdown renderer while its nested language
+    /// contributors change. Observe the same catalog epoch as chat replies.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = crate::ui::extensions::render_generation(cx);
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        let ([renderer], languages) = body_routes([self.format.as_str()], cx);
+        let Some(id) = renderer else {
+            self.mounted = None;
+            return;
+        };
+        if let Some((view, _)) = self
+            .mounted
+            .as_ref()
+            .filter(|(view, _)| view.read(cx).extension == id)
+        {
+            view.update(cx, |view, cx| view.refresh_routes(&languages, cx));
+            return;
+        }
+        let host = Host::new(self.workspace.clone(), id);
+        let Some(runtime) = super::runtime(&host, window, cx) else {
+            self.mounted = None;
+            self.generation = None;
+            return;
+        };
+        let content = Content {
+            language: self.format.clone(),
+            source: self.source.clone().into(),
+            context: context_with_languages(&serde_json::Value::Null, &languages)
+                .into_owned()
+                .into(),
+            source_revision: Some(0),
+        };
+        let view = cx.new(|cx| {
+            let mut view =
+                ContentView::with_runtime(runtime, host, "text".into(), content, window, cx);
+            view.body = true;
+            view
+        });
+        let changes = cx.observe(&view, |_, _, cx| cx.notify());
+        self.mounted = Some((view, changes));
     }
 }
 
 impl Render for FormattedText {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::ui::kit::SelectionCopyMenu as _;
-        let contributor = first_format(&self.format, active_contributors(cx));
-        if self.contributor != contributor {
-            self.view = contributor.map(|id| {
-                let content = Content {
-                    language: self.format.clone(),
-                    source: self.source.clone().into(),
-                    context: populate_context(&serde_json::Value::Null, cx)
-                        .into_owned()
-                        .into(),
-                    source_revision: Some(0),
-                };
-                cx.new(|cx| {
-                    ContentView::body(
-                        Host::new(self.workspace.clone(), id),
-                        "text".into(),
-                        content,
-                        window,
-                        cx,
-                    )
-                })
-            });
-            self.changes = self
-                .view
-                .as_ref()
-                .map(|view| cx.observe(view, |_, _, cx| cx.notify()));
-            self.contributor = contributor;
-        }
+        self.sync(window, cx);
         div()
             .w_full()
             .min_w_0()
-            .child(match &self.view {
-                Some(view) => view.clone().into_any_element(),
+            .child(match &self.mounted {
+                Some((view, _)) => view.clone().into_any_element(),
                 None => gpui_kit::base::SelectableText::new("plain-source", self.source.clone())
                     .into_any_element(),
             })

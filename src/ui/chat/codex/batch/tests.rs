@@ -5,11 +5,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn text(id: &str, turn: &str, content: &str) -> Event {
-    Event::TextDelta {
+    Event::Delta(Delta {
+        kind: DeltaKind::Text,
         id: id.into(),
         turn_id: turn.into(),
-        delta: content.into(),
-    }
+        text: content.into(),
+    })
 }
 
 fn item(id: &str, turn: &str, content: &str, completed: bool) -> Event {
@@ -39,29 +40,31 @@ fn apply(
     bytes: usize,
     work: &mut Work,
 ) {
-    let growth = delta(&event).map(|(_, _, _, text)| text.len());
-    let previous = delta(&event).and_then(|(kind, turn, id, _)| {
-        (kind != Kind::Tool)
-            .then(|| {
-                transcript
-                    .entries()
-                    .iter()
-                    .find(|entry| transcript.external_identity(entry.key) == Some((turn, id)))
-                    .map(|entry| Arc::clone(&entry.text))
-            })
-            .flatten()
-    });
+    let (growth, previous) = match &event {
+        Event::Delta(delta) => {
+            let (_, turn, id) = delta.key();
+            let previous = (delta.kind != DeltaKind::ToolOutput)
+                .then(|| {
+                    transcript
+                        .entries()
+                        .iter()
+                        .find(|entry| transcript.external_identity(entry.key) == Some((turn, id)))
+                        .map(|entry| Arc::clone(&entry.text))
+                })
+                .flatten();
+            (Some(delta.text.len()), previous)
+        }
+        _ => (None, None),
+    };
     let change = match event {
         Event::ItemUpsert(item) => transcript.external_upsert(item),
-        Event::TextDelta { id, turn_id, delta } => {
-            transcript.external_delta(turn_id, id, delta, false, false)
-        }
-        Event::ReasoningDelta { id, turn_id, delta } => {
-            transcript.external_delta(turn_id, id, delta, true, false)
-        }
-        Event::ToolOutputDelta { id, turn_id, delta } => {
-            transcript.external_delta(turn_id, id, delta, false, true)
-        }
+        Event::Delta(delta) => transcript.external_delta(
+            delta.turn_id,
+            delta.id,
+            delta.text,
+            delta.kind == DeltaKind::Reasoning,
+            delta.kind == DeltaKind::ToolOutput,
+        ),
         _ => Change::None,
     };
     work.calls += 1;
@@ -121,7 +124,7 @@ fn run(events: &[Event], grouped: bool, bytes: usize) -> (Transcript, Vec<String
         } else {
             first
         };
-        if delta(&event).is_none() {
+        if !matches!(&event, Event::Delta(_)) {
             barriers.push(format!("{event:?}"));
         }
         apply(&mut transcript, event, &mut headroom, bytes, &mut work);
@@ -211,16 +214,18 @@ fn identities_kinds_and_lifecycle_events_remain_ordered_barriers() {
     for barrier in [
         text("b", "t", "different item"),
         text("a", "other turn", "different turn"),
-        Event::ReasoningDelta {
+        Event::Delta(Delta {
+            kind: DeltaKind::Reasoning,
             id: "a".into(),
             turn_id: "t".into(),
-            delta: "reason".into(),
-        },
-        Event::ToolOutputDelta {
+            text: "reason".into(),
+        }),
+        Event::Delta(Delta {
+            kind: DeltaKind::ToolOutput,
             id: "a".into(),
             turn_id: "t".into(),
-            delta: "no tool".into(),
-        },
+            text: "no tool".into(),
+        }),
         Event::TurnStarted { id: "t".into() },
         Event::Usage(json!({"tokens": 1})),
         Event::Plan(json!(["step"])),
@@ -309,16 +314,18 @@ fn byte_eviction_reasoning_and_tool_snapshots_match_sequential_folding() {
         for piece in ["", "a", "β", "😀", "longer chunk", "tail"] {
             events.push(match index % 3 {
                 0 => text(&id, "t", piece),
-                1 => Event::ReasoningDelta {
+                1 => Event::Delta(Delta {
+                    kind: DeltaKind::Reasoning,
                     id: id.clone(),
                     turn_id: "t".into(),
-                    delta: piece.into(),
-                },
-                _ => Event::ToolOutputDelta {
+                    text: piece.into(),
+                }),
+                _ => Event::Delta(Delta {
+                    kind: DeltaKind::ToolOutput,
                     id: id.clone(),
                     turn_id: "t".into(),
-                    delta: piece.into(),
-                },
+                    text: piece.into(),
+                }),
             });
         }
     }

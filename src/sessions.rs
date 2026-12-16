@@ -73,6 +73,15 @@ impl SessionMarks {
         self.0.get(&key(dir))
     }
 
+    /// The persisted namespace is decoded in one place, including opaque
+    /// Codex ids with additional colon separators.
+    pub(crate) fn archived_keys(&self) -> impl Iterator<Item = ChatKey> + '_ {
+        self.0
+            .iter()
+            .filter(|(_, mark)| mark.archived)
+            .filter_map(|(key, _)| proteus_tabs::chat_key(key))
+    }
+
     pub fn get(&self, dir: &ChatKey) -> SessionMark {
         self.get_ref(dir).cloned().unwrap_or_default()
     }

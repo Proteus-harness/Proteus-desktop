@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from install import asset_name, require
+from install import asset_name, reports_version, require
 
 
 def check(release, version, cli):
@@ -24,7 +24,7 @@ def check(release, version, cli):
             return subprocess.check_output(argv, env=env, text=True, timeout=120)
 
         run(sys.executable, release / "install.py", *args)
-        require(version in run(binary, "--version"), "Core version mismatch")
+        require(reports_version(run(binary, "--version"), version), "Core version mismatch")
         require((current / "share/install.py").read_bytes() == (release / "install.py").read_bytes(),
                 "Installed updater differs from the release")
         run(binary, "tui", "--help")
@@ -35,7 +35,8 @@ def check(release, version, cli):
             for path in ("bin/proteus-native", "share/extensions", "share/icons"):
                 require(not (current / path).exists(), f"Unexpected Desktop files in CLI: {path}")
         else:
-            require(version in run(prefix / "bin/proteus-native", "--version"), "Desktop version mismatch")
+            require(reports_version(run(prefix / "bin/proteus-native", "--version"), version),
+                    "Desktop version mismatch")
             require((prefix / "share/applications/dev.proteus.native.desktop").is_file(), "No shortcut")
         print(f"PASS: installed {archive.name}")
 

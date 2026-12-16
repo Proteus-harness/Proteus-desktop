@@ -54,11 +54,26 @@ impl<T: Clone + PartialEq> History<T> {
         true
     }
 
-    /// Retarget identities without adding a visit or moving the cursor.
+    /// Retarget identities without adding a visit. A renamed destination
+    /// can equal its neighbour; retain one visit to that destination and
+    /// keep the cursor on the same logical visit.
     pub(crate) fn map(&mut self, mut change: impl FnMut(&mut T)) {
-        for entry in &mut self.entries {
-            change(entry);
+        let mut kept = 0;
+        let mut cursor = None;
+        for from in 0..self.entries.len() {
+            change(&mut self.entries[from]);
+            if kept == 0 || self.entries[from] != self.entries[kept - 1] {
+                if from != kept {
+                    self.entries.swap(from, kept);
+                }
+                kept += 1;
+            }
+            if self.cursor == Some(from) {
+                cursor = Some(kept - 1);
+            }
         }
+        self.entries.truncate(kept);
+        self.cursor = cursor;
     }
 
     /// Stage the nearest available target before the current one.
@@ -183,6 +198,53 @@ mod tests {
         assert_eq!(history.forward_step(|_| true).unwrap().target(), &'D');
         assert_eq!(history.current(), Some(&'C'));
         assert_eq!(history.forward_step(|_| true).map(Step::commit), Some('D'));
+    }
+
+    #[test]
+    fn alias_collapse_keeps_current_target_and_both_directions() {
+        for at in 0..5 {
+            let mut history = History::default();
+            for target in ['A', 'b', 'B', 'b', 'C'] {
+                history.visit(target);
+            }
+            for _ in at..4 {
+                history.back_step(|_| true).unwrap().commit();
+            }
+            history.map(|target| {
+                if *target == 'b' {
+                    *target = 'B';
+                }
+            });
+            let cursor = [0usize, 1, 1, 1, 2][at];
+            let expected = ['A', 'B', 'C'];
+            assert_eq!(history.current(), Some(&expected[cursor]));
+            assert_eq!(history.len(), expected.len());
+            assert_eq!(
+                history.back_step(|_| true).map(|step| *step.target()),
+                cursor.checked_sub(1).map(|i| expected[i])
+            );
+            assert_eq!(
+                history.forward_step(|_| true).map(|step| *step.target()),
+                expected.get(cursor + 1).copied()
+            );
+            assert!(!history.visit(expected[cursor]));
+        }
+    }
+
+    #[test]
+    fn retarget_keeps_a_real_return_visit_separated_by_a_different_target() {
+        let mut history = History::default();
+        for target in ['a', 'B', 'A'] {
+            history.visit(target);
+        }
+        history.map(|target| {
+            if *target == 'a' {
+                *target = 'A';
+            }
+        });
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('A'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), None);
     }
 
     #[test]

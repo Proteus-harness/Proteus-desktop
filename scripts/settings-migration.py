@@ -36,18 +36,17 @@ transport.max_frame_bytes = 134217728
 
 
 def roots(args):
+    # Match the launcher and installer: empty overrides mean unset, not cwd.
+    # An explicit --home keeps both transfer roots and backups in that home.
+    env = {} if args.home else os.environ
     home = args.home.expanduser().absolute() if args.home else Path.home()
-    config = Path(os.environ.get('XDG_CONFIG_HOME', home / '.config')) if not args.home else home / '.config'
-    agent = config / 'Proteus-harness' if args.home else Path(os.environ.get('PROTEUS_CONFIG_HOME', config / 'Proteus-harness'))
+    config = Path(env.get('XDG_CONFIG_HOME') or home / '.config')
+    agent = Path(env.get('PROTEUS_CONFIG_HOME') or config / 'Proteus-harness')
+    state = Path(env.get('XDG_STATE_HOME') or home / '.local/state')
     return home, {
         'agent': (args.agent_config or agent).expanduser().absolute(),
         'desktop': (args.desktop_config or config / 'dev.proteus.native').expanduser().absolute(),
-    }
-
-
-def settings_state_dir(args, home):
-    default = home / '.local/state'
-    return Path(os.environ.get('XDG_STATE_HOME', default)) if not args.home else default
+    }, state
 
 
 def regular_path(path):
@@ -160,7 +159,13 @@ def staged_settings_file(destination, publish):
         with draft:
             yield draft
         publish(draft.name, destination)
-    finally:
+    except BaseException as failure:
+        try:
+            Path(draft.name).unlink(missing_ok=True)
+        except OSError as error:
+            failure.add_note(f'Could not remove {draft.name}: {error}')
+        raise
+    else:
         Path(draft.name).unlink(missing_ok=True)
 
 
@@ -194,7 +199,7 @@ def export_archive(args):
     import io
     import tarfile
 
-    home, locations = roots(args)
+    home, locations, _ = roots(args)
     files = {}
     total = 0
     for kind, items in SECTIONS.items():
@@ -352,11 +357,12 @@ def is_profile_filename(name):
     return name == 'config.toml' or name.endswith('.config.toml')
 
 
-def profile_storage(path, data_by_path, home, *, doc=None):
+def profile_storage(path, data_by_path, home, *, doc, profiles):
     # A single ordered path → remaining includes stack is also the cycle guard.
     # Do not memoize completed files: another branch reads the current input.
     pending = {}
     selected = declared = False
+    shadow = None
     while True:
         if path in pending:
             raise ValueError(f'Circular config include: {path}')
@@ -371,7 +377,12 @@ def profile_storage(path, data_by_path, home, *, doc=None):
         )
         if local_selection:
             selected = True  # Skip this file's includes, not its siblings.
+            shadow = None
         else:
+            # Core merges siblings left to right. A later profile without its
+            # own selection will acquire a default, unless it inherits one too.
+            if selected and path in profiles:
+                shadow = path
             includes = doc.get('include', [])
             pending[path] = iter((includes,) if isinstance(includes, str) else includes)
 
@@ -386,13 +397,16 @@ def profile_storage(path, data_by_path, home, *, doc=None):
             path, doc = include.resolve(), None
             break
         else:
-            return selected, declared
+            return selected, declared, shadow
 
 
-def with_session_storage(path, data_by_path, home):
+def with_session_storage(path, data_by_path, home, *, profiles=()):
     data = data_by_path[path]
     expected = structured(data, path.suffix)
-    selected, declared = profile_storage(path, data_by_path, home, doc=expected)
+    selected, declared, shadow = profile_storage(path, data_by_path, home, doc=expected, profiles=profiles)
+    if shadow is not None:
+        raise ValueError(f'{path}: upgrading {shadow} would override inherited storage; '
+                         'choose modules.session_storage explicitly')
     if selected:
         return data
     if declared:
@@ -422,9 +436,26 @@ def with_session_storage(path, data_by_path, home):
     return text.encode()
 
 
+def storage_updates(original, home, *, profiles=None):
+    # Resolve every include against the same input, never an earlier rewrite.
+    # Resolve ".." in lookup keys like the include walker, not in write paths.
+    def key(path):
+        return path.resolve() if '..' in path.parts else path
+
+    targets = {key(path): path for path in (original if profiles is None else profiles)}
+    if any(identity != path for identity, path in targets.items()):
+        source = {key(path): data for path, data in original.items()}
+        if len(source) != len(original):
+            raise ValueError('Multiple settings files resolve to the same destination')
+    else:
+        source = original
+    return {path: with_session_storage(identity, source, home, profiles=targets)
+            for identity, path in targets.items()}
+
+
 def restore_archive(args):
     manifest, files = read_archive(args.archive)
-    home, locations = roots(args)
+    home, locations, state = roots(args)
     mappings = sorted([(source, str(locations[kind])) for kind, source in manifest['roots'].items()]
                       + [(manifest['home'], str(home))], key=lambda pair: len(pair[0]), reverse=True)
     if any(not Path(source).is_absolute() or source == '/' for source, _ in mappings):
@@ -442,10 +473,10 @@ def restore_archive(args):
         # Drop the validated source payload without changing member order.
         files[name] = None
     profile_dirs = profile_directories(locations['agent'])
-    for path in data_by_path:
-        if path.parent in profile_dirs and is_profile_filename(path.name):
-            data_by_path[path] = with_session_storage(path, data_by_path, home)
-    apply_settings(settings_state_dir(args, home), data_by_path, args.dry_run)
+    profiles = (path for path in data_by_path
+                if path.parent in profile_dirs and is_profile_filename(path.name))
+    data_by_path.update(storage_updates(data_by_path, home, profiles=profiles))
+    apply_settings(state, data_by_path, args.dry_run)
 
 
 def with_native_go(data):
@@ -603,7 +634,7 @@ def stock_tool_policy_updates(installed, bundled, *, recover_partial=False):
 
 
 def upgrade_stock_tool_policies(args):
-    home, locations = roots(args)
+    _, locations, state = roots(args)
     installed = locations['agent'] / 'configs'
     bundled = Path(__file__).parent / 'configs'
     if installed.resolve() == bundled.resolve():
@@ -623,13 +654,13 @@ def upgrade_stock_tool_policies(args):
     updates = stock_tool_policy_updates(
         installed, bundled, recover_partial=(installed / '.stock-tool-policies-v1').is_file(),
     )
-    apply_settings(settings_state_dir(args, home), updates, args.dry_run, action='update')
+    apply_settings(state, updates, args.dry_run, action='update')
     if not args.dry_run:
         marker.touch()
 
 
 def upgrade_storage(args):
-    home, locations = roots(args)
+    home, locations, state = roots(args)
     agent = locations['agent']
     if args.archive:
         profiles = [args.archive.expanduser().absolute()]
@@ -643,8 +674,7 @@ def upgrade_storage(args):
     if not profiles:
         raise ValueError('No Proteus TOML profiles found')
     original = {path: read_settings(path.resolve(strict=True)) for path in profiles}
-    # Profile includes must see the complete original batch, never earlier rewrites.
-    updated = {path: with_session_storage(path, original, home) for path in profiles}
+    updated = storage_updates(original, home)
     del original
     if args.operation == 'upgrade-startup':
         stock = Path(__file__).parent / 'configs/config.toml'
@@ -652,7 +682,7 @@ def upgrade_storage(args):
         load_stock = lru_cache(maxsize=1)(tomllib.loads)
         for path, data in updated.items():
             updated[path] = with_stock_policies(with_native_go(data), stock, load_stock=load_stock)
-    apply_settings(settings_state_dir(args, home), updated, args.dry_run, action='update')
+    apply_settings(state, updated, args.dry_run, action='update')
 
 
 def _changed_settings(data_by_path):
@@ -675,6 +705,24 @@ def _changed_settings(data_by_path):
     return prepared
 
 
+def _restore_setting(destination, saved):
+    if saved is None:
+        destination.unlink(missing_ok=True)
+        return
+    import errno
+    import shutil
+
+    try:
+        os.replace(saved, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        # Publish on the config mount; keep the state-side backup for recovery.
+        with staged_settings_file(destination, os.replace) as draft:
+            draft.close()
+            shutil.copy2(saved, draft.name)
+
+
 def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
     prepared = _changed_settings(data_by_path)
     for path, _ in prepared:
@@ -692,45 +740,44 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
 
     backup = state_dir / 'Proteus-settings-backups' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     backup.mkdir(parents=True, mode=0o700)
-    manifest_draft = backup / '.manifest.json.next'
     written = []
+
+    def write(path, data, previous=None):
+        def publish(draft, destination):
+            # Include an interrupted rename if it consumed the temporary file.
+            written.append((destination, previous))
+            try:
+                os.replace(draft, destination)
+            except BaseException:
+                if os.path.lexists(draft):
+                    written.pop()
+                raise
+
+        with staged_settings_file(path, publish) as draft:
+            draft.write(data)
+
     try:
         for index, (destination, data) in enumerate(prepared):
-            saved = backup / str(index)
-            existed = destination.exists()
-            if existed:
+            saved = backup / str(index) if destination.exists() else None
+            if saved is not None:
                 shutil.copy2(destination, saved)
                 saved.chmod(0o600)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            with staged_settings_file(destination, os.replace) as draft:
-                draft.write(data)
-            written.append((destination, saved if existed else None))
+            write(destination, data, saved)
         manifest = {str(saved): str(path) for path, saved in written if saved}
-        manifest_draft.write_text(json.dumps(manifest, indent=2) + '\n')
-        os.replace(manifest_draft, backup / 'manifest.json')
-    except BaseException:
-        try:
-            manifest_draft.unlink(missing_ok=True)
-        except OSError:
-            # Cleanup must not stop the existing rollback. The draft was not published.
-            pass
-        import errno
-
+        write(backup / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode())
+    except BaseException as failure:
         for destination, saved in reversed(written):
-            if not saved:
-                destination.unlink()
-                continue
             try:
-                os.replace(saved, destination)
+                _restore_setting(destination, saved)
             except OSError as error:
-                if error.errno != errno.EXDEV:
-                    raise
-                # State and config may live on different mounts. Reserve a
-                # private sibling, then publish it on the destination mount.
-                with staged_settings_file(destination, os.replace) as draft:
-                    draft.close()
-                    shutil.copy2(saved, draft.name)
-                # Keep the state-side backup available for manual recovery.
+                if saved is None:
+                    recovery = 'check whether the new file remains'
+                elif os.path.lexists(saved):
+                    recovery = f'previous file retained at {saved}'
+                else:
+                    recovery = 'backup no longer present; verify the destination'
+                failure.add_note(f'Rollback failed for {destination}: {error}; {recovery}')
         raise
     print(f'{past} {len(prepared)} settings files')
     print(f'Previous files backed up at {backup}')
@@ -767,7 +814,7 @@ def main(argv=None):
     try:
         operations[args.operation](args)
     except errors as error:
-        parser.exit(1, f'{error}\n')
+        parser.exit(1, '\n'.join([str(error), *getattr(error, '__notes__', ())]) + '\n')
 
 
 if __name__ == '__main__':

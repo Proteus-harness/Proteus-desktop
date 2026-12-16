@@ -97,6 +97,36 @@ impl PatchSource {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PatchInput<'a> {
+    Document(&'a Arc<String>),
+    Embedded(&'a str),
+}
+
+impl<'a> PatchInput<'a> {
+    fn text(self) -> &'a str {
+        match self {
+            Self::Document(patch) => patch,
+            Self::Embedded(patch) => patch,
+        }
+    }
+
+    fn files(self, info: &[FileInfo]) -> Vec<Rc<File>> {
+        let files = match self {
+            Self::Document(patch) => diff::parse_shared(patch, info),
+            Self::Embedded(patch) => diff::parse(patch, info),
+        };
+        files.into_iter().map(Rc::new).collect()
+    }
+
+    fn into_source(self, files: &[Rc<File>]) -> PatchSource {
+        match self {
+            Self::Document(patch) => PatchSource::Document(Arc::clone(patch)),
+            Self::Embedded(patch) => PatchSource::embedded(patch, files),
+        }
+    }
+}
+
 pub(in crate::ui) struct DiffView {
     patch: PatchSource,
     info: Vec<FileInfo>,
@@ -109,9 +139,9 @@ pub(in crate::ui) struct DiffView {
     /// Documents own a vertical viewport; chat diffs participate in the
     /// surrounding message's natural height instead.
     list: Option<ListState>,
-    horizontal: Vec<ScrollHandle>,
     focus: FocusHandle,
-    file_focus: Vec<FocusHandle>,
+    /// Both handles follow the first matching path, even if its contents change.
+    handles: Vec<(ScrollHandle, FocusHandle)>,
     /// Keep widths of unchanged files across patches and ordinary frames.
     measured: widths::Measurements,
     height: Option<Pixels>,
@@ -130,17 +160,14 @@ impl EventEmitter<DiffHeightChanged> for DiffView {}
 
 impl DiffView {
     pub fn new(patch: Arc<String>, info: Vec<FileInfo>, cx: &mut Context<Self>) -> Self {
-        let files = Self::parse(&patch, &info);
+        let files = PatchInput::Document(&patch).files(&info);
         Self::with_viewport(PatchSource::Document(patch), info, files, true, cx)
     }
 
     pub fn embedded(patch: &str, info: Vec<FileInfo>, cx: &mut Context<Self>) -> Self {
-        let files = Self::parse(patch, &info);
-        Self::with_viewport(PatchSource::embedded(patch, &files), info, files, false, cx)
-    }
-
-    fn parse(patch: &str, info: &[FileInfo]) -> Vec<Rc<File>> {
-        diff::parse(patch, info).into_iter().map(Rc::new).collect()
+        let input = PatchInput::Embedded(patch);
+        let files = input.files(&info);
+        Self::with_viewport(input.into_source(&files), info, files, false, cx)
     }
 
     fn with_viewport(
@@ -151,8 +178,10 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         let list = scrollable.then(|| ListState::new(files.len(), ListAlignment::Top, px(160.)));
-        let horizontal = files.iter().map(|_| Default::default()).collect();
-        let file_focus = files.iter().map(|_| cx.focus_handle()).collect();
+        let handles = files
+            .iter()
+            .map(|_| (ScrollHandle::default(), cx.focus_handle()))
+            .collect();
         let syntax_theme = cx.theme().highlight_theme.clone();
         let syntax_revision = SyntaxHighlighter::language_revision();
         let syntax = files
@@ -169,9 +198,8 @@ impl DiffView {
             folded: HashSet::new(),
             file_in_tab: false,
             list,
-            horizontal,
             focus: cx.focus_handle(),
-            file_focus,
+            handles,
             measured: widths::Measurements::default(),
             height: None,
             remeasure_disclosures: false,
@@ -199,7 +227,7 @@ impl DiffView {
     }
 
     pub fn set_patch(&mut self, patch: &str, info: &[FileInfo], cx: &mut Context<Self>) {
-        self.update_patch(patch, info, |files| PatchSource::embedded(patch, files), cx);
+        self.update_patch(PatchInput::Embedded(patch), info, cx);
     }
 
     pub fn set_document_patch(
@@ -208,28 +236,27 @@ impl DiffView {
         info: &[FileInfo],
         cx: &mut Context<Self>,
     ) {
-        self.update_patch(
-            patch.as_str(),
-            info,
-            |_| PatchSource::Document(Arc::clone(patch)),
-            cx,
-        );
+        self.update_patch(PatchInput::Document(patch), info, cx);
     }
 
-    fn update_patch(
-        &mut self,
-        patch: &str,
-        info: &[FileInfo],
-        keep_source: impl FnOnce(&[Rc<File>]) -> PatchSource,
-        cx: &mut Context<Self>,
-    ) {
-        if self.matches_patch_source(patch) && self.info == info {
+    fn update_patch(&mut self, input: PatchInput<'_>, info: &[FileInfo], cx: &mut Context<Self>) {
+        let same_text = self.matches_patch_source(input.text());
+        if same_text && self.info == info {
             return;
         }
-        // Drop a standalone Copy All buffer before building the new rows.
+        // A metadata-only refresh may keep the old file entity. Use its
+        // document buffer too, even if the producer sent equal fresh bytes.
+        let shared = match (&self.patch, input) {
+            (PatchSource::Document(previous), PatchInput::Document(_)) if same_text => {
+                Some(Arc::clone(previous))
+            }
+            _ => None,
+        };
+        let input = shared.as_ref().map_or(input, PatchInput::Document);
+        // Drop any unrelated Copy All buffer before building the new rows.
         self.patch = PatchSource::Embedded(String::new());
         self.info = info.to_vec();
-        let mut files = Self::parse(patch, info);
+        let mut files = input.files(info);
         // Unchanged file order needs only the final resize. Only a splice
         // can move the anchor to a different index.
         if let Some(list) = &self.list
@@ -253,21 +280,17 @@ impl DiffView {
         for (index, file) in self.files.iter().enumerate() {
             previous.entry(file.path.as_str()).or_insert(index);
         }
-        let mut indices: Vec<_> = files
+        let (mut indices, handles): (Vec<_>, Vec<_>) = files
             .iter()
-            .map(|file| previous.get(file.path.as_str()).copied())
-            .collect();
-        self.horizontal = indices
-            .iter()
-            .map(|i| i.map(|i| self.horizontal[i].clone()).unwrap_or_default())
-            .collect();
-        self.file_focus = indices
-            .iter()
-            .map(|i| {
-                i.map(|i| self.file_focus[i].clone())
-                    .unwrap_or_else(|| cx.focus_handle())
+            .map(|file| {
+                let index = previous.get(file.path.as_str()).copied();
+                let pair = index
+                    .map(|i| self.handles[i].clone())
+                    .unwrap_or_else(|| (ScrollHandle::default(), cx.focus_handle()));
+                (index, pair)
             })
-            .collect();
+            .unzip();
+        self.handles = handles;
         let theme = cx.theme().highlight_theme.clone();
         let revision = SyntaxHighlighter::language_revision();
         let same_style = revision.is_some()
@@ -275,7 +298,7 @@ impl DiffView {
             && std::sync::Arc::ptr_eq(&self.syntax_theme, &theme);
         widths::retain_unchanged_files(&self.files, &mut files, &mut indices);
         self.measured.reuse(&indices);
-        self.patch = keep_source(&files);
+        self.patch = input.into_source(&files);
         self.files = files;
         self.syntax = self
             .files

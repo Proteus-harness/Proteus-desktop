@@ -59,14 +59,20 @@ impl Workspace {
         self.creating_chat = None;
     }
 
+    /// The caller may still need a confirmation before actually leaving.
+    /// Checking the draft must not close a clean settings view.
+    pub(super) fn can_leave_settings(&self, cx: &mut Context<Self>) -> bool {
+        self.settings
+            .as_ref()
+            .is_none_or(|settings| settings.update(cx, |settings, cx| settings.check_close(cx)))
+    }
+
     /// Every explicit destination uses the Settings guard before it can
     /// replace the screen or start an operation. A declined destination also
     /// invalidates older pending navigation.
     pub(in crate::ui) fn begin_navigation(&mut self, cx: &mut Context<Self>) -> bool {
         self.invalidate_navigation();
-        if let Some(settings) = self.settings.clone()
-            && !settings.update(cx, |settings, cx| settings.check_close(cx))
-        {
+        if !self.can_leave_settings(cx) {
             return false;
         }
         self.close_settings(cx);

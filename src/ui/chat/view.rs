@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::Chat;
 use super::row_layout::RowContext;
 use super::scroller::{ChatList, ChatScroller, FooterState};
-use crate::transcript::{ToolGroup, tool_chain, tool_chain_key, tool_group};
+use crate::transcript::{ToolGroup, tool_chain_key, tool_group};
 use crate::ui::{Lucide, motion, prefs};
 
 impl Render for Chat {
@@ -44,14 +44,8 @@ impl Render for Chat {
             let entries = self.display_transcript().entries();
             let rows = match tail_group? {
                 ToolGroup::Folded(rows) => rows,
-                ToolGroup::Unfolded(rows) => {
-                    // A live reasoning tail still belongs to the folded run
-                    // immediately before it for the activity label.
-                    if entries[last_visible?].role != crate::transcript::Role::Reasoning {
-                        return None;
-                    }
-                    tool_chain(entries, rows.start.checked_sub(1)?)?
-                }
+                ToolGroup::Tail(rows, head) => head..rows.start,
+                ToolGroup::Unfolded(_) => return None,
             };
             let head = tool_chain_key(entries, &rows);
             Some((entries[rows.start].key, self.chain_open(head)))

@@ -590,17 +590,63 @@ fn muted() -> Tone {
     Tone::Muted
 }
 
+/// Structural address of one edge. Layout and focus use the same stable
+/// setting and sortable IDs; full-tree consumers need only the child.
+pub(crate) enum ChildKey<'a> {
+    Index(usize),
+    Setting(&'a str),
+    Item(&'a str, usize),
+    Tab(usize, usize),
+}
+
 impl Node {
-    /// Direct children of a layout that adds no child scope of its own.
-    pub(crate) fn layout_children(&self) -> &[Node] {
+    /// Enumerate direct children in declaration order. Validation and field
+    /// preparation include hidden controls; navigation selects one tab.
+    pub(crate) fn find_child<'a, T>(
+        &'a self,
+        selected_tab: Option<usize>,
+        mut visit: impl FnMut(&'a Node, ChildKey<'a>) -> Option<T>,
+    ) -> Option<T> {
         match self {
             Node::Stack { children, .. }
             | Node::Card { children, .. }
             | Node::Fill { children }
             | Node::Bar { children, .. }
-            | Node::Split { children, .. } => children,
-            _ => &[],
+            | Node::Split { children, .. }
+            | Node::Disclosure { children, .. }
+            | Node::PanelEditor { children } => children
+                .iter()
+                .enumerate()
+                .find_map(|(i, child)| visit(child, ChildKey::Index(i))),
+            Node::SettingRow { id, control, .. } => visit(control, ChildKey::Setting(id)),
+            Node::Sortable { items, .. } => items.iter().find_map(|item| {
+                item.children
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, child)| visit(child, ChildKey::Item(&item.id, i)))
+            }),
+            Node::Tabs { tabs, .. } => {
+                let mut tabs = tabs.iter().enumerate();
+                let descend = |(index, tab): (usize, &'a Tab)| {
+                    tab.children
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, child)| visit(child, ChildKey::Tab(index, i)))
+                };
+                match selected_tab {
+                    Some(index) => tabs.nth(index).and_then(descend),
+                    None => tabs.find_map(descend),
+                }
+            }
+            _ => None,
         }
+    }
+
+    pub(crate) fn visit_children(&self, mut each: impl FnMut(&Node)) {
+        self.find_child(None, |child, _| {
+            each(child);
+            None::<()>
+        });
     }
 
     pub fn visit<'a>(&'a self, each: &mut impl FnMut(&'a Node)) {
@@ -626,19 +672,7 @@ impl Node {
         if let Some(found) = visit(self, depth) {
             return Some(found);
         }
-        let mut descend = |child: &'a Node| child.find_map(depth + 1, visit);
-        match self {
-            Node::SettingRow { control, .. } => descend(control),
-            Node::Disclosure { children, .. } | Node::PanelEditor { children } => {
-                children.iter().find_map(descend)
-            }
-            Node::Sortable { items, .. } => items
-                .iter()
-                .flat_map(|item| &item.children)
-                .find_map(descend),
-            Node::Tabs { tabs, .. } => tabs.iter().flat_map(|tab| &tab.children).find_map(descend),
-            _ => self.layout_children().iter().find_map(descend),
-        }
+        self.find_child(None, |child, _| child.find_map(depth + 1, visit))
     }
 
     /// Rejects trees the renderer must not try: too deep or too large, rows

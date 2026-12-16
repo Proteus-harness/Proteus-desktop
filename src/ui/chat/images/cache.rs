@@ -12,7 +12,7 @@ use super::decode::Preview;
 
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 
-pub(super) type Cache = BitmapLru<Key, Arc<Bitmap>>;
+pub(super) type Cache = BitmapLru<Key, Arc<Bitmap>, MAX_PIXELS, 0>;
 
 impl Cache {
     pub(super) fn insert(
@@ -28,11 +28,10 @@ impl Cache {
         if let Some(image) = self.get(&key, owner) {
             return image;
         }
-        assert!(preview.pixels <= MAX_PIXELS);
-        self.make_room((preview.pixels, 0), (MAX_PIXELS, 0));
-        let bitmap = Bitmap::new(preview.image, cx);
-        self.push(key, bitmap.clone(), preview.pixels, 0, owner);
-        bitmap
+        self.insert_with(key, preview.pixels, 0, owner, || {
+            assert!(preview.pixels <= MAX_PIXELS);
+            Bitmap::new(preview.image, cx)
+        })
     }
 }
 

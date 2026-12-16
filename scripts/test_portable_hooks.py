@@ -8,7 +8,8 @@ import subprocess
 import sys
 import tempfile
 
-from component_names import HOOK_WIRE_FIXTURE
+from component_names import HOOK_LAUNCHERS, HOOK_WIRE_FIXTURE
+from portable_modules import verify_hooks
 
 
 def probe(portable):
@@ -19,21 +20,19 @@ def probe(portable):
         staging = work / "original"
         # Copy only the delivered hook assets; no repository or build dependency.
         for name in ("claude-command-hooks", "hook-process"):
-            shutil.copytree(portable / "share/modules" / name, staging / "share/modules" / name)
+            shutil.copytree(portable / "share/modules" / name, staging / "share/modules" / name, symlinks=True)
         fixture = Path("share") / HOOK_WIRE_FIXTURE
         (staging / fixture).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(portable / fixture, staging / fixture)
+        shutil.copy2(portable / fixture, staging / fixture, follow_symlinks=False)
         (staging / "bin").mkdir()
-        name = "proteus-claude-hooks-inspect"
-        shutil.copy2(portable / "bin" / name, staging / "bin" / name)
+        for name in HOOK_LAUNCHERS:
+            shutil.copy2(portable / "bin" / name, staging / "bin" / name, follow_symlinks=False)
         relocated = work / "relocated Proteus"
         staging.rename(relocated)
+        verify_hooks(relocated, required=True)
         adapter = relocated / "share/modules/claude-command-hooks"
         sdk = relocated / "share/modules/hook-process"
-        for path in (
-            adapter / "LICENSE", adapter / "PROVENANCE.md", adapter / "sdk-pin.json",
-            adapter / "README.md", sdk / "LICENSE", sdk / "README.md", sdk / "hooks.d.mts",
-        ):
+        for path in (adapter / "PROVENANCE.md", adapter / "README.md", sdk / "README.md", sdk / "hooks.d.mts"):
             assert path.is_file(), f"Missing hook source/license: {path}"
         cwd = work / "unrelated workspace"
         cwd.mkdir()

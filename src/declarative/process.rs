@@ -14,10 +14,7 @@ use std::io::{BufReader, Write};
 use std::os::{fd::RawFd, unix::process::CommandExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -70,7 +67,6 @@ impl Delivery {
 
 pub struct Signals {
     incoming: async_channel::Receiver<Delivery>,
-    failure: async_channel::Receiver<String>,
     state: Arc<State>,
 }
 
@@ -78,7 +74,7 @@ impl Signals {
     /// Failure also closes `incoming`, so it wakes a pending receive. Check it
     /// on both sides of receiving to prioritize it over a full data queue.
     pub async fn recv(&self) -> Result<Delivery, async_channel::RecvError> {
-        if let Ok(error) = self.failure.try_recv() {
+        if let Some(error) = self.state.lifecycle.take_failure() {
             return Ok(terminal(error));
         }
         let delivery = self.incoming.recv().await;
@@ -89,9 +85,9 @@ impl Signals {
         &self,
         delivery: Result<Delivery, async_channel::RecvError>,
     ) -> Result<Delivery, async_channel::RecvError> {
-        match self.failure.try_recv() {
-            Ok(error) => Ok(terminal(error)),
-            Err(_) => delivery,
+        match self.state.lifecycle.take_failure() {
+            Some(error) => Ok(terminal(error)),
+            None => delivery,
         }
     }
 
@@ -99,7 +95,7 @@ impl Signals {
     fn recv_blocking(&self) -> Result<Delivery, async_channel::RecvError> {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(error) = self.failure.try_recv() {
+            if let Some(error) = self.state.lifecycle.take_failure() {
                 return Ok(terminal(error));
             }
             match self.incoming.try_recv() {
@@ -133,7 +129,10 @@ fn terminal(message: String) -> Delivery {
 
 enum Payload {
     Encoded(Vec<u8>),
-    Render(Box<Outgoing<'static>>),
+    Render {
+        message: Box<Outgoing<'static>>,
+        empty_source_bytes: usize,
+    },
 }
 
 struct Frame {
@@ -147,9 +146,40 @@ struct RunningChild {
     package: Option<PinnedPackage>,
 }
 
+/// A transport can publish one terminal state. Until then even the hot
+/// reserve/read paths inspect it without taking a lock.
+#[derive(Default)]
+struct Lifecycle(OnceLock<Termination>);
+
+enum Termination {
+    Stopped,
+    Poisoned(Mutex<Option<String>>),
+}
+
+impl Lifecycle {
+    fn is_closed(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    fn terminate(&self, failure: Option<String>) -> bool {
+        let termination = match failure {
+            Some(error) => Termination::Poisoned(Mutex::new(Some(error))),
+            None => Termination::Stopped,
+        };
+        self.0.set(termination).is_ok()
+    }
+
+    fn take_failure(&self) -> Option<String> {
+        match self.0.get()? {
+            Termination::Stopped => None,
+            Termination::Poisoned(reason) => reason.lock().unwrap().take(),
+        }
+    }
+}
+
 struct State {
     child: Mutex<Option<RunningChild>>,
-    closed: AtomicBool,
+    lifecycle: Lifecycle,
     incoming: Arc<Budget>,
     outgoing: Arc<Budget>,
     local_outgoing: Arc<Budget>,
@@ -158,22 +188,18 @@ struct State {
     queued_messages: async_channel::Receiver<Delivery>,
     writer: async_channel::Sender<Frame>,
     queued_writes: async_channel::Receiver<Frame>,
-    failure: async_channel::Sender<String>,
 }
 
 impl State {
     fn stop(&self, failure: Option<String>) {
-        if self.closed.swap(true, Ordering::AcqRel) {
+        if !self.lifecycle.terminate(failure) {
             return;
         }
-        if let Some(failure) = failure {
-            // A separate one-slot control channel never competes with views.
-            let _ = self.failure.try_send(failure);
-        }
-        self.failure.close();
+        // Publish the terminal state before closing either queue or waking
+        // shared-budget waiters: the first failure is already observable.
         self.messages.close();
         self.writer.close();
-        self.incoming.close(&self.closed);
+        self.incoming.wake_stopped();
         while self.queued_messages.try_recv().is_ok() {}
         while self.queued_writes.try_recv().is_ok() {}
         let Some(RunningChild {
@@ -277,13 +303,12 @@ impl Process {
         let stderr = child.stderr.take().expect("piped stderr");
         let (messages, incoming) = async_channel::bounded(QUEUE_COUNT);
         let (writer, lines) = async_channel::bounded::<Frame>(QUEUE_COUNT);
-        let (failure, errors) = async_channel::bounded(1);
         let state = Arc::new(State {
             child: Mutex::new(Some(RunningChild {
                 process: child,
                 package,
             })),
-            closed: AtomicBool::new(false),
+            lifecycle: Lifecycle::default(),
             incoming: budgets.0,
             outgoing: budgets.1,
             local_outgoing: Budget::new(PER_PROCESS_COUNT, PER_PROCESS_BYTES),
@@ -291,7 +316,6 @@ impl Process {
             queued_messages: incoming.clone(),
             writer,
             queued_writes: lines.clone(),
-            failure,
         });
         let log = Arc::new(Mutex::new(VecDeque::new()));
         {
@@ -311,7 +335,7 @@ impl Process {
             thread::spawn(move || {
                 let mut stdout = BufReader::new(stdout);
                 loop {
-                    match io::read_frame(&mut stdout, &state.incoming, &state.closed, |bytes| {
+                    match io::read_frame(&mut stdout, &state.incoming, &state.lifecycle, |bytes| {
                         let line = String::from_utf8_lossy(bytes);
                         if line.trim().is_empty() {
                             return None;
@@ -337,7 +361,7 @@ impl Process {
                             }
                         }
                         Ok(None) => {
-                            if state.closed.load(Ordering::Acquire) {
+                            if state.lifecycle.is_closed() {
                                 return;
                             }
                             // Keep the normal exit ordered after all preceding messages.
@@ -353,7 +377,7 @@ impl Process {
                             return;
                         }
                         Err(error) => {
-                            if !state.closed.load(Ordering::Acquire) {
+                            if !state.lifecycle.is_closed() {
                                 state.stop(Some(format!("ошибка чтения расширения: {error:#}")));
                             }
                             return;
@@ -366,14 +390,24 @@ impl Process {
             let state = state.clone();
             thread::spawn(move || {
                 while let Ok(mut frame) = lines.recv_blocking() {
-                    if state.closed.load(Ordering::Acquire) {
+                    if state.lifecycle.is_closed() {
                         return;
                     }
                     let written = (|| -> Result<()> {
                         let bytes = match frame.payload {
                             Payload::Encoded(bytes) => bytes,
-                            Payload::Render(message) => {
-                                let size = io::encoded_size(&message)?;
+                            Payload::Render {
+                                message,
+                                empty_source_bytes,
+                            } => {
+                                let source = match message.as_ref() {
+                                    Outgoing::Render {
+                                        content: Some(content),
+                                        ..
+                                    } => Some(content.source.as_ref()),
+                                    _ => None,
+                                };
+                                let size = io::encoded_render_size(empty_source_bytes, source)?;
                                 let bytes = io::encode(&message, size)?;
                                 frame.shared.shrink(size);
                                 frame.local.shrink(size);
@@ -396,11 +430,7 @@ impl Process {
             Self {
                 state: state.clone(),
             },
-            Signals {
-                incoming,
-                failure: errors,
-                state,
-            },
+            Signals { incoming, state },
         ))
     }
 
@@ -438,7 +468,7 @@ impl Process {
             let source = content
                 .as_mut()
                 .map(|content| std::mem::replace(&mut content.source, "".into()));
-            let estimate = io::encoded_size(&message)?;
+            let empty_source_bytes = io::encoded_size(&message)?;
             let raw = source.as_ref().map_or(0, |source| source.len());
             if let Outgoing::Render {
                 content: Some(content),
@@ -452,12 +482,15 @@ impl Process {
                 "исходник расширения превышает лимит 16 МиБ"
             );
             // Each source byte can expand to at most one six-byte JSON escape.
-            let reserved = estimate
+            let reserved = empty_source_bytes
                 .saturating_add(raw.saturating_mul(6))
                 .min(io::MAX_FRAME + 1);
             let (shared, local) = self.reserve(reserved, CONTROL_HEADROOM_COUNT)?;
             self.enqueue(Frame {
-                payload: Payload::Render(Box::new(message)),
+                payload: Payload::Render {
+                    message: Box::new(message),
+                    empty_source_bytes,
+                },
                 shared,
                 local,
             })
@@ -469,13 +502,13 @@ impl Process {
         let space = CONTROL_HEADROOM_BYTES * count / CONTROL_HEADROOM_COUNT;
         let local = self.state.local_outgoing.try_reserve_with_headroom(
             bytes,
-            &self.state.closed,
+            &self.state.lifecycle,
             count,
             space,
         )?;
         let shared = self.state.outgoing.try_reserve_with_headroom(
             bytes,
-            &self.state.closed,
+            &self.state.lifecycle,
             count,
             space,
         )?;

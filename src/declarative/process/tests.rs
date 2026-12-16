@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::*;
 use crate::declarative::manifest::{Manifest, Surfaces};
 use crate::declarative::protocol::HostEventKind;
@@ -220,9 +222,9 @@ fn action(sequence: u64, bytes: usize) -> Outgoing<'static> {
 fn read_frame_bytes(
     reader: &mut impl std::io::BufRead,
     incoming: &Arc<Budget>,
-    closed: &AtomicBool,
+    lifecycle: &Lifecycle,
 ) -> Result<Option<(Vec<u8>, Permit)>> {
-    io::read_frame(reader, incoming, closed, <[u8]>::to_vec)
+    io::read_frame(reader, incoming, lifecycle, <[u8]>::to_vec)
 }
 
 #[test]
@@ -231,10 +233,10 @@ fn framing_borrows_a_contiguous_line_and_keeps_its_permit() {
 
     let source = b"{}\r\n[]";
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
-    let closed = AtomicBool::new(false);
+    let lifecycle = Lifecycle::default();
     let mut reader = BufReader::new(source.as_slice());
     let start = reader.fill_buf().unwrap().as_ptr();
-    let ((), permit) = io::read_frame(&mut reader, &incoming, &closed, |bytes| {
+    let ((), permit) = io::read_frame(&mut reader, &incoming, &lifecycle, |bytes| {
         assert_eq!(bytes.as_ptr(), start);
         assert_eq!(bytes, b"{}\r");
         assert_eq!(incoming.usage(), (1, 4));
@@ -251,9 +253,9 @@ fn framing_borrows_a_contiguous_line_and_keeps_its_permit() {
 fn framing_reassembles_utf8_json_across_single_byte_chunks() {
     let source = "{\"type\":\"clipboard\",\"text\":\"кофе ☕😀\\nготово\"}\n";
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
-    let closed = AtomicBool::new(false);
+    let lifecycle = Lifecycle::default();
     let mut reader = BufReader::with_capacity(1, source.as_bytes());
-    let (bytes, permit) = read_frame_bytes(&mut reader, &incoming, &closed)
+    let (bytes, permit) = read_frame_bytes(&mut reader, &incoming, &lifecycle)
         .unwrap()
         .unwrap();
     assert_eq!(incoming.usage(), (1, source.len()));
@@ -265,7 +267,7 @@ fn framing_reassembles_utf8_json_across_single_byte_chunks() {
     drop((bytes, permit));
     assert_eq!(incoming.usage(), (0, 0));
     assert!(
-        read_frame_bytes(&mut reader, &incoming, &closed)
+        read_frame_bytes(&mut reader, &incoming, &lifecycle)
             .unwrap()
             .is_none()
     );
@@ -276,9 +278,9 @@ fn framing_reassembles_utf8_json_across_single_byte_chunks() {
 fn framing_accepts_a_complete_final_json_message_without_line_feed() {
     let source = br#"{"type":"clipboard","text":"last message"}"#;
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
-    let closed = AtomicBool::new(false);
+    let lifecycle = Lifecycle::default();
     let mut reader = BufReader::with_capacity(3, source.as_slice());
-    let (bytes, permit) = read_frame_bytes(&mut reader, &incoming, &closed)
+    let (bytes, permit) = read_frame_bytes(&mut reader, &incoming, &lifecycle)
         .unwrap()
         .unwrap();
     assert_eq!(incoming.usage(), (1, source.len()));
@@ -289,7 +291,7 @@ fn framing_accepts_a_complete_final_json_message_without_line_feed() {
     ));
     drop((bytes, permit));
     assert!(
-        read_frame_bytes(&mut reader, &incoming, &closed)
+        read_frame_bytes(&mut reader, &incoming, &lifecycle)
             .unwrap()
             .is_none()
     );
@@ -299,7 +301,7 @@ fn framing_accepts_a_complete_final_json_message_without_line_feed() {
 #[test]
 fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
-    let closed = AtomicBool::new(false);
+    let lifecycle = Lifecycle::default();
     for extra in [0, 1] {
         let mut source = br#"{"type":"clipboard","text":""#.to_vec();
         source.resize(io::MAX_FRAME + extra - 2, b'x');
@@ -308,7 +310,7 @@ fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
         // Odd-sized chunks exercise the byte boundary independently from
         // both the frame limit and BufReader's ordinary power-of-two size.
         let mut reader = BufReader::with_capacity(8191, source.as_slice());
-        let result = read_frame_bytes(&mut reader, &incoming, &closed);
+        let result = read_frame_bytes(&mut reader, &incoming, &lifecycle);
         if extra == 0 {
             let (bytes, permit) = result.unwrap().unwrap();
             assert_eq!(bytes.len(), io::MAX_FRAME);
@@ -316,7 +318,7 @@ fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
             assert!(bytes.ends_with(b"\"}"));
             drop((bytes, permit));
             assert!(
-                read_frame_bytes(&mut reader, &incoming, &closed)
+                read_frame_bytes(&mut reader, &incoming, &lifecycle)
                     .unwrap()
                     .is_none()
             );
@@ -333,16 +335,17 @@ fn framing_accepts_exact_byte_limit_plus_newline_and_releases_rejected_frame() {
 #[test]
 fn framing_closed_transport_still_reports_empty_eof_before_reserving() {
     let incoming = Budget::new(QUEUE_COUNT, INCOMING_BYTES);
-    let closed = AtomicBool::new(true);
+    let lifecycle = Lifecycle::default();
+    assert!(lifecycle.terminate(None));
     let mut empty = std::io::Cursor::new(b"");
     assert!(
-        read_frame_bytes(&mut empty, &incoming, &closed)
+        read_frame_bytes(&mut empty, &incoming, &lifecycle)
             .unwrap()
             .is_none()
     );
 
     let mut frame = std::io::Cursor::new(b"{}\n");
-    let Err(error) = read_frame_bytes(&mut frame, &incoming, &closed) else {
+    let Err(error) = read_frame_bytes(&mut frame, &incoming, &lifecycle) else {
         panic!("closed transport must reject a nonempty frame");
     };
     assert_eq!(error.to_string(), "транспорт расширения закрыт");
@@ -422,8 +425,8 @@ fn blocked_writer_rejects_overflow_without_stopping_the_process() {
         started.elapsed() < Duration::from_secs(1),
         "UI must not wait for the pipe"
     );
-    assert!(signals.failure.is_empty());
-    assert!(!process.state.closed.load(Ordering::Acquire));
+    assert!(signals.state.lifecycle.take_failure().is_none());
+    assert!(!process.state.lifecycle.is_closed());
     drop((process, signals));
     wait_for(|| child_gone(child));
     wait_for(|| limits.1.usage() == (0, 0));
@@ -473,7 +476,7 @@ fn write_failure_is_reported_even_with_stdout_backpressured() {
     let child = pid(&process);
     wait_for(|| signals.incoming.len() == 1);
     process.send(&action(1, 64 * 1024)).unwrap();
-    wait_for(|| process.state.closed.load(Ordering::Acquire));
+    wait_for(|| process.state.lifecycle.is_closed());
     assert!(matches!(next(&signals), Signal::Exited(text) if text.contains("записи")));
     wait_for(|| child_gone(child));
     wait_for(|| limits.0.usage() == (0, 0) && limits.1.usage() == (0, 0));
@@ -562,4 +565,196 @@ fn exchanges_lines_and_reports_the_exit() {
         panic!("exit expected");
     };
     assert!(text.ends_with("bye"), "{text}");
+}
+
+#[test]
+fn priority_shutdown_wakes_pending_receive_and_reports_only_the_first_failure() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct WakeCount(std::sync::atomic::AtomicUsize);
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let (process, signals) =
+        Process::spawn_with_budgets(&fixture("import time; time.sleep(30)"), budgets(2)).unwrap();
+    let child = pid(&process);
+    let count = Arc::new(WakeCount(std::sync::atomic::AtomicUsize::new(0)));
+    let waker = Waker::from(count.clone());
+    let mut context = Context::from_waker(&waker);
+    let mut pending = std::pin::pin!(signals.recv());
+    assert!(pending.as_mut().poll(&mut context).is_pending());
+
+    process.state.stop(Some("first fixture failure".into()));
+    process.state.stop(Some("second fixture failure".into()));
+    assert!(count.0.load(Ordering::Relaxed) > 0);
+    let Poll::Ready(Ok(delivery)) = pending.as_mut().poll(&mut context) else {
+        panic!("the pending operation must wake for the first failure");
+    };
+    delivery.with_signal(|signal| {
+        assert!(matches!(signal, Signal::Exited(text) if text == "first fixture failure"))
+    });
+    assert!(signals.recv_blocking().is_err());
+    wait_for(|| child_gone(child));
+}
+
+fn render_fixture(source: Option<&str>, seed: usize) -> Outgoing<'static> {
+    use super::super::protocol::{Content, SurfaceKind};
+    let content = source.map(|source| {
+        Content {
+            language: "fence\n🧪".into(),
+            source: source.into(),
+            context: Arc::new(serde_json::json!({
+                "nested": {"source": "\u{0000}\n🧪", "seed": seed},
+                "unicode": "\t\u{2028}"
+            })),
+            source_revision: (seed % 2 == 0).then_some(seed as u64),
+        }
+        .for_render(serde_json::json!({"font":"λ", "colors":["#aabbcc","\""]}))
+    });
+    Outgoing::Render {
+        context: format!("context_{seed}\r"),
+        view: format!("view_{seed}"),
+        surface: if seed % 2 == 0 {
+            SurfaceKind::Content
+        } else {
+            SurfaceKind::Preview
+        },
+        hidden: seed % 3 == 0,
+        content,
+        argument: (seed % 5 == 0).then(|| "escaped \"argument\n".into()),
+        session_dir: (seed % 7 == 0).then(|| "/synthetic".into()),
+        render_request_id: (seed % 4 == 0).then(|| format!("request-{seed}")),
+    }
+}
+
+#[test]
+fn deferred_render_keeps_the_exact_frame_and_order() {
+    let script = "import json,sys\nfor frame in sys.stdin.buffer:\n print(json.dumps({'type':'clipboard','text':frame.decode()}),flush=True)";
+    let (process, signals) = Process::spawn_with_budgets(&fixture(script), budgets(128)).unwrap();
+    let mut expected = Vec::new();
+    for seed in 0..16 {
+        let source = (seed % 3 != 0).then_some("\0\\\n\r\tα🧪\u{2028}");
+        let message = render_fixture(source, seed);
+        expected.push(io::encode(&message, io::encoded_size(&message).unwrap()).unwrap());
+        process.send_render(message).unwrap();
+    }
+    for bytes in expected {
+        assert!(
+            matches!(next(&signals), Signal::Message(Incoming::Clipboard { text }) if text.as_bytes() == bytes)
+        );
+    }
+    wait_for(|| process.state.local_outgoing.usage() == (0, 0));
+}
+
+#[test]
+fn oversized_escaped_render_fails_in_writer_and_returns_both_reservations() {
+    let limits = budgets(4);
+    let (process, signals) = Process::spawn_with_budgets(
+        &fixture("import sys\nfor frame in sys.stdin.buffer: pass"),
+        limits.clone(),
+    )
+    .unwrap();
+    let source = "\0".repeat(io::MAX_FRAME / 6 + 1);
+    let message = render_fixture(Some(&source), 0);
+    assert!(io::encoded_size(&message).is_err());
+    // The admission policy reserves encoded headroom but only rejects source
+    // above the raw limit synchronously; the writer must report the failure.
+    process.send_render(message).unwrap();
+    assert!(matches!(next(&signals), Signal::Exited(text)
+        if text == "ошибка записи расширению: не удалось измерить сообщение расширения"));
+    wait_for(|| process.state.local_outgoing.usage() == (0, 0) && limits.1.usage() == (0, 0));
+}
+
+#[test]
+fn measured_envelope_plus_source_matches_the_old_full_frame_boundary() {
+    let alphabet: Vec<char> = (0..=31)
+        .map(|byte| char::from_u32(byte).unwrap())
+        .chain(['"', '\\', 'ж', '🎛', '\u{2028}', '\u{10ffff}'])
+        .collect();
+    for seed in 0..1_024 {
+        let source: String = (0..seed % 103)
+            .map(|offset| alphabet[(offset + 11 * seed) % alphabet.len()])
+            .collect();
+        let source = (seed % 5 != 0).then_some(source.as_str());
+        let metadata = io::encoded_size(&render_fixture(source.map(|_| ""), seed)).unwrap();
+        let expected = io::encoded_size(&render_fixture(source, seed)).unwrap();
+        assert_eq!(io::encoded_render_size(metadata, source).unwrap(), expected);
+    }
+
+    let metadata = io::encoded_size(&render_fixture(Some(""), 0)).unwrap();
+    let source_room = io::MAX_FRAME + 1 - metadata;
+    for room in [source_room - 1, source_room, source_room + 1] {
+        let source = "\0".repeat(room / 6) + &"x".repeat(room % 6);
+        let message = render_fixture(Some(&source), 0);
+        let result = |size: Result<usize>| size.map_err(|error| format!("{error:#}"));
+        assert_eq!(
+            result(io::encoded_render_size(metadata, Some(&source))),
+            result(io::encoded_size(&message)),
+        );
+    }
+}
+
+#[test]
+fn concurrent_termination_has_one_winner_and_consumes_its_reason_once() {
+    use std::sync::Barrier;
+    for choice in 0..96 {
+        let lifecycle = Arc::new(Lifecycle::default());
+        let start = Arc::new(Barrier::new(3));
+        let reasons = [
+            (choice % 3 != 0).then_some("first fixture failure"),
+            (choice % 3 != 1).then_some("second fixture failure"),
+        ];
+        assert!(!lifecycle.is_closed());
+        assert!(lifecycle.take_failure().is_none());
+        let workers = reasons.map(|reason| {
+            let lifecycle = lifecycle.clone();
+            let start = start.clone();
+            thread::spawn(move || {
+                start.wait();
+                lifecycle.terminate(reason.map(str::to_owned))
+            })
+        });
+        start.wait();
+        let [first, second] = workers.map(|worker| worker.join().unwrap());
+        assert_ne!(first, second);
+        assert!(lifecycle.is_closed());
+        let expected = if first { reasons[0] } else { reasons[1] };
+        assert_eq!(lifecycle.take_failure().as_deref(), expected);
+        assert!(lifecycle.take_failure().is_none());
+        assert!(!lifecycle.terminate(Some("too late".into())));
+        assert!(lifecycle.is_closed());
+        assert!(lifecycle.take_failure().is_none());
+    }
+}
+
+#[test]
+fn terminal_publication_wakes_a_budget_waiter_before_the_last_permit_drops() {
+    let budget = Budget::new(1, 8);
+    let lifecycle = Arc::new(Lifecycle::default());
+    let permit = budget.reserve(8, &lifecycle).unwrap();
+    let (finished, completion) = std::sync::mpsc::channel();
+    let worker = thread::spawn({
+        let budget = budget.clone();
+        let lifecycle = lifecycle.clone();
+        move || {
+            let error = match budget.reserve(1, &lifecycle) {
+                Err(error) => error,
+                Ok(_) => panic!("unexpected admission"),
+            };
+            finished.send(error.to_string()).unwrap();
+        }
+    });
+    wait_for(|| budget.waiters() == 1);
+    assert!(lifecycle.terminate(None));
+    budget.wake_stopped();
+    assert_eq!(
+        completion.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "транспорт расширения закрыт",
+    );
+    worker.join().unwrap();
+    assert_eq!(budget.usage(), (1, 8));
+    drop(permit);
+    assert_eq!(budget.usage(), (0, 0));
 }

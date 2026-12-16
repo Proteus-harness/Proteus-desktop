@@ -10,8 +10,9 @@ use gpui_kit::*;
 
 use super::widgets::changed_dot;
 use super::{LoadState, SettingsView};
-use crate::settings::catalog::{PageId, area_labels, page_text};
-use crate::ui::extensions;
+use crate::declarative::manifest::Installed;
+use crate::settings::catalog::{PageId, changed_pages, page_labels, page_text};
+use crate::ui::extensions::SettingsSurface;
 use crate::ui::fade::{caption, faded};
 use crate::ui::floor::floor;
 use crate::ui::kit;
@@ -20,7 +21,12 @@ use crate::ui::motion::{Spinner, late_in, switch_in};
 use crate::ui::prefs;
 
 impl SettingsView {
-    pub(super) fn render_frame(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_frame(
+        &self,
+        extension: Option<&'static Installed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.page.is_agent() {
             match &self.state {
                 LoadState::Unavailable => {
@@ -83,10 +89,8 @@ impl SettingsView {
             }
         }
         if let PageId::Extension(id) = &self.page
-            && extensions::is_enabled(id, cx)
-            && extensions::find(id)
-                .is_some_and(|entry| !crate::ui::extensions::page_embedded(entry))
-            && let Some((_, page)) = &self.extension_view
+            && let Some((SettingsSurface::FullPage, owner, page)) = &self.extension_view
+            && *owner == id
         {
             return self
                 .page_keys(
@@ -106,7 +110,7 @@ impl SettingsView {
                                 .px(page_gutter())
                                 .pt_8()
                                 .pb_10()
-                                .child(page_column(cx).h_full().min_h_0().child(page.view.clone())),
+                                .child(page_column(cx).h_full().min_h_0().child(page.clone())),
                         ),
                 )
                 .into_any_element();
@@ -135,13 +139,10 @@ impl SettingsView {
             PageId::Shortcuts => self.shortcuts_page(cx),
             PageId::Phone => self.phone_page(cx),
             PageId::Extensions => self.extensions_page(cx),
-            PageId::Extension(id) => self.extension_page(id, cx),
+            PageId::Extension(id) => self.extension_page(id, extension, cx),
         };
-        let (entry, switch) = match &self.page {
-            PageId::Extension(id) => (extensions::find(id), self.extension_switch(id, cx)),
-            _ => (None, None),
-        };
-        let (title, description) = entry.map_or_else(
+        let switch = extension.map(|entry| self.extension_switch(entry, cx));
+        let (title, description) = extension.map_or_else(
             || page_text(snapshot, &self.page),
             |entry| {
                 (
@@ -301,7 +302,7 @@ impl SettingsView {
                 feedback.text.to_string(),
                 crate::ui::theme::danger_text(theme),
             )
-        } else if let Some(conflict) = &self.catalog_conflict {
+        } else if let Some(conflict) = &self.profile_conflict {
             (conflict.to_string(), crate::ui::theme::danger_text(theme))
         } else if *errors {
             (
@@ -310,7 +311,7 @@ impl SettingsView {
             )
         } else if dirty {
             let areas = snapshot
-                .map(|snapshot| area_labels(snapshot, &self.draft.areas(&self.baseline)))
+                .map(|snapshot| page_labels(snapshot, changed_pages(&self.draft, &self.baseline)))
                 .unwrap_or_default();
             (
                 format!("Не сохранено: {}", areas.join(", ")),

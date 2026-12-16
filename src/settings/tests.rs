@@ -11,10 +11,9 @@ use serde_json::json;
 use super::addons::{mcp_servers, package_contents, package_state, skills, tool_server};
 use super::catalog::{
     CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PackState, PageId, TOOL_SLOT,
-    area_labels, area_page, builtin_page_groups, missing_tools, module_info, ordered_page_slots,
-    pack_summary, page_title, slot_page, slot_title, tool_pack,
+    builtin_page_groups, changed_pages, missing_tools, module_info, ordered_page_slots,
+    pack_summary, page_labels, page_title, slot_page, slot_title, tool_pack,
 };
-use super::draft::Area;
 use super::{Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text};
 
 mod connections;
@@ -110,12 +109,12 @@ fn changes_send_only_changed_sections() {
     assert!(request.tools_enabled.is_none());
     assert!(request.permission_mode.is_some());
     assert_eq!(
-        draft.areas(&baseline),
+        changed_pages(&draft, &baseline).collect::<Vec<_>>(),
         [
-            Area::Mode,
-            Area::Hooks,
-            Area::Slot("context".into()),
-            Area::Slot("workflow".into())
+            PageId::Modes,
+            PageId::Hooks,
+            PageId::Slot("context".into()),
+            PageId::Slot("workflow".into())
         ]
     );
 
@@ -186,6 +185,36 @@ fn tool(name: &str, runtime_managed: bool) -> ConfigBuilderTool {
 }
 
 #[test]
+fn modules_link_only_to_existing_editors_and_respect_their_drafts() {
+    use super::catalog::{export_page, export_selected};
+    use proteus_contracts::app_protocol::config_builder::ConfigBuilderPluginExport;
+
+    let export = ConfigBuilderPluginExport {
+        slot: "extra".into(),
+        id: "audit".into(),
+        active: true,
+        description: None,
+        config_schema: None,
+    };
+    let mut snapshot = ConfigBuilderSnapshot::default();
+    let mut draft = Draft::default();
+    assert!(export_selected(&snapshot, &draft, &export));
+    assert_eq!(export_page(&snapshot, "extra"), None);
+    // Providers share a section on the fixed Context page, not its editor.
+    assert_eq!(
+        export_page(&snapshot, CONTEXT_PROVIDER_SLOT),
+        Some(slot_page(CONTEXT_PROVIDER_SLOT))
+    );
+    snapshot.slots.push(slot("extra", 9, vec![]));
+    assert_eq!(export_page(&snapshot, "extra"), Some(slot_page("extra")));
+    assert!(!export_selected(&snapshot, &draft, &export));
+    draft.set_module("extra", "audit");
+    assert!(export_selected(&snapshot, &draft, &export));
+    draft.set_module("extra", "other");
+    assert!(!export_selected(&snapshot, &draft, &export));
+}
+
+#[test]
 fn pages_cover_known_slots_and_append_unknown_ones() {
     let trigger = ConfigField::new("trigger", "Порог", "", ConfigValueSchema::integer(1));
     let mut later = slot("later", 9, Vec::new());
@@ -230,7 +259,6 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
         .extend([slot_page("earlier"), slot_page("later")]);
     assert_eq!(builtin_page_groups(Some(&snapshot)), expected);
     assert_eq!(slot_page(POLICY_SLOT), PageId::Modes);
-    assert_eq!(area_page(&Area::Mode), PageId::Modes);
     assert!(!PageId::Configurations.is_agent());
     assert!(!pages.contains(&PageId::Configurations));
     assert_eq!(
@@ -294,20 +322,20 @@ fn navigation_keeps_extensions_in_the_client_group() {
 
 #[test]
 fn unsaved_changes_use_the_visible_page_names_once_per_page() {
-    let areas = [
-        Area::Mode,
-        Area::Modes,
-        Area::Slot(POLICY_SLOT.into()),
-        Area::Slot(MODEL_SLOT.into()),
-        Area::Models,
-        Area::Tools,
-        Area::Slot(TOOL_SLOT.into()),
-        Area::Hooks,
-        Area::Slot(HOOK_SLOT.into()),
-        Area::Slot(CONTEXT_PROVIDER_SLOT.into()),
+    let pages = [
+        PageId::Modes,
+        PageId::Modes,
+        slot_page(POLICY_SLOT),
+        slot_page(MODEL_SLOT),
+        PageId::Models,
+        PageId::Tools,
+        slot_page(TOOL_SLOT),
+        PageId::Hooks,
+        slot_page(HOOK_SLOT),
+        slot_page(CONTEXT_PROVIDER_SLOT),
     ];
     assert_eq!(
-        area_labels(&ConfigBuilderSnapshot::default(), &areas),
+        page_labels(&ConfigBuilderSnapshot::default(), pages),
         [
             "Режимы и разрешения",
             "Провайдеры",
@@ -335,8 +363,8 @@ fn hook_enable_disable_preserves_order_and_areas_follow_edits() {
     );
     draft.set_tool("grep", true);
     assert_eq!(
-        draft.areas(&baseline),
-        [Area::Tools, Area::Hooks, Area::Slot("model".into())]
+        changed_pages(&draft, &baseline).collect::<Vec<_>>(),
+        [PageId::Tools, PageId::Hooks, PageId::Providers]
     );
 }
 
@@ -448,8 +476,8 @@ fn addon_switches_stay_sets_and_mark_their_pages() {
     draft.set_package(Path::new("pkg"), false);
     assert!(draft.mcp_enabled("db") && !draft.mcp_enabled("team:x"));
     assert_eq!(
-        draft.areas(&baseline),
-        [Area::Mcp, Area::Skills, Area::Packages]
+        changed_pages(&draft, &baseline).collect::<Vec<_>>(),
+        [PageId::Mcp, PageId::Skills, PageId::Packages]
     );
 }
 
@@ -563,9 +591,15 @@ fn nested_values_create_and_prune_their_objects() {
 
 #[test]
 fn tool_edits_and_pack_parameters_share_the_tools_page() {
-    assert_eq!(area_page(&Area::Tools), PageId::Tools);
-    assert_eq!(slot_page("tool"), PageId::Tools);
-    assert_eq!(area_page(&Area::Slot("tool".into())), PageId::Tools);
+    let baseline = Draft::default();
+    let mut draft = baseline.clone();
+    draft.set_tool("sample", true);
+    draft.set_value(&FieldPath::new("tool", "sample-pack", "limit"), Some(json!(2)));
+    let snapshot = ConfigBuilderSnapshot::default();
+    assert_eq!(
+        page_labels(&snapshot, changed_pages(&draft, &baseline)),
+        ["Инструменты"]
+    );
 }
 
 #[test]

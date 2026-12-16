@@ -69,24 +69,31 @@ pub enum CatalogEvent {
     ThreadDeleted { id: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaKind {
+    Text,
+    Reasoning,
+    ToolOutput,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delta {
+    pub kind: DeltaKind,
+    pub id: String,
+    pub turn_id: String,
+    pub text: String,
+}
+
+impl Delta {
+    pub(crate) fn key(&self) -> (DeltaKind, &str, &str) {
+        (self.kind, &self.turn_id, &self.id)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     ItemUpsert(Item),
-    TextDelta {
-        id: String,
-        turn_id: String,
-        delta: String,
-    },
-    ReasoningDelta {
-        id: String,
-        turn_id: String,
-        delta: String,
-    },
-    ToolOutputDelta {
-        id: String,
-        turn_id: String,
-        delta: String,
-    },
+    Delta(Delta),
     TurnStarted {
         id: String,
     },

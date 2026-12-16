@@ -10,12 +10,11 @@ use serde_json::Value;
 
 use super::SettingsView;
 use super::widgets::{
-    Fit, MenuOption, Tone, changed_dot, chip, described, field_row, hashed_id, reset_mark,
-    select_menu,
+    MenuOption, Tone, changed_dot, chip, described, hashed_id, reset_mark, select_menu,
 };
 use crate::settings::catalog::module_info;
 use crate::settings::{FieldKind, FieldPath, TextFormat, choice_title, field_kind};
-use crate::ui::kit;
+use crate::ui::kit::{self, RowFit};
 
 #[cfg(test)]
 #[path = "audit_tests/field_edits.rs"]
@@ -141,13 +140,13 @@ impl SettingsView {
             FieldKind::Text(TextFormat::Integer { .. } | TextFormat::Number | TextFormat::Value)
         );
         let fit = match kind {
-            FieldKind::MultiChoice(_) => Fit::Below,
-            FieldKind::Text(format) if format.is_multiline() => Fit::Below,
-            FieldKind::Text(_) if !short => Fit::Fill,
-            _ => Fit::Fixed,
+            FieldKind::MultiChoice(_) => RowFit::Below,
+            FieldKind::Text(format) if format.is_multiline() => RowFit::Below,
+            FieldKind::Text(_) if !short => RowFit::Fill,
+            _ => RowFit::Fixed,
         };
-        let vertical = matches!(fit, Fit::Below);
-        let stretch = !matches!(fit, Fit::Fixed);
+        let vertical = matches!(fit, RowFit::Below);
+        let stretch = !matches!(fit, RowFit::Fixed);
         let control = if kind.is_tag_list() {
             self.string_tags(path, field, cx)
         } else {
@@ -234,7 +233,7 @@ impl SettingsView {
             .when(changed, |title| title.child(changed_dot(cx)));
         self.spotted(
             &super::spot::field(path),
-            super::reveal::cell(cx).child(field_row(title, control, fit)),
+            super::reveal::cell(cx).child(kit::settings_row(title, control, fit)),
             cx,
         )
     }

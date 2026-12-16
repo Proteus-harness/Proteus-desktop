@@ -1,4 +1,4 @@
-//! A full-size surface that fades in and moves a short distance as one unit.
+//! Popup motion reserves full layout from the first frame, even before it is visible.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -10,13 +10,43 @@ const TRAVEL: Pixels = px(6.);
 pub(super) struct Appearance {
     id: ElementId,
     progress: f32,
-    position: Rc<Cell<Option<ResolvedPosition>>>,
-    fallback: Placement,
+    movement: Movement,
     child: AnyElement,
 }
 
+/// The edge attached to a popup's control. Anchor chooses the actual side
+/// after positioning/flipping, so an upward popup uncovers from its bottom.
+#[derive(Clone, Copy)]
+pub(super) enum PopupOrigin {
+    Bottom,
+    Anchor(Bounds<Pixels>),
+}
+
+enum Movement {
+    Reveal(PopupOrigin),
+    Float(Rc<Cell<Option<ResolvedPosition>>>, Placement),
+}
+
 impl Appearance {
-    pub(super) fn popup(
+    pub(super) fn reveal(
+        id: impl Into<ElementId>,
+        progress: f32,
+        origin: PopupOrigin,
+        child: AnyElement,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            progress: if progress < 1. {
+                progress.clamp(0., 1.)
+            } else {
+                1.
+            },
+            movement: Movement::Reveal(origin),
+            child,
+        }
+    }
+
+    pub(super) fn floating(
         id: impl Into<ElementId>,
         progress: f32,
         child: impl IntoElement + Styled,
@@ -32,26 +62,47 @@ impl Appearance {
         Self {
             id: id.into(),
             progress,
-            position,
-            fallback,
+            movement: Movement::Float(position, fallback),
             child: child.into_any_element(),
         }
     }
+}
 
-    fn offset(&self) -> Point<Pixels> {
-        let travel = TRAVEL * (1. - self.progress);
-        let placement = self
-            .position
-            .get()
-            .and_then(|resolved| resolved.placement)
-            .unwrap_or(self.fallback);
-        match placement {
-            Placement::Top => point(px(0.), -travel),
-            Placement::Bottom => point(px(0.), travel),
-            Placement::Left => point(-travel, px(0.)),
-            Placement::Right => point(travel, px(0.)),
-        }
+fn float_offset(
+    progress: f32,
+    position: Option<ResolvedPosition>,
+    fallback: Placement,
+) -> Point<Pixels> {
+    let travel = TRAVEL * (1. - progress);
+    match position
+        .and_then(|resolved| resolved.placement)
+        .unwrap_or(fallback)
+    {
+        Placement::Top => point(px(0.), -travel),
+        Placement::Bottom => point(px(0.), travel),
+        Placement::Left => point(-travel, px(0.)),
+        Placement::Right => point(travel, px(0.)),
     }
+}
+
+fn reveal_mask(
+    origin: PopupOrigin,
+    progress: f32,
+    mut bounds: Bounds<Pixels>,
+) -> Option<ContentMask<Pixels>> {
+    if progress >= 1. {
+        return None;
+    }
+    let from_bottom = match origin {
+        PopupOrigin::Bottom => true,
+        PopupOrigin::Anchor(anchor) => bounds.center().y < anchor.center().y,
+    };
+    let height = bounds.size.height * progress;
+    if from_bottom {
+        bounds.origin.y += bounds.size.height - height;
+    }
+    bounds.size.height = height;
+    Some(ContentMask { bounds })
 }
 
 impl Element for Appearance {
@@ -80,14 +131,23 @@ impl Element for Appearance {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.progress > 0. {
-            // GPUI records shifted child bounds for paint and hit-testing.
-            window.with_element_offset(self.offset(), |window| self.child.prepaint(window, cx));
+        match &self.movement {
+            Movement::Reveal(origin) => {
+                window.with_content_mask(reveal_mask(*origin, self.progress, bounds), |window| {
+                    self.child.prepaint(window, cx);
+                });
+            }
+            Movement::Float(position, fallback) if self.progress > 0. => {
+                // GPUI records shifted child bounds for paint and hit-testing.
+                let offset = float_offset(self.progress, position.get(), *fallback);
+                window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
+            }
+            Movement::Float(..) => {}
         }
     }
 
@@ -95,14 +155,20 @@ impl Element for Appearance {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.progress > 0. {
-            self.child.paint(window, cx);
+        match self.movement {
+            Movement::Reveal(origin) => {
+                window.with_content_mask(reveal_mask(origin, self.progress, bounds), |window| {
+                    self.child.paint(window, cx);
+                });
+            }
+            Movement::Float(..) if self.progress > 0. => self.child.paint(window, cx),
+            Movement::Float(..) => {}
         }
     }
 }
@@ -125,7 +191,7 @@ mod tests {
                 div()
                     .flex()
                     .flex_col()
-                    .child(Appearance::popup(
+                    .child(Appearance::floating(
                         "appearance",
                         progress,
                         div()
@@ -160,9 +226,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn popup_motion_follows_the_resolved_side() {
         let position = Rc::new(Cell::new(None));
-        let appearance =
-            Appearance::popup("popup", 0.5, div(), position.clone(), Placement::Bottom);
-        assert_eq!(appearance.offset(), point(px(0.), px(3.)));
+        let offset = || float_offset(0.5, position.get(), Placement::Bottom);
+        assert_eq!(offset(), point(px(0.), px(3.)));
         for (placement, offset) in [
             (Placement::Top, point(px(0.), px(-3.))),
             (Placement::Left, point(px(-3.), px(0.))),
@@ -172,7 +237,47 @@ mod tests {
                 bounds: Bounds::default(),
                 placement: Some(placement),
             }));
-            assert_eq!(appearance.offset(), offset);
+            assert_eq!(float_offset(0.5, position.get(), Placement::Bottom), offset);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn popup_reveals_from_its_control_after_placement_flips() {
+        let anchor = Bounds::new(point(px(20.), px(200.)), size(px(80.), px(24.)));
+        let origin = PopupOrigin::Anchor(anchor);
+        let below = Bounds::new(point(px(20.), px(228.)), size(px(200.), px(160.)));
+        assert_eq!(
+            reveal_mask(origin, 0.5, below).unwrap().bounds,
+            Bounds::new(point(px(20.), px(228.)), size(px(200.), px(80.)))
+        );
+        let above = Bounds::new(point(px(20.), px(36.)), size(px(200.), px(160.)));
+        assert_eq!(
+            reveal_mask(origin, 0.5, above).unwrap().bounds,
+            Bounds::new(point(px(20.), px(116.)), size(px(200.), px(80.)))
+        );
+        assert!(reveal_mask(origin, 1., above).is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn popup_clip_is_empty_at_zero_and_continuous_at_rest() {
+        let bounds = Bounds::new(point(px(20.), px(36.)), size(px(200.), px(160.)));
+        for origin in [
+            PopupOrigin::Anchor(Bounds::new(point(px(20.), px(0.)), size(px(80.), px(24.)))),
+            PopupOrigin::Bottom,
+        ] {
+            let popup = |progress| {
+                reveal_mask(origin, progress, bounds).map_or(bounds, |mask| mask.bounds)
+            };
+            assert_eq!(popup(0.).size.height, px(0.));
+            let almost = popup(0.999);
+            let settled = popup(1.);
+            assert_eq!(settled, bounds);
+            assert_eq!(almost.left(), bounds.left());
+            assert_eq!(almost.right(), bounds.right());
+            assert!(almost.top() >= bounds.top());
+            assert!(almost.bottom() <= bounds.bottom());
+            assert!((settled.top() - almost.top()).abs() < px(0.2));
+            assert!((settled.bottom() - almost.bottom()).abs() < px(0.2));
         }
     }
 }

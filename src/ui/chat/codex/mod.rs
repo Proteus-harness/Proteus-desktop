@@ -7,7 +7,7 @@ mod state;
 pub(super) use state::RunState;
 
 use super::{Chat, ChatEvent, ComposerExtras, Session};
-use crate::agents::codex::{Event, Item, ItemKind, Model, Opened, ThreadHandle};
+use crate::agents::codex::{DeltaKind, Event, Item, ItemKind, Model, Opened, ThreadHandle};
 use crate::transcript::{Change, Transcript};
 use gpui_kit::*;
 use serde_json::Value;
@@ -207,9 +207,7 @@ impl Chat {
         let mut settled = false;
         let mut rejected = None;
         let append_bound = match &event {
-            Event::TextDelta { delta, .. }
-            | Event::ReasoningDelta { delta, .. }
-            | Event::ToolOutputDelta { delta, .. } => Some(delta.len()),
+            Event::Delta(delta) => Some(delta.text.len()),
             _ => None,
         };
         let change = match event {
@@ -246,18 +244,13 @@ impl Chat {
                 }
                 self.session.transcript.external_upsert(item)
             }
-            Event::TextDelta { id, turn_id, delta } => self
-                .session
-                .transcript
-                .external_delta(turn_id, id, delta, false, false),
-            Event::ReasoningDelta { id, turn_id, delta } => self
-                .session
-                .transcript
-                .external_delta(turn_id, id, delta, true, false),
-            Event::ToolOutputDelta { id, turn_id, delta } => self
-                .session
-                .transcript
-                .external_delta(turn_id, id, delta, false, true),
+            Event::Delta(delta) => self.session.transcript.external_delta(
+                delta.turn_id,
+                delta.id,
+                delta.text,
+                delta.kind == DeltaKind::Reasoning,
+                delta.kind == DeltaKind::ToolOutput,
+            ),
             Event::TurnStarted { id } => {
                 state.started(id);
                 Change::None

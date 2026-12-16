@@ -56,17 +56,26 @@ impl CatalogCursor {
 
 impl CodexService {
     /// A project's newest main thread may be behind pages of newer children.
-    /// Stop at the first page with a main thread; never load thread histories.
-    pub(crate) fn list_until_main(&self, cwd: &Path) -> Result<Vec<Summary>, Error> {
+    /// Stop at the first page with an eligible root, not an archived or
+    /// deleting one. The caller owns the current UI availability policy.
+    pub(crate) fn list_until_main(
+        &self,
+        cwd: &Path,
+        available: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Summary>, Error> {
         let mut cursor = CatalogCursor::default();
         let mut summaries = Vec::new();
         while let Some(requested) = cursor.request(false) {
             let page = self.list(cwd, requested.as_deref())?;
             cursor.accept(requested.as_deref(), page.next_cursor)?;
-            let main = page
-                .data
-                .iter()
-                .any(|summary| summary.parent_thread_id.is_none());
+            let main = page.data.iter().enumerate().any(|(ix, summary)| {
+                summary.parent_thread_id.is_none()
+                    && summary.cwd == cwd
+                    && available(&summary.id)
+                    && !page.data[ix + 1..]
+                        .iter()
+                        .any(|later| later.id == summary.id)
+            });
             summaries.extend(page.data);
             if main {
                 break;

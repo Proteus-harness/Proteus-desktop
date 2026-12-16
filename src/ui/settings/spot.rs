@@ -33,6 +33,7 @@ pub(super) struct Destination {
     /// Disclosures that must be open before layout and scrolling.
     pub(super) open: Vec<String>,
     pub(super) spot: Option<String>,
+    mcp_row: Option<super::mcp_rows::Id>,
 }
 
 impl Destination {
@@ -42,6 +43,7 @@ impl Destination {
             provider: None,
             open: Vec::new(),
             spot: None,
+            mcp_row: None,
         }
     }
 
@@ -127,24 +129,23 @@ pub(super) fn skill(id: &str) -> String {
     format!("skill:{id}")
 }
 
-/// The server row is both the disclosure and the scroll target.
-pub(super) fn mcp(server: &str) -> String {
+/// The package row keeps a namespace distinct from editable profile rows.
+pub(super) fn package_mcp(server: &str) -> String {
     format!("mcp:{server}")
 }
 
-pub(super) fn mcp_target(server: &str) -> Destination {
-    let key = mcp(server);
-    Destination::new(PageId::Mcp)
-        .open(vec![key.clone()])
-        .spot(key)
-}
+impl Destination {
+    pub(super) fn package_mcp(server: &str) -> Self {
+        let key = package_mcp(server);
+        Self::new(PageId::Mcp).open(vec![key.clone()]).spot(key)
+    }
 
-pub(super) fn mcp_advanced(server: &str) -> String {
-    format!("mcp-advanced:{server}")
-}
-
-pub(super) fn mcp_field(server: &str, key: &str) -> String {
-    format!("mcp-field:{server:?}:{key}")
+    pub(super) fn profile_mcp(row: super::mcp_rows::Id) -> Self {
+        let key = row.key();
+        let mut target = Self::new(PageId::Mcp).open(vec![key.clone()]).spot(key);
+        target.mcp_row = Some(row);
+        target
+    }
 }
 
 pub(super) fn package(path: &std::path::Path) -> String {
@@ -169,6 +170,12 @@ fn strength(elapsed: Duration, animate: bool) -> f32 {
 
 impl SettingsView {
     pub(super) fn go_to(&mut self, hit: &Destination, window: &mut Window, cx: &mut Context<Self>) {
+        if hit
+            .mcp_row
+            .is_some_and(|row| self.mcp_rows.index(row).is_none())
+        {
+            return;
+        }
         // Unfolded without animation, so the row has its place at once.
         self.open.extend(hit.open.iter().cloned());
         if hit.page == PageId::Modules

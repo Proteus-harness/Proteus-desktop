@@ -1,8 +1,24 @@
-//! The window commands' keymap, rebuilt from the shortcut preferences.
+//! Keyboard presentation and the window commands' configurable keymap.
+use std::cell::Cell;
 
 use gpui_kit::*;
 
 use crate::shortcuts::{Command, Shortcuts};
+
+thread_local! {
+    static KEYBOARD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Any keystroke enables keyboard presentation until a pointer press.
+/// Pointer movement deliberately has no hook here. Return whether retained
+/// windows need redrawing; native focus and input routing are unchanged.
+pub(crate) fn keyboard_input(keyboard: bool) -> bool {
+    KEYBOARD.replace(keyboard) != keyboard
+}
+
+pub(crate) fn keyboard() -> bool {
+    KEYBOARD.get()
+}
 
 fn action(command: Command) -> Box<dyn Action> {
     macro_rules! box_actions {

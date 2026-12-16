@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn shared_document_reuses_only_the_complete_same_file_bytes() {
+    let patch = Arc::new(
+        "diff --git a/example.rs b/example.rs\r\n@@ -1 +1 @@\r\n-старое\r\n+новое".to_owned(),
+    );
+    let supplemental = FileInfo {
+        path: "supplemental".into(),
+        status: "modified".into(),
+        message: None,
+    };
+    let files = parse_shared(&patch, &[supplemental.clone()]);
+    assert_eq!(files, parse(&patch, &[supplemental]));
+    assert!(Arc::ptr_eq(files[0].patch.0.as_ref().unwrap(), &patch));
+    assert!(files[1].patch.is_empty());
+    assert_eq!(Arc::strong_count(&patch), 2);
+    let raw = patch.clone();
+    drop(patch);
+    assert_eq!(files[0].patch.as_str(), raw.as_str());
+}
+
+#[test]
+fn partial_file_does_not_keep_an_unrelated_document_alive() {
+    for patch in [
+        "diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+one\ndiff --git a/b b/b\n@@ -0,0 +1 @@\n+two\n",
+        "*** Begin Patch\n*** Update File: a\n+one\n*** End Patch\n",
+        "*** Update File: a\n+one\n*** End of File\n+two\n",
+        "\n\n*** Update File: a\n+one\n",
+        "",
+    ] {
+        let document = Arc::new(patch.to_owned());
+        let weak = Arc::downgrade(&document);
+        let files = parse_shared(&document, &[]);
+        assert_eq!(files, parse(patch, &[]), "{patch:?}");
+        assert_eq!(Arc::strong_count(&document), 1, "{patch:?}");
+        drop(document);
+        assert!(weak.upgrade().is_none(), "{patch:?}");
+        assert_eq!(files, parse(patch, &[]));
+    }
+}
+
+#[test]
 fn aligns_replacements_without_losing_unified_order() {
     let input = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -8,3 +8,4 @@ fn main()\n same\n-old\n+new\n+extra\n tail\n";
     let files = parse(input, &[]);

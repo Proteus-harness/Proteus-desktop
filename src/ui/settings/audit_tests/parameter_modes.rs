@@ -201,7 +201,8 @@ fn returning_to_group_reads_the_new_default_without_overwriting_a_draft() {
         view.page = PageId::Slot(CONTEXT_SLOT.into());
         view.prepare_editors(window, cx);
         assert_eq!(text(view, &limit, cx), "30");
-        let submitted = view.edit_revision;
+        let submitted = view.draft.clone();
+        let submitted_revision = view.edit_revision;
         let TextInput::Line(input) = &view.editors.fields[&other].input else {
             panic!("expected a numeric line");
         };
@@ -219,7 +220,11 @@ fn returning_to_group_reads_the_new_default_without_overwriting_a_draft() {
             cx,
         );
         view.page = PageId::Chat;
-        view.accept_save(snapshot(40), submitted);
+        view.accept_save(
+            snapshot(40),
+            submitted_revision,
+            ProfileChange::Save(&submitted),
+        );
         view.page = PageId::Slot(CONTEXT_SLOT.into());
         view.prepare_editors(window, cx);
         assert_eq!(text(view, &limit, cx), "40");

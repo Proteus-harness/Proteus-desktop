@@ -13,14 +13,24 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
+import zlib
 
 REPO = "Proteus-harness/Proteus-desktop"
 ARCH = "linux-x86_64"
 MAX_DOWNLOAD = 512 * 1024**2
+# All bundles are local files. Use GzipFile's bounded output buffer, not
+# r|gz's queue of fully inflated input blocks, even for sequential reads.
+BUNDLE_READ_MODE = "r:gz"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 PART = rf"(?:{NUMBER}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{PART}(?:\.{PART})*)?"
+# Shared by the standalone installer and Linux CLI archive assembler.
+TUI_EXECUTABLE = "bin/proteus-tui"
+CLI_EXECUTABLES = ("bin/proteus", TUI_EXECUTABLE)
+CLI_CONFIG = "share/configs/config.toml"
+RELEASE_RECORD = "share/release-sources.json"
+UPDATER = "share/install.py"
+CLI_ARCHIVE_REQUIRED = (*CLI_EXECUTABLES, CLI_CONFIG, UPDATER, RELEASE_RECORD)
 CLI_OMIT = ("proteus-native", "install-shortcut", "bin/proteus-native",
             "share/extensions", "share/icons")
 LAUNCHER = '''#!/bin/sh
@@ -40,6 +50,11 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def reports_version(output, expected):
+    """Compare the release field, excluding the optional build revision."""
+    return output.partition(" (")[0].split()[-1:] == [expected]
+
+
 def version_key(version):
     require(re.fullmatch(VERSION, version), f"Некорректная версия {version}")
     numbers, _, suffix = version.partition("-")
@@ -47,11 +62,15 @@ def version_key(version):
     return tuple(map(int, numbers.split("."))), not suffix, fields
 
 
-def asset_name(version, cli):
+def asset_name(version, cli, *, inventory=None):
+    # The original 0.2.0 release predates the separate CLI package.
+    # Resolve the same fallback when listing assets and reading SHA256SUMS.
+    if cli and version == "0.2.0" and inventory is not None:
+        cli = any("Proteus-cli-" in item for item in inventory)
     return f"Proteus{'-cli' if cli else ''}-{version}-{ARCH}.tar.gz"
 
 
-def latest(releases):
+def latest(releases, cli=False):
     versions = []
     for item in releases:
         tag = item["tag_name"]
@@ -59,19 +78,20 @@ def latest(releases):
             continue
         version = tag[1:]
         names = {asset["name"] for asset in item["assets"]}
-        if {asset_name(version, False), "SHA256SUMS"} <= names:
+        if {asset_name(version, cli, inventory=names), "SHA256SUMS"} <= names:
             versions.append(version)
     require(versions, "Не найден выпуск Proteus для Linux x86_64")
     return max(versions, key=version_key)
 
 
-class HttpsRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        require(newurl.startswith("https://"), "Ожидалось перенаправление HTTPS")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def fetch(url):
+    import urllib.request
+
+    class HttpsRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            require(newurl.startswith("https://"), "Ожидалось перенаправление HTTPS")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
     return urllib.request.build_opener(HttpsRedirect).open(url, timeout=45)
 
 
@@ -93,9 +113,7 @@ def checksum(sums, name):
 def download(directory, version, cli):
     base = f"https://github.com/{REPO}/releases/download/v{version}"
     sums = read_small(f"{base}/SHA256SUMS", 65536)
-    # The original 0.2.0 release predates the separate CLI package.
-    legacy_full = version == "0.2.0" and "Proteus-cli-" not in sums
-    name = asset_name(version, cli and not legacy_full)
+    name = asset_name(version, cli, inventory=sums.splitlines())
     digest = checksum(sums, name)
     print(f"Загрузка {name}", flush=True)
     archive = directory / name
@@ -112,7 +130,7 @@ def cli_member(relative):
 
 def bundle_members(archive):
     """Stream by TarInfo, never by name or link: earlier headers are not needed."""
-    # r|gz alone still caches every header on supported Python versions.
+    # tarfile still caches every header on supported Python versions.
     while (member := archive.next()) is not None:
         archive.members.clear()
         yield member
@@ -127,7 +145,7 @@ def unpack(archive, digest, target, cli):
         require(hashlib.file_digest(stream, "sha256").hexdigest() == digest,
                 f"Не совпала SHA-256 для {archive.name}")
         stream.seek(0)
-        with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+        with tarfile.open(fileobj=stream, mode=BUNDLE_READ_MODE) as tar:
             for member in bundle_members(tar):
                 parts = member.name.split("/")
                 total += member.size
@@ -146,25 +164,37 @@ def unpack(archive, digest, target, cli):
                 path.chmod(0o755 if member.mode & 0o111 else 0o644)
 
 
+def incomplete_desktop_helper(root):
+    # The user-facing command needs these before it can hand off to the GUI.
+    # Checking bin/proteus-native --version does not exercise the launcher.
+    for relative in ("share/system_proxy.py", "share/settings-migration.py"):
+        helper = root / relative
+        if not helper.is_file() or not helper.stat().st_size:
+            return relative
+    return None
+
+
 def validate(path, commands):
-    record = json.loads((path / "share/release-sources.json").read_text())
+    record = json.loads((path / RELEASE_RECORD).read_text())
     version = record["version"]
     require(version_key(version) >= version_key("0.2.0"), "Требуется Proteus 0.2.0 или новее")
     require(record["platform"]["os"] == "Linux" and record["platform"]["architecture"] == "x86_64",
             "Другая платформа в манифесте")
-    files = ["bin/proteus", "bin/proteus-tui"]
+    files = list(CLI_EXECUTABLES)
     if "proteus-native" in commands:
         files += ["proteus-native", "bin/proteus-native"]
+        if missing := incomplete_desktop_helper(path):
+            raise ValueError(f"Неполная поставка Desktop: отсутствует или пуст {missing}")
     for name in files:
         require((path / name).is_file() and os.access(path / name, os.X_OK),
                 f"Нет исполняемого файла {name}")
-    require((path / "share/configs/config.toml").is_file() and
+    require((path / CLI_CONFIG).is_file() and
             (path / "share/modules/model-pack/module.json").is_file(), "Неполная поставка Proteus")
-    subprocess.run([path / "bin/proteus-tui", "--version"], check=True,
+    subprocess.run([path / TUI_EXECUTABLE, "--version"], check=True,
                    stdout=subprocess.DEVNULL, timeout=20)
     for name in commands:
         output = subprocess.check_output([path / "bin" / name, "--version"], text=True, timeout=20)
-        require(output.partition(" (")[0].split()[-1:] == [version],
+        require(reports_version(output, version),
                 f"Версия {name} отличается от манифеста")
     return version
 
@@ -175,17 +205,44 @@ def seed_profiles(path):
     source = path / "share/configs"
     for item in source.rglob("*"):
         if item.is_file():
-            dest = config / item.relative_to(source)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if not os.path.lexists(dest):
-                # A new profile becomes visible only after all its bytes are written.
-                with tempfile.NamedTemporaryFile(dir=dest.parent) as temp:
-                    temp.write(item.read_bytes())
-                    temp.flush()
-                    try:
-                        os.link(temp.name, dest)
-                    except FileExistsError:
-                        pass
+            publish_profile(item, config / item.relative_to(source))
+
+
+def _publish_new_file(staged, dest):
+    """Atomically fill an empty name, including on Linux filesystems without hard links."""
+    import errno
+
+    try:
+        os.link(staged, dest)
+    except FileExistsError:
+        pass  # Another launch filled this slot; keep its complete file.
+    except OSError as error:
+        if sys.platform != "linux" or error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS):
+            raise
+        # This script is also distributed alone, without the checkout's build helpers.
+        try:
+            import ctypes
+            rename = ctypes.CDLL(None, use_errno=True).renameat2
+        except (ImportError, AttributeError):
+            raise error from None
+        at_fdcwd, no_replace = -100, 1
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        if rename(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(dest), no_replace):
+            code = ctypes.get_errno()
+            if code != errno.EEXIST:
+                raise OSError(code, os.strerror(code), staged, None, dest) from error
+
+
+def publish_profile(item, dest):
+    """Installer and launcher share the same no-replace write, after close succeeds."""
+    if os.path.lexists(dest):
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".seed-") as stage:
+        with tempfile.NamedTemporaryFile(dir=stage, delete=False) as temp, item.open("rb") as data:
+            shutil.copyfileobj(data, temp)
+        _publish_new_file(temp.name, dest)
 
 
 def menu_entry(root, prefix):
@@ -228,9 +285,62 @@ def snapshot(root, name):
     return path
 
 
-def activate(root, target, tmp):
-    (tmp / "next").symlink_to(target.relative_to(root))
-    os.replace(tmp / "next", root / "current")
+def installed_version(path, commands, *, probe=True):
+    record = json.loads((path / ".installed.json").read_text())
+    cli = "proteus-native" not in commands
+    require(record.get("cli") is cli and (path / "bin/proteus-native").is_file() != cli,
+            f"Другой тип установки в {path}")
+    launcher = path / "proteus"
+    require(launcher.is_file() and os.access(launcher, os.X_OK) and (path / "share/install.py").is_file(),
+            f"Неполная установка в {path}")
+    if probe:
+        require(record["version"] == validate(path, commands),
+                f"Версия установки отличается от манифеста в {path}")
+    return record["version"]
+
+
+def activate(root, tmp, commands, *, target=None, bundle=None):
+    # No target for a link-only repair. Never remove a pre-existing snapshot.
+    # Repeat the lightweight ownership check after downloads and version probes.
+    links = bind(root.parent.parent, root, commands)
+    created = []
+    try:
+        if bundle is not None:
+            (root / "versions").mkdir(exist_ok=True)
+            target = Path(tempfile.mkdtemp(prefix="release-", dir=root / "versions"))
+            os.replace(bundle, target)
+        for link, command in links.items():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(command)
+            created.append(link)
+        if target is not None:
+            (tmp / "next").symlink_to(target.relative_to(root))
+            os.replace(tmp / "next", root / "current")
+        return links
+    except BaseException as failure:
+        # A handled interruption may arrive *after* the switch. Never tear
+        # down a committed release or one whose state cannot be determined.
+        if target is not None:
+            try:
+                active = (root / "current").resolve() == target
+            except (OSError, RuntimeError) as error:
+                failure.add_note(f"Проверьте активную версию {target}: {error}")
+                raise failure from None
+            if active:
+                failure.add_note(f"Уже активирована версия в {target}")
+                raise
+        for link in reversed(created):
+            try:
+                if link.is_symlink() and link.readlink() == links[link]:
+                    link.unlink(missing_ok=True)
+            except OSError as error:
+                failure.add_note(f"Не удалось убрать ссылку {link}: {error}")
+        if bundle is not None and target is not None:
+            try:
+                shutil.rmtree(target)
+            except OSError as error:
+                failure.add_note(f"Не удалось убрать неактивную версию {target}: {error}")
+        raise
 
 
 def bind(prefix, root, commands):
@@ -240,7 +350,7 @@ def bind(prefix, root, commands):
         target = root / "current" / command
         if os.path.lexists(link):
             require(link.is_symlink() and link.readlink() == target,
-                    f"Уже существует {link}. Сохраните его или выберите другой --prefix.")
+                    f"Уже существует {link}. Сохраните его или выберите другой --prefix при установке.")
         else:
             links[link] = target
     return links
@@ -259,19 +369,31 @@ def install(options, root, tmp):
     if options.command == "rollback":
         require(state.get("previous"), "Предыдущей версии нет")
         prior = snapshot(root, state["previous"])
-        version = validate(prior, commands)
-        activate(root, prior, tmp)
+        version = installed_version(prior, commands)
+        activate(root, tmp, commands, target=prior)
         print(f"Восстановлен Proteus {version}. Откройте приложение заново.")
         return
     links = bind(prefix, root, commands)
+
+    def repair_commands():
+        if options.command != "install" or options.check:
+            return
+        installed_version(active, commands, probe=bool(links))
+        if links:
+            restored = activate(root, tmp, commands)
+            if restored:
+                print("Восстановлены команды: " + ", ".join(link.name for link in restored))
+
     wanted = options.version
     if not options.archive:
         if not wanted:
             url = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
-            wanted = latest(json.loads(read_small(url, 8 * 1024**2)))
+            wanted = latest(json.loads(read_small(url, 8 * 1024**2)), cli)
         wanted = wanted.removeprefix("v")
         require(version_key(wanted) >= version_key("0.2.0"), "Нужна версия 0.2.0 или новее")
         if active and version_key(wanted) <= version_key(state["version"]):
+            if wanted == state["version"]:
+                repair_commands()
             print(f"Установлен Proteus {state['version']}. Обновлений нет.")
             return
         if options.check:
@@ -290,10 +412,12 @@ def install(options, root, tmp):
     if active:
         require(version_key(actual) >= version_key(state["version"]), "Для отката используйте proteus rollback")
         if digest == state["sha256"]:
+            require(actual == state["version"], "Версия архива отличается от установленной записи")
+            repair_commands()
             print(f"Уже установлен Proteus {actual}")
             return
     # The published 0.2.0 has no updater. New releases supply their own.
-    updater = bundle / "share/install.py"
+    updater = bundle / UPDATER
     if not updater.is_file():
         shutil.copyfile(__file__, updater)
     subprocess.run([sys.executable, "-I", str(updater), "--help"], check=True,
@@ -304,22 +428,7 @@ def install(options, root, tmp):
         "version": actual, "sha256": digest, "cli": cli, "previous": active.name if active else None,
     }))
     seed_profiles(bundle)
-    (prefix / "bin").mkdir(parents=True, exist_ok=True)
-    (root / "versions").mkdir(exist_ok=True)
-    dest = Path(tempfile.mkdtemp(prefix="release-", dir=root / "versions"))
-    created = []
-    try:
-        os.replace(bundle, dest)
-        for link, target in links.items():
-            link.symlink_to(target)
-            created.append(link)
-        activate(root, dest, tmp)
-    except BaseException:
-        if (root / "current").resolve() != dest:
-            for link in created:
-                link.unlink(missing_ok=True)
-            shutil.rmtree(dest)
-        raise
+    activate(root, tmp, commands, bundle=bundle)
     print(f"Установлен Proteus {actual} · {prefix / 'bin/proteus'}")
     if not active and not cli and not options.no_shortcut:
         try:
@@ -373,6 +482,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError,
+    except (OSError, ValueError, KeyError, TypeError, EOFError, zlib.error, tarfile.TarError,
             subprocess.SubprocessError) as error:
-        sys.exit(f"Proteus · {error}")
+        sys.exit("\n".join([f"Proteus · {error}", *getattr(error, "__notes__", ())]))

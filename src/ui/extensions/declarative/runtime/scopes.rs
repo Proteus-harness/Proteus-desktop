@@ -66,6 +66,14 @@ pub(super) struct Scope {
     _session_events: Option<Subscription>,
 }
 
+impl Scope {
+    pub(super) fn restrict_core(&mut self) {
+        self.host.restrict_core();
+        self.session = None;
+        self._session_events = None;
+    }
+}
+
 #[cfg(test)]
 mod bootstrap_tests;
 
@@ -119,16 +127,17 @@ mod tests {
 }
 
 impl Attached {
-    pub(super) fn host_in<'a>(&'a self, scopes: &'a HashMap<String, Scope>) -> &'a Host {
+    pub(super) fn host_in<'a>(&'a self, scopes: &'a HashMap<String, Scope>) -> Option<&'a Host> {
         scopes
             .get(&self.context)
-            .map_or(&self.host, |scope| &scope.host)
+            .map(|scope| &scope.host)
+            .or(self.pending_host.as_ref())
     }
 }
 
 impl Runtime {
     pub(in crate::ui::extensions::declarative) fn host_for(&self, view: &str) -> Option<&Host> {
-        self.views.get(view).map(|view| view.host_in(&self.scopes))
+        self.views.get(view)?.host_in(&self.scopes)
     }
 
     pub(in crate::ui::extensions::declarative) fn popup_closed(&self, view: &str) -> u64 {
@@ -142,10 +151,11 @@ impl Runtime {
 
     pub(super) fn ensure_scope(
         &mut self,
-        host: Host,
+        mut host: Host,
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        restrict_package_host(self.extension(), &mut host);
         let context = host.scope();
         if let Some(scope) = self.scopes.get_mut(&context) {
             // Isolated settings/preview owners have a stable context even
@@ -167,25 +177,28 @@ impl Runtime {
                 this.scope_event(&events_context, event, cx)
             });
             let session_context = context.clone();
-            let session_events = host.subscribe_session(cx, move |this: &mut Self, event, _| {
-                // Workspace subscriptions are local; never elect a
-                // context which may not receive this source event.
+            let session_events = host.subscribe_session(cx, move |this, id, event, cx| {
+                // A retained context can still receive source events while a
+                // close is queued. Resolve its current workspace and session
+                // before using the process-wide event cursor.
+                if !this
+                    .scopes
+                    .get(&session_context)
+                    .is_some_and(|scope| scope.host.accepts_session_event(id, event, cx))
+                {
+                    return;
+                }
                 if this
-                    .extension
+                    .extension()
                     .manifest
                     .accepts_session_update(&event.update)
                     && this.session_events.admit(event.event_id)
                 {
-                    let selected = this
-                        .extension
-                        .manifest
-                        .session_entry_tools
-                        .as_deref()
-                        .and_then(|names| event.update.only_tools(names));
+                    let names = this.extension().manifest.session_entry_tools.as_deref();
                     this.send(&Outgoing::SessionUpdate {
                         context: &session_context,
                         session_dir: &event.session_dir,
-                        update: selected.as_ref().unwrap_or(&event.update),
+                        update: event.update.wire(names),
                     });
                 }
             });
@@ -241,10 +254,10 @@ impl Runtime {
             session_dir: session.clone(),
             window_visual,
         });
-        if self.lifetime.session() && self.extension.manifest.session_events && !snapshot_known {
+        if self.lifetime.session() && self.extension().manifest.session_events && !snapshot_known {
             self.send(&host.session_snapshot(
-                self.extension.manifest.session_entries,
-                self.extension.manifest.session_entry_tools.as_deref(),
+                self.extension().manifest.session_entries,
+                self.extension().manifest.session_entry_tools.as_deref(),
                 cx,
             ));
         }
@@ -352,17 +365,18 @@ impl Runtime {
         let Some(attached) = self.views.get(view) else {
             return;
         };
-        let scope = self.scopes.get(&attached.context);
-        let mut host = scope
-            .map_or(&attached.host, |scope| &scope.host)
-            .rehost(workspace);
-        if let Some(scope) = scope {
+        let Some(host) = attached.host_in(&self.scopes) else {
+            return;
+        };
+        let mut host = host.rehost(workspace);
+        if let Some(scope) = self.scopes.get(&attached.context) {
             host.inherit(scope.source.clone());
         }
         let context = host.scope();
+        let pending_host = (!self.scopes.contains_key(&context)).then(|| host.clone());
         let attached = self.views.get_mut(view).unwrap();
         attached.context = context.clone();
-        attached.host = host.clone();
+        attached.pending_host = pending_host;
         attached.window = window;
         attached.route_generation = attached.route_generation.wrapping_add(1);
         attached.queue.reset();
@@ -381,10 +395,16 @@ impl Runtime {
                 return;
             }
             if runtime.read(cx).lifetime == Lifetime::Workspace {
-                super::super::rehost_runtime(&runtime, &host, cx);
+                let current = super::super::installed(host.extension());
+                super::super::rehost_runtime(&runtime, &host, current, cx);
             }
             runtime.update(cx, |this, cx| {
                 this.ensure_scope(host, window, cx);
+                if let Some(attached) = this.views.get_mut(&view)
+                    && attached.route_generation == generation
+                {
+                    attached.pending_host = None;
+                }
                 this.send(&Outgoing::Rehost {
                     view: view.clone(),
                     context,

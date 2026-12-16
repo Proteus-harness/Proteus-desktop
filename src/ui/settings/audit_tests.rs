@@ -1,3 +1,4 @@
+use super::save::ProfileChange;
 use super::*;
 use crate::conversations::AgentKind;
 use crate::tabs::{ChatKey, PaneId};
@@ -65,7 +66,11 @@ fn save_acknowledges_submitted_values_while_newer_edits_stay_dirty() {
         view.saving = true;
         view.update_draft(cx, |draft| draft.set_tool("newer-tool", true));
         view.saving = false;
-        view.accept_save(snapshot("submitted"), submitted_revision);
+        view.accept_save(
+            snapshot("submitted"),
+            submitted_revision,
+            ProfileChange::Save(&submitted),
+        );
         assert_eq!(
             sent.model.as_ref().and_then(Option::as_deref),
             Some("submitted")
@@ -98,13 +103,18 @@ fn save_does_not_destroy_invalid_text_entered_after_submission() {
         view.update(cx, |view, cx| {
             view.accept(snapshot("initial"));
             view.draft.model = Some("submitted".into());
+            let submitted = view.draft.clone();
             let submitted_revision = view.edit_revision;
             view.ensure_json("tool", "synthetic", window, cx);
             let key = ("tool".into(), "synthetic".into());
             let input = view.editors.json[&key].input.clone();
             input.update(cx, |input, cx| input.set_value("{invalid", window, cx));
             view.json_changed(&key, "{invalid", cx);
-            view.accept_save(snapshot("submitted"), submitted_revision);
+            view.accept_save(
+                snapshot("submitted"),
+                submitted_revision,
+                ProfileChange::Save(&submitted),
+            );
             assert_eq!(view.editors.json[&key].input.entity_id(), input.entity_id());
             assert_eq!(input.read(cx).value().as_ref(), "{invalid");
             assert!(view.editors.has_errors());
@@ -134,10 +144,15 @@ fn save_preserves_newer_editor_buffer_even_when_its_parsed_value_is_unchanged() 
             view.ensure_json("tool", "synthetic", window, cx);
             let key = ("tool".into(), "synthetic".into());
             let input = view.editors.json[&key].input.clone();
+            let submitted = view.draft.clone();
             let submitted_revision = view.edit_revision;
             input.update(cx, |input, cx| input.set_value("{  }", window, cx));
             view.json_changed(&key, "{  }", cx);
-            view.accept_save(snapshot("submitted"), submitted_revision);
+            view.accept_save(
+                snapshot("submitted"),
+                submitted_revision,
+                ProfileChange::Save(&submitted),
+            );
             assert_eq!(view.editors.json[&key].input.entity_id(), input.entity_id());
             assert_eq!(input.read(cx).value().as_ref(), "{  }");
             assert!(!view.dirty());
@@ -335,6 +350,7 @@ fn blocked_project_switch_exposes_the_profile_warning_on_client_settings_pages()
                 assert!(settings.client_page_profile_error().is_none());
             });
 
+            assert!(!workspace.can_leave_settings(cx));
             assert!(!workspace.begin_navigation(cx));
             assert_eq!(workspace.settings.as_ref(), Some(&settings));
             settings.update(cx, |settings, cx| {
@@ -350,6 +366,11 @@ fn blocked_project_switch_exposes_the_profile_warning_on_client_settings_pages()
                 settings.page = PageId::Appearance;
                 assert!(settings.client_page_profile_error().is_none());
             });
+            assert!(workspace.can_leave_settings(cx));
+            assert!(
+                workspace.settings.is_some(),
+                "preflight must not close settings"
+            );
             assert!(workspace.begin_navigation(cx));
         });
     });

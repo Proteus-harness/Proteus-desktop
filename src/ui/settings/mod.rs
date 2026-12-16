@@ -21,6 +21,7 @@ mod keys;
 mod mcp;
 mod mcp_editors;
 mod mcp_form;
+mod mcp_rows;
 mod mode_editors;
 mod model_editors;
 mod models;
@@ -98,6 +99,7 @@ pub struct SettingsView {
     draft: Draft,
     editors: Editors,
     provider_templates: provider_creation::Templates,
+    mcp_rows: mcp_rows::Rows,
     provider_creation: Option<provider_creation::Creation>,
     provider_auth: provider_auth::State,
     /// Modules whose parameters are edited as raw JSON.
@@ -113,9 +115,9 @@ pub struct SettingsView {
     feedback: Option<Feedback>,
     feedback_timer: Option<Task<()>>,
     phone_refresh: Option<Task<()>>,
-    /// A saved catalog delta overlaps a newer local addon edit. Keep this
-    /// visible through unrelated edits until Save or an explicit reset.
-    catalog_conflict: Option<SharedString>,
+    /// A write acknowledgement overlaps newer local edits. Keep the
+    /// warning visible through unrelated edits until Save or a reset.
+    profile_conflict: Option<SharedString>,
     page: PageId,
     tabs: tabs::Tabs,
     component_switches: modules::Switches,
@@ -220,6 +222,7 @@ impl SettingsView {
             draft: Draft::default(),
             editors: Editors::default(),
             provider_templates: Default::default(),
+            mcp_rows: mcp_rows::Rows::default(),
             provider_creation: None,
             provider_auth: provider_auth::State::default(),
             json: HashSet::new(),
@@ -231,7 +234,7 @@ impl SettingsView {
             feedback: None,
             feedback_timer: None,
             phone_refresh: None,
-            catalog_conflict: None,
+            profile_conflict: None,
             page,
             tabs: tabs::Tabs::default(),
             component_switches: modules::Switches::default(),
@@ -322,10 +325,9 @@ impl SettingsView {
     }
 
     fn accept(&mut self, snapshot: ConfigBuilderSnapshot) {
-        self.catalog_conflict = None;
+        self.profile_conflict = None;
         self.accept_baseline(snapshot);
-        self.draft = self.baseline.clone();
-        self.forget_editors();
+        self.reset_draft();
     }
 
     fn snapshot(&self) -> Option<&ConfigBuilderSnapshot> {
@@ -366,8 +368,35 @@ impl SettingsView {
             || !crate::settings::modes::problems(&self.draft).is_empty()
             || !mcp_problems(&self.draft, self.addons()).is_empty()
             || self.snapshot().is_some_and(|snapshot| {
-                !crate::settings::models::model_problems(&self.draft, snapshot).is_empty()
+                !crate::settings::models::model_problems(&self.draft, &self.baseline, snapshot)
+                    .is_empty()
             })
+    }
+
+    fn draft_revision(&self) -> (u64, u64) {
+        (self.profile_revision, self.edit_revision)
+    }
+
+    /// A popup can outlive the page, draft or accepted profile that gave
+    /// meaning to its choices (including aliases, server indices and IDs).
+    fn draft_choice<T: 'static, F>(
+        &self,
+        cx: &Context<Self>,
+        select: F,
+    ) -> impl Fn(T, &mut Window, &mut App) + use<T, F>
+    where
+        F: Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let view = cx.weak_entity();
+        let page = self.page.clone();
+        let revision = self.draft_revision();
+        move |value, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if this.page == page && this.draft_revision() == revision {
+                    select(this, value, window, cx);
+                }
+            });
+        }
     }
 
     fn update_draft(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Draft)) {
@@ -382,15 +411,17 @@ impl SettingsView {
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
-        self.catalog_conflict = None;
-        self.draft = self.baseline.clone();
+        self.profile_conflict = None;
+        self.reset_draft();
         self.edit_revision = self.edit_revision.wrapping_add(1);
-        self.forget_editors();
         self.clear_feedback();
         cx.notify();
     }
 
-    fn forget_editors(&mut self) {
+    fn reset_draft(&mut self) {
+        let baseline = self.baseline.clone();
+        let before = std::mem::replace(&mut self.draft, baseline);
+        self.remap_mcp_editors(&before.addons.mcp_servers);
         self.editors = Editors::default();
         self.json.clear();
     }
@@ -505,6 +536,7 @@ impl SettingsView {
             .as_ref()
             .filter(|feedback| feedback.error)
             .map(|feedback| &feedback.text)
+            .or(self.profile_conflict.as_ref())
     }
 
     fn clear_feedback(&mut self) {
@@ -542,7 +574,11 @@ impl Render for SettingsView {
         self.prepare_provider_templates(cx);
         self.prepare_component_switches(cx);
         self.release_closed_instructions(cx);
-        self.sync_extension_surfaces(window, cx);
+        let extension = match &self.page {
+            PageId::Extension(id) => super::extensions::find(id),
+            _ => None,
+        };
+        self.sync_extension_surfaces(extension, window, cx);
         self.prepare_editors(window, cx);
         if !self.scrolls.contains_key(&self.page) {
             self.scrolls
@@ -589,7 +625,7 @@ impl Render for SettingsView {
                     .h_full()
                     .bg(background)
                     .child(self.disclosures.render(|| {
-                        let page = self.render_frame(window, cx);
+                        let page = self.render_frame(extension, window, cx);
                         let Some(error) = self.client_page_profile_error() else {
                             return page;
                         };

@@ -6,7 +6,7 @@ use std::ops::Range;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use super::Chat;
+use super::{Chat, chain_reveal_key};
 use crate::transcript::{Entry, tool_chain, tool_chain_key};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
@@ -64,10 +64,6 @@ impl Chat {
 fn chain_from_header(entries: &[Entry], row: usize, head: u64) -> Option<Range<usize>> {
     let rows = tool_chain(entries, row)?;
     (tool_chain_key(entries, &rows) == head).then_some(rows)
-}
-
-pub(super) fn chain_reveal_key(chat: EntityId, head: u64) -> SharedString {
-    format!("tool-chain-{chat}-{head}").into()
 }
 
 /// Only the part of the group that can enter the viewport needs combined

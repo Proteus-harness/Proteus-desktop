@@ -1,8 +1,42 @@
-//! Layout effects of one changed row, shared by the pump and parity tests.
+//! Document coordinates and layout of resident transcript rows.
 use std::ops::Range;
 
-use super::history::Direction;
 use crate::transcript::{Change, Entry, Role, affected_rows, tool_chain, tool_run};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Direction {
+    Older,
+    Newer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HistoryRange {
+    pub start: usize,
+    pub rows: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollTarget {
+    /// `total` addresses the bottom, rather than the top of the last message.
+    pub row: usize,
+    pub fraction: f32,
+}
+
+impl HistoryRange {
+    /// Document rows in memory, excluding the list's synthetic footer.
+    pub(super) fn resident(self) -> Range<usize> {
+        self.start..self.start + self.rows
+    }
+
+    pub(super) fn at_tail(self) -> bool {
+        self.resident().end == self.total
+    }
+
+    pub(super) fn local(self, row: usize) -> Option<usize> {
+        row.checked_sub(self.start).filter(|ix| *ix < self.rows)
+    }
+}
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct RowContext {
@@ -41,7 +75,7 @@ impl RowContext {
 pub(super) fn row_context(
     entries: &[Entry],
     compact: bool,
-    range: Option<super::scroller::HistoryRange>,
+    range: Option<HistoryRange>,
     last_visible: impl FnOnce(&[Entry]) -> Option<usize>,
 ) -> RowContext {
     let Some(range) = range.filter(|_| !entries.is_empty()) else {
@@ -55,7 +89,7 @@ pub(super) fn row_context(
             0..1
         };
     }
-    if range.start + range.rows < range.total {
+    if range.resident().end < range.total {
         let last = entries.len() - 1;
         context.trailing = if context.leading.end == entries.len() {
             // Both edges clip the same run; the leading scan found it already.

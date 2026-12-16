@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::ui::fade::faded;
-use crate::ui::kit;
+use crate::ui::kit::{self, RowFit};
 use crate::ui::kit::Pressable as _;
 use crate::ui::prefs;
 
@@ -219,35 +219,11 @@ pub(super) fn row_with_reset(
         .items_center()
         .child(described(id, title, description, None, cx))
         .children(reset);
-    field_row(
+    kit::settings_row(
         title,
         control,
-        if vertical { Fit::Below } else { Fit::Fixed },
+        if vertical { RowFit::Below } else { RowFit::Fixed },
     )
-}
-
-/// How a row places its control.
-#[derive(Clone, Copy)]
-pub(super) enum Fit {
-    /// At its content width on the right, shrinking with the available row.
-    Fixed,
-    /// Fills the remaining width or wraps below the label in a narrow form.
-    Fill,
-    /// Under the title at full width.
-    Below,
-}
-
-/// `row` with a title line built by the caller.
-pub(super) fn field_row(
-    title: impl IntoElement,
-    control: impl IntoElement,
-    fit: Fit,
-) -> kit::SettingsRow {
-    let row = kit::settings_row(title, control, matches!(fit, Fit::Below));
-    match fit {
-        Fit::Fill => row.fill_control(),
-        _ => row,
-    }
 }
 
 /// One caption and optional information mark own one tooltip. Title clipping
@@ -307,7 +283,7 @@ pub(super) fn item_row(
     title: impl IntoElement,
     trailing: impl IntoIterator<Item = AnyElement>,
 ) -> kit::SettingsRow {
-    field_row(
+    kit::settings_row(
         title,
         h_flex()
             .flex_wrap()
@@ -315,7 +291,7 @@ pub(super) fn item_row(
             .items_center()
             .justify_end()
             .children(trailing),
-        Fit::Fixed,
+        RowFit::Fixed,
     )
 }
 

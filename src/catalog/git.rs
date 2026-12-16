@@ -22,6 +22,7 @@ use super::{
 
 mod source_export;
 pub use source_export::export_source;
+pub(super) use source_export::read_source_file;
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 /// The file that lists a repository without the index.

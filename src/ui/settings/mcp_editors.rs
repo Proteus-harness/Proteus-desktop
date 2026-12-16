@@ -1,23 +1,21 @@
-//! Text editors of the profile MCP server forms. They are kept per position
-//! in `tools.mcp_servers`, built for open servers only and rebound to their
-//! new positions when the list shifts.
+//! Text editors of the profile MCP server forms. Retained inputs follow the
+//! same local row identity as the disclosure and search destination.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use gpui_kit::*;
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
 use proteus_contracts::domain::mcp_protocol_version;
 
 use super::editors::TextInput;
-use super::{SettingsView, spot};
+use super::{SettingsView, mcp_rows::Id};
 use crate::settings::mcp::{McpText, mcp_text};
 
 pub(super) struct McpForm {
     pub inputs: HashMap<McpText, TextInput>,
     /// Text that does not parse; the draft keeps the last valid value.
     pub errors: HashMap<McpText, SharedString>,
-    pub edited: bool,
-    index: Rc<Cell<usize>>,
+    pub last_edit: Option<u64>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -44,18 +42,17 @@ impl SettingsView {
     /// Builds editors for the open profile servers that lack them.
     pub(super) fn prepare_mcp_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (ix, server) in self.draft.addons.mcp_servers.iter().enumerate() {
-            if self.editors.mcp.contains_key(&ix) || !self.is_open(&spot::mcp(&server.name)) {
+            let row = self.mcp_rows.at(ix);
+            if self.editors.mcp.contains_key(&row) || !self.is_open(&row.key()) {
                 continue;
             }
             let mut form = McpForm {
                 inputs: HashMap::new(),
                 errors: HashMap::new(),
-                edited: false,
-                index: Rc::new(Cell::new(ix)),
+                last_edit: None,
                 subscriptions: Vec::new(),
             };
             for field in McpText::ALL {
-                let index = form.index.clone();
                 let (input, subscription) = TextInput::bind(
                     mcp_text(server, field),
                     placeholder(field),
@@ -63,102 +60,59 @@ impl SettingsView {
                     false,
                     window,
                     cx,
-                    move |this, text, cx| this.mcp_text_changed(index.get(), field, text, cx),
+                    move |this, text, cx| this.mcp_text_changed(row, field, text, cx),
                 );
                 form.inputs.insert(field, input);
                 form.subscriptions.push(subscription);
             }
-            self.editors.mcp.insert(ix, form);
+            self.editors.mcp.insert(row, form);
         }
     }
 
-    fn mcp_name(&self, ix: usize) -> Option<String> {
-        self.draft
-            .addons
-            .mcp_servers
-            .get(ix)
-            .map(|server| server.name.clone())
-    }
-
-    /// A rename carries the open disclosures of the server with it.
     pub(super) fn mcp_text_changed(
         &mut self,
-        ix: usize,
+        row: Id,
         field: McpText,
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let old = self.mcp_name(ix);
+        let Some(ix) = self.mcp_rows.index(row) else {
+            return;
+        };
         let mut result: Result<(), String> = Ok(());
         self.update_draft(cx, |draft| result = draft.set_mcp_text(ix, field, text));
-        if let Some(form) = self.editors.mcp.get_mut(&ix) {
-            form.edited = true;
+        if let Some(form) = self.editors.mcp.get_mut(&row) {
+            form.last_edit = Some(self.edit_revision);
             match result {
                 Ok(()) => form.errors.remove(&field),
                 Err(error) => form.errors.insert(field, error.into()),
             };
         }
-        if let (Some(old), Some(new)) = (old, self.mcp_name(ix))
-            && old != new
-        {
-            for (from, to) in [
-                (spot::mcp(&old), spot::mcp(&new)),
-                (spot::mcp_advanced(&old), spot::mcp_advanced(&new)),
-            ] {
-                if self.open.remove(&from) {
-                    self.open.insert(to);
-                }
-            }
-        }
     }
 
-    /// Rebind retained callbacks when a catalog ACK changes list positions.
-    /// Untouched forms for changed/removed servers can be rebuilt; edited
-    /// forms keep their exact input entities, including invalid raw text.
+    /// Share the position reconciliation between disclosure keys and raw forms.
     pub(super) fn remap_mcp_editors(&mut self, before: &[ConfiguredMcpServerConfig]) {
         let after = &self.draft.addons.mcp_servers;
         if before == after {
             return;
         }
-        // A partially edited draft may contain duplicate names, even two
-        // identical parsed entries with different raw input buffers. Match
-        // every old row in order and claim each destination at most once;
-        // iterating only the open forms would misidentify an unopened twin.
-        let mut claimed = vec![false; after.len()];
-        let positions: Vec<_> = before
-            .iter()
-            .map(|server| {
-                let next = after
-                    .iter()
-                    .enumerate()
-                    .find_map(|(ix, entry)| (!claimed[ix] && entry == server).then_some(ix))?;
-                claimed[next] = true;
-                Some(next)
-            })
-            .collect();
-        self.reindex_mcp_forms(|ix| positions.get(ix).copied().flatten());
+        self.mcp_rows.reconcile(before, after, |row, stays| {
+            self.editors.mcp.remove(&row);
+            if !stays {
+                self.open.remove(&row.key());
+                self.open.remove(&row.advanced());
+            }
+        });
     }
 
-    /// Move each surviving form together with the index its callbacks use.
-    fn reindex_mcp_forms(&mut self, position: impl Fn(usize) -> Option<usize>) {
-        self.editors.mcp = std::mem::take(&mut self.editors.mcp)
-            .into_iter()
-            .filter_map(|(ix, form)| {
-                let next = position(ix)?;
-                form.index.set(next);
-                Some((next, form))
-            })
-            .collect();
-    }
-
-    pub(super) fn remove_mcp_server(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(name) = self.mcp_name(ix) else {
+    pub(super) fn remove_mcp_server(&mut self, row: Id, cx: &mut Context<Self>) {
+        let Some(ix) = self.mcp_rows.index(row) else {
             return;
         };
-        self.open.remove(&spot::mcp(&name));
-        self.open.remove(&spot::mcp_advanced(&name));
-        // The deleted position is known, even if another parsed row is identical.
-        self.reindex_mcp_forms(|old| (old != ix).then(|| old - usize::from(old > ix)));
+        self.open.remove(&row.key());
+        self.open.remove(&row.advanced());
+        self.editors.mcp.remove(&row);
+        self.mcp_rows.remove(ix);
         self.update_draft(cx, |draft| draft.remove_mcp(ix));
     }
 }

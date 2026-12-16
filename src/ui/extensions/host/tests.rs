@@ -1,6 +1,10 @@
-use super::{Host, Lifetime};
+use super::{Destination, Host, Lifetime};
 use crate::tabs::ChatKey;
 use gpui_kit::WeakEntity;
+
+fn unexpected_lookup() -> Option<ChatKey> {
+    panic!("a fixed or isolated host read the dynamic chat")
+}
 
 #[test]
 fn local_manifest_scope_cannot_be_widened_by_binding_a_core_chat() {
@@ -13,12 +17,12 @@ fn local_manifest_scope_cannot_be_widened_by_binding_a_core_chat() {
     );
     assert!(bound.runtime_scope().content_only);
     assert_eq!(
-        bound.context_session(|| panic!("local host read active chat")),
+        bound.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     let child = bound.with_extension("core-required-child");
     assert_eq!(
-        child.context_session(|| panic!("child widened local host")),
+        child.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     assert!(child.runtime_scope().content_only);
@@ -32,7 +36,7 @@ fn external_bound_context_cannot_fall_back_to_a_core_directory() {
     );
     assert!(host.runtime_scope().content_only);
     assert_eq!(
-        host.context_session(|| panic!("bound Codex metadata read workspace/chat")),
+        host.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     let (server, _) = host.runtime_scope().connection(
@@ -54,7 +58,7 @@ fn saved_content_keeps_identity_without_core_credentials_or_command_directory() 
         .content_only();
     assert!(host.runtime_scope().content_only);
     assert_eq!(
-        host.context_session(|| panic!("saved content queried active session")),
+        host.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     let nested = host.with_extension("nested-core-required-renderer");
@@ -73,14 +77,20 @@ fn bound_directory_survives_the_chat_entity_and_dynamic_root_has_no_stale_fallba
         WeakEntity::new_invalid(),
         ChatKey::Proteus("/sessions/b".into()),
     )));
-    assert_eq!(inherited.context_session(|| None), None);
+    assert_eq!(inherited.context_session(|| None, unexpected_lookup), None);
     assert_eq!(
-        inherited.context_session(|| Some(ChatKey::Proteus("/sessions/a".into()))),
+        inherited.context_session(
+            || Some(ChatKey::Proteus("/sessions/a".into())),
+            unexpected_lookup
+        ),
         Some("/sessions/a".into())
     );
 
     assert_eq!(
-        inherited.context_session(|| Some(ChatKey::Codex("active:external".into()))),
+        inherited.context_session(
+            || Some(ChatKey::Codex("active:external".into())),
+            unexpected_lookup
+        ),
         None,
         "active external driver must suppress an inherited Core directory"
     );
@@ -90,11 +100,14 @@ fn bound_directory_survives_the_chat_entity_and_dynamic_root_has_no_stale_fallba
         ChatKey::Proteus("/sessions/bound".into()),
     );
     assert_eq!(
-        bound.context_session(|| panic!("bound Core metadata read workspace/chat")),
+        bound.context_session(unexpected_lookup, unexpected_lookup),
         Some("/sessions/bound".into())
     );
     assert_eq!(
-        bound.context_session(|| Some(ChatKey::Proteus("/sessions/a".into()))),
+        bound.context_session(
+            || Some(ChatKey::Proteus("/sessions/a".into())),
+            unexpected_lookup
+        ),
         Some("/sessions/bound".into())
     );
 }
@@ -138,17 +151,20 @@ fn retained_space_context_ignores_other_active_and_inherited_roots() {
         WeakEntity::new_invalid(),
         ChatKey::Proteus("/sessions/inherited".into()),
     )));
-    assert!(host.inherited.is_none());
+    assert!(host.inherited_root(&root).is_none());
     assert_eq!(
-        host.context_key(|| panic!("retained document read displayed root")),
+        host.context_key(unexpected_lookup, unexpected_lookup),
         Some(root)
     );
     assert_eq!(
-        host.context_session(|| Some(ChatKey::Proteus("/sessions/space-b".into()))),
+        host.context_session(
+            || Some(ChatKey::Proteus("/sessions/space-b".into())),
+            unexpected_lookup
+        ),
         Some("/sessions/space-a".into())
     );
     assert_eq!(
-        host.context_session(|| None),
+        host.context_session(|| None, unexpected_lookup),
         Some("/sessions/space-a".into())
     );
 }
@@ -159,14 +175,14 @@ fn retained_codex_space_and_local_scope_cannot_read_core_context() {
         Host::new(WeakEntity::new_invalid(), "files").for_space(ChatKey::Codex("same-id".into()));
     assert!(codex.runtime_scope().content_only);
     assert_eq!(
-        codex.context_session(|| panic!("Codex space read current Core root")),
+        codex.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     let mut local = Host::new(WeakEntity::new_invalid(), "terminal");
     local.runtime_scope.content_only = true;
     let local = local.for_space(ChatKey::Proteus("/sessions/core".into()));
     assert_eq!(
-        local.context_session(|| panic!("local space read current Core root")),
+        local.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     assert!(local.with_extension("files").runtime_scope().content_only);
@@ -180,9 +196,9 @@ fn bound_child_context_wins_and_clears_space_pin() {
             WeakEntity::new_invalid(),
             ChatKey::Proteus("/sessions/child".into()),
         );
-    assert!(host.space.is_none());
+    assert!(host.pinned_root().is_none());
     assert_eq!(
-        host.context_session(|| panic!("bound child read workspace root")),
+        host.context_session(unexpected_lookup, unexpected_lookup),
         Some("/sessions/child".into())
     );
 }
@@ -204,8 +220,8 @@ fn retained_spaces_share_process_identity_but_have_distinct_wire_contexts() {
     let detached = a.rehost(WeakEntity::new_invalid());
     assert_ne!(a.scope(), detached.scope());
     assert_eq!(
-        a.context_key(|| panic!("source document read another root")),
-        detached.context_key(|| panic!("detached document read another root"))
+        a.context_key(unexpected_lookup, unexpected_lookup),
+        detached.context_key(unexpected_lookup, unexpected_lookup)
     );
     assert_eq!(super::space_context("window".into(), None), "window");
     assert_ne!(
@@ -219,13 +235,13 @@ fn isolated_document_tree_discards_space_pin_without_widening_capabilities() {
     let host = Host::new(WeakEntity::new_invalid(), "files")
         .for_space(ChatKey::Proteus("/sessions/root".into()))
         .isolated(Lifetime::Preview);
-    assert!(host.space.is_none());
+    assert!(host.pinned_root().is_none());
     let retained = host
         .clone()
         .for_space(ChatKey::Proteus("/sessions/other".into()));
     assert_eq!(host.scope(), retained.scope());
     assert_eq!(
-        retained.context_session(|| panic!("preview read workspace root")),
+        retained.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     assert!(!retained.retains_process());
@@ -240,7 +256,7 @@ fn detached_document_inherits_only_its_own_fixed_root() {
     assert!(host.inherited_root(&root).is_some());
     assert!(host.inherited_root(&other).is_none());
     assert_eq!(
-        host.context_session(|| Some(other.clone())),
+        host.context_session(|| Some(other.clone()), unexpected_lookup),
         Some("/sessions/fixed".into())
     );
     host.inherit(Some((WeakEntity::new_invalid(), other.clone())));
@@ -248,7 +264,24 @@ fn detached_document_inherits_only_its_own_fixed_root() {
     let mut dynamic = Host::new(WeakEntity::new_invalid(), "files");
     dynamic.inherit(Some((WeakEntity::new_invalid(), root.clone())));
     assert!(dynamic.inherited_root(&root).is_none());
-    assert_eq!(dynamic.context_session(|| None), None);
+    assert_eq!(dynamic.context_session(|| None, unexpected_lookup), None);
+}
+
+#[test]
+fn changing_destination_retires_the_detached_document_source() {
+    let root = ChatKey::Proteus("/sessions/a".into());
+    let mut host = Host::new(WeakEntity::new_invalid(), "files").for_space(root.clone());
+    host.inherit(Some((WeakEntity::new_invalid(), root.clone())));
+    assert!(host.inherited_root(&root).is_some());
+    let mut command = host.for_command_chat();
+    command.inherit(Some((WeakEntity::new_invalid(), root.clone())));
+    assert!(command.inherited_root(&root).is_none());
+    assert!(
+        command
+            .for_space(root.clone())
+            .inherited_root(&root)
+            .is_none()
+    );
 }
 
 #[test]
@@ -258,38 +291,36 @@ fn root_panels_and_command_badges_choose_independent_dynamic_sessions() {
     let panel = Host::new(WeakEntity::new_invalid(), "model");
     let badge = panel.clone().for_command_chat();
     assert_eq!(
-        panel.context_session(|| panel.dynamic_key(
+        panel.context_session(
             || Some(root.clone()),
             || panic!("root panel read command chat"),
-        )),
+        ),
         Some("/sessions/root-a".into())
     );
     assert_eq!(
-        badge.context_session(|| badge.dynamic_key(
+        badge.context_session(
             || panic!("composer badge read area root"),
             || Some(child.clone()),
-        )),
+        ),
         Some("/sessions/child-c".into())
     );
     assert_eq!(
-        badge.context_session(|| badge.dynamic_key(
+        badge.context_session(
             || panic!("composer badge fell back to root"),
             || Some(root.clone()),
-        )),
+        ),
         Some("/sessions/root-a".into()),
         "a later command target is resolved again without rebinding the badge"
     );
     assert_eq!(
-        badge.context_session(
-            || badge.dynamic_key(|| panic!("empty command target fell back to root"), || None,)
-        ),
+        badge.context_session(|| panic!("empty command target fell back to root"), || None,),
         None
     );
     assert_eq!(
-        badge.context_session(|| badge.dynamic_key(
+        badge.context_session(
             || panic!("external command target fell back to Core root"),
             || Some(ChatKey::Codex("child-codex".into())),
-        )),
+        ),
         None
     );
 }
@@ -303,28 +334,27 @@ fn command_badges_share_process_identity_but_have_their_own_dynamic_scope() {
     assert_eq!(badge.scope(), format!("{}:command", panel.scope()));
     assert_eq!(badge.scope(), badge.with_extension("mode").scope());
     assert_eq!(badge.scope(), badge.rehost(badge.workspace.clone()).scope());
-    assert!(badge.bound.is_none());
-    assert!(badge.space.is_none());
+    assert!(matches!(badge.destination, Destination::Command));
     let fixed = badge
         .clone()
         .for_space(ChatKey::Proteus("/sessions/root".into()));
-    assert!(!fixed.command_chat);
+    assert!(matches!(fixed.destination, Destination::Document { .. }));
     assert_ne!(fixed.scope(), badge.scope());
     assert_eq!(
-        fixed.context_session(|| panic!("fixed document read command target")),
+        fixed.context_session(unexpected_lookup, unexpected_lookup),
         Some("/sessions/root".into())
     );
     let bound = badge.clone().for_chat(
         WeakEntity::new_invalid(),
         ChatKey::Proteus("/sessions/bound".into()),
     );
-    assert!(!bound.command_chat);
+    assert!(matches!(bound.destination, Destination::Content(..)));
     assert_eq!(
-        bound.context_session(|| panic!("bound renderer read command target")),
+        bound.context_session(unexpected_lookup, unexpected_lookup),
         Some("/sessions/bound".into())
     );
     let dynamic = bound.for_command_chat();
-    assert!(dynamic.bound.is_none());
+    assert!(matches!(dynamic.destination, Destination::Command));
     assert_eq!(dynamic.identity(), panel.identity());
     assert_eq!(dynamic.scope(), badge.scope());
 }
@@ -336,14 +366,14 @@ fn command_context_cannot_widen_local_external_or_isolated_capabilities() {
     let command = local.for_command_chat();
     assert!(command.runtime_scope().content_only);
     assert_eq!(
-        command.context_session(|| panic!("local command read Core session")),
+        command.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     let external = Host::new(WeakEntity::new_invalid(), "model")
         .for_chat(WeakEntity::new_invalid(), ChatKey::Codex("external".into()))
         .for_command_chat();
     assert_eq!(
-        external.context_session(|| panic!("command widened external host")),
+        external.context_session(unexpected_lookup, unexpected_lookup),
         None
     );
     for lifetime in [Lifetime::Preview, Lifetime::Settings] {
@@ -353,13 +383,16 @@ fn command_context_cannot_widen_local_external_or_isolated_capabilities() {
         assert_eq!(command.runtime_scope(), isolated.runtime_scope());
         assert!(!command.retains_process());
         assert_eq!(
-            command.context_session(|| panic!("isolated command read production context")),
+            command.context_session(unexpected_lookup, unexpected_lookup),
             None
         );
         command.runtime_scope().connection(
             || panic!("isolated command read server credentials"),
             || panic!("isolated command read production folder"),
         );
-        assert!(!command.isolated(lifetime).command_chat);
+        assert!(matches!(
+            command.isolated(lifetime).destination,
+            Destination::Panel
+        ));
     }
 }

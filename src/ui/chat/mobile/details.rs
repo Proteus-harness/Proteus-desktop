@@ -1,7 +1,8 @@
 //! Tool previews live only for a watch and only for the projected rows. Reading
 //! one never reopens a file or runs a command on the computer.
-use super::super::tool_row::{displayed_patch, tool_args};
-use crate::{tool_display, transcript::Entry};
+use super::super::patch::displayed_patch;
+use crate::tool_display;
+use crate::transcript::{Entry, tool_args};
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use proteus_remote::{Error, Message, ToolDetail};
 use std::{
@@ -94,13 +95,12 @@ fn preview(tool: &AppTranscriptTool) -> ToolDetail {
     let paths = tool_display::path_list_preview(&tool.name, args);
     // Do not fall back to arbitrary string arguments (e.g. headers or environment).
     let subject = displayed_patch(tool).or(paths.as_deref()).or_else(|| {
-        let key = tool_display::subject_key(&tool.name, args)?;
+        let (key, value) = tool_display::subject(&tool.name, args)?;
         match key {
             "cmd" | "command" | "path" | "file_path" | "query" | "pattern" | "code" => {
-                args.get(key)?.as_str()
+                value.as_str()
             }
-            "url" => args
-                .get(key)?
+            "url" => value
                 .as_str()?
                 .split(['?', '#'])
                 .next()

@@ -11,17 +11,17 @@ use proteus_contracts::contracts::ToolTerminalRef;
 use serde_json::Value;
 use std::{collections::HashSet, fmt, sync::Arc};
 
-use super::Chat;
+use super::patch::{PreparedDiff, displayed_patch};
+use super::{Chat, reveal_key, row_id};
 use crate::tool_display::{self, ArgumentValue, PlanStep, StepStatus};
+use crate::transcript::tool_args;
 use crate::ui::fade::faded;
 use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Hint as _, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
 
 mod elapsed;
-mod patch_stats;
 pub(super) use elapsed::CommandElapsed;
-pub(super) use patch_stats::PatchStats;
 
 /// Lines of a long block shown until the user asks for all of them.
 const PEEK_LINES: usize = 12;
@@ -29,9 +29,6 @@ const PEEK_CHARS: usize = 2_000;
 /// Even a block shown in full stops somewhere.
 const FULL_LINES: usize = 400;
 const FULL_CHARS: usize = 40_000;
-fn row_id(name: &'static str, key: u64) -> ElementId {
-    ElementId::NamedInteger(name.into(), key)
-}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum BlockPart {
@@ -59,23 +56,12 @@ impl BlockPart {
         let args = tool_args(tool);
         match self {
             Self::Result => tool.result.as_deref(),
-            Self::Subject => tool_display::subject_key(&tool.name, args)
-                .and_then(|key| args.get(key))
-                .and_then(Value::as_str),
+            Self::Subject => {
+                tool_display::subject(&tool.name, args).and_then(|(_, value)| value.as_str())
+            }
             Self::Argument(name) => args.get(name.as_ref()).and_then(Value::as_str),
         }
     }
-}
-
-pub(in crate::ui) fn tool_args(tool: &AppTranscriptTool) -> &Value {
-    tool.effective_args.as_ref().unwrap_or(&tool.args)
-}
-
-/// The single eligibility rule for rendering and retaining embedded diffs.
-pub(super) fn displayed_patch(tool: &AppTranscriptTool) -> Option<&str> {
-    (tool.name == tool_display::APPLY_PATCH)
-        .then(|| tool_display::patch_text(tool_args(tool)))
-        .flatten()
 }
 
 /// An icon category, ordered by the priority of a folded tool chain.
@@ -147,30 +133,21 @@ pub(super) fn render_tool(
     let key = entry.key;
     let diff = chat.tool_diffs.get(&key);
     let muted = cx.theme().chat_secondary_foreground;
+    let reveal_id = reveal_key(cx.entity_id(), key);
     let fold = Fold {
         key,
         full: chat.full_blocks.get(&key),
-        clip: external_clip
-            || crate::ui::motion::moving(
-                &super::thread::reveal_key(cx.entity_id(), key),
-                expanded,
-                cx,
-            ),
+        clip: external_clip || crate::ui::motion::moving(&reveal_id, expanded, cx),
         chat: cx.entity().downgrade(),
     };
     let app: &App = cx;
     // The gap above the details is part of them, so it opens and closes
     // with them instead of jumping at the end.
-    let details = reveal(
-        super::thread::reveal_key(cx.entity_id(), key),
-        expanded,
-        app,
-        || {
-            tool_details(&fold, tool, diff, app)
-                .pt_1()
-                .into_any_element()
-        },
-    );
+    let details = reveal(reveal_id, expanded, app, || {
+        tool_details(&fold, tool, diff, app)
+            .pt_1()
+            .into_any_element()
+    });
     // The parameters belong to the compact name. Anchoring the tooltip to
     // the stretched disclosure row positions it far away in a wide chat.
     let name = super::tool_hint::row(
@@ -415,7 +392,7 @@ fn clipped_surface(surface: Div, clip: bool, cx: &App) -> Div {
 fn tool_details(
     fold: &Fold<'_>,
     tool: &AppTranscriptTool,
-    diff: Option<&super::thread::PreparedDiff>,
+    diff: Option<&PreparedDiff>,
     cx: &App,
 ) -> Div {
     let key = fold.key;
@@ -496,10 +473,9 @@ fn argument_details<'a>(
     let key = fold.key;
     let theme = cx.theme();
     let args = tool_args(tool);
-    let subject_key = tool_display::subject_key(&tool.name, args);
-    let full_subject = subject_key
-        .and_then(|key| args.get(key))
-        .and_then(Value::as_str)
+    let subject = tool_display::subject(&tool.name, args);
+    let full_subject = subject
+        .and_then(|(_, value)| value.as_str())
         // Empty polls, Enter and Ctrl-D have no useful text preview.
         // Keep their raw arguments available without an empty code surface.
         .filter(|text| {
@@ -527,7 +503,7 @@ fn argument_details<'a>(
     let mono = theme.mono_font_family.clone();
     // A headline subject is only excluded when the details actually show it.
     // Non-text subjects without a dedicated preview still belong in the list.
-    let shown_subject = full_subject.as_ref().and(subject_key);
+    let shown_subject = full_subject.as_ref().and(subject).map(|(key, _)| key);
     let rows = tool_display::other_args(args, shown_subject).map(move |(name, value)| {
         let name = SharedString::from(name);
         let part = BlockPart::Argument(name.clone());

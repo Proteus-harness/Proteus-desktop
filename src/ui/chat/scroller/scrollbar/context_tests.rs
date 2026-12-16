@@ -256,9 +256,9 @@ fn clipped_tool_runs_keep_complete_group_facts_on_repeated_native_visits() {
                 assert_eq!(
                     context.missing(row - rows.start),
                     Some(if rows.start > 0 {
-                        crate::ui::chat::history::Direction::Older
+                        row_layout::Direction::Older
                     } else {
-                        crate::ui::chat::history::Direction::Newer
+                        row_layout::Direction::Newer
                     }),
                     "a fractional seek must request the missing neighbor"
                 );

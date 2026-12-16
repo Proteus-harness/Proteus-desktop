@@ -22,6 +22,7 @@ fn model_form_retains_invalid_late_budget_text_until_it_is_reverted() {
             view.page = PageId::Models;
             view.prepare_model_editors(window, cx);
             view.model_text_changed(&ModelTarget::Root, ModelText::Model, "submitted-id", cx);
+            let submitted = view.draft.clone();
             let submitted_revision = view.edit_revision;
             let entity = view.editors.models.fields[&(ModelTarget::Root, ModelText::Budget)]
                 .state
@@ -31,7 +32,7 @@ fn model_form_retains_invalid_late_budget_text_until_it_is_reverted() {
             assert!(!view.can_save());
             let mut saved = snapshot("initial");
             saved.models.get_mut("initial").unwrap().model = "submitted-id".into();
-            view.accept_save(saved, submitted_revision);
+            view.accept_save(saved, submitted_revision, ProfileChange::Save(&submitted));
             let field = &view.editors.models.fields[&(ModelTarget::Root, ModelText::Budget)];
             assert_eq!(field.state.entity_id(), entity);
             assert!(field.error.is_some());

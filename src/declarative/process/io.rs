@@ -1,12 +1,10 @@
 //! Bounded JSONL framing, adapted from crates/codex-client/src/process.rs.
 
-use std::{
-    io::{self, BufRead, Write},
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::{io::BufRead, sync::Arc};
 
 use anyhow::{Context as _, Result, bail};
 
+use super::Lifecycle;
 use super::budget::{Budget, Permit};
 
 /// This is an encoded frame limit, not an estimate of a parsed widget tree's
@@ -19,7 +17,7 @@ pub(super) const MAX_LOG_LINE: usize = 8 * 1024;
 pub(super) fn read_frame<T>(
     reader: &mut impl BufRead,
     incoming: &Arc<Budget>,
-    closed: &AtomicBool,
+    lifecycle: &Lifecycle,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Result<Option<(T, Permit)>> {
     // Waiting for an idle child's first bytes holds only BufReader's fixed 8KiB
@@ -28,7 +26,7 @@ pub(super) fn read_frame<T>(
     if reader.fill_buf()?.is_empty() {
         return Ok(None);
     }
-    let mut permit = incoming.reserve(MAX_FRAME + 1, closed)?;
+    let mut permit = incoming.reserve(MAX_FRAME + 1, lifecycle)?;
     let mut output = Vec::new();
     loop {
         let available = reader.fill_buf()?;
@@ -90,32 +88,30 @@ pub(super) fn read_log(mut reader: impl BufRead, mut each: impl FnMut(String)) {
     }
 }
 
-struct Count(usize);
-
-impl Write for Count {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .filter(|size| *size <= MAX_FRAME)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "сообщение превышает лимит 16 МиБ",
-                )
-            })?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+const FRAME_TOO_LARGE: &str = "сообщение превышает лимит 16 МиБ";
+const MEASURE_FAILED: &str = "не удалось измерить сообщение расширения";
 
 pub(super) fn encoded_size(message: &super::Outgoing<'_>) -> Result<usize> {
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, message)
-        .context("не удалось измерить сообщение расширения")?;
-    Ok(count.0 + 1)
+    let bytes =
+        crate::json_size::bounded(message, MAX_FRAME, FRAME_TOO_LARGE).context(MEASURE_FAILED)?;
+    Ok(bytes + 1)
+}
+
+/// The producer has already measured the immutable envelope with an empty
+/// source. Reuse that measurement before allocating the output buffer.
+pub(super) fn encoded_render_size(
+    empty_source_bytes: usize,
+    source: Option<&str>,
+) -> Result<usize> {
+    let Some(source) = source else {
+        return Ok(empty_source_bytes);
+    };
+    // Subtract the two quotes of the empty string and trailing LF. Count its
+    // replacement with the same serializer and the remaining frame budget.
+    let metadata = empty_source_bytes - 3;
+    let source = crate::json_size::bounded(&source, MAX_FRAME - metadata, FRAME_TOO_LARGE)
+        .context(MEASURE_FAILED)?;
+    Ok(metadata + source + 1)
 }
 
 pub(super) fn encode(message: &super::Outgoing<'_>, size: usize) -> Result<Vec<u8>> {

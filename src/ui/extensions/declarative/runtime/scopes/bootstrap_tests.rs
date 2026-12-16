@@ -186,3 +186,44 @@ fn late_project_metadata_starts_the_extension_and_admits_its_first_render() {
     assert_eq!(rows[0]["workspace"], "/project/ready");
     assert_eq!(rows[4]["content"]["source"], "first render");
 }
+
+#[::core::prelude::v1::test]
+fn new_package_only_narrows_the_core_access_of_a_reused_route() {
+    let scratch = Scratch::new();
+    let installed = scratch.extension();
+    let mut restricted = (*installed).clone();
+    restricted.revision += 1;
+    restricted.manifest.dependencies.core = false;
+    let restricted: &'static Installed = Box::leak(Box::new(restricted));
+    let mut cx = ::gpui::TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    cx.add_empty_window().update(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+        let host = Host::new(workspace.downgrade(), installed.id());
+        let context = host.scope();
+        let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+        runtime.update(cx, |runtime, cx| {
+            runtime.ensure_scope(host.clone(), window.window_handle(), cx);
+            let active = runtime.scopes.get_mut(&context).unwrap();
+            assert!(!active.host.runtime_scope().content_only);
+            assert!(active._session_events.is_some());
+            active.session = Some("/sessions/fixture".into());
+
+            runtime.bind_package(restricted);
+            assert!(runtime.host.runtime_scope().content_only);
+            let active = &runtime.scopes[&context];
+            assert!(active.host.runtime_scope().content_only);
+            assert!(active._session_events.is_none());
+            assert!(active.session.is_none());
+
+            runtime.bind_package(installed);
+            assert!(runtime.host.runtime_scope().content_only);
+            assert!(runtime.scopes[&context].host.runtime_scope().content_only);
+        });
+        let fresh = cx.new(|cx| Runtime::new(restricted, host, window, cx));
+        assert!(fresh.read(cx).host.runtime_scope().content_only);
+    });
+}

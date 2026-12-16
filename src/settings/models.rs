@@ -6,17 +6,16 @@ use proteus_contracts::app_protocol::config_builder::{
 };
 
 impl Draft {
-    /// Read-only roles keep their binding in the source, not in role_models.
+    /// A read-only role can shadow a parent alias in its own catalogue.
+    /// Its source name alone cannot identify a preset in this draft.
     pub fn model_for_role(
         &self,
         role: &ConfigBuilderModelRole,
     ) -> Option<&ConfigBuilderModelPreset> {
-        let alias = if role.editable {
-            self.role_models.get(&role.name)?.as_ref()?
-        } else {
-            role.model.as_ref()?
-        };
-        self.models.get(alias)
+        if !role.editable {
+            return None;
+        }
+        self.models.get(self.role_models.get(&role.name)?.as_ref()?)
     }
 }
 
@@ -24,6 +23,26 @@ impl Draft {
 pub enum ModelTarget {
     Root,
     Role(String),
+}
+
+/// Edits to the authored profile, not the live session's model selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelAccess {
+    Locked,
+    AliasOnly,
+    Preset,
+}
+
+impl ModelAccess {
+    pub fn can_edit_catalogue(snapshot: &ConfigBuilderSnapshot) -> bool {
+        snapshot.writable && snapshot.models_writable
+    }
+
+    /// Only choices still present in the source and unchanged in this draft
+    /// can be used when the catalogue itself belongs to another file.
+    pub fn accepted_alias(draft: &Draft, alias: &str, saved: &ConfigBuilderModelPreset) -> bool {
+        !alias.trim().is_empty() && draft.models.get(alias) == Some(saved)
+    }
 }
 
 enum ModelWrite<'a> {
@@ -97,7 +116,7 @@ impl ModelTarget {
         self.write_model(draft, baseline, snapshot, ModelWrite::Id(id))
     }
 
-    pub fn set_choice(&self, draft: &mut Draft, choice: Option<String>) {
+    pub(super) fn set_choice(&self, draft: &mut Draft, choice: Option<String>) {
         match self {
             Self::Root => draft.model = choice,
             Self::Role(role) => {
@@ -106,15 +125,44 @@ impl ModelTarget {
         }
     }
 
-    pub fn choice_writable(&self, snapshot: &ConfigBuilderSnapshot) -> bool {
-        snapshot.writable
+    pub fn access(&self, snapshot: &ConfigBuilderSnapshot) -> ModelAccess {
+        let owns_choice = snapshot.writable
             && match self {
                 Self::Root => snapshot.model_writable,
                 Self::Role(name) => snapshot
                     .model_roles
                     .iter()
                     .any(|role| role.name == *name && role.editable),
-            }
+            };
+        if !owns_choice {
+            ModelAccess::Locked
+        } else if ModelAccess::can_edit_catalogue(snapshot) {
+            ModelAccess::Preset
+        } else {
+            ModelAccess::AliasOnly
+        }
+    }
+
+    /// An inherited catalogue can supply an existing alias, never a preset edit.
+    /// Apply to the current snapshot and draft, not just the menu's old rows.
+    pub fn select_alias(
+        &self,
+        draft: &mut Draft,
+        snapshot: &ConfigBuilderSnapshot,
+        alias: Option<String>,
+    ) -> bool {
+        if self.access(snapshot) != ModelAccess::AliasOnly
+            || alias.as_deref().is_some_and(|name| {
+                snapshot
+                    .models
+                    .get(name)
+                    .is_none_or(|saved| !ModelAccess::accepted_alias(draft, name, saved))
+            })
+        {
+            return false;
+        }
+        self.set_choice(draft, alias);
+        true
     }
 
     /// A picker changes the binding. Editing a private preset in place here
@@ -156,7 +204,7 @@ impl ModelTarget {
         snapshot: &ConfigBuilderSnapshot,
         write: ModelWrite<'_>,
     ) -> bool {
-        if !snapshot.models_writable || !self.choice_writable(snapshot) {
+        if self.access(snapshot) != ModelAccess::Preset {
             return false;
         }
         let previous = self.alias(draft);
@@ -345,7 +393,11 @@ pub fn edit_model_text(
     }
 }
 
-pub fn model_problems(draft: &Draft, snapshot: &ConfigBuilderSnapshot) -> Vec<String> {
+pub fn model_problems(
+    draft: &Draft,
+    baseline: &Draft,
+    snapshot: &ConfigBuilderSnapshot,
+) -> Vec<String> {
     let mut problems = Vec::new();
     if !snapshot.model_writable && draft.model != snapshot.model {
         problems.push(
@@ -414,7 +466,13 @@ pub fn model_problems(draft: &Draft, snapshot: &ConfigBuilderSnapshot) -> Vec<St
         ));
     }
     for (role, choice) in &draft.role_models {
-        if let Some(name) = choice
+        // An accepted profile lists only roles we can still edit. Registration
+        // rebases keep newer local choices, including an explicit reset.
+        if !baseline.role_models.contains_key(role) {
+            problems.push(format!(
+                "{role}: роль удалена или выбор модели теперь задаётся в другом источнике. Правка осталась в черновике. «Сбросить» отменит все несохранённые изменения профиля."
+            ));
+        } else if let Some(name) = choice
             && !draft.models.contains_key(name)
         {
             problems.push(format!("{role}: отсутствующая модель {name}"));

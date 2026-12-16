@@ -16,6 +16,10 @@ use serde_json::Value;
 
 const MAX_SUBAGENT_TOOLS: usize = 64;
 
+pub(crate) fn tool_args(tool: &AppTranscriptTool) -> &Value {
+    tool.effective_args.as_ref().unwrap_or(&tool.args)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     User,
@@ -137,15 +141,12 @@ impl Transcript {
         let mut display = Vec::new();
         let mut splice_start = old.len().min(entries.len());
         for (index, (before, after)) in old.iter().zip(&entries).enumerate() {
-            if same_row(before, after) {
-                continue;
-            }
-            if before.turn_metrics != after.turn_metrics && same_row_without_metrics(before, after)
-            {
-                display.push(Change::Updated(index));
-            } else {
+            if !same_row_without_metrics(before, after) {
                 splice_start = index;
                 break;
+            }
+            if before.turn_metrics != after.turn_metrics {
+                display.push(Change::Updated(index));
             }
         }
         let splice = |start| Change::Spliced {
@@ -163,7 +164,10 @@ impl Transcript {
             _ => unreachable!("only one structural change is possible in a snapshot"),
         };
         if visible && splice_start < old.len().min(entries.len()) {
-            display = window_changes(&old, &entries);
+            // The coarse splice is only for subscribers. Keep the known
+            // equal-key prefix and its footer edits for the visible list.
+            display.pop();
+            display = cache::window_changes_after_prefix(&old, &entries, splice_start, display);
         }
         self.entries = entries;
         (change, display)
@@ -299,7 +303,8 @@ impl Transcript {
         }
     }
 
-    pub fn apply_runtime(&mut self, thread_id: ThreadId, event: &Event) -> Change {
+    /// Fold one decoded event exactly once; owned payloads can move into display rows.
+    pub fn apply_runtime_owned(&mut self, thread_id: ThreadId, event: Event) -> Change {
         match event {
             Event::TurnStarted { .. }
                 if !self.snapshot_root_known || self.is_turn_thread(thread_id) =>
@@ -308,7 +313,7 @@ impl Transcript {
                 Change::None
             }
             Event::HistoryCompactionCompleted { report } if self.turn_thread == Some(thread_id) => {
-                let Some(message) = AppTranscriptMessage::compaction_notice(report, None) else {
+                let Some(message) = AppTranscriptMessage::compaction_notice(&report, None) else {
                     return Change::None;
                 };
                 let entry = self.entry_from_message(message, Role::System, None);
@@ -320,121 +325,28 @@ impl Transcript {
                 message_id,
                 text,
                 ..
-            } if self.is_turn_thread(thread_id) => {
-                self.assistant_text(*message_id, text, Some(*offset))
-            }
+            } => self.apply_assistant_delta(thread_id, message_id, offset, &text),
             Event::AssistantMessageCompleted {
                 message_id, text, ..
-            } if self.is_turn_thread(thread_id) => self.assistant_text(*message_id, text, None),
+            } if self.is_turn_thread(thread_id) => self.assistant_text(message_id, &text, None),
             Event::AssistantReasoningTextDelta {
                 offset,
                 message_id,
                 text,
             } if self.is_turn_thread(thread_id) => {
-                self.reasoning_text(*message_id, Some(*offset), text)
+                self.reasoning_text(message_id, Some(offset), &text)
             }
             Event::AssistantReasoningMessageCompleted { message_id, text }
                 if self.is_turn_thread(thread_id) =>
             {
-                self.reasoning_text(*message_id, None, text)
+                self.reasoning_text(message_id, None, &text)
             }
             Event::SteeringDelivered {
                 message_id,
                 text,
                 images,
                 ..
-            } => self.push_user(Some(*message_id), text, images.clone()),
-            Event::ToolCallRequested {
-                call,
-                parent_call_id,
-            } => self.request_tool(thread_id, || AppTranscriptTool {
-                parent_call_id: parent_call_id.clone(),
-                terminal: None,
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                args: call.args.clone(),
-                effective_args: None,
-                status: "running".to_owned(),
-                result: None,
-                metadata: Value::Null,
-            }),
-            Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
-                tool.effective_args = Some(call.args.clone());
-            }),
-            Event::ToolTerminalBound { call_id, terminal } => {
-                self.update_tool(thread_id, call_id, |tool| {
-                    tool.terminal = Some(terminal.clone());
-                })
-            }
-            Event::ApprovalRequested { call_id, .. } => {
-                self.update_tool(thread_id, call_id, |tool| {
-                    tool.status = "waiting_approval".to_owned();
-                })
-            }
-            Event::ApprovalResolved { call_id, approved } => {
-                self.update_tool(thread_id, call_id, |tool| {
-                    tool.status = if *approved { "approved" } else { "denied" }.to_owned();
-                })
-            }
-            Event::ToolFinished { result } => {
-                self.update_tool(thread_id, &result.call_id, |tool| finish_tool(tool, result))
-            }
-            Event::SubagentStarted {
-                role,
-                description,
-                child_thread_id,
-            } => {
-                let mut row = self.begin_live_row(Role::System, None, "");
-                row.subagent = Some(Arc::new(AppTranscriptSubagent {
-                    child_thread_id: child_thread_id.to_string(),
-                    session: None,
-                    role: role.clone(),
-                    description: description.clone(),
-                    status: "running".to_owned(),
-                    iterations: None,
-                    tools: Vec::new(),
-                }));
-                self.entries.push(row);
-                Change::Pushed
-            }
-            Event::SubagentSessionBound {
-                child_thread_id,
-                session_id,
-                session_dir,
-            } => {
-                let Some((index, subagent)) = self.child_cards_mut(*child_thread_id).next() else {
-                    return Change::None;
-                };
-                Arc::make_mut(subagent).session =
-                    Some(proteus_contracts::app_protocol::AppSubagentSession {
-                        session_id: *session_id,
-                        session_dir: session_dir.clone(),
-                    });
-                Change::Updated(index)
-            }
-            Event::SubagentFinished {
-                status,
-                iterations,
-                child_thread_id,
-                ..
-            } => {
-                let Some((index, subagent)) = self.child_cards_mut(*child_thread_id).next() else {
-                    return Change::None;
-                };
-                let subagent = Arc::make_mut(subagent);
-                subagent.status = status.clone();
-                subagent.iterations = Some(*iterations);
-                Change::Updated(index)
-            }
-            _ => Change::None,
-        }
-    }
-
-    /// The live pump owns each decoded event. Move tool arguments and results
-    /// into their rows instead of cloning them immediately before dropping the
-    /// event. Other events retain the same borrowed fold and routing rules.
-    pub fn apply_runtime_owned(&mut self, thread_id: ThreadId, event: Event) -> Change {
-        match event {
+            } => self.push_user(Some(message_id), &text, images),
             Event::ToolCallRequested {
                 call,
                 parent_call_id,
@@ -452,11 +364,93 @@ impl Transcript {
             Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
                 tool.effective_args = Some(call.args);
             }),
+            Event::ToolTerminalBound { call_id, terminal } => {
+                self.update_tool(thread_id, &call_id, |tool| {
+                    tool.terminal = Some(terminal);
+                })
+            }
+            Event::ApprovalRequested { call_id, .. } => {
+                self.update_tool(thread_id, &call_id, |tool| {
+                    tool.status = "waiting_approval".to_owned();
+                })
+            }
+            Event::ApprovalResolved { call_id, approved } => {
+                self.update_tool(thread_id, &call_id, |tool| {
+                    tool.status = if approved { "approved" } else { "denied" }.to_owned();
+                })
+            }
             Event::ToolFinished { mut result } => {
                 let call_id = std::mem::take(&mut result.call_id);
-                self.update_tool(thread_id, &call_id, |tool| finish_tool_owned(tool, result))
+                self.update_tool(thread_id, &call_id, |tool| finish_tool(tool, result))
             }
-            event => self.apply_runtime(thread_id, &event),
+            Event::SubagentStarted {
+                role,
+                description,
+                child_thread_id,
+            } => {
+                let mut row = self.begin_live_row(Role::System, None, "");
+                row.subagent = Some(Arc::new(AppTranscriptSubagent {
+                    child_thread_id: child_thread_id.to_string(),
+                    session: None,
+                    role,
+                    description,
+                    status: "running".to_owned(),
+                    iterations: None,
+                    tools: Vec::new(),
+                }));
+                self.entries.push(row);
+                Change::Pushed
+            }
+            Event::SubagentSessionBound {
+                child_thread_id,
+                session_id,
+                session_dir,
+            } => {
+                let Some((index, subagent)) = self.child_cards_mut(child_thread_id).next() else {
+                    return Change::None;
+                };
+                Arc::make_mut(subagent).session =
+                    Some(proteus_contracts::app_protocol::AppSubagentSession {
+                        session_id,
+                        session_dir,
+                    });
+                Change::Updated(index)
+            }
+            Event::SubagentFinished {
+                status,
+                iterations,
+                child_thread_id,
+                ..
+            } => {
+                let Some((index, subagent)) = self.child_cards_mut(child_thread_id).next() else {
+                    return Change::None;
+                };
+                let subagent = Arc::make_mut(subagent);
+                subagent.status = status;
+                subagent.iterations = Some(iterations);
+                Change::Updated(index)
+            }
+            _ => Change::None,
+        }
+    }
+
+    // Test setup often reuses fixture events to compare other mechanisms.
+    #[cfg(test)]
+    pub fn apply_runtime(&mut self, thread_id: ThreadId, event: &Event) -> Change {
+        self.apply_runtime_owned(thread_id, event.clone())
+    }
+
+    fn apply_assistant_delta(
+        &mut self,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        offset: usize,
+        text: &str,
+    ) -> Change {
+        if self.is_turn_thread(thread_id) {
+            self.assistant_text(message_id, text, Some(offset))
+        } else {
+            Change::None
         }
     }
 
@@ -799,16 +793,7 @@ fn join_text(prefix: &str, delta: &str) -> Arc<str> {
     text.into()
 }
 
-fn finish_tool(tool: &mut AppTranscriptTool, result: &ToolResult) {
-    install_tool_result(
-        tool,
-        result.ok,
-        result.text_or_status(),
-        result.metadata.clone(),
-    );
-}
-
-fn finish_tool_owned(tool: &mut AppTranscriptTool, mut result: ToolResult) {
+fn finish_tool(tool: &mut AppTranscriptTool, mut result: ToolResult) {
     // Preserve ToolResult::text_or_status precedence, including a nonempty
     // error on an otherwise successful result. Mixed content and empty output
     // still use the contracts formatter as the authoritative fallback.

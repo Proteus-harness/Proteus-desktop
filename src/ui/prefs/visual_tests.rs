@@ -112,6 +112,44 @@ fn late_package_command_is_rejected_after_a_window_visual_change() {
 }
 
 #[::core::prelude::v1::test]
+fn package_noop_checks_the_document_but_does_not_publish_another_revision() {
+    use crate::ui::prefs::WindowVisualPreferences;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(initialize);
+    let mut window = add_window(&mut app);
+    window.update(|window, cx| {
+        initialize_visual_window(window, cx);
+        let values = serde_json::Map::new();
+        let revision = update_package_visual("plan", visual_revision(cx), values.clone(), cx)
+            .expect("first package edit installs the empty map");
+        let previous = cx.global::<WindowVisualPreferences>().value.clone();
+        assert_eq!(
+            update_package_visual("plan", revision, values.clone(), cx),
+            Ok(revision)
+        );
+        assert!(Arc::ptr_eq(
+            &previous,
+            &cx.global::<WindowVisualPreferences>().value
+        ));
+
+        // Invalid pre-existing state is only injected in this fixture.
+        let mut invalid = (*previous).clone();
+        invalid.themes.dark.clear();
+        cx.global_mut::<WindowVisualPreferences>().value = Arc::new(invalid);
+        let problem = cx.global::<WindowVisualPreferences>().problem.clone();
+        update_visual(cx, |_| {});
+        assert_eq!(cx.global::<WindowVisualPreferences>().problem, problem);
+        assert_eq!(
+            update_package_visual("plan", revision, values, cx),
+            Err("invalid dark theme name".into())
+        );
+        assert_eq!(visual_revision(cx), revision);
+        assert_eq!(cx.global::<WindowVisualPreferences>().problem, problem);
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_later_manual_load_wins_over_an_earlier_save_as_completion() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("build/visual-ordering-tests")
@@ -237,4 +275,60 @@ fn chat_font_roles_remain_window_local_and_user_override_resets_to_agent() {
             &cx.global::<ClientPreferences>().value
         ))
     });
+}
+
+#[::core::prelude::v1::test]
+fn refused_manual_visual_file_does_not_turn_off_the_automatic_binding() {
+    use crate::visual_config::{SelectionOrigin, VisualConfig};
+
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("build/visual-ordering-tests")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    let invalid = root.join("invalid.json");
+    let visual = root.join("agent-visual.json");
+    let agent = root.join("agent.toml");
+    std::fs::write(&invalid, "{invalid").unwrap();
+    std::fs::write(&agent, "agent = 'unchanged'\n").unwrap();
+    let mut appearance = VisualConfig::default();
+    appearance.view.scale = 125;
+    crate::visual_config::save(&visual, &appearance, Some(&agent)).unwrap();
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(initialize);
+    app.update(|cx| {
+        update(cx, |prefs| {
+            prefs.visual_configs.bind(&agent, &visual).unwrap()
+        });
+    });
+    let mut window = add_window(&mut app);
+    window.update(|window, cx| {
+        initialize_visual_window(window, cx);
+        select_visual(invalid.clone(), window, cx);
+        assert_eq!(
+            cx.global::<WindowVisualPreferences>().selection.origin,
+            SelectionOrigin::Default
+        );
+    });
+    app.run_until_parked();
+    window.update(|window, cx| {
+        let state = cx.global::<WindowVisualPreferences>();
+        assert_eq!(state.selection.origin, SelectionOrigin::Default);
+        assert!(state.selection.path.is_none());
+        assert!(state.problem.is_some());
+        set_visual_agent(&agent, window, cx);
+    });
+    app.run_until_parked();
+    window.update(|_, cx| {
+        assert_eq!(
+            cx.global::<WindowVisualPreferences>().selection.origin,
+            SelectionOrigin::Binding
+        );
+        assert_eq!(visual(cx).view.scale, 125);
+    });
+    assert_eq!(
+        std::fs::read_to_string(&agent).unwrap(),
+        "agent = 'unchanged'\n"
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }

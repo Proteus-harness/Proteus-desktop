@@ -2,7 +2,7 @@
 //! package's language declarations; native text owns wrapping and selection.
 
 use super::{
-    content::{self, ContentView},
+    content::{ContentView, Placement, Routes},
     view::DeclarativeView,
 };
 use crate::declarative::widget::InlineContent;
@@ -10,23 +10,13 @@ use crate::ui::extensions::Host;
 use gpui_kit::base::text::{MarkdownExtensions, MarkdownNode};
 use gpui_kit::*;
 use std::{
-    cell::OnceCell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
 struct Slot {
-    language: String,
-    renderer: &'static str,
     view: Entity<ContentView>,
     _changed: Subscription,
-}
-
-/// One accepted tree uses one routing order for its native inline slots.
-#[derive(Default)]
-pub(super) struct Routes {
-    languages: OnceCell<Vec<content::LanguageBinding>>,
-    context: OnceCell<Arc<serde_json::Value>>,
 }
 
 #[derive(Default)]
@@ -66,21 +56,18 @@ impl Slots {
             return;
         }
         let mut changed = self.remove_missing(specifications);
-        // Only materialize the shared context if a child can consume it.
-        let languages = routes.languages.get_or_init(|| content::languages(cx));
         for specification in specifications {
-            let renderer = languages
-                .iter()
-                .find(|(language, _)| *language == specification.language.as_str())
-                .map(|(_, renderer)| *renderer);
+            let renderer = routes.renderer(&specification.language, Placement::Inline, cx);
             if let Some(slot) = self.slots.get(&specification.id)
-                && slot.language == specification.language
-                && Some(slot.renderer) == renderer
+                && slot
+                    .view
+                    .read_observed(cx)
+                    .matches_renderer(&specification.language, renderer)
             {
                 slot.view.update(cx, |view, cx| {
                     view.set_layout_parent(parent);
-                    let context = routes.context.get_or_init(|| view.inline_routes(languages));
-                    view.set_inline_source(
+                    let context = routes.context(Placement::Inline, Some(view), cx);
+                    view.set_child_source(
                         &specification.language,
                         &specification.source,
                         context,
@@ -89,21 +76,19 @@ impl Slots {
                 });
                 continue;
             }
-            let mounted = host.as_ref().zip(renderer).and_then(|(host, renderer)| {
-                ContentView::inline(
+            let view = host.as_ref().zip(renderer).and_then(|(host, renderer)| {
+                ContentView::child(
                     host.with_extension(renderer),
                     format!("{id}:{}", specification.id),
                     &specification.language,
                     &specification.source,
-                    routes
-                        .context
-                        .get_or_init(|| content::inline_context(languages)),
+                    routes,
+                    Placement::Inline,
                     window,
                     cx,
                 )
-                .map(|view| (renderer, view))
             });
-            let Some((renderer, view)) = mounted else {
+            let Some(view) = view else {
                 // Fallback needs no retained child. On the next tree, a host or
                 // renderer that was unavailable at mount time may be ready.
                 changed |= self.slots.remove(&specification.id).is_some();
@@ -119,8 +104,6 @@ impl Slots {
             self.slots.insert(
                 specification.id.clone(),
                 Slot {
-                    language: specification.language.clone(),
-                    renderer,
                     view,
                     _changed: changed_subscription,
                 },

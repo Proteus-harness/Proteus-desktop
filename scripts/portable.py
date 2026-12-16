@@ -21,13 +21,13 @@ from sources import copy_tracked, run_logged as run, source_resolver
 from limits import limit
 from cargo_binary import build_binary
 from component_names import (DESKTOP_ENTRYPOINTS, OPENTUI_NOTICES, PINNED_COMPONENTS,
-                             SOURCE_NAMES, TUI_BINARY)
+                             SOURCE_NAMES, TUI_BINARY, built_sources, source_keys)
 from desktop_toolchain import prepare_desktop
 from portable_modules import assemble as assemble_modules, require_node
 from portable_tui import prepare_tui
 from package_publication import publish, staged_file, update_lock
 from portable_state import (COMPONENTS, OPENCODE_LAUNCHER, OPENCODE_WORKER,
-                            binary_hashes, clear_modules,
+                            binary_hashes, clear_modules, module_replacements,
                             read_bundled_module, read_record,
                             verify_extension_source, COMPONENT_BINARIES)
 from runtime_paths import desktop_compatibility, portable_destination
@@ -192,7 +192,7 @@ def assemble(stage, selected, roots, profile, base_record=None):
         for key in ("package_source_overrides", "build_package_updates"):
             if key in record:
                 replace_overrides(key, groups)
-        sources = (*selected, "tui") if "core" in selected else selected
+        sources = built_sources(selected)
         replace_overrides("component_build_environment", sources, forge_build_environment(NATIVE))
         core = SOURCE_NAMES["core"]
         # A full bundle takes its hook SDK from the same checkout as its Core.
@@ -327,32 +327,47 @@ def _ignore_replaced_extensions(base):
     return _ignore_children(share, {"extensions"})
 
 
-def _ignore_replaced_module_workers(base):
+def _ignore_replaced_modules(base):
     bin_dir = base / "bin"
     modules = base / "share/modules"
     if not all(map(_ordinary_directory, (bin_dir, modules.parent, modules))):
         return None
 
-    # Preserve the existing stage-relative OpenCode presence check. If either
-    # path crosses a link, its target might be a worker we're about to omit.
-    discarded = set()
+    def readable_file(path):
+        try:
+            return stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.R_OK)
+        except OSError:
+            return False
+
     try:
+        # Linked files can resolve differently in staging, so keep the full copy.
         for relative in (OPENCODE_LAUNCHER, OPENCODE_WORKER):
             if any((base / path).is_symlink() for path in (relative, *relative.parents)):
                 return None
-        for manifest in modules.glob("*/module.json"):
-            if not _ordinary_directory(manifest.parent) or not stat.S_ISREG(manifest.lstat().st_mode):
-                return None
-            _, program = read_bundled_module(manifest)
-            worker = base / program
-            if (program != OPENCODE_LAUNCHER and stat.S_ISREG(worker.lstat().st_mode)
-                    and os.access(worker, os.R_OK)):
-                discarded.add(program.name)
+        manifests = list(modules.glob("*/module.json"))
+        if any(not _ordinary_directory(path.parent) or not readable_file(path) for path in manifests):
+            return None
+        preserved, retired = module_replacements(base, manifests)
+        if not all(readable_file(base / program) for program in retired):
+            return None
     except (OSError, ValueError, KeyError, TypeError, IndexError, SystemExit):
         # The ordinary staging path owns the original diagnostics and cleanup.
         return None
 
-    return _ignore_children(bin_dir, discarded)
+    workers = {program.name for program in retired}
+
+    def ignore(directory, entries):
+        directory = Path(directory)
+        if directory == bin_dir:
+            return workers.intersection(entries)
+        # Keep the directory skeleton, links and unusual files for the normal
+        # copy and removal checks. Never omit the optional runtime's own data.
+        if (directory.is_relative_to(modules) and _ordinary_directory(directory)
+                and not (preserved and directory.is_relative_to(preserved))):
+            return {name for name in entries if readable_file(directory / name)}
+        return ()
+
+    return ignore
 
 
 def _update(args, selected, portable):
@@ -388,18 +403,14 @@ def _update(args, selected, portable):
     if "modules" in selected:
         require_node()
     roots = {"desktop": NATIVE}
-    if any(component != "desktop" for component in selected):
+    if keys := source_keys(selected):
         resolve_source = source_resolver(pinned=pinned)
-        # Modules also need the read-only Core sources for their hook SDK.
-        for key, component in PINNED_COMPONENTS.items():
-            if (component in selected or (component == "core" and "modules" in selected)
-                    or (component == "tui" and "core" in selected)):
-                roots[component] = resolve_source(key)
+        roots.update({name: resolve_source(key) for name, key in keys.items()})
     if "extensions" in selected and "desktop" not in selected:
         verify_extension_source(roots["extensions"], record)
     BUILD.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix=f"{portable.name}.next-", dir=BUILD))
-    try:
+    with tempfile.TemporaryDirectory(prefix=f"{portable.name}.next-", dir=BUILD) as temporary:
+        stage = Path(temporary)
         if base is not None:
             ignore = None
             if base_input.absolute() == base:
@@ -411,8 +422,8 @@ def _update(args, selected, portable):
                     ignore = _ignore_replaced_extensions(base)
                 elif selected[:1] == ("modules",) and base == portable:
                     # clear_modules runs before any other installer can use the
-                    # old workers. Only plan from the locked, installed base.
-                    ignore = _ignore_replaced_module_workers(base)
+                    # old module tree. Plan only from the locked, installed base.
+                    ignore = _ignore_replaced_modules(base)
             shutil.copytree(base, stage, dirs_exist_ok=True, symlinks=True, ignore=ignore)
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
@@ -425,9 +436,6 @@ def _update(args, selected, portable):
                 if recorded["commit"] != pins[key]["rev"] or recorded["dirty"]:
                     raise SystemExit(f"Staged {component} does not match pinned revision {pins[key]['rev']}")
         publish(stage, portable)
-    finally:
-        if stage.exists():
-            shutil.rmtree(stage)
     print(f"Portable: {portable}")
     if not args.no_archive:
         # Publication renamed the validated stage under this update's lock.

@@ -125,22 +125,10 @@ impl Tree {
 
     fn splice_rows(&self, rows: &[Row]) {
         let (old, new) = (self.rows.len(), rows.len());
-        let same = |a: &Row, b: &Row| a.id == b.id;
-        let prefix = self
-            .rows
-            .iter()
-            .zip(rows.iter())
-            .take_while(|(a, b)| same(a, b))
-            .count();
+        let (prefix, suffix) = crate::order::shared_ends_by(&self.rows, rows, |a, b| a.id == b.id);
         if prefix == old && prefix == new {
             return;
         }
-        let suffix = self.rows[prefix..]
-            .iter()
-            .rev()
-            .zip(rows[prefix..].iter().rev())
-            .take_while(|(a, b)| same(a, b))
-            .count();
         let removed = prefix..old - suffix;
         let top = self.list.logical_scroll_top();
         let anchor = if old == 0 {

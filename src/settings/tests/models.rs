@@ -4,10 +4,7 @@ use super::super::{
     Draft,
     models::{ModelText, model_problems, set_model_text},
 };
-use crate::settings::{
-    catalog::{PageId, area_page},
-    draft::Area,
-};
+use crate::settings::catalog::{PageId, changed_pages};
 use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderModelPreset, ConfigBuilderModelRole, ConfigBuilderSnapshot,
 };
@@ -84,8 +81,7 @@ fn model_presets_and_role_choices_are_independent_minimal_draft_changes() {
     assert!(request.model.is_none());
     assert!(request.role_models.is_none());
     assert!(request.module_config.is_empty());
-    assert_eq!(draft.areas(&baseline), [Area::Models]);
-    assert_eq!(area_page(&Area::Models), PageId::Models);
+    assert_eq!(changed_pages(&draft, &baseline).collect::<Vec<_>>(), [PageId::Models]);
     set_model_text(
         draft.models.get_mut("cheap").unwrap(),
         ModelText::Effort,
@@ -109,16 +105,17 @@ fn model_presets_and_role_choices_are_independent_minimal_draft_changes() {
 #[test]
 fn removing_referenced_models_and_invalid_budget_are_not_silently_accepted() {
     let snapshot = snapshot();
-    let mut draft = Draft::from_snapshot(&snapshot);
+    let baseline = Draft::from_snapshot(&snapshot);
+    let mut draft = baseline.clone();
     draft.models.remove("cheap");
     assert!(
-        model_problems(&draft, &snapshot)
+        model_problems(&draft, &baseline, &snapshot)
             .iter()
             .any(|problem| problem.contains("review") && problem.contains("cheap"))
     );
     draft.models.remove("main");
     assert!(
-        model_problems(&draft, &snapshot)
+        model_problems(&draft, &baseline, &snapshot)
             .iter()
             .any(|problem| problem.contains("Основной агент"))
     );
@@ -133,7 +130,7 @@ fn removing_referenced_models_and_invalid_budget_are_not_silently_accepted() {
     readonly.models_writable = false;
     draft.models = BTreeMap::new();
     assert!(
-        model_problems(&draft, &readonly)
+        model_problems(&draft, &baseline, &readonly)
             .iter()
             .any(|problem| problem.contains("другому файлу"))
     );
@@ -232,7 +229,7 @@ fn explicit_clear_removes_a_dangling_choice_after_registration_rebase() {
         assert_eq!(target.alias(&draft), Some("retired"));
         assert!(target.configured(&draft).is_none());
         assert_eq!(draft.models, accepted.models);
-        assert_eq!(model_problems(&draft, &registered).len(), 1);
+        assert_eq!(model_problems(&draft, &accepted, &registered).len(), 1);
 
         let mut read_only = registered.clone();
         read_only.writable = false;
@@ -242,7 +239,7 @@ fn explicit_clear_removes_a_dangling_choice_after_registration_rebase() {
 
         target.set_model(&mut draft, &accepted, &registered, None);
         assert_eq!(target.alias(&draft), None);
-        assert!(model_problems(&draft, &registered).is_empty());
+        assert!(model_problems(&draft, &accepted, &registered).is_empty());
         let mut expected = accepted.clone();
         target.set_choice(&mut expected, None);
         assert_eq!(draft, expected);
@@ -330,6 +327,32 @@ fn picking_a_model_preserves_previous_ids_and_shared_role_settings_across_saves(
 }
 
 #[test]
+fn registration_cannot_ack_a_stale_role_by_its_name() {
+    let initial = snapshot();
+    let previous = Draft::from_snapshot(&initial);
+    for removed in [false, true] {
+        for choice in [None, Some("main".to_owned())] {
+            let mut next = initial.clone();
+            next.model_roles[1].editable = false;
+            next.model_roles[1].model = choice.clone();
+            if removed {
+                next.model_roles.remove(1);
+            }
+            let accepted = Draft::from_snapshot(&next);
+            let mut local = previous.clone();
+            local.role_models.insert("review".into(), choice.clone());
+            local.rebase_registration(&previous, &accepted);
+            let issues = model_problems(&local, &accepted, &next);
+            assert_eq!(issues.len(), 1);
+            assert!(issues[0].contains("review"));
+            assert_eq!(local.role_models["review"], choice);
+            assert!(local.is_dirty(&accepted));
+            assert!(model_problems(&accepted, &accepted, &next).is_empty());
+        }
+    }
+}
+
+#[test]
 fn picker_cannot_edit_read_only_models_or_remove_another_roles_temporary_binding() {
     use super::super::models::ModelTarget;
     let mut snapshot = snapshot();
@@ -347,4 +370,22 @@ fn picker_cannot_edit_read_only_models_or_remove_another_roles_temporary_binding
     let before = draft.clone();
     assert!(!role.select_model(&mut draft, &saved, &snapshot, None));
     assert_eq!(draft, before);
+}
+
+#[test]
+fn a_read_only_role_must_not_borrow_a_matching_parent_preset() {
+    let mut snapshot = snapshot();
+    snapshot.model_roles[2].model = Some("main".into());
+    let mut draft = Draft::from_snapshot(&snapshot);
+    let source = &snapshot.model_roles[2];
+    assert!(draft.model_for_role(source).is_none());
+    // A stale draft entry must not override the source’s ownership.
+    draft
+        .role_models
+        .insert(source.name.clone(), source.model.clone());
+    assert!(draft.model_for_role(source).is_none());
+    assert_eq!(
+        draft.model_for_role(&snapshot.model_roles[1]),
+        draft.models.get("cheap")
+    );
 }

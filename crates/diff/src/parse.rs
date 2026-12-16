@@ -1,6 +1,7 @@
 use super::{File, FilePatch, Kind, Line};
+use std::sync::Arc;
 
-pub(super) fn files(patch: &str) -> Vec<File> {
+pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
     let mut block = "";
     let (mut block_start, mut kept, mut offset) = (0, 0, 0);
@@ -62,7 +63,7 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             })
         };
         if let Some(file) = start {
-            finish_block(&mut files, block, kept);
+            finish_block(&mut files, block, kept, None);
             block_start = line_start;
             block = raw;
             kept = raw.len();
@@ -170,7 +171,8 @@ pub(super) fn files(patch: &str) -> Vec<File> {
             file.lines.push(Line::new(Kind::Note, line));
         }
     }
-    finish_block(&mut files, block, kept);
+    let shared = shared.filter(|source| files.len() == 1 && std::ptr::eq(block, source.as_str()));
+    finish_block(&mut files, block, kept, shared);
     files
 }
 
@@ -181,22 +183,25 @@ fn content_line(raw: &str) -> Option<&str> {
     }
 }
 
-fn finish_block(files: &mut [File], block: &str, kept: usize) {
+fn finish_block(files: &mut [File], block: &str, kept: usize, shared: Option<&Arc<String>>) {
     if let Some(file) = files.last_mut() {
         if file.old_path.as_ref() == Some(&file.path) {
             file.old_path = None;
         }
         // Only empty cards can receive a single metadata note after parsing.
         file.lines.shrink_to_fit();
-        file.patch = clipboard(block, kept);
+        file.patch = clipboard(block, kept, shared);
     }
 }
 
 // Copy the exact file slice once instead of growing a String row by row.
 // Only markers embedded between kept lines make the clipboard non-contiguous.
-fn clipboard(block: &str, kept: usize) -> FilePatch {
+fn clipboard(block: &str, kept: usize, shared: Option<&Arc<String>>) -> FilePatch {
     if block.len() == kept {
-        return FilePatch::new(block.to_owned());
+        return match shared {
+            Some(source) => FilePatch(Some(Arc::clone(source))),
+            None => FilePatch::new(block.to_owned()),
+        };
     }
     let mut text = String::with_capacity(kept);
     for raw in block.split_inclusive('\n') {

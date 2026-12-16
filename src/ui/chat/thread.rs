@@ -1,11 +1,8 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (переход от строки субагента к его чату).
-use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use gpui_kit::base::SelectableText;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,47 +11,14 @@ use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
 use super::images::{SentImages, render_sent_images};
 use super::replies::{ReplyRoutes, blank_user_text};
 use super::stamp;
-use super::tool_chain::{chain_reveal_key, nesting, render_chain_header, reveal_rows};
+use super::tool_chain::{nesting, render_chain_header, reveal_rows};
 use super::tool_row::{ToolStatus, render_tool};
-use super::{Chat, ChatEvent};
+use super::{Chat, ChatEvent, chain_reveal_key, reveal_key, row_id};
 use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group};
 use crate::ui::fade::{caption, faded};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
-
-pub(super) struct PreparedDiff {
-    view: Entity<crate::ui::diff::DiffView>,
-    // Transcript updates go through Arc::make_mut. A weak reference detects a
-    // changed payload without keeping its arguments and result alive.
-    source: Weak<AppTranscriptTool>,
-}
-
-impl PreparedDiff {
-    fn matches_source(&self, tool: &AppTranscriptTool) -> bool {
-        std::ptr::eq(self.source.as_ptr(), tool)
-    }
-
-    /// A stable row key can survive an authoritative replacement of its tool.
-    /// Preserve fold/scroll state for valid patch views, not their dead documents.
-    pub(super) fn relevant_to(&self, entry: &Entry) -> bool {
-        entry.tool.as_deref().is_some_and(|tool| {
-            self.matches_source(tool) || super::tool_row::displayed_patch(tool).is_some()
-        })
-    }
-
-    pub(super) fn view_for_patch(
-        &self,
-        tool: &AppTranscriptTool,
-        patch: &str,
-        cx: &App,
-    ) -> Option<Entity<crate::ui::diff::DiffView>> {
-        // A closing disclosure still renders, but is no longer prepared.
-        // Keep its old view only when it represents the current patch.
-        (self.matches_source(tool) || self.view.read(cx).matches_patch_source(patch))
-            .then(|| self.view.clone())
-    }
-}
 
 enum ChainRender {
     Folded(FoldedChain),
@@ -196,11 +160,16 @@ impl Chat {
             open,
             cx,
         );
-        if let Some(row) = self.row_of(key) {
-            self.scroller
-                .update(cx, |scroller, cx| scroller.toggled(row..row + 1, true, cx));
-        }
+        self.toggled_row(key, true, cx);
         cx.notify();
+    }
+
+    pub(super) fn toggled_row(&mut self, key: u64, animated: bool, cx: &mut Context<Self>) {
+        if let Some(row) = self.row_of(key) {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.toggled(row..row + 1, animated, cx)
+            });
+        }
     }
 
     /// Measures the row of entry `key` again on the next layout.
@@ -271,7 +240,9 @@ impl Chat {
                             moving,
                         })
                     }
-                    ToolGroup::Unfolded(rows) => ChainRender::Unfolded(rows),
+                    ToolGroup::Unfolded(rows) | ToolGroup::Tail(rows, _) => {
+                        ChainRender::Unfolded(rows)
+                    }
                 });
         }
         let chain = last_chain.as_ref().and_then(ChainRender::folded);
@@ -388,13 +359,7 @@ impl Chat {
                     render_assistant(entry, reply, cx)
                 }
             }
-            (_, Role::Reasoning, _, _) => super::reasoning::render(
-                entry,
-                self.replies.rendered(entry.key),
-                expanded,
-                self.session.connected && self.session.running(),
-                cx,
-            ),
+            (_, Role::Reasoning, _, _) => self.render_reasoning(entry, expanded, cx),
             (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
                 render_subagent(
                     entry.key,
@@ -498,13 +463,7 @@ impl Chat {
                     render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
                 )
             } else {
-                super::reasoning::render(
-                    entry,
-                    self.replies.rendered(entry.key),
-                    expanded,
-                    self.session.connected && self.session.running(),
-                    cx,
-                )
+                self.render_reasoning(entry, expanded, cx)
             };
             block = block.child(run_member(
                 div().child(body),
@@ -525,83 +484,6 @@ impl Chat {
     pub(super) fn last_visible_row(&self) -> Option<usize> {
         let entries = self.display_transcript().entries();
         stamp::last_visible_except(entries, |row| self.nested_tool_hidden(entries, row))
-    }
-
-    pub(super) fn prepare_tool_diffs(&mut self, cx: &mut Context<Self>) {
-        // Folding retains diff entities, but needs no source preparation.
-        if self.expanded.is_empty() {
-            return;
-        }
-        let compact = prefs::visual(cx).view.compact_tools;
-        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
-        let mut patches: Vec<_> = self
-            .expanded
-            .iter()
-            .filter_map(|&key| {
-                let row = self.row_of(key)?;
-                let tool = entries[row].tool.as_ref()?;
-                if self
-                    .tool_diffs
-                    .get(&key)
-                    .is_some_and(|diff| diff.matches_source(tool))
-                {
-                    return None;
-                }
-                let patch = super::tool_row::displayed_patch(tool)?;
-                Some((row, key, patch, tool))
-            })
-            .collect();
-        patches.sort_unstable_by_key(|&(row, ..)| row);
-        let mut group_end = 0;
-        let mut group_visible = true;
-        for (row, key, patch, tool) in patches {
-            // Inspect each relevant run once. Closing motion still draws
-            // the bodies through render_run.
-            if row >= group_end {
-                let chain = self.chain_at(row, compact);
-                group_end = chain.as_ref().map_or(row + 1, |chain| chain.end);
-                group_visible = chain.is_none_or(|chain| {
-                    let head = tool_chain_key(entries, &chain);
-                    let open = self.chain_open(head);
-                    open || motion::moving(&chain_reveal_key(cx.entity_id(), head), open, cx)
-                });
-            }
-            if !group_visible {
-                continue;
-            }
-            if let Some(diff) = self.tool_diffs.get_mut(&key) {
-                diff.view
-                    .update(cx, |view, cx| view.set_patch(patch, &[], cx));
-                diff.source = Arc::downgrade(tool);
-            } else {
-                let diff = cx.new(|cx| crate::ui::diff::DiffView::embedded(patch, Vec::new(), cx));
-                cx.subscribe(
-                    &diff,
-                    move |this, _, event: &crate::ui::diff::DiffHeightChanged, cx| {
-                        use crate::ui::diff::DiffHeightChanged;
-
-                        match event {
-                            DiffHeightChanged::Layout => this.remeasure_row(key, cx),
-                            DiffHeightChanged::UserChange { animated } => {
-                                if let Some(row) = this.row_of(key) {
-                                    this.scroller.update(cx, |scroller, cx| {
-                                        scroller.toggled(row..row + 1, *animated, cx)
-                                    });
-                                }
-                            }
-                        }
-                    },
-                )
-                .detach();
-                self.tool_diffs.insert(
-                    key,
-                    PreparedDiff {
-                        view: diff,
-                        source: Arc::downgrade(tool),
-                    },
-                );
-            }
-        }
     }
 }
 
@@ -672,15 +554,6 @@ fn run_member(call: Div, spacing: Spacing, first: bool, last: bool) -> Div {
 #[path = "thread/layout_tests.rs"]
 mod layout_tests;
 
-fn row_id(name: &'static str, key: u64) -> ElementId {
-    ElementId::NamedInteger(name.into(), key)
-}
-
-/// Motion key of a row's expandable details; row keys repeat across chats.
-pub(super) fn reveal_key(chat: EntityId, key: u64) -> SharedString {
-    format!("thread-row-{chat}-{key}").into()
-}
-
 fn render_user(
     entry: &Entry,
     images: &SentImages,
@@ -708,7 +581,7 @@ fn render_user(
                         div()
                             .font_family(prefs::user_chat_font(cx))
                             .text_size(prefs::chat_text(cx))
-                            .child(reply_element(entry.key, reply)),
+                            .child(reply.element(entry.key)),
                     )
                     .max_w(relative(0.85)),
             )
@@ -722,18 +595,8 @@ fn render_assistant(entry: &Entry, reply: super::replies::Part, cx: &App) -> Any
         .w_full()
         .font_family(prefs::chat_font(cx))
         .text_size(prefs::chat_text(cx))
-        .child(reply_element(entry.key, reply))
+        .child(reply.element(entry.key))
         .into_any_element()
-}
-
-pub(super) fn reply_element(key: u64, reply: super::replies::Part) -> AnyElement {
-    match reply {
-        super::replies::Part::Content(view) => view.into_any_element(),
-        super::replies::Part::Plain(text) => {
-            SelectableText::new(row_id("plain-reply", key), SharedString::from(text))
-                .into_any_element()
-        }
-    }
 }
 
 fn render_note(entry: &Entry, cx: &App) -> AnyElement {
@@ -760,8 +623,8 @@ fn render_subagent(
     connected: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
-    use crate::transcript::subagent::{task_caption, task_session, task_status};
-    let (role, description, lifecycle, child_thread_id, session) = match source {
+    use crate::transcript::subagent::{task_caption, task_link, task_status};
+    let (role, description, lifecycle, link) = match source {
         SubagentSource::Task(tool) => {
             let (role, description) = task_caption(tool);
             let description = description
@@ -777,10 +640,7 @@ fn render_subagent(
                 SharedString::from(format::clip(role, 80)),
                 description,
                 task_status(tool),
-                tool.metadata["child_thread_id"]
-                    .as_str()
-                    .unwrap_or_default(),
-                task_session(tool).map(Cow::Owned),
+                task_link(tool).map(|(id, session)| (id.to_owned(), session)),
             )
         }
         SubagentSource::Progress(agent) => (
@@ -791,13 +651,13 @@ fn render_subagent(
                 .filter(|text| !text.is_empty())
                 .map(|text| format::clip(text, 200)),
             agent.status.as_str(),
-            agent.child_thread_id.as_str(),
-            agent.session.as_ref().map(Cow::Borrowed),
+            agent
+                .session
+                .as_ref()
+                .filter(|session| session.session_dir.is_absolute())
+                .map(|session| (agent.child_thread_id.clone(), session.clone())),
         ),
     };
-    let link = session
-        .filter(|session| session.session_dir.is_absolute())
-        .map(|session| (child_thread_id.to_owned(), session.into_owned()));
     let theme = cx.theme();
     // Agent lifecycle statuses mapped onto the tool status icons.
     let status = match crate::transcript::subagent::status(lifecycle) {

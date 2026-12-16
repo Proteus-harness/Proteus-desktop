@@ -171,26 +171,7 @@ impl TerminalView {
         route != input::Route::App
     }
 
-    fn scroll(&mut self, event: &ScrollEvent, line: Pixels) {
-        let Some(terminal) = self.state.terminal() else {
-            return;
-        };
-        self.scroll_rest += event.delta.pixel_delta(line).y.as_f32() / line.as_f32();
-        let lines = self.scroll_rest.trunc();
-        if lines != 0. {
-            self.scroll_rest -= lines;
-            terminal.scroll(lines as i32);
-        }
-    }
-
-    /// Fits the grid to the measured area; starts the shell once it is known.
-    fn fit(&mut self, cell: Size<Pixels>, colors: Base, cx: &mut Context<Self>) {
-        let Some(area) = self.area.get() else {
-            return;
-        };
-        let columns = ((area.width.as_f32() - 2. * PADDING) / cell.width.as_f32()).floor();
-        let rows = ((area.height.as_f32() - 2. * PADDING) / cell.height.as_f32()).floor();
-        let grid = Grid::new(columns.max(0.) as usize, rows.max(0.) as usize);
+    fn fit(&mut self, grid: Grid, colors: Base, cx: &mut Context<Self>) {
         match &mut self.state {
             State::Running(terminal)
             | State::Failed(_, Some(terminal))
@@ -217,24 +198,15 @@ impl Render for TerminalView {
         let muted = theme.muted_foreground;
         let palette = self.palette.resolve(theme);
         let cell = cell_size(&font(family.clone()), size, window);
-        self.fit(cell, palette, cx);
-
-        let area = self.area.clone();
         let view = cx.entity_id();
-        // A new size refits the grid on the next frame, even when nothing
-        // else redraws the terminal.
-        let probe = canvas(
-            move |bounds, window, _| {
-                if area.replace(Some(bounds.size)) != Some(bounds.size) {
-                    // Prepaint invalidation can be consumed by the frame that
-                    // is already rendering. Refit after its geometry settles.
-                    window.on_next_frame(move |_, cx| cx.notify(view));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let (grid, probe) = cells::viewport(self.area.clone(), cell, move |window, _| {
+            // Prepaint invalidation can be consumed by the frame that
+            // is already rendering. Refit after its geometry settles.
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        });
+        if let Some(grid) = grid {
+            self.fit(grid, palette, cx);
+        }
         let base = div()
             .id("terminal")
             .w_full()
@@ -252,7 +224,12 @@ impl Render for TerminalView {
                 cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
             )
             .on_scroll(cx.listener(move |this, event, _, cx| {
-                this.scroll(event, cell.height);
+                if let Some(terminal) = this.state.terminal()
+                    && let Some(lines) =
+                        cells::wheel_lines(&mut this.scroll_rest, event, cell.height)
+                {
+                    terminal.scroll(lines);
+                }
                 cx.notify();
             }))
             .child(probe);

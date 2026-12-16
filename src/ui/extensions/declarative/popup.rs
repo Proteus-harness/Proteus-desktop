@@ -28,8 +28,8 @@ impl DeclarativeBadge {
             let restore = window.focused(cx);
             let anchor_width = self.bounds.get().size.width;
             let popup = local_view(self.host.clone(), SurfaceKind::Popup, window, cx);
-            if let Some((root, keys)) = self.last_popup.clone() {
-                popup.update(cx, |view, cx| view.show(root, 0, keys, cx));
+            if let Some(frame) = self.last_popup.clone() {
+                popup.update(cx, |view, cx| view.seed_popup(frame, cx));
             }
             popup.read(cx).focus().focus(window, cx);
             self.popup.show(BadgePopup {

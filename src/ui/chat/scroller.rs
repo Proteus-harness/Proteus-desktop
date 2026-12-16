@@ -18,9 +18,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use proteus_contracts::app_protocol::HISTORY_PAGE_ROWS as PAGE_ROWS;
 
-use super::history::{Direction, PAGE_ROWS};
-use super::row_layout::RowContext;
+use super::row_layout::{Direction, HistoryRange, RowContext, ScrollTarget};
 use crate::ui::floor::TailFloor;
 use crate::ui::kit::SelectionCopyMenu as _;
 use crate::ui::motion;
@@ -42,7 +42,6 @@ pub(super) use scrollbar::HeightCacheKey;
 pub(super) use scrollbar::HistoryScrollbar;
 #[cfg(debug_assertions)]
 use scrollbar::scroll_trace;
-pub(super) use scrollbar::{HistoryRange, ScrollTarget};
 use sha2::{Digest, Sha256};
 use wheel::WheelScroll;
 
@@ -650,8 +649,9 @@ impl ChatScroller {
     }
 
     pub(super) fn invalidate_history_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
-        self.scrollbar.invalidate_history_rows(rows);
-        cx.notify();
+        if self.scrollbar.invalidate_history_rows(rows) {
+            cx.notify();
+        }
     }
 
     pub(super) fn scroll_to_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
