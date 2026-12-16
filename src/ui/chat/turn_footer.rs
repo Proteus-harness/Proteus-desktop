@@ -61,10 +61,8 @@ fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
     };
     let mut rate_shown = false;
     if view.turn_tps
-        && let (Some(tokens), Some(ms)) = (metrics.output_tokens, metrics.elapsed_ms)
-        && ms != 0
+        && let Some(rate) = end.tps()
     {
-        let rate = tokens as f64 * 1000. / ms as f64;
         if rate > 0. && rate < 0.05 {
             add("<0,1 TPS");
         } else {

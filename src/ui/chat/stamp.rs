@@ -47,6 +47,15 @@ pub(super) struct TurnEnd {
     pub metrics: Option<Arc<AppTurnMetrics>>,
 }
 
+impl TurnEnd {
+    pub(super) fn tps(&self) -> Option<f64> {
+        let metrics = self.metrics.as_deref()?;
+        let ms = metrics.elapsed_ms?;
+        let tokens = metrics.output_tokens?;
+        (ms != 0).then(|| tokens as f64 * 1000. / ms as f64)
+    }
+}
+
 /// `end` includes the whole represented tool chain. Hidden duplicate progress
 /// rows do not become separate turns; an unloaded page edge is not an ending.
 /// The visibility predicate receives the row index in this exact slice.

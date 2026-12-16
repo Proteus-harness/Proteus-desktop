@@ -9,6 +9,7 @@ use super::super::{
     history::History,
     patch::{MEASURE_CACHE_MIN_BYTES, ToolScalarCache, displayed_patch},
     session::Session,
+    stamp::{TurnEnd, turn_end},
     stream_batch::{self, BatchItem},
 };
 use super::Address;
@@ -212,6 +213,7 @@ impl View {
                     tool_name: None,
                     tool_status: None,
                     tool_layout: None,
+                    turn: None,
                 });
             }
         }
@@ -230,6 +232,17 @@ impl View {
         }
         state.messages.reverse();
         indices.reverse();
+        let complete = !session.running() && self.history.at_live_tail(&session.transcript);
+        // Queue rows are not turn boundaries. Use the same ending as the
+        // desktop, skipping reasoning which is never sent over this link.
+        for (&index, msg) in indices.iter().zip(&mut state.messages) {
+            if let Some(end) = turn_end(entries, index + 1, complete, |_, row| {
+                row.role == LocalRole::Reasoning
+            }) {
+                msg.timestamp_ms = end.time;
+                msg.turn = Some(turn_info(&end));
+            }
+        }
         project_tools(
             entries,
             &indices,
@@ -243,6 +256,45 @@ impl View {
             tools.update(entries, &indices, &mut state.messages);
         }
         state
+    }
+}
+
+fn turn_info(end: &TurnEnd) -> proteus_remote::TurnInfo {
+    // Bound the display label even for pathological multi-provider turns.
+    const LIMIT: usize = 256;
+    let mut model = String::new();
+    if let Some(metrics) = end.metrics.as_deref() {
+        'labels: for item in &metrics.models {
+            let name = item.model.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let provider = if metrics.models.len() > 1 {
+                item.provider.as_str()
+            } else {
+                ""
+            };
+            let separator = if model.is_empty() { "" } else { " · " };
+            for part in [
+                separator,
+                provider,
+                if provider.is_empty() { "" } else { "/" },
+                name,
+            ] {
+                if model.len() + part.len() > LIMIT {
+                    model.truncate(model.floor_char_boundary(LIMIT - '…'.len_utf8()));
+                    let left = LIMIT - '…'.len_utf8() - model.len();
+                    model.push_str(&part[..part.floor_char_boundary(left)]);
+                    model.push('…');
+                    break 'labels;
+                }
+                model.push_str(part);
+            }
+        }
+    }
+    proteus_remote::TurnInfo {
+        tps: end.tps(),
+        model,
     }
 }
 
@@ -389,6 +441,7 @@ fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option
         tool_name: tool.map(|t| t.name.clone()),
         tool_status: tool.map(|t| t.status.clone()),
         tool_layout: None,
+        turn: None,
     })
 }
 
@@ -628,6 +681,43 @@ mod tests {
         current.result = Some("x".repeat(64 * 1024 + 1));
         let elided = measure_tool(Some(&mut stats), 42, &tool);
         assert_eq!((elided.patch, elided.lines), (None, None));
+    }
+
+    #[test]
+    fn only_a_complete_response_carries_the_desktop_rate_and_bounded_model() {
+        let mut v = view();
+        let row = |role: &str| -> AppTranscriptMessage {
+            serde_json::from_value(
+                serde_json::json!({"role":role,"text":"row","images":[],"streaming":false}),
+            )
+            .unwrap()
+        };
+        let mut last = row("assistant");
+        last.turn_metrics = Some(Box::new(proteus_contracts::app_protocol::AppTurnMetrics {
+            models: vec![proteus_contracts::domain::ModelRef::new("custom", "Orion")],
+            output_tokens: Some(124),
+            elapsed_ms: Some(5000),
+        }));
+        let mut tail = last.clone();
+        let metrics = tail.turn_metrics.as_mut().unwrap();
+        metrics.elapsed_ms = Some(0);
+        metrics.models[0].model = "界".repeat(400);
+        v.session.transcript.prepend(vec![
+            row("user"),
+            row("assistant"),
+            row("reasoning"),
+            last,
+            row("user"),
+            tail,
+        ]);
+        let state = v.state();
+        assert_eq!(state.messages.len(), 5);
+        assert!(state.messages[0].turn.is_none() && state.messages[1].turn.is_none());
+        let info = state.messages[2].turn.as_ref().unwrap();
+        assert_eq!(info.tps, Some(24.8));
+        assert_eq!(info.model, "Orion");
+        let tail = state.messages[4].turn.as_ref().unwrap();
+        assert!(tail.tps.is_none() && tail.model.len() <= 256 && tail.model.ends_with('…'));
     }
 
     #[test]

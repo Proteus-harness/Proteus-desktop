@@ -23,6 +23,7 @@ struct Turn {
     approved: bool,
     answered: bool,
     stopped: bool,
+    queued: bool,
 }
 
 struct Fixture {
@@ -81,6 +82,7 @@ impl Turn {
                 tool_name: None,
                 tool_status: None,
                 tool_layout: None,
+                turn: None,
                 streaming: false,
             });
             messages.push(Message {
@@ -90,6 +92,10 @@ impl Turn {
                 tool_name: None,
                 tool_status: None,
                 tool_layout: None,
+                turn: (!active).then(|| TurnInfo {
+                    tps: Some(24.8),
+                    model: "Orion".into(),
+                }),
                 streaming: active,
                 text: if active {
                     "Отвечаю…"
@@ -97,6 +103,24 @@ impl Turn {
                     "Остановлено"
                 }
                 .into(),
+            });
+        }
+        if self.queued {
+            messages.push(Message {
+                id: "queued-3".into(),
+                role: Role::User,
+                text: if active {
+                    "В очереди · Далее"
+                } else {
+                    "Черновик · Далее"
+                }
+                .into(),
+                timestamp_ms: None,
+                tool_name: None,
+                tool_status: None,
+                tool_layout: None,
+                turn: None,
+                streaming: false,
             });
         }
         State {
@@ -256,6 +280,17 @@ impl Backend for Fixture {
                     _ => return Err(Error::Invalid),
                 };
                 turn.sent = true
+            }
+            Action::Send { chat, text, files }
+                if chat == CHAT
+                    && text == "Далее"
+                    && files.is_empty()
+                    && turn.sent
+                    && turn.answered
+                    && turn.approved
+                    && !turn.stopped =>
+            {
+                turn.queued = true
             }
             Action::Cancel { chat, run_id } if chat == CHAT && run_id == "turn" => {
                 turn.stopped = true
@@ -730,11 +765,11 @@ async fn android_interop() {
     done.expect("Android peer did not finish");
     let turn = *fixture.turn.borrow();
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
-    assert!(turn.other_model && turn.file_seen);
+    assert!(turn.other_model && turn.file_seen && turn.queued);
     let created = fixture.created_project.lock().unwrap().is_some();
     assert_eq!(
         fixture.calls.load(Ordering::SeqCst),
-        5 + usize::from(created)
+        6 + usize::from(created)
     );
 }
 
