@@ -205,7 +205,7 @@ mod tests {
         )
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn takes_new_effective_arguments_for_the_same_row() {
         let cache = PatchStats::default();
         let mut tool = tool(patch("+one\n"));
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(cache.get(12, &tool), None);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn capacity_is_fixed_and_collisions_only_replace_counts() {
         let cache = PatchStats::default();
         let additions = tool(patch("+one\n"));

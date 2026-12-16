@@ -59,16 +59,15 @@ def source_record(name, root):
     }
 
 
-def _compiler_environment(root, forge):
+def compiler_environment(root, *, partial):
+    """Full builds always record their compilers; partial overrides are Forge-only."""
+    forge = os.environ.get("PROTEUS_FORGE_VERSION")
+    if partial and not forge:
+        return {}
     record = {tool: command([tool, "--version"], root) for tool in ("rustc", "cargo")}
     if forge:
         record["forge"] = forge
     return record
-
-
-def forge_build_environment(root):
-    forge = os.environ.get("PROTEUS_FORGE_VERSION")
-    return _compiler_environment(root, forge) if forge else {}
 
 
 def manifest(roots):
@@ -82,7 +81,7 @@ def manifest(roots):
         "platform": {"os": platform.system(), "architecture": platform.machine(),
                      "libc": list(platform.libc_ver())},
         "build_environment": {
-            **_compiler_environment(desktop, os.environ.get("PROTEUS_FORGE_VERSION")),
+            **compiler_environment(desktop, partial=False),
             "node": command(["node", "--version"], desktop),
             "python": platform.python_version(),
         },

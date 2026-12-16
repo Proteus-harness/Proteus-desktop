@@ -324,7 +324,7 @@ fn refused_manual_visual_file_does_not_turn_off_the_automatic_binding() {
             cx.global::<WindowVisualPreferences>().selection.origin,
             SelectionOrigin::Binding
         );
-        assert_eq!(visual(cx).view.scale, 125);
+        assert_eq!(super::visual(cx).view.scale, 125);
     });
     assert_eq!(
         std::fs::read_to_string(&agent).unwrap(),

@@ -129,7 +129,7 @@ fn selecting_again_does_not_duplicate_or_change_defaults() {
     with_context(|window, cx| {
         let (_a, host_a, first) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
         let (_b, host_b, second) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
-        let installed = installation("registry-fixture");
+        let installed = first.read(cx).extension();
         for _ in 0..2 {
             assert_eq!(
                 runtime_for(&host_a, installed, window, cx).entity_id(),

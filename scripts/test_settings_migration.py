@@ -286,9 +286,7 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual([(installed / name).read_bytes() for name in names], [new, new])
 
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='proteus settings ')
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='proteus settings ')))
         self.source = self.root / 'old home'
         self.target = self.root / 'new home'
         self.agent = self.source / '.config/Proteus-harness'

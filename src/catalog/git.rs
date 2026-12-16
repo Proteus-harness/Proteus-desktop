@@ -5,7 +5,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, LazyLock, Mutex},
@@ -69,17 +68,7 @@ fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> R
             None => Stdio::null(),
         };
         let mut command = Command::new("git");
-        // Own group: a timeout also stops the transport helpers git starts.
-        command.process_group(0);
-        // SAFETY: prctl is async-signal-safe; git must not outlive the client.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        crate::owned_child::configure(&mut command);
         let mut child = command
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -139,6 +128,10 @@ fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> R
         let _ = std::fs::remove_file(file);
     }
     result
+}
+
+pub(super) fn valid_revision(revision: &str) -> bool {
+    matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub fn validate(source: &Source) -> Result<()> {

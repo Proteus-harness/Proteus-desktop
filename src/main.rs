@@ -13,6 +13,7 @@ mod launch;
 mod navigation;
 mod notify;
 mod order;
+mod owned_child;
 mod packages;
 mod preferences;
 mod recent;

@@ -43,11 +43,9 @@ class CheckLicensesTests(unittest.TestCase):
     def setUp(self):
         fixtures = Path(__file__).resolve().parents[1] / "build"
         fixtures.mkdir(exist_ok=True)
-        temporary = tempfile.TemporaryDirectory(
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(
             prefix="license-tests-", dir=fixtures,
-        )
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        )))
         (self.root / "Cargo.toml").write_text("[workspace]\n")
         for name in check_licenses.LICENSES.values():
             (self.root / name).write_text("Synthetic root license\n")

@@ -20,9 +20,7 @@ class VendorHarnessTests(unittest.TestCase):
     def temporary(self):
         directory = Path(__file__).resolve().parent.parent / "build/verification/vendor-runner-tests"
         directory.mkdir(parents=True, exist_ok=True)
-        temporary = tempfile.TemporaryDirectory(prefix="projection ", dir=directory)
-        self.addCleanup(temporary.cleanup)
-        return Path(temporary.name)
+        return Path(self.enterContext(tempfile.TemporaryDirectory(prefix="projection ", dir=directory)))
 
     def vendor_checkout(self, package, *, subdir="", with_src=False):
         root = self.temporary() / subdir

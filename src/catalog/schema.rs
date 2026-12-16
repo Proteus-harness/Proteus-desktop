@@ -120,6 +120,15 @@ pub struct Catalog {
     pub problems: Vec<String>,
 }
 
+impl Catalog {
+    /// Resolve the identity captured by a menu against this snapshot.
+    pub(super) fn current_entry(&self, selected: &Entry) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == selected.id && entry.kind == selected.kind)
+    }
+}
+
 pub fn slug(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64

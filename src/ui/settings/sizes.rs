@@ -45,22 +45,22 @@ impl SizeSliders {
         let settings_width = make_slider(SETTINGS_WIDTH, 10., view.settings_width);
         let hint_delay = make_slider(HINT_SHOW_DELAY, 10., hint_delay_ms);
         let subscriptions = [
-            follow_on_release(&interface_text, window, cx, |prefs, value| {
+            follow(&interface_text, window, cx, true, |prefs, value| {
                 prefs.view.interface_text = value
             }),
-            follow(&chat_text, window, cx, |prefs, value| {
+            follow(&chat_text, window, cx, false, |prefs, value| {
                 prefs.view.chat_text = value
             }),
-            follow(&chat_width, window, cx, |prefs, value| {
+            follow(&chat_width, window, cx, false, |prefs, value| {
                 prefs.view.chat_width = value
             }),
-            follow(&surface_radius, window, cx, |prefs, value| {
+            follow(&surface_radius, window, cx, false, |prefs, value| {
                 prefs.view.surface_radius = value
             }),
-            follow_on_release(&settings_width, window, cx, |prefs, value| {
+            follow(&settings_width, window, cx, true, |prefs, value| {
                 prefs.view.settings_width = value
             }),
-            follow(&hint_delay, window, cx, |prefs, value| {
+            follow(&hint_delay, window, cx, false, |prefs, value| {
                 prefs.hints.show_delay_ms = value
             }),
         ];
@@ -109,32 +109,22 @@ impl SizeSliders {
     }
 }
 
+/// Release-only controls keep their track in place while the thumb previews
+/// the pending value. Track clicks and accessibility steps release immediately.
 fn follow<V: 'static>(
     slider: &Entity<SliderState>,
     window: &mut Window,
     cx: &mut Context<V>,
+    release_only: bool,
     apply: fn(&mut Preferences, u16),
 ) -> Subscription {
     cx.subscribe_in(slider, window, move |_, _, event: &SliderEvent, _, cx| {
-        let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-        let value = value.end().round() as u16;
-        prefs::update_settings(cx, |prefs| apply(prefs, value));
-        cx.notify();
-    })
-}
-
-/// Only the readout and thumb preview the pending value. Track clicks and
-/// accessibility steps release immediately.
-fn follow_on_release<V: 'static>(
-    slider: &Entity<SliderState>,
-    window: &mut Window,
-    cx: &mut Context<V>,
-    apply: fn(&mut Preferences, u16),
-) -> Subscription {
-    cx.subscribe_in(slider, window, move |_, _, event: &SliderEvent, _, cx| {
-        if let SliderEvent::Release(value) = event {
-            let value = value.end().round() as u16;
-            prefs::update_settings(cx, |prefs| apply(prefs, value));
+        match event {
+            SliderEvent::Change(_) if release_only => {}
+            SliderEvent::Change(value) | SliderEvent::Release(value) => {
+                let value = value.end().round() as u16;
+                prefs::update_settings(cx, |prefs| apply(prefs, value));
+            }
         }
         cx.notify();
     })

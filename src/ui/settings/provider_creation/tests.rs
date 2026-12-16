@@ -147,7 +147,7 @@ fn registration_ack_preserves_external_connections_and_newer_invalid_editor() {
                         ..Default::default()
                     }),
                 );
-            view.finish_provider_registration(Ok(accepted), submitted_revision, &previous, cx);
+            view.finish_provider_write(None, Ok(accepted), submitted_revision, &previous, cx);
             view.page = PageId::Models;
             view.prepare_editors(window, cx);
             let model = &view.editors.models.fields[&model_key].state;
@@ -296,7 +296,7 @@ fn registration_refreshes_only_the_untouched_mode_text_and_retains_pending_id_an
                 accepted.modes.get_mut("review").unwrap().title = Some("Remote title".into());
                 accepted.modes.get_mut("review").unwrap().instructions =
                     Some("Remote instructions".into());
-                view.finish_provider_registration(Ok(accepted), submitted, &previous, cx);
+                view.finish_provider_write(None, Ok(accepted), submitted, &previous, cx);
                 view.prepare_editors(window, cx);
                 let fields = &view.editors.modes.fields["review"];
                 assert_eq!(fields.id.entity_id(), id.entity_id());
@@ -386,7 +386,7 @@ fn registration_keeps_format_only_json_and_model_buffers_and_cancels_refresh_on_
                 .get_mut("model")
                 .unwrap()
                 .insert("raw".into(), json!({"a": 2}));
-            view.finish_provider_registration(Ok(accepted), submitted, &previous, cx);
+            view.finish_provider_write(None, Ok(accepted), submitted, &previous, cx);
             // Input can arrive after the ACK has marked this control but before
             // next-frame prepare. That edit cancels the pending refresh.
             model_input.update(cx, |input, cx| input.set_value("local-id", window, cx));
@@ -471,7 +471,7 @@ fn registration_keeps_a_late_schema_tag_query_without_a_parsed_draft_change() {
                 .get_mut("model")
                 .unwrap()
                 .insert("original".into(), json!({"sources": ["remote"]}));
-            view.finish_provider_registration(Ok(accepted), submitted, &previous, cx);
+            view.finish_provider_write(None, Ok(accepted), submitted, &previous, cx);
             view.prepare_editors(window, cx);
             let TextInput::Line(current) = &view.editors.fields[&path].input else {
                 panic!("tag query")
@@ -541,7 +541,7 @@ fn removal_ack_keeps_unrelated_edits_and_cannot_restore_removed_connection_setti
                 .get_mut("model")
                 .unwrap()
                 .remove("removed");
-            view.finish_provider_removal("removed", Ok(accepted), submitted, &previous, cx);
+            view.finish_provider_write(Some("removed"), Ok(accepted), submitted, &previous, cx);
             assert!(view.catalogs.operation.is_none());
             assert!(view.draft.module_config("model", "removed").is_none());
             assert!(

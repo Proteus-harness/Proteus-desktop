@@ -127,7 +127,7 @@ impl SettingsView {
                 this.saving = false;
                 match result {
                     Ok(snapshot) => {
-                        this.accept_catalog_save(
+                        this.accept_save(
                             snapshot,
                             revision,
                             super::save::ProfileChange::Connection(&previous),

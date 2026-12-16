@@ -15,8 +15,9 @@ from component_names import (COMPONENTS, DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, OP
                              TUI_AUDIO_LICENSE, TUI_BINARY, primary_license_files)
 
 # Owned Cargo executables; unlike module workers they have no package manifest.
-COMPONENT_BINARIES = {"core": "proteus", "desktop": "proteus-native"}
-READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
+COMPONENT_BINARIES = {"core": ("proteus", TUI_BINARY), "desktop": ("proteus-native",)}
+# Only the primary executables are required for legacy bases without a TUI.
+READY_EXECUTABLES = (*(f"bin/{outputs[0]}" for outputs in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
 
 
 def verify_tui_files(base, record):

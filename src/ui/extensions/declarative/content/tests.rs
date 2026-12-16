@@ -866,15 +866,16 @@ fn package_selection_and_content_are_from_the_same_revision() {
 
     let a = fixture("a", 1, "diagram", "text/x-diagram");
     let b = fixture("b", 1, "diagram", "text/x-diagram");
-    let initial = super::super::reuse_installations(Vec::new(), vec![a.clone(), b.clone()]);
+    let initial = super::super::reuse_installations(&[], vec![a.clone(), b.clone()]);
     let prefs = ExtensionPreferences {
         order: vec!["b".into(), "a".into()],
         ..Default::default()
     };
-    let snapshot = super::super::super::ordered_installations(initial.clone(), &prefs);
+    let snapshot =
+        crate::order::saved_then_rest(&prefs.order, initial.iter().copied(), Installed::id, Some);
 
     let changed = fixture("b", 2, "chart", "text/x-chart");
-    let replaced = super::super::reuse_installations(initial.clone(), vec![a, changed]);
+    let replaced = super::super::reuse_installations(&initial, vec![a, changed]);
     assert!(std::ptr::eq(initial[0], replaced[0]));
     assert!(!std::ptr::eq(initial[1], replaced[1]));
 
@@ -895,7 +896,8 @@ fn package_selection_and_content_are_from_the_same_revision() {
         ([Some("b"), None], vec![("diagram", "b"), ("diagram", "a")]),
     );
 
-    let next = super::super::super::ordered_installations(replaced, &prefs);
+    let next =
+        crate::order::saved_then_rest(&prefs.order, replaced.into_iter(), Installed::id, Some);
     assert_eq!(select(next.clone(), |_| true), Some("a"));
     assert_eq!(
         super::select_body_routes(

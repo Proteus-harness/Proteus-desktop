@@ -32,7 +32,7 @@ from portable_state import (COMPONENTS, OPENCODE_LAUNCHER, OPENCODE_WORKER,
                             verify_extension_source, COMPONENT_BINARIES)
 from runtime_paths import desktop_compatibility, portable_destination
 from release_archive import linux_archive_stem, normalize_member, open_archive
-from release_metadata import (NOTICE_README, TUI_NOTICE, forge_build_environment,
+from release_metadata import (NOTICE_README, TUI_NOTICE, compiler_environment,
                               install_component_notices, source_record, version, write_manifest)
 from runtime_paths import binary_paths
 from release_symbols import split_symbols
@@ -64,7 +64,7 @@ def remove_packaged_tree(path):
 
 def install_desktop(stage, flags, build_env):
     environment = prepare_desktop(NATIVE, flags, build_env)
-    binary = COMPONENT_BINARIES["desktop"]
+    binary = COMPONENT_BINARIES["desktop"][0]
     build_and_stage_binary(stage, NATIVE, "proteus-native", binary, "Cargo.toml", flags, environment)
     remove_packaged_tree(stage / "share/icons")
     install_file(NATIVE / "assets/icon.png", stage / "share/icons/proteus-native.png")
@@ -82,7 +82,7 @@ def install_core(stage, core, flags, build_env):
     if environment.get("PROTEUS_FORGE_BINARY") and (target := environment.get("CARGO_TARGET_DIR")):
         # Keep Core's Cargo artifacts separate from the existing Desktop target.
         environment["CARGO_TARGET_DIR"] = str(Path(target) / "core")
-    binary = COMPONENT_BINARIES["core"]
+    binary = COMPONENT_BINARIES["core"][0]
     build_and_stage_binary(stage, core, "proteus-core", binary, "crates/proteus-core/Cargo.toml", flags, environment)
     remove_packaged_tree(stage / "share/configs")
     copy_tracked(core, "configs", stage / "share/configs", required=False)
@@ -98,17 +98,11 @@ def install_tui(stage, source, flags, build_env):
                      stage / "share/licenses" / name / destination)
 
 
-def _binary_outputs(component):
-    # Legacy ready bases can lack TUI, but every new Core install replaces both.
-    primary = COMPONENT_BINARIES[component]
-    return (primary, TUI_BINARY) if component == "core" else (primary,)
-
-
 def split_packaged_symbols(stage, selected, debug_root):
     """Update only rebuilt programs and record their final shipped digests."""
     root = stage.resolve()
-    programs = {stage / "bin" / name for component in COMPONENT_BINARIES if component in selected
-                for name in _binary_outputs(component)}
+    programs = {stage / "bin" / name for component, outputs in COMPONENT_BINARIES.items()
+                if component in selected for name in outputs}
     module_programs = {}
     if "modules" in selected:
         for manifest in (stage / "share/modules").glob("*/module.json"):
@@ -193,7 +187,7 @@ def assemble(stage, selected, roots, profile, base_record=None):
             if key in record:
                 replace_overrides(key, groups)
         sources = built_sources(selected)
-        replace_overrides("component_build_environment", sources, forge_build_environment(NATIVE))
+        replace_overrides("component_build_environment", sources, compiler_environment(NATIVE, partial=True))
         core = SOURCE_NAMES["core"]
         # A full bundle takes its hook SDK from the same checkout as its Core.
         # Preserve that source before a partial update can replace Core alone.
@@ -312,9 +306,9 @@ def _ignore_replaced_binaries(base, selected):
     # Only leading binary installers replace files before a package can read the stage.
     replaced = set()
     for component in selected:
-        if component not in COMPONENT_BINARIES:
+        if (outputs := COMPONENT_BINARIES.get(component)) is None:
             break
-        replaced.update(_binary_outputs(component))
+        replaced.update(outputs)
     omitted = {name for name in replaced if ordinary(bin_dir / name)}
     return _ignore_children(bin_dir, omitted) if omitted else None
 

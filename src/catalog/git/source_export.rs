@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     Item, Source, check_files, fetch_files, file_oids, list, lock, repo_path, run, run_to_file,
-    schema,
+    schema, valid_revision,
 };
 
 const MAX_FILES: usize = 16_384;
@@ -21,7 +21,7 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 fn validate_revision(revision: &str) -> Result<()> {
     ensure!(
-        matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        valid_revision(revision),
         "Неверная Git-ревизия исходников"
     );
     Ok(())

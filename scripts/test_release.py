@@ -734,9 +734,7 @@ class ReleaseSourcesTests(unittest.TestCase):
 
 class MetadataTests(unittest.TestCase):
     def sdk_gate_fixture(self):
-        temporary = tempfile.TemporaryDirectory(prefix="sdk artifact paths ")
-        self.addCleanup(temporary.cleanup)
-        core = Path(temporary.name)
+        core = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sdk artifact paths ")))
         return core, "x86_64-unknown-linux-gnu"
 
     @staticmethod

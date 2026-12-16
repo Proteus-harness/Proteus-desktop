@@ -63,9 +63,7 @@ pub(crate) fn prepare(
 ) -> Result<Installed> {
     let entry = if entry.source.is_some() {
         catalog
-            .entries
-            .iter()
-            .find(|current| current.id == entry.id && current.kind == entry.kind)
+            .current_entry(entry)
             .ok_or_else(|| anyhow::anyhow!("Запись изменилась; обновите выбор"))?
     } else {
         entry
@@ -79,8 +77,8 @@ pub(crate) fn prepare(
     let dir = schema::directory(&catalog.root, entry)?;
     let files = if super::prebuilt::official(source, entry) {
         super::prebuilt::prepare(locations, source, catalog.revision.as_deref(), entry)?
-    } else if entry.source.is_some() {
-        super::build::prepare(locations, source, catalog, entry)?
+    } else if let Some(package) = &entry.source {
+        super::build::prepare(locations, source, catalog.revision.as_deref(), package)?
     } else {
         Contents::folder(&dir)?
     };

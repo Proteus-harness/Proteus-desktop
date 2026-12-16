@@ -29,15 +29,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 || (block.starts_with("--- ")
                     && block.lines().any(|line| line.starts_with("+++ "))));
         let start = if plain_header {
-            let old_path = path(&line[4..]);
-            let mut file = File::default();
-            // The following +++ header sets the display path, even for deletions.
-            if old_path == "/dev/null" {
-                file.status = "added".into();
-            } else {
-                file.old_path = Some(old_path);
-            }
-            Some(file)
+            Some(File::default())
         } else if let Some(header) = line.strip_prefix("diff --git ") {
             envelope = false;
             Some(File {
@@ -62,20 +54,20 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 })
             })
         };
+        // Git and apply_patch start lines only delimit a block. A plain
+        // unified start is also the block's old-file header.
+        let consumed_start = start.is_some() && !plain_header;
         if let Some(file) = start {
             finish_block(&mut files, block, kept, None);
             block_start = line_start;
-            block = raw;
-            kept = raw.len();
+            kept = 0;
             new = (file.status == "added").then_some(1);
             old = None;
             hunk = envelope;
             binary = BinaryPart::Outside;
             remaining = None;
             files.push(file);
-            continue;
-        }
-        if files.is_empty() {
+        } else if files.is_empty() {
             if line.trim().is_empty() {
                 continue;
             }
@@ -85,7 +77,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         let file = files.last_mut().expect("a file was started");
         block = &patch[block_start..offset];
         kept += raw.len();
-        if binary.hide(line) {
+        if consumed_start || binary.hide(line) {
             continue;
         }
         if let Some(target) = line.strip_prefix("*** Move to: ") {

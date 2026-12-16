@@ -20,9 +20,7 @@ pub fn source(
     // Resolve metadata and revision from the same snapshot, including a click
     // delivered from an older rendered frame after a source refresh.
     let entry = catalog
-        .entries
-        .iter()
-        .find(|current| current.id == entry.id && current.kind == entry.kind)
+        .current_entry(entry)
         .context("Запись изменилась; обновите выбор в каталоге")?;
     let package = entry.source.as_ref().context("У записи нет исходников")?;
     let public_repository = url::Url::parse(&repository.url)
@@ -38,11 +36,7 @@ pub fn source(
         .revision
         .as_deref()
         .context("Обновите Git-источник перед скачиванием")?;
-    ensure!(
-        (revision.len() == 40 || revision.len() == 64)
-            && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Неверная ревизия источника"
-    );
+    ensure!(git::valid_revision(revision), "Неверная ревизия источника");
     let parent = parent.canonicalize()?;
     ensure!(parent.is_dir(), "Выберите папку для скачивания");
     let destination = parent.join(format!("{}-{}", entry.id, &revision[..12]));

@@ -680,9 +680,7 @@ impl DeclarativeView {
 
     /// Face of the compact icon; `None` shows the extension icon.
     pub(super) fn face(&self, cx: &App) -> Option<(SharedString, Hsla)> {
-        self.root
-            .as_ref()
-            .and_then(|root| render::compact(root, cx))
+        self.root_node().and_then(|root| render::compact(root, cx))
     }
 
     pub(super) fn error(&self, cx: &App) -> Option<String> {

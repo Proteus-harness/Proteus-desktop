@@ -2,7 +2,7 @@
 //! configuration and transient per-chat model choices.
 use super::super::{
     Draft,
-    models::{ModelText, model_problems, set_model_text},
+    models::{ModelText, edit_model_text, model_problems},
 };
 use crate::settings::catalog::{PageId, changed_pages};
 use proteus_contracts::app_protocol::config_builder::{
@@ -69,8 +69,9 @@ fn model_presets_and_role_choices_are_independent_minimal_draft_changes() {
     );
     let mut draft = baseline.clone();
     // Equal definitions do not turn inherited or main roles into cheap references.
-    set_model_text(
+    edit_model_text(
         draft.models.get_mut("cheap").unwrap(),
+        None,
         ModelText::Effort,
         "high",
     )
@@ -82,8 +83,9 @@ fn model_presets_and_role_choices_are_independent_minimal_draft_changes() {
     assert!(request.role_models.is_none());
     assert!(request.module_config.is_empty());
     assert_eq!(changed_pages(&draft, &baseline).collect::<Vec<_>>(), [PageId::Models]);
-    set_model_text(
+    edit_model_text(
         draft.models.get_mut("cheap").unwrap(),
+        None,
         ModelText::Effort,
         "",
     )
@@ -121,10 +123,10 @@ fn removing_referenced_models_and_invalid_budget_are_not_silently_accepted() {
     );
     let mut model = preset("id");
     model.reasoning.budget_tokens = Some(64);
-    assert!(set_model_text(&mut model, ModelText::Budget, "invalid").is_err());
+    assert!(edit_model_text(&mut model, None, ModelText::Budget, "invalid").is_err());
     assert_eq!(model.reasoning.budget_tokens, Some(64));
-    assert!(set_model_text(&mut model, ModelText::Budget, "4294967296").is_err());
-    set_model_text(&mut model, ModelText::Budget, "").unwrap();
+    assert!(edit_model_text(&mut model, None, ModelText::Budget, "4294967296").is_err());
+    edit_model_text(&mut model, None, ModelText::Budget, "").unwrap();
     assert_eq!(model.reasoning.budget_tokens, None);
     let mut readonly = snapshot;
     readonly.models_writable = false;

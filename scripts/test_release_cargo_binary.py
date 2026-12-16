@@ -25,9 +25,7 @@ cargo_binary = load_file("cargo_binary", SCRIPTS / "cargo_binary.py")
 
 class CargoBinaryTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="portable artifact tests ")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="portable artifact tests ")))
         self.cwd = self.root / "checkout with spaces"
         self.cwd.mkdir()
         self.manifest = self.cwd / "crates/core/Cargo.toml"
@@ -213,9 +211,7 @@ def portable_module():
 
 class PortableSelectionTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="portable scope tests ")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="portable scope tests ")))
         self.native = self.root / "desktop"
         self.native.mkdir()
         write_advertised_protocol(self.native, 4)
@@ -230,9 +226,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.executed = []
         for name in ("source_resolver", "limit", "build_binary", "prepare_desktop", "prepare_tui", "run", "install_file",
                      "install_component_notices", "assemble_modules", "require_node", "source_record", "version"):
-            patcher = patch.object(self.portable, name)
-            setattr(self, name, patcher.start())
-            self.addCleanup(patcher.stop)
+            setattr(self, name, self.enterContext(patch.object(self.portable, name)))
         self.resolve = Mock(side_effect=self.fake_resolve)
         self.source_resolver.return_value = self.resolve
         self.build_binary.side_effect = self.fake_build

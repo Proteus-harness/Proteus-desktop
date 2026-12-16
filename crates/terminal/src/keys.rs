@@ -22,30 +22,28 @@ pub fn encode(key: Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
             format!("\x1b[{code}{end}").into_bytes()
         }
     };
-    let cursor = |end: char| -> Vec<u8> {
-        if modified {
-            format!("\x1b[1;{modifiers}{end}").into_bytes()
-        } else if app_cursor {
+    let letter = |end: char, use_ss3: bool| {
+        if !modified && use_ss3 {
             format!("\x1bO{end}").into_bytes()
         } else {
-            format!("\x1b[{end}").into_bytes()
+            csi(if modified { "1" } else { "" }, end)
         }
     };
     let bytes = match key.key {
-        "up" => cursor('A'),
-        "down" => cursor('B'),
-        "right" => cursor('C'),
-        "left" => cursor('D'),
-        "home" => cursor('H'),
-        "end" => cursor('F'),
+        "up" => letter('A', app_cursor),
+        "down" => letter('B', app_cursor),
+        "right" => letter('C', app_cursor),
+        "left" => letter('D', app_cursor),
+        "home" => letter('H', app_cursor),
+        "end" => letter('F', app_cursor),
         "insert" => csi("2", '~'),
         "delete" => csi("3", '~'),
         "pageup" => csi("5", '~'),
         "pagedown" => csi("6", '~'),
-        "f1" => function('P', modifiers),
-        "f2" => function('Q', modifiers),
-        "f3" => function('R', modifiers),
-        "f4" => function('S', modifiers),
+        "f1" => letter('P', true),
+        "f2" => letter('Q', true),
+        "f3" => letter('R', true),
+        "f4" => letter('S', true),
         "f5" => csi("15", '~'),
         "f6" => csi("17", '~'),
         "f7" => csi("18", '~'),
@@ -65,14 +63,6 @@ pub fn encode(key: Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
         _ => alt(key.alt, key.text?.as_bytes()),
     };
     Some(bytes)
-}
-
-fn function(end: char, modifiers: u8) -> Vec<u8> {
-    if modifiers > 1 {
-        format!("\x1b[1;{modifiers}{end}").into_bytes()
-    } else {
-        format!("\x1bO{end}").into_bytes()
-    }
 }
 
 fn alt(alt: bool, bytes: &[u8]) -> Vec<u8> {

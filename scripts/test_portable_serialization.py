@@ -73,9 +73,7 @@ def is_locked(destination):
 
 class PortableSerializationTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='portable-serialization-')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='portable-serialization-')))
 
     def test_overlapping_default_base_updates_preserve_both_components(self):
         first = configure(self.root)

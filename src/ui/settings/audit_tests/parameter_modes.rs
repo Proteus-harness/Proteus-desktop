@@ -223,7 +223,7 @@ fn returning_to_group_reads_the_new_default_without_overwriting_a_draft() {
         view.accept_save(
             snapshot(40),
             submitted_revision,
-            ProfileChange::Save(&submitted),
+            crate::ui::settings::save::ProfileChange::Save(&submitted),
         );
         view.page = PageId::Slot(CONTEXT_SLOT.into());
         view.prepare_editors(window, cx);

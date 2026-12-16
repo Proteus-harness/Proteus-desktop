@@ -20,6 +20,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -345,41 +346,12 @@ impl SettingsView {
         profile.submit(request, cx, move |this, result, cx| {
             let activate =
                 result.is_ok() && this.page == PageId::Providers && this.creating_provider();
-            this.finish_provider_registration(result, submitted_revision, &previous, cx);
+            this.finish_provider_write(None, result, submitted_revision, &previous, cx);
             if activate {
                 this.select_provider(&id);
             }
         });
         cx.notify();
-    }
-
-    fn finish_provider_registration(
-        &mut self,
-        result: anyhow::Result<
-            proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot,
-        >,
-        submitted_revision: u64,
-        previous: &crate::settings::Draft,
-        cx: &mut Context<Self>,
-    ) {
-        let accepted = result.is_ok();
-        if let Err(error) = &result
-            && let Some(state) = self.provider_creation.as_mut()
-        {
-            state.error = Some(format!("Не удалось добавить подключение. {error:#}"));
-        }
-        self.finish_catalog_profile_write(
-            result,
-            submitted_revision,
-            ProfileChange::Connection(previous),
-            |_| {},
-            "Подключение добавлено",
-            cx,
-        );
-        cx.notify();
-        if accepted {
-            self.close_creation_tab(cx);
-        }
     }
 
     pub(super) fn provider_models<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
@@ -453,39 +425,51 @@ impl SettingsView {
         let id = id.to_owned();
         self.catalogs.operation = Some(Operation::Global);
         profile.submit(request, cx, move |this, result, cx| {
-            this.finish_provider_removal(&id, result, submitted_revision, &previous, cx);
+            this.finish_provider_write(Some(&id), result, submitted_revision, &previous, cx);
         });
         cx.notify();
     }
 
-    fn finish_provider_removal(
+    fn finish_provider_write(
         &mut self,
-        id: &str,
-        result: anyhow::Result<
-            proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot,
-        >,
+        removed: Option<&str>,
+        result: anyhow::Result<ConfigBuilderSnapshot>,
         submitted_revision: u64,
         previous: &crate::settings::Draft,
         cx: &mut Context<Self>,
     ) {
-        if result.is_ok() && self.edit_revision != submitted_revision {
-            if let Some(config) = self.draft.config.get_mut("model") {
-                config.remove(id);
+        let accepted = result.is_ok();
+        let message = if let Some(id) = removed {
+            if accepted && self.edit_revision != submitted_revision {
+                if let Some(config) = self.draft.config.get_mut("model") {
+                    config.remove(id);
+                }
+                self.editors
+                    .fields
+                    .retain(|path, _| path.slot != "model" || path.module != id);
+                self.editors.json.remove(&("model".into(), id.to_owned()));
             }
-            self.editors
-                .fields
-                .retain(|path, _| path.slot != "model" || path.module != id);
-            self.editors.json.remove(&("model".into(), id.to_owned()));
-        }
+            "Подключение удалено"
+        } else {
+            if let Err(error) = &result
+                && let Some(state) = self.provider_creation.as_mut()
+            {
+                state.error = Some(format!("Не удалось добавить подключение. {error:#}"));
+            }
+            "Подключение добавлено"
+        };
         self.finish_catalog_profile_write(
             result,
             submitted_revision,
             ProfileChange::Connection(previous),
             |_| {},
-            "Подключение удалено",
+            message,
             cx,
         );
         cx.notify();
+        if accepted && removed.is_none() {
+            self.close_creation_tab(cx);
+        }
     }
 }
 

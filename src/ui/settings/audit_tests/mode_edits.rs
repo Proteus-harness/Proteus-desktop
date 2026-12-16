@@ -71,7 +71,11 @@ fn view(cx: &mut ::gpui::TestAppContext) -> (&mut ::gpui::VisualTestContext, Ent
 }
 fn clean(view: &SettingsView) {
     assert!(!view.dirty());
-    assert!(view.draft.areas(&view.baseline).is_empty());
+    assert!(
+        crate::settings::catalog::changed_pages(&view.draft, &view.baseline)
+            .next()
+            .is_none()
+    );
     assert!(view.draft.changes(&view.baseline).modes.is_none());
 }
 
@@ -209,7 +213,7 @@ fn saved_modes_acknowledge_only_the_submitted_revision_and_next_save_uses_new_ca
         view.accept_save(
             saved.clone(),
             submitted_revision,
-            ProfileChange::Save(&submitted),
+            crate::ui::settings::save::ProfileChange::Save(&submitted),
         );
         assert_eq!(
             view.draft.modes["review"].instructions.as_deref(),

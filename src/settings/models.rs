@@ -342,36 +342,6 @@ pub fn model_text(model: &ConfigBuilderModelPreset, field: ModelText) -> String 
     }
 }
 
-pub fn set_model_text(
-    model: &mut ConfigBuilderModelPreset,
-    field: ModelText,
-    text: &str,
-) -> Result<(), String> {
-    match field {
-        ModelText::Model => model.model = text.to_owned(),
-        ModelText::Effort => model.reasoning.effort = (!text.is_empty()).then(|| text.to_owned()),
-        ModelText::Budget => {
-            model.reasoning.budget_tokens = if text.is_empty() {
-                None
-            } else {
-                Some(
-                    text.parse::<u32>()
-                        .map_err(|_| "Укажите целое число от 0 до 4294967295".to_owned())?,
-                )
-            }
-        }
-        ModelText::Efforts => {
-            model.reasoning_efforts = text
-                .split(',')
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .collect()
-        }
-    }
-    Ok(())
-}
-
 /// Undo restores the exact source representation of only the edited field.
 /// Display strings can be lossy (notably comma-separated opaque effort IDs).
 pub fn edit_model_text(
@@ -380,17 +350,38 @@ pub fn edit_model_text(
     field: ModelText,
     text: &str,
 ) -> Result<(), String> {
-    if let Some(saved) = baseline.filter(|saved| model_text(saved, field) == text) {
-        match field {
-            ModelText::Model => model.model = saved.model.clone(),
-            ModelText::Effort => model.reasoning.effort = saved.reasoning.effort.clone(),
-            ModelText::Budget => model.reasoning.budget_tokens = saved.reasoning.budget_tokens,
-            ModelText::Efforts => model.reasoning_efforts = saved.reasoning_efforts.clone(),
+    let restored = || baseline.filter(|saved| model_text(saved, field) == text);
+    match field {
+        ModelText::Model => model.model = text.to_owned(),
+        ModelText::Effort => {
+            model.reasoning.effort = match restored() {
+                Some(saved) => saved.reasoning.effort.clone(),
+                None => (!text.is_empty()).then(|| text.to_owned()),
+            };
         }
-        Ok(())
-    } else {
-        set_model_text(model, field, text)
+        ModelText::Budget => {
+            model.reasoning.budget_tokens = match restored() {
+                Some(saved) => saved.reasoning.budget_tokens,
+                None if text.is_empty() => None,
+                None => Some(
+                    text.parse::<u32>()
+                        .map_err(|_| "Укажите целое число от 0 до 4294967295".to_owned())?,
+                ),
+            };
+        }
+        ModelText::Efforts => {
+            model.reasoning_efforts = match restored() {
+                Some(saved) => saved.reasoning_efforts.clone(),
+                None => text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            };
+        }
     }
+    Ok(())
 }
 
 pub fn model_problems(

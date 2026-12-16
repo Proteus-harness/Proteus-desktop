@@ -127,9 +127,7 @@ class PortableCompatibilityTests(unittest.TestCase):
         self.assertFalse((stage / "share/modules/retired-alias").exists())
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="portable-compatibility-")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="portable-compatibility-")))
         self.portable, self.state, self.replacements = portable_fixture(
             HERE, "_compatibility", forbidden, require_node=forbidden,
             NOTICE_README="synthetic notices", TUI_NOTICE="client",
