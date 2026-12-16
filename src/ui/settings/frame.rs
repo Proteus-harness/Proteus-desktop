@@ -172,12 +172,17 @@ impl SettingsView {
                             .child(heading),
                     )
                     .children(switch.map(|switch| div().flex_none().pt_1().child(switch)))
-                    .when(self.page == PageId::Providers, |header| {
-                        header
-                            .flex_wrap()
-                            .gap_y_2()
-                            .child(self.provider_actions(cx))
-                    }),
+                    .when(
+                        self.page == PageId::Providers && self.selected_provider().is_some(),
+                        |header| {
+                            header.child(self.settings_link(
+                                "provider-models".into(),
+                                "Модели",
+                                super::spot::Destination::new(PageId::Models),
+                                cx,
+                            ))
+                        },
+                    ),
             )
             .children(
                 matches!(self.page, PageId::Providers | PageId::Models)

@@ -424,9 +424,38 @@ impl Api {
         session_dir: &Path,
         request: &SetConfigBuilderRequest,
     ) -> Result<ConfigBuilderSnapshot> {
+        self.profile_update(session_dir, "/config/builder", request)
+    }
+
+    pub fn component_switches(
+        &self,
+        session_dir: &Path,
+    ) -> Result<std::collections::HashMap<String, bool>> {
+        self.get("/config/components", Some(session_dir))
+    }
+
+    pub fn set_component_enabled(
+        &self,
+        session_dir: &Path,
+        id: &str,
+        enabled: bool,
+    ) -> Result<ConfigBuilderSnapshot> {
+        self.profile_update(
+            session_dir,
+            "/config/components",
+            &serde_json::json!({"id":id,"enabled":enabled}),
+        )
+    }
+
+    fn profile_update(
+        &self,
+        session_dir: &Path,
+        path: &str,
+        request: &impl Serialize,
+    ) -> Result<ConfigBuilderSnapshot> {
         let response = self
             .agent
-            .post(format!("{}/config/builder", self.origin))
+            .post(format!("{}{path}", self.origin))
             .header("Authorization", format!("Bearer {}", self.token))
             .query("session_dir", session_dir.to_string_lossy())
             .send_json(request)?;

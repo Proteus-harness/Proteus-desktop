@@ -123,6 +123,7 @@ pub(in crate::ui::settings) fn render(
         },
     )
     .separated()
+    .compact()
     .drag_on_move()
     .revision(spec.revision.0.rotate_left(32) ^ spec.revision.1)
     .remove_on_drop(

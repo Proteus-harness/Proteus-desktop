@@ -97,6 +97,7 @@ pub struct SettingsView {
     baseline: Draft,
     draft: Draft,
     editors: Editors,
+    provider_templates: provider_creation::Templates,
     provider_creation: Option<provider_creation::Creation>,
     provider_auth: provider_auth::State,
     /// Modules whose parameters are edited as raw JSON.
@@ -117,6 +118,7 @@ pub struct SettingsView {
     catalog_conflict: Option<SharedString>,
     page: PageId,
     tabs: tabs::Tabs,
+    component_switches: modules::Switches,
     /// Scroll positions of the visited pages.
     scrolls: HashMap<PageId, ScrollHandle>,
     focus_reveal: std::rc::Rc<reveal::Owner>,
@@ -217,6 +219,7 @@ impl SettingsView {
             baseline: Draft::default(),
             draft: Draft::default(),
             editors: Editors::default(),
+            provider_templates: Default::default(),
             provider_creation: None,
             provider_auth: provider_auth::State::default(),
             json: HashSet::new(),
@@ -231,6 +234,7 @@ impl SettingsView {
             catalog_conflict: None,
             page,
             tabs: tabs::Tabs::default(),
+            component_switches: modules::Switches::default(),
             scrolls: HashMap::new(),
             focus_reveal: Default::default(),
             search,
@@ -535,6 +539,8 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.disclosures.retain_open(&self.open);
         self.sync_tabs();
+        self.prepare_provider_templates(cx);
+        self.prepare_component_switches(cx);
         self.release_closed_instructions(cx);
         self.sync_extension_surfaces(window, cx);
         self.prepare_editors(window, cx);

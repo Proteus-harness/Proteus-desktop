@@ -129,10 +129,10 @@ pub(crate) fn ordered_page_slots(
 }
 
 /// Shared display order for the sidebar, keyboard navigation and search.
-/// Installed extensions follow the manager in the last group.
+/// Individual extension pages are tabs, not additional sidebar items.
 pub fn builtin_page_groups(
     snapshot: Option<&ConfigBuilderSnapshot>,
-) -> [(&'static str, Vec<PageId>); 5] {
+) -> [(&'static str, Vec<PageId>); 4] {
     let mut agent = vec![PageId::Modules];
     agent.extend(
         ordered_page_slots(snapshot)
@@ -147,6 +147,7 @@ pub fn builtin_page_groups(
                 PageId::Appearance,
                 PageId::Shortcuts,
                 PageId::Phone,
+                PageId::Extensions,
             ],
         ),
         (
@@ -169,7 +170,6 @@ pub fn builtin_page_groups(
             ],
         ),
         ("Работа агента", agent),
-        ("Расширения", vec![PageId::Extensions]),
     ]
 }
 
@@ -237,7 +237,7 @@ pub fn page_text<'a>(
             "Удалённый доступ к чатам с Android через интернет. Связка по QR-коду.",
         ),
         PageId::Extensions => (
-            "Управление расширениями",
+            "Расширения",
             "Установка, включение и порядок виджетов, визуализаций, панелей и вкладок.",
         ),
         // The client names installed extension pages after their manifests.

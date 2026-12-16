@@ -65,6 +65,7 @@ pub(crate) struct List {
     revision: Option<u64>,
     separated: bool,
     drag_on_move: bool,
+    compact: bool,
     removal: Option<Removal>,
 }
 
@@ -81,6 +82,7 @@ impl List {
             revision: None,
             separated: false,
             drag_on_move: false,
+            compact: false,
             removal: None,
         }
     }
@@ -97,10 +99,15 @@ impl List {
         self
     }
 
-    /// Compact items can start moving at the native pointer threshold.
-    /// Rows with other actions keep their hold gesture.
+    /// Start moving at the native pointer threshold instead of waiting for a hold.
     pub fn drag_on_move(mut self) -> Self {
         self.drag_on_move = true;
+        self
+    }
+
+    /// Restrict the gesture to the intrinsic width of a tag instead of a full row.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -599,7 +606,7 @@ impl RenderOnce for List {
                 };
                 div()
                     .id(ElementId::Name(row.id))
-                    .when(!drag_on_move, |row| row.w_full())
+                    .when(!self.compact, |row| row.w_full())
                     .min_w_0()
                     .max_w_full()
                     .flex_none()
@@ -789,7 +796,7 @@ impl RenderOnce for List {
                 moved: self.moved,
                 revision: self.revision,
                 installed_drag,
-                compact: drag_on_move,
+                compact: self.compact,
                 removal,
                 gap: if self.separated {
                     super::prefs::scaled(8.).to_pixels(window.rem_size())

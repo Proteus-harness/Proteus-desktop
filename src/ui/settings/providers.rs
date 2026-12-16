@@ -1,6 +1,8 @@
 //! Connections are model exports, not the named model presets that use them.
 // Layout follows Zed: crates/settings_ui/src/pages/llm_providers_page.rs.
 
+mod picker;
+
 use super::{
     SettingsView,
     editors::module_key,
@@ -112,44 +114,20 @@ fn provider_form<'a>(
 }
 
 impl SettingsView {
-    pub(super) fn provider_actions(&self, cx: &Context<Self>) -> AnyElement {
-        let add = kit::button("provider-add")
-            .label("Добавить провайдера")
-            .icon(Lucide::Plus)
-            .small()
-            .disabled(!self.catalog_idle() || self.provider_creation.is_some())
-            .on_click(cx.listener(|this, _, window, cx| this.begin_provider_creation(window, cx)));
-        let models = kit::button("provider-models")
-            .faded_label("Модели")
-            .quiet(cx)
-            .small()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.go_to(&spot::Destination::new(PageId::Models), window, cx)
-            }));
-        h_flex()
-            .flex_wrap()
-            .max_w_full()
-            .gap_2()
-            .children(
-                self.snapshot()
-                    .is_some_and(|s| !s.model_modules.is_empty())
-                    .then_some(models),
-            )
-            .child(add)
-            .into_any_element()
-    }
-
     pub(super) fn providers_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(snapshot) = self.snapshot() else {
             return Vec::new();
         };
         let mut parts = Vec::new();
-        if let Some(creation) = self.provider_creation.as_ref() {
-            parts.push(self.provider_creation_form(creation, cx));
-        } else if snapshot.model_modules.is_empty() {
+        if self.creating_provider()
+            && let Some(creation) = &self.provider_creation
+        {
+            return vec![self.provider_creation_form(creation, cx)];
+        }
+        if snapshot.model_modules.is_empty() {
             parts.push(card(
                 [note(
-                    "Подключений пока нет. Добавьте провайдера из установленных модулей.",
+                    "Подключений пока нет. Нажмите «+» справа в строке вкладок и выберите провайдера.",
                     cx,
                 )
                 .into_any_element()],
@@ -224,33 +202,6 @@ impl SettingsView {
             parts.push(self.provider_model_list(id, cx));
         }
         parts
-    }
-
-    fn provider_model_list(&self, id: &str, cx: &Context<Self>) -> AnyElement {
-        let mut rows = self
-            .provider_model_ids(id)
-            .map(|model| {
-                let name = model.to_owned();
-                h_flex()
-                    .px_4()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .child(mono_line(name.clone(), cx).flex_1().text_sm())
-                    .child(kit::copy_button(
-                        hashed_id("copy-provider-model", &(id, model)),
-                        "Скопировать ID модели",
-                        move |_| Some(name.clone()),
-                    ))
-                    .into_any_element()
-            })
-            .peekable();
-        let body = if rows.peek().is_none() {
-            note("Для этого подключения пока нет известных моделей.", cx).into_any_element()
-        } else {
-            card(rows, cx)
-        };
-        super::widgets::section("Модели провайдера", None, None, body, cx).into_any_element()
     }
 
     fn provider_advanced(

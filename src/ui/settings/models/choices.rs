@@ -86,16 +86,62 @@ fn levels<'a>(
 }
 
 impl SettingsView {
-    pub(in crate::ui::settings) fn provider_model_ids<'a>(
+    pub(in crate::ui::settings) fn provider_picker_models<'a>(
         &'a self,
         provider: &'a str,
-    ) -> impl Iterator<Item = &'a str> {
-        ids(
-            self.chat_models.options(),
-            &self.draft,
-            &self.baseline,
-            provider,
-        )
+    ) -> Vec<(&'a str, Vec<&'a str>)> {
+        let catalog = self.chat_models.options();
+        // Index only this connection. The current control may supply levels
+        // even when the provider has no discovery endpoint.
+        let mut offered = std::collections::HashMap::new();
+        for entry in catalog
+            .iter()
+            .filter(|entry| entry.provider == provider && !entry.hidden)
+        {
+            offered
+                .entry(entry.name.as_str())
+                .or_insert(entry.reasoning_efforts.as_slice());
+        }
+        if let Some(config) = self.chat_models.config.as_ref()
+            && let Some(current) = &config.model
+            && current.provider == provider
+            && !config.reasoning.effort_options.is_empty()
+        {
+            offered.insert(&current.name, &config.reasoning.effort_options);
+        }
+        let mut presets = std::collections::HashMap::<&str, Vec<&String>>::new();
+        for preset in self
+            .draft
+            .models
+            .values()
+            .chain(self.baseline.models.values())
+            .filter(|p| p.provider == provider)
+        {
+            presets.entry(&preset.model).or_default().extend(
+                preset
+                    .reasoning_efforts
+                    .iter()
+                    .chain(&preset.reasoning.effort),
+            );
+        }
+        ids(catalog, &self.draft, &self.baseline, provider)
+            .map(|id| {
+                let levels = match offered.get(id) {
+                    Some(levels) if !levels.is_empty() => {
+                        suggestions(levels.iter().map(|level| (level, false))).collect()
+                    }
+                    _ => suggestions(
+                        presets
+                            .remove(id)
+                            .into_iter()
+                            .flatten()
+                            .map(|level| (level, false)),
+                    )
+                    .collect(),
+                };
+                (id, levels)
+            })
+            .collect()
     }
 
     pub(in crate::ui) fn follow_chat_models(

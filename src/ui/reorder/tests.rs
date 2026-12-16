@@ -60,7 +60,7 @@ impl Render for OrderedRows {
             });
         });
         if self.drag_on_move {
-            list = list.drag_on_move();
+            list = list.compact().drag_on_move();
         }
         div().w(px(240.)).child(list)
     }

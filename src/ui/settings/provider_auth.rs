@@ -20,11 +20,7 @@ use serde_json::Value;
 
 use super::{SettingsView, widgets::hashed_id};
 use crate::ui::kit::ButtonLabel as _;
-use crate::{
-    catalog::connections,
-    settings::catalog::PageId,
-    ui::{kit, prefs},
-};
+use crate::{catalog::connections, settings::catalog::PageId, ui::kit};
 
 #[derive(Clone)]
 struct Connection {
@@ -97,14 +93,15 @@ impl SettingsView {
         let Some(snapshot) = self.snapshot().cloned() else {
             return;
         };
+        let Some(discovery) = self.provider_templates.discovery.clone() else {
+            return;
+        };
         self.provider_auth.checked.insert(provider.clone());
         let generation = self.provider_auth.generation;
-        let installed = prefs::current(cx).catalogs.installed.clone();
         cx.spawn(async move |this, cx| {
             let entries = cx
                 .background_executor()
                 .spawn(async move {
-                    let discovery = connections::discover(&installed);
                     let mut result = HashMap::new();
                     for plugin in &snapshot.plugins {
                         let Some(program) = resolve_program(&plugin.command) else {

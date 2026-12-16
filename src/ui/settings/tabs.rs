@@ -16,12 +16,16 @@ use crate::ui::{
 pub(super) struct Tabs {
     extensions: Vec<String>,
     provider: Option<String>,
+    creating: bool,
     strip: ScrollHandle,
     shown: Option<(PageId, Option<String>, usize)>,
 }
 
 impl SettingsView {
     pub(super) fn selected_provider(&self) -> Option<&str> {
+        if self.creating_provider() {
+            return None;
+        }
         let providers = &self.snapshot()?.model_modules;
         self.tabs
             .provider
@@ -35,7 +39,29 @@ impl SettingsView {
             self.scrolls.remove(&PageId::Providers);
             self.spot = None;
         }
+        self.tabs.creating = false;
         self.tabs.provider = Some(id.to_owned());
+    }
+
+    pub(super) fn creating_provider(&self) -> bool {
+        self.tabs.creating && self.provider_creation.is_some()
+    }
+
+    pub(super) fn show_creation_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.creating_provider() {
+            self.scrolls.remove(&PageId::Providers);
+        }
+        self.tabs.creating = true;
+        self.select_page(PageId::Providers, window, cx);
+    }
+
+    pub(super) fn close_creation_tab(&mut self, cx: &mut Context<Self>) {
+        if self.creating_provider() {
+            self.scrolls.remove(&PageId::Providers);
+        }
+        self.tabs.creating = false;
+        self.provider_creation = None;
+        cx.notify();
     }
 
     pub(super) fn forget_extension_tab(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -67,6 +93,9 @@ impl SettingsView {
                     tabs.len() - 1
                 });
                 (None, index + 1)
+            }
+            PageId::Providers if self.creating_provider() => {
+                (None, self.snapshot().map_or(0, |s| s.model_modules.len()))
             }
             PageId::Providers => {
                 let provider = self.selected_provider().map(str::to_owned);
@@ -106,22 +135,86 @@ impl SettingsView {
             .overflow_x_scroll()
             .track_scroll(&self.tabs.strip);
         let strip = match &self.page {
-            PageId::Extensions | PageId::Extension(_) if !self.tabs.extensions.is_empty() => strip
-                .child(self.settings_tab(PageId::Extensions, "Все расширения", cx))
+            PageId::Extensions | PageId::Extension(_) => strip
+                .child(self.settings_tab(PageId::Extensions, "Расширения", cx))
                 .children(self.tabs.extensions.iter().map(|id| {
                     let label = extensions::find(id)
                         .map_or(id.as_str(), |entry| entry.manifest.title.as_str());
                     self.settings_tab(PageId::Extension(id.clone()), label, cx)
                 })),
-            PageId::Providers if !self.snapshot()?.model_modules.is_empty() => strip.children(
-                self.snapshot()?
-                    .model_modules
-                    .iter()
-                    .map(|module| self.settings_tab(PageId::Providers, &module.id, cx)),
-            ),
+            PageId::Providers => {
+                let strip = strip
+                    .flex_1()
+                    .children(
+                        self.snapshot()?
+                            .model_modules
+                            .iter()
+                            .map(|module| self.settings_tab(PageId::Providers, &module.id, cx)),
+                    )
+                    .when_some(self.provider_creation.as_ref(), |strip, _| {
+                        strip.child(self.creation_tab(cx))
+                    });
+                // The add button stays reachable even when the tabs scroll.
+                return Some(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_none()
+                        .items_center()
+                        .pr_1()
+                        .bg(cx.theme().sidebar)
+                        .child(strip)
+                        .child(self.provider_add_button(cx))
+                        .into_any_element(),
+                );
+            }
             _ => return None,
         };
         Some(strip.into_any_element())
+    }
+
+    fn creation_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let active = self.creating_provider();
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if this.catalogs.busy() {
+                return;
+            }
+            this.close_creation_tab(cx);
+            if active {
+                this.page_focus.focus(window, cx);
+            }
+        };
+        h_flex()
+            .flex_none()
+            .pr_1()
+            .rounded(cx.theme().radius)
+            .when(active, |tab| tab.bg(cx.theme().tab_active))
+            .when(!active, |tab| {
+                tab.hover(|tab| tab.bg(cx.theme().list_hover))
+            })
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| close(this, window, cx)),
+            )
+            .child(
+                kit::button("provider-draft-tab")
+                    .quiet(cx)
+                    .small()
+                    .faded_label("Новое подключение")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_creation_tab(window, cx)),
+                    ),
+            )
+            .child(
+                kit::button("provider-draft-close")
+                    .quiet(cx)
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .disabled(self.catalogs.busy())
+                    .hint("Закрыть вкладку", cx)
+                    .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
+            )
+            .into_any_element()
     }
 
     fn settings_tab(&self, page: PageId, label: &str, cx: &Context<Self>) -> AnyElement {

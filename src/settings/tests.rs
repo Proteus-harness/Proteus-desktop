@@ -259,17 +259,11 @@ fn pages_cover_known_slots_and_append_unknown_ones() {
 }
 
 #[test]
-fn navigation_starts_with_client_and_profile_and_ends_with_extension_manager() {
+fn navigation_keeps_extensions_in_the_client_group() {
     let groups = builtin_page_groups(None);
     assert_eq!(
         groups.each_ref().map(|(title, _)| *title),
-        [
-            "Клиент",
-            "Профиль",
-            "Инструменты и навыки",
-            "Работа агента",
-            "Расширения"
-        ]
+        ["Клиент", "Профиль", "Инструменты и навыки", "Работа агента"]
     );
     let pages: Vec<_> = groups.into_iter().flat_map(|(_, pages)| pages).collect();
     assert_eq!(
@@ -279,6 +273,7 @@ fn navigation_starts_with_client_and_profile_and_ends_with_extension_manager() {
             PageId::Appearance,
             PageId::Shortcuts,
             PageId::Phone,
+            PageId::Extensions,
             PageId::Providers,
             PageId::Models,
             PageId::Modes,
@@ -293,7 +288,6 @@ fn navigation_starts_with_client_and_profile_and_ends_with_extension_manager() {
             slot_page("context"),
             PageId::Hooks,
             slot_page("session_storage"),
-            PageId::Extensions,
         ]
     );
 }
