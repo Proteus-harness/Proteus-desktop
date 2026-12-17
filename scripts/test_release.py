@@ -913,7 +913,7 @@ class SmokeJournalTests(unittest.TestCase):
 
     def check_rows(self, rows, *, full_trace=True):
         smoke_portable.check_journal_evidence(
-            (bytes(48) + b'{"entry":' + line + b'}' for line in rows.splitlines()),
+            (b'{"entry":' + line + b'}' for line in rows.splitlines()),
             full_trace=full_trace,
         )
 

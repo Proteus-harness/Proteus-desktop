@@ -138,11 +138,43 @@ def check_release_version(output, expected):
     assert fields[-1:] == [expected], f"Expected release {expected!r}; --version reported {output!r}"
 
 
-def conversation_records(session):
+def conversation_body(db, blob):
+    # Two big-endian revisions and a SHA-256 digest precede each body. The
+    # high bit of the first revision marks a tree stored in conversation_chunks.
+    assert len(blob) > 48, 'Truncated Conversation record'
+    if not blob[0] & 0x80:
+        return blob[48:]
+    root = blob[48:]
+    assert len(root) == 37 and root[4] <= 9, 'Invalid Conversation chunk root'
+    size = int.from_bytes(root[:4], 'big')
+    assert 16 * 1024 <= size <= 65 << 20, 'Invalid Conversation body size'
+    pending = [(root[4], root[5:])]
+    body = bytearray()
+    while pending:
+        depth, key = pending.pop()
+        row = db.execute('SELECT body FROM conversation_chunks WHERE key=?', (key,)).fetchone()
+        assert row and 0 < len(row[0]) <= 16384, 'Missing or invalid Conversation chunk'
+        block = row[0]
+        assert hashlib.sha256(block).digest() == key, 'Conversation chunk digest mismatch'
+        if depth:
+            assert len(block) % 32 == 0 and len(block) <= 32 * 32, 'Invalid Conversation index'
+            pending.extend((depth - 1, block[i:i+32]) for i in reversed(range(0, len(block), 32)))
+        else:
+            assert len(body) + len(block) <= size, 'Oversized Conversation body'
+            body.extend(block)
+    assert len(body) == size, 'Incomplete Conversation body'
+    return body
+
+
+def conversation_records(session, *, verify_hooks=False):
     """Read committed rows including the WAL, without checkpointing the writer."""
     [db_path] = (session / ".conversation").rglob("conversation.sqlite")
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
-        return [blob for blob, in db.execute("SELECT payload FROM journal ORDER BY sequence")]
+        db.execute('BEGIN')
+        records = [blob for blob, in db.execute("SELECT payload FROM journal ORDER BY sequence")]
+        if verify_hooks:
+            check_journal_evidence((conversation_body(db, blob) for blob in records), full_trace=True)
+        return records
 
 
 def matches_journal(session, snapshot, *, appended):
@@ -155,9 +187,8 @@ def check_journal_evidence(journal, *, full_trace=False):
     # A default journal records the applied script, but can omit idle compaction.
     hooks = ("codex_compact", "release_script") if full_trace else ("release_script",)
     invoked = set()
-    for blob in journal:
-        # Two big-endian revisions and a 32-byte digest precede the JSON.
-        row = json.loads(blob[48:])["entry"]
+    for body in journal:
+        row = json.loads(body)["entry"]
         if not (instructions and script_result):
             record = json.dumps(row)
             instructions = instructions or "SYNTHETIC_RELEASE_INSTRUCTIONS" in record
@@ -411,8 +442,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         assert (workspace / "smoke.txt").read_text() == "smoke\n"
         [journal] = [p.parent for p in (work / "config").rglob("session.json") if p.parent != native_dir]
         assert not list(journal.glob("journal.*"))
-        before = conversation_records(journal)
-        check_journal_evidence(before, full_trace=True)
+        before = conversation_records(journal, verify_hooks=True)
         checks.append("restricted_workflow_context_policy_hooks_and_file_turn")
         with relocated_http(cli, workspace, env, work / "server.log") as request:
             request("/health", authenticated=False)

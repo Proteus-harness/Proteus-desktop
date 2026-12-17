@@ -1,5 +1,7 @@
 """Exercise smoke summary formatting without running the Portable probe."""
 from contextlib import redirect_stdout
+from contextlib import closing
+import hashlib
 import io
 import json
 import os
@@ -197,6 +199,25 @@ class SmokeRequestsTests(unittest.TestCase):
 
 
 class SmokeJournalSnapshotTests(unittest.TestCase):
+    def test_literal_and_chunked_records_preserve_order_and_reject_corruption(self):
+        with closing(smoke_portable.sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE conversation_chunks (key BLOB PRIMARY KEY, body BLOB)')
+
+            def put(data):
+                key = hashlib.sha256(data).digest()
+                db.execute('INSERT INTO conversation_chunks VALUES (?, ?)', (key, data))
+                return key
+
+            body = b'a' * 8192 + b'b' * 8192
+            self.assertEqual(smoke_portable.conversation_body(db, bytes(48) + body), body)
+            first = put(body[:8192])
+            root = put(first + put(body[8192:]))
+            packed = b'\x80' + bytes(47) + len(body).to_bytes(4, 'big') + b'\x01' + root
+            self.assertEqual(smoke_portable.conversation_body(db, packed), body)
+            db.execute('UPDATE conversation_chunks SET body=? WHERE key=?', (b'changed', first))
+            with self.assertRaisesRegex(AssertionError, 'digest mismatch'):
+                smoke_portable.conversation_body(db, packed)
+
     def test_cold_read_and_append_preserve_every_committed_record(self):
         original = [b"one", b"two"]
         for rows in (original, original[:1], original + [b"three"], [b"changed", b"two", b"three"]):
