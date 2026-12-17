@@ -20,6 +20,52 @@ pub(super) enum AnswerAction<'a> {
     Dismiss,
 }
 
+fn needs_inactive_catalog(config: &ConfigSummary) -> bool {
+    let inactive = |provider: &str| config.model.as_ref().is_none_or(|m| m.provider != provider);
+    // A newly saved connection can be absent from model_options until the
+    // first full discovery. The local summary already carries its export.
+    config
+        .model_options
+        .iter()
+        .any(|option| inactive(&option.provider))
+        || config
+            .components
+            .iter()
+            .flat_map(|c| &c.exports)
+            .any(|export| export.slot == "model" && inactive(&export.module_id))
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn new_connection_without_a_preset_needs_inactive_catalog_discovery() {
+    use proteus_contracts::app_protocol::config::{
+        ConfigComponent, ConfigComponentExport, ConfigModel,
+    };
+    let mut config = ConfigSummary {
+        model: Some(ConfigModel {
+            provider: "current".into(),
+            ..Default::default()
+        }),
+        components: vec![ConfigComponent {
+            id: "worker".into(),
+            exports: vec![
+                ConfigComponentExport {
+                    slot: "model".into(),
+                    module_id: "current".into(),
+                },
+                ConfigComponentExport {
+                    slot: "tool".into(),
+                    module_id: "other".into(),
+                },
+            ],
+        }],
+        ..Default::default()
+    };
+    assert!(!needs_inactive_catalog(&config));
+    config.components[0].exports[1].slot = "model".into();
+    assert!(needs_inactive_catalog(&config));
+}
+
 impl Chat {
     pub fn load_config(&mut self, cx: &mut Context<Self>) {
         if !self.supports_core() {
@@ -56,12 +102,7 @@ impl Chat {
                     return;
                 }
                 if let Ok(config) = result {
-                    let discover_inactive = config.model_options.iter().any(|option| {
-                        config
-                            .model
-                            .as_ref()
-                            .is_none_or(|model| option.provider != model.provider)
-                    });
+                    let discover_inactive = needs_inactive_catalog(&config);
                     this.apply_config(config, cx);
                     if !discover_inactive {
                         return;
