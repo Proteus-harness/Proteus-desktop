@@ -86,6 +86,28 @@ class SettingsMigrationTests(unittest.TestCase):
                        profile.replace(b'"prepare"', b'"my-worker"'), profile.replace(b'command =', b'args = ["custom"]\ncommand =')):
             self.assertEqual(upgrade(custom, stock), custom)
 
+    def test_tuned_stock_hook_profiles_update_root_and_inline_roles(self):
+        upgrade = migration_helpers()['with_stock_hook_events']
+        source = (b'[modules]\nhooks = ["compact"]\n[components.prepare]\ncommand = "prepare"\n'
+                  b'[components.prepare.exports.hook.compact]\n')
+        role = (b'[[agent_control.roles]]\nname = "helper"\n'
+                + source.replace(b'[modules]', b'[agent_control.roles.config.modules]')
+                        .replace(b'[components.', b'[agent_control.roles.config.components.'))
+        stock = self.root / 'stock.toml'
+        expected = (source + role).replace(b'hooks = ["compact"]\n',
+                                          b'hooks = ["compact"]\nhook_events.compact = ["before_context"]\n')
+        stock.write_bytes(expected.replace(b'command = "prepare"\n',
+                                           b'command = "prepare"\nrelease_when_idle = true\n'
+                                           b'transport.max_frame_bytes = 1024\n'))
+        tuned = (role + source).replace(b'command = "prepare"\n',
+                                       b'command = "prepare"\ntransport.max_frame_bytes = 4096\n')
+        upgraded = upgrade(tuned, stock)
+        expected_profile = tomllib.loads(expected.decode())
+        for profile in (expected_profile, expected_profile['agent_control']['roles'][0]['config']):
+            profile['components']['prepare']['transport'] = {'max_frame_bytes': 4096}
+        self.assertEqual(tomllib.loads(upgraded.decode()), expected_profile)
+        self.assertEqual(upgrade(upgraded, stock), upgraded)
+
     def test_stock_policies_reuse_only_the_last_accepted_profile(self):
         upgrade = migration_helpers()['with_stock_policies']
         profile = (b'[modules]\nhooks = ["compact"]\n[components.prepare]\n'
@@ -158,7 +180,7 @@ class SettingsMigrationTests(unittest.TestCase):
         installed = self.agent / 'configs'
         (installed / 'fragments').mkdir()
         legacy_marker = installed / '.stock-tool-policies-v1'
-        marker = installed / '.stock-tool-policies-v2'
+        marker = installed / '.stock-tool-policies-v3'
 
         before = (b'[modules]\nhooks = ["codex_compact"]\n'
                   b'[components.shell]\ncommand = "shell"\n')
@@ -197,6 +219,7 @@ class SettingsMigrationTests(unittest.TestCase):
 
         # The old launcher could refresh a profile from a partially updated bundle.
         legacy_marker.touch()
+        (installed / '.stock-tool-policies-v2').touch()
         (installed / named).write_bytes(workers)
         (installed / fragment).write_bytes(after.replace(b'release_after_discovery = true\n', b''))
         (installed / opted_out).write_bytes(opted_out_bytes)
@@ -245,7 +268,7 @@ class SettingsMigrationTests(unittest.TestCase):
         for name in names:
             (installed / name).write_bytes(old)
             (bundled / name).write_bytes(new)
-        marker = installed / '.stock-tool-policies-v2'
+        marker = installed / '.stock-tool-policies-v3'
         backup_dir = self.source / '.local/state/Proteus-settings-backups'
         blocked.chmod(0)
         try:

@@ -150,9 +150,10 @@ def matches_journal(session, snapshot, *, appended):
     return rows[:len(snapshot)] == snapshot and (len(rows) > len(snapshot)) == appended
 
 
-def check_journal_evidence(journal):
+def check_journal_evidence(journal, *, full_trace=False):
     instructions = script_result = False
-    hooks = ("codex_compact", "release_script")
+    # A default journal records the applied script, but can omit idle compaction.
+    hooks = ("codex_compact", "release_script") if full_trace else ("release_script",)
     invoked = set()
     for blob in journal:
         # Two big-endian revisions and a 32-byte digest precede the JSON.
@@ -411,7 +412,7 @@ entry = ''' + json.dumps(str(hook)) + "\n")
         [journal] = [p.parent for p in (work / "config").rglob("session.json") if p.parent != native_dir]
         assert not list(journal.glob("journal.*"))
         before = conversation_records(journal)
-        check_journal_evidence(before)
+        check_journal_evidence(before, full_trace=True)
         checks.append("restricted_workflow_context_policy_hooks_and_file_turn")
         with relocated_http(cli, workspace, env, work / "server.log") as request:
             request("/health", authenticated=False)

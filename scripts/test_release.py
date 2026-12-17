@@ -911,10 +911,19 @@ class SmokeJournalTests(unittest.TestCase):
     markers = (br'{"instructions":"SYNTHETIC_RELEASE_INSTRUCTION\u0053"}' + b"\r\n"
                b'{"result":"RELOCATED_SCRIPT_HOOK"}\n')
 
-    def check_rows(self, rows):
+    def check_rows(self, rows, *, full_trace=True):
         smoke_portable.check_journal_evidence(
-            bytes(48) + b'{"entry":' + line + b'}' for line in rows.splitlines()
+            (bytes(48) + b'{"entry":' + line + b'}' for line in rows.splitlines()),
+            full_trace=full_trace,
         )
+
+    def test_only_full_traces_require_an_idle_compactor(self):
+        journal = self.markers + self.hook_row("release_script")
+        self.check_rows(journal, full_trace=False)
+        with self.assertRaisesRegex(AssertionError, 'codex_compact'):
+            self.check_rows(journal)
+        with self.assertRaisesRegex(AssertionError, 'release_script'):
+            self.check_rows(self.markers, full_trace=False)
 
     def setUp(self):
         self.journal = self.markers + self.hook_row("codex_compact") + self.hook_row("release_script")
