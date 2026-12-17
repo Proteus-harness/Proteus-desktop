@@ -17,12 +17,13 @@ use std::rc::Rc;
 impl DiffView {
     pub(super) fn file(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let file = self.files[index].clone();
+        let (horizontal, focus) = &self.handles[index];
         if self.compact() {
             return code(
                 file,
                 self.syntax[index].clone(),
                 self.measured.get(index),
-                &self.horizontal[index],
+                horizontal,
                 cx,
             );
         }
@@ -62,7 +63,7 @@ impl DiffView {
             .border_b_1()
             .border_color(border.opacity(0.6))
             .cursor_pointer()
-            .track_focus(&self.file_focus[index])
+            .track_focus(focus)
             .pressable(cx)
             .hover(move |style| style.bg(hover))
             .child(motion::chevron(("chevron", index), open, muted, cx))
@@ -90,8 +91,7 @@ impl DiffView {
                     .invisible()
                     .group_hover(group, |style| style.visible())
                     .when(
-                        window.last_input_was_keyboard()
-                            && self.file_focus[index].contains_focused(window, cx),
+                        window.last_input_was_keyboard() && focus.contains_focused(window, cx),
                         |actions| actions.visible(),
                     )
                     .child(
@@ -112,7 +112,6 @@ impl DiffView {
         });
         let width = self.measured.get(index);
         let syntax = self.syntax[index].clone();
-        let horizontal = &self.horizontal[index];
         let body = motion::reveal(self.key(index, cx), open, cx, || {
             code(file, syntax, width, horizontal, cx)
         });

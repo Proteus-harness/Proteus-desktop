@@ -25,9 +25,7 @@ cargo_binary = load_file("cargo_binary", SCRIPTS / "cargo_binary.py")
 
 class CargoBinaryTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="portable artifact tests ")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="portable artifact tests ")))
         self.cwd = self.root / "checkout with spaces"
         self.cwd.mkdir()
         self.manifest = self.cwd / "crates/core/Cargo.toml"
@@ -213,9 +211,7 @@ def portable_module():
 
 class PortableSelectionTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="portable scope tests ")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="portable scope tests ")))
         self.native = self.root / "desktop"
         self.native.mkdir()
         write_advertised_protocol(self.native, 4)
@@ -230,9 +226,7 @@ class PortableSelectionTests(unittest.TestCase):
         self.executed = []
         for name in ("source_resolver", "limit", "build_binary", "prepare_desktop", "prepare_tui", "run", "install_file",
                      "install_component_notices", "assemble_modules", "require_node", "source_record", "version"):
-            patcher = patch.object(self.portable, name)
-            setattr(self, name, patcher.start())
-            self.addCleanup(patcher.stop)
+            setattr(self, name, self.enterContext(patch.object(self.portable, name)))
         self.resolve = Mock(side_effect=self.fake_resolve)
         self.source_resolver.return_value = self.resolve
         self.build_binary.side_effect = self.fake_build
@@ -691,11 +685,54 @@ class PortableSelectionTests(unittest.TestCase):
             if path == stage:
                 raise OSError("fake publish failure")
             return original(path, target)
-        with patch.object(Path, "rename", rename), self.assertRaisesRegex(OSError, "fake publish"):
+        with patch("package_publication._exchange", return_value=False), \
+                patch.object(Path, "rename", rename), self.assertRaisesRegex(OSError, "fake publish"):
             publish(stage, destination)
         self.assertEqual((destination / "working").read_text(), "old")
         self.assertFalse(destination.with_name("published.previous").exists())
 
+
+    def test_publication_interrupted_after_moving_old_package_restores_it(self):
+        import package_publication as publication
+        destination, stage = self.root / "published", self.root / "stage"
+        destination.mkdir()
+        stage.mkdir()
+        (destination / "working").write_text("old")
+        original = Path.rename
+
+        def interrupt(path, target):
+            result = original(path, target)
+            if path == destination:
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(publication, "_exchange", return_value=False, create=True), \
+                patch.object(Path, "rename", interrupt), self.assertRaises(KeyboardInterrupt):
+            publication.publish(stage, destination)
+        self.assertEqual((destination / "working").read_text(), "old")
+        self.assertFalse(self.root.joinpath("published.previous").exists())
+
+    def test_publication_swaps_before_retiring_the_old_tree(self):
+        import package_publication as publication
+        destination, stage = self.root / "публикация", self.root / "next release"
+        for path, label in [(destination, "old"), (stage, "new")]:
+            path.mkdir()
+            (path / "working").write_text(label)
+        exchange = publication._exchange
+
+        def observe(left, right):
+            swapped = exchange(left, right)
+            if swapped:
+                self.assertEqual((right / "working").read_text(), "new")
+                self.assertEqual((left / "working").read_text(), "old")
+            return swapped
+
+        with patch.object(publication, "_exchange", side_effect=observe) as attempt:
+            publication.publish(stage, destination)
+        attempt.assert_called_once_with(stage, destination)
+        self.assertEqual((destination / "working").read_text(), "new")
+        self.assertFalse(stage.exists())
+        self.assertFalse(destination.with_name("публикация.previous").exists())
 
     def test_offline_core_dependency_error_reaches_portable_cli(self):
         script = self.native / "scripts/portable.py"

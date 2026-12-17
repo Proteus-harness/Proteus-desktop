@@ -10,10 +10,7 @@ pub struct FieldSection<'a> {
 
 pub fn field_sections(fields: &[ConfigField]) -> Vec<FieldSection<'_>> {
     let mut sections: Vec<FieldSection<'_>> = Vec::new();
-    for field in fields
-        .iter()
-        .filter(|field| super::catalog::editable_field(field))
-    {
+    for field in fields.iter().filter(|field| editable_field(field)) {
         let id = field.section.as_ref().map(|section| section.id.as_str());
         if let Some(section) = sections
             .iter_mut()
@@ -119,14 +116,13 @@ impl FieldKind<'_> {
 /// format: such values are short.
 pub fn field_kind(field: &ConfigField) -> FieldKind<'_> {
     match schema_kind(&field.value) {
-        FieldKind::Text(TextFormat::Json)
-            if field
-                .default
-                .as_ref()
-                .is_some_and(|default| default.is_number() || default.is_string()) =>
-        {
-            FieldKind::Text(TextFormat::Value)
-        }
+        FieldKind::Group([]) | FieldKind::Text(TextFormat::Json) => FieldKind::Text(
+            if field.default.as_ref().is_some_and(|v| v.is_number() || v.is_string()) {
+                TextFormat::Value
+            } else {
+                TextFormat::Json
+            },
+        ),
         kind => kind,
     }
 }
@@ -157,11 +153,22 @@ fn schema_kind(schema: &ConfigValueSchema) -> FieldKind<'_> {
             } => FieldKind::Text(TextFormat::StringArrayJson),
             _ => FieldKind::Text(TextFormat::Json),
         },
-        ConfigValueSchema::Object { fields } if !fields.is_empty() => FieldKind::Group(fields),
-        ConfigValueSchema::Object { .. } | ConfigValueSchema::Json {} => {
-            FieldKind::Text(TextFormat::Json)
-        }
+        ConfigValueSchema::Object { fields } => FieldKind::Group(fields),
+        ConfigValueSchema::Json {} => FieldKind::Text(TextFormat::Json),
     }
+}
+
+/// Only controls with an actionable leaf count towards an editable form.
+pub fn editable_field(field: &ConfigField) -> bool {
+    match schema_kind(&field.value) {
+        FieldKind::Group(fields) => editable_fields(fields),
+        FieldKind::Choice(options) | FieldKind::MultiChoice(options) => !options.is_empty(),
+        _ => true,
+    }
+}
+
+pub fn editable_fields(fields: &[ConfigField]) -> bool {
+    fields.iter().any(editable_field)
 }
 
 pub fn choice_title<'a>(options: &'a [ConfigChoice], value: &Value) -> Option<&'a str> {

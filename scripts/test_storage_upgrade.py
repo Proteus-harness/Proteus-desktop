@@ -182,7 +182,10 @@ def read_history(request, folder):
     assert request("/history" + query) == messages
     session_id = json.loads((folder / "session.json").read_text())["session_id"]
     caches = (json.loads(f.read_text()) for f in folder.glob(".storage-cache-*.json"))
-    assert any(row["value"] == messages and row["source"]["session"]["session_id"] == session_id
+    # The display source hint shares this glob but is a digest string, not a
+    # cache envelope. Check for the full projection regardless of file order.
+    assert any(isinstance(row, dict) and row["value"] == messages
+               and row["source"]["session"]["session_id"] == session_id
                for row in caches), "missing or stale display cache"
     # Compare the complete projection, including IDs and timestamps. The only
     # allowed difference is the checked, content-addressed image location.

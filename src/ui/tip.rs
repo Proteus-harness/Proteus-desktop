@@ -14,6 +14,7 @@ use std::{
 use gpui_kit::base::{
     Align, ElementExt as _, Placement, TooltipOverlay, TooltipRequest, TooltipTransition,
 };
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
@@ -23,6 +24,7 @@ use gpui_kit::{
 };
 
 use super::{motion, prefs};
+use crate::preferences::Hints;
 
 /// A full caption wraps like Zed's tooltip title rather than widening to
 /// its unconstrained single-line width.
@@ -34,31 +36,100 @@ pub(crate) fn show_delay(cx: &App) -> Duration {
 
 /// Semantic tooltip parts stay distinct through preference filtering and
 /// rendering. Plain rich-document tooltips keep their own element trees.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TooltipContent {
-    pub title: Option<SharedString>,
-    pub description: Option<SharedString>,
-    pub context: Option<SharedString>,
-    pub shortcut: Option<SharedString>,
+    title: Option<SharedString>,
+    description: Option<SharedString>,
+    context: Option<SharedString>,
+    shortcut: Option<SharedString>,
 }
 
 impl TooltipContent {
-    fn into_builder(self) -> Option<TooltipBuilder> {
-        let empty = [
-            &self.title,
-            &self.description,
-            &self.context,
-            &self.shortcut,
-        ]
-        .into_iter()
-        .all(|part| part.as_ref().is_none_or(|text| text.is_empty()));
-        if empty {
+    /// Resolve once, without flattening the roles. Context is a secondary
+    /// description, not a keyboard shortcut. Empty tips have no builder.
+    pub(super) fn filtered(
+        hints: Hints,
+        title: Option<(&str, bool)>,
+        description: Option<&str>,
+        keys: Option<&str>,
+        context: Option<&str>,
+    ) -> Option<Self> {
+        let title = title
+            .filter(|(text, clipped)| !text.is_empty() && hints.title.shows(*clipped))
+            .map(|(text, _)| text);
+        let description = description
+            .filter(|text| hints.description && !text.is_empty() && Some(*text) != title);
+        let shortcut = keys.filter(|text| hints.shortcut && !text.is_empty());
+        let context = context.filter(|text| hints.description && !text.is_empty());
+        if title.is_none() && description.is_none() && shortcut.is_none() && context.is_none() {
             return None;
         }
-        Some(Rc::new(move |window, cx| {
-            content_view(self.clone(), window, cx)
-        }))
+        Some(Self {
+            title: title.map(Into::into),
+            description: description.map(Into::into),
+            shortcut: shortcut.map(Into::into),
+            context: context.map(Into::into),
+        })
     }
+
+    fn into_builder(self) -> TooltipBuilder {
+        Rc::new(move |window, cx| content_view(self.clone(), window, cx))
+    }
+
+    #[cfg(test)]
+    pub(super) fn expected(
+        title: Option<&str>,
+        description: Option<&str>,
+        shortcut: Option<&str>,
+        context: Option<&str>,
+    ) -> Self {
+        Self {
+            title: title.map(Into::into),
+            description: description.map(Into::into),
+            shortcut: shortcut.map(Into::into),
+            context: context.map(Into::into),
+        }
+    }
+}
+
+pub(super) fn button_title<'a>(
+    visible: Option<&'a str>,
+    clipped: bool,
+    accessible: Option<&'a str>,
+) -> Option<(&'a str, bool)> {
+    visible
+        .map(|label| (label, clipped))
+        // An icon-only name is absent from the visible caption, so the
+        // default clipped-title policy must still make it discoverable.
+        .or_else(|| accessible.map(|name| (name, true)))
+}
+
+pub(super) fn button_hints(
+    button: Button,
+    description: Option<SharedString>,
+    keys: Option<SharedString>,
+) -> Button {
+    button.render_with(move |button, context, _, _| {
+        let description = description.clone();
+        let keys = keys.clone();
+        button.tip_content_observing_focus(
+            context.on_hover,
+            Some(context.focus_handle),
+            move |cx| {
+                TooltipContent::filtered(
+                    prefs::visual(cx).hints,
+                    button_title(
+                        context.label.as_deref(),
+                        context.label_clipped.get(),
+                        context.accessibility_label.as_deref(),
+                    ),
+                    description.as_deref(),
+                    keys.as_deref(),
+                    None,
+                )
+            },
+        )
+    })
 }
 
 /// Bounds of the complete control that owns a nested caption's tooltip.
@@ -133,7 +204,7 @@ impl Global for Overlay {}
 
 pub(super) fn init(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
-        if super::kit::keyboard_input(true) {
+        if super::keys::keyboard_input(true) {
             cx.refresh_windows();
         }
         dismiss(window, cx);
@@ -171,7 +242,7 @@ fn focus_owns(window: &Window) -> bool {
     with_owner(window, |owner| match owner {
         Some(Owner::Focus { handle, .. }) => {
             window.is_window_active()
-                && super::kit::keyboard()
+                && super::keys::keyboard()
                 && handle
                     .upgrade()
                     .is_some_and(|handle| handle.is_focused(window))
@@ -208,7 +279,7 @@ fn focused(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !window.is_window_active() || !super::kit::keyboard() || !handle.is_focused(window) {
+    if !window.is_window_active() || !super::keys::keyboard() || !handle.is_focused(window) {
         return;
     }
     let trigger = anchor.bounds();
@@ -412,7 +483,7 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         let anchor = TooltipAnchor::default();
         self.tip_anchor(anchor.clone())
             .tip_resolved_observing_focus(anchor, observer, focus, move |_, cx| {
-                resolve(cx)?.into_builder()
+                resolve(cx).map(TooltipContent::into_builder)
             })
     }
 
@@ -421,7 +492,9 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         anchor: TooltipAnchor,
         resolve: impl Fn(&App) -> Option<TooltipContent> + 'static,
     ) -> Self {
-        self.tip_resolved_observing(anchor, None, move |_, cx| resolve(cx)?.into_builder())
+        self.tip_resolved_observing(anchor, None, move |_, cx| {
+            resolve(cx).map(TooltipContent::into_builder)
+        })
     }
 
     /// A plain text tooltip.
@@ -475,11 +548,11 @@ impl Tip for gpui_kit::base::Button {}
 // The native component already has a default application decorator. A direct
 // rich tooltip replaces that same owner rather than attaching a second hover
 // listener before native render. This also preserves `.hint`/`.tip` call order.
-impl Tip for gpui_kit::component::button::Button {
+impl Tip for Button {
     fn tip_text(self, text: impl Into<SharedString>) -> Self {
         // Plain native-control hints share the same title/description/keys
         // policy as `.hint`; rich document/tool tips keep their own content.
-        super::kit::button_hints(self, Some(text.into()), None)
+        button_hints(self, Some(text.into()), None)
     }
 
     fn tip_resolved_observing(

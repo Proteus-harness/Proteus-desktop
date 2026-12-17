@@ -1,7 +1,11 @@
 //! Retained native text and nested content. Producers choose formatting and
 //! language; this adapter only mounts public widgets and keeps selection.
 
-use super::{code_block, content, content::ContentView, view::DeclarativeView};
+use super::{
+    code_block, content,
+    content::{ContentView, Placement},
+    view::DeclarativeView,
+};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -31,7 +35,10 @@ impl RichText {
                 .scrollable(false)
                 .select_across_table_cells(select_across_table_cells)
         });
-        let changed = cx.observe(&state, |_, _, cx| cx.notify());
+        let changed = cx.observe(&state, |view, state, cx| {
+            view.text_readiness_changed(|| state.read(cx).is_ready());
+            cx.notify();
+        });
         Self {
             state,
             html: Arc::clone(html),
@@ -82,24 +89,39 @@ fn adopt_html(current: &mut Arc<String>, html: &Arc<String>) -> bool {
     changed
 }
 
-pub(super) struct Content {
-    pub(super) view: Option<Entity<ContentView>>,
-    language: String,
-    renderer: Option<&'static str>,
-    fallback: Option<Entity<code_block::SourceBlock>>,
-    _changed: Option<Subscription>,
-    _resize: Option<Subscription>,
+pub(super) enum Content {
+    Rendered {
+        view: Entity<ContentView>,
+        _changed: Subscription,
+        _resize: Subscription,
+    },
+    Source(Entity<code_block::SourceBlock>),
 }
 
 impl Content {
+    pub(super) fn rendered(view: Entity<ContentView>, cx: &mut Context<DeclarativeView>) -> Self {
+        let changed = cx.observe(&view, |_, _, cx| cx.notify());
+        let resize = cx.subscribe(&view, |_, _, _: &super::content::WillResize, cx| {
+            cx.emit(super::view::WillResize);
+        });
+        Self::Rendered {
+            view,
+            _changed: changed,
+            _resize: resize,
+        }
+    }
+
+    pub(super) fn view(&self) -> Option<&Entity<ContentView>> {
+        match self {
+            Self::Rendered { view, .. } => Some(view),
+            Self::Source(_) => None,
+        }
+    }
+
     pub(super) fn element(&self) -> AnyElement {
-        match &self.view {
-            Some(view) => view.clone().into_any_element(),
-            None => self
-                .fallback
-                .as_ref()
-                .map(|view| view.clone().into_any_element())
-                .unwrap_or_else(|| div().into_any_element()),
+        match self {
+            Self::Rendered { view, .. } => view.clone().into_any_element(),
+            Self::Source(source) => source.clone().into_any_element(),
         }
     }
 }
@@ -111,7 +133,7 @@ impl DeclarativeView {
         html: &Arc<String>,
         inlines: &[crate::declarative::widget::InlineContent],
         layout_parent: Option<&crate::ui::layout_readiness::Token>,
-        routes: &super::inline_content::Routes,
+        routes: &content::Routes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -152,61 +174,54 @@ impl DeclarativeView {
         language: &str,
         source: &str,
         layout_parent: Option<&crate::ui::layout_readiness::Token>,
+        routes: &content::Routes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let document = self.is_document();
-        let renderer = if document {
-            content::document_renderer(language, cx)
+        let placement = if document {
+            Placement::Document
         } else {
-            content::language_renderer(language, cx)
+            Placement::Block
         };
-        if let Some(content) = self.fields.contents.get_mut(id)
-            && content.language == language
-            && content.renderer == renderer
+        let renderer = routes.renderer(language, placement, cx);
+        let retained = self.fields.contents.get(id);
+        if let Some(Content::Rendered { view, .. }) = retained
+            && view.read_observed(cx).matches_renderer(language, renderer)
         {
-            if let Some(view) = &content.view {
-                view.update(cx, |view, cx| {
-                    view.set_layout_parent(layout_parent);
-                    view.set_source(language, source, cx);
-                });
-            } else if let Some(fallback) = &content.fallback {
-                fallback.update(cx, |view, cx| view.set_source(source, cx));
-            }
+            view.update(cx, |view, cx| {
+                view.set_layout_parent(layout_parent);
+                let context = routes.context(placement, Some(view), cx);
+                view.set_child_source(language, source, context, cx);
+            });
             return;
         }
-        let view = self.host(cx).zip(renderer).map(|(host, extension)| {
+        let view = renderer.and_then(|extension| {
+            let host = self.host(cx)?;
             ContentView::child(
                 host.with_extension(extension),
                 id.into(),
                 language,
                 source,
-                document,
+                routes,
+                placement,
                 window,
                 cx,
             )
         });
-        if let Some(view) = &view {
+        let content = if let Some(view) = view {
             view.read(cx).set_layout_parent(layout_parent);
-        }
-        let changed = view
-            .as_ref()
-            .map(|view| cx.observe(view, |_, _, cx| cx.notify()));
-        let resize = view.as_ref().map(|view| {
-            cx.subscribe(view, |_, _, _: &super::content::WillResize, cx| {
-                cx.emit(super::view::WillResize);
-            })
-        });
-        let fallback = view
-            .is_none()
-            .then(|| cx.new(|_| code_block::SourceBlock::new(language, source, document)));
-        let content = Content {
-            language: language.into(),
-            renderer,
-            view,
-            fallback,
-            _changed: changed,
-            _resize: resize,
+            Content::rendered(view, cx)
+        } else {
+            // Retry the renderer every tree. Source edits cannot change this
+            // fallback's language and need not invalidate the parent route.
+            if let Some(Content::Source(fallback)) = retained
+                && fallback.read_observed(cx).language() == language
+            {
+                fallback.update(cx, |view, cx| view.set_source(source, cx));
+                return;
+            }
+            Content::Source(cx.new(|_| code_block::SourceBlock::new(language, source, document)))
         };
         self.fields.contents.insert(id.into(), content);
     }

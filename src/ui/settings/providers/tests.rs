@@ -1,5 +1,6 @@
 use super::super::{SettingsContext, editors::TextInput};
 use super::*;
+use crate::settings::catalog::PageId;
 use crate::settings::TextFormat;
 use proteus_contracts::app_protocol::config_builder::{ConfigBuilderModule, ConfigBuilderSnapshot};
 use proteus_contracts::domain::ModuleConfigSchema;
@@ -182,7 +183,10 @@ fn bound_subscriptions_do_not_offer_transport_edits_or_prepare_raw_profile_edito
             });
             view.page=PageId::Providers;
             view.prepare_editors(window,cx);
-            assert_eq!(view.providers_page(cx).len(),3);
+            assert_eq!(view.providers_page(cx).len(),2);
+            assert_eq!(view.selected_provider(),Some("work"));
+            let work_page = view.frame_key();
+            assert!(view.editors.fields.is_empty());
             assert!(view.editors.json.is_empty());
             assert!(!view.is_json(MODEL_SLOT,"work"));
             assert!(!view.editors.fields.keys().any(|f| f.module=="work"));
@@ -193,6 +197,16 @@ fn bound_subscriptions_do_not_offer_transport_edits_or_prepare_raw_profile_edito
             let hits=view.search("base_url",cx);
             assert!(hits.iter().any(|h|h.target.spot==Some(spot::field(&FieldPath::new(MODEL_SLOT,"local","base_url")))));
             assert!(hits.iter().all(|h|h.target.spot!=Some(spot::field(&FieldPath::new(MODEL_SLOT,"work","base_url")))));
+            let target = hits.iter().find(|hit| hit.target.provider.as_deref() == Some("local")).unwrap().target.clone();
+            view.go_to(&target,window,cx);
+            view.prepare_editors(window,cx);
+            assert_eq!(view.selected_provider(),Some("local"));
+            assert_ne!(work_page, view.frame_key());
+            let local_page = view.frame_key();
+            view.select_provider("local");
+            assert_eq!(local_page, view.frame_key());
+            view.select_provider("home");
+            view.prepare_editors(window,cx);
             let path=FieldPath::new(MODEL_SLOT,"home","api_key");
             let TextInput::Line(input)=&view.editors.fields[&path].input else {panic!("expected masked key")};
             assert!(input.read(cx).presentation().is_masked());

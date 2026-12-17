@@ -49,16 +49,14 @@ impl ContextSeek {
         range: HistoryRange,
         compact: bool,
     ) -> ContextStep {
-        let Some(row) = self
-            .target
-            .row
-            .checked_sub(range.start)
-            .filter(|row| *row < range.rows)
-        else {
-            return ContextStep::RowStart(ScrollTarget {
+        let at_start = || {
+            ContextStep::RowStart(ScrollTarget {
                 fraction: 0.,
                 ..self.target
-            });
+            })
+        };
+        let Some(row) = range.local(self.target.row) else {
+            return at_start();
         };
         let Some(direction) = seek_context(range, self.target).or_else(|| {
             super::super::row_layout::row_context(
@@ -72,10 +70,7 @@ impl ContextSeek {
             return ContextStep::Complete;
         };
         if self.rows >= CACHE_ROWS || self.remaining_bytes == 0 {
-            ContextStep::RowStart(ScrollTarget {
-                fraction: 0.,
-                ..self.target
-            })
+            at_start()
         } else {
             ContextStep::Load(direction)
         }

@@ -19,12 +19,27 @@ pub(in crate::ui) struct WindowVisualPreferences {
     pub problem: Option<String>,
     initialized: bool,
     source_generation: u64,
+    pending_manual: Option<PendingManual>,
     write_revision: u64,
     chat_font: Option<SharedString>,
     user_chat_font: Option<SharedString>,
     writer: Option<Rc<persistence::Writer<VisualWrite>>>,
 }
 impl Global for WindowVisualPreferences {}
+
+impl WindowVisualPreferences {
+    /// Advance intent without publishing any unverified selection.
+    fn advance_source(&mut self) -> u64 {
+        self.source_generation = self.source_generation.wrapping_add(1);
+        self.revision = fresh_revision();
+        self.source_generation
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PendingManual {
+    deferred_agent: bool,
+}
 
 /// Tokens identify visual state across native windows and moved surfaces.
 /// This is identity metadata only, never a process-global visual preference.
@@ -57,6 +72,7 @@ pub(super) fn init(cx: &mut App) {
         problem: None,
         initialized: false,
         source_generation: 0,
+        pending_manual: None,
         write_revision: 0,
         chat_font,
         user_chat_font,
@@ -149,6 +165,7 @@ pub(in crate::ui) fn user_chat_font(cx: &App) -> Option<SharedString> {
 pub(in crate::ui) fn snapshot(cx: &App) -> WindowVisualPreferences {
     let mut snapshot = cx.global::<WindowVisualPreferences>().clone();
     snapshot.writer = None;
+    snapshot.pending_manual = None;
     snapshot
 }
 
@@ -156,8 +173,8 @@ pub(in crate::ui) fn snapshot(cx: &App) -> WindowVisualPreferences {
 pub(in crate::ui) fn inherit(mut snapshot: WindowVisualPreferences, cx: &mut App) {
     snapshot.writer = None;
     snapshot.initialized = true;
-    snapshot.revision = fresh_revision();
-    snapshot.source_generation = snapshot.source_generation.wrapping_add(1);
+    snapshot.pending_manual = None;
+    snapshot.advance_source();
     cx.set_global(snapshot);
     apply(cx);
 }
@@ -202,14 +219,22 @@ pub(in crate::ui) fn set_agent(path: &Path, window: &mut Window, cx: &mut App) {
         Ok(path) => path,
         Err(_) => return,
     };
-    let current = cx.global::<WindowVisualPreferences>();
-    if current.agent_path.as_ref() == Some(&path) {
+    let state = cx.global_mut::<WindowVisualPreferences>();
+    if state.agent_path.as_ref() == Some(&path) {
         return;
     }
-    let mut selection = current.selection.clone();
-    let registry = registry(cx);
-    cx.global_mut::<WindowVisualPreferences>().agent_path = Some(path.clone());
-    match selection.apply_agent_binding(&registry, Some(&path)) {
+    state.agent_path = Some(path);
+    if let Some(pending) = &mut state.pending_manual {
+        pending.deferred_agent = true;
+        return;
+    }
+    follow_agent_binding(window, cx);
+}
+
+fn follow_agent_binding(window: &mut Window, cx: &mut App) {
+    let state = cx.global::<WindowVisualPreferences>();
+    let mut selection = state.selection.clone();
+    match selection.apply_agent_binding(&registry(cx), state.agent_path.as_deref()) {
         Ok(true) => load_selection(selection, window, cx),
         Ok(false) => {}
         Err(error) => report(format!("Привязка визуального конфига: {error:#}"), cx),
@@ -220,7 +245,12 @@ pub(in crate::ui) fn reset_auto(window: &mut Window, cx: &mut App) {
     let agent = cx.global::<WindowVisualPreferences>().agent_path.clone();
     match registry(cx).resolve(agent.as_deref()) {
         Ok(selection) => load_selection(selection, window, cx),
-        Err(error) => report(format!("Визуальная привязка не применена: {error:#}"), cx),
+        Err(error) => {
+            let state = cx.global_mut::<WindowVisualPreferences>();
+            state.pending_manual = None;
+            state.advance_source();
+            report(format!("Визуальная привязка не применена: {error:#}"), cx);
+        }
     }
 }
 
@@ -244,36 +274,44 @@ pub(in crate::ui) fn select(path: PathBuf, window: &mut Window, cx: &mut App) {
 }
 
 fn load_selection(selection: WindowSelection, window: &mut Window, cx: &mut App) {
-    let generation = {
-        let state = cx.global_mut::<WindowVisualPreferences>();
-        if selection.origin == SelectionOrigin::Manual {
-            state.selection.origin = SelectionOrigin::Manual;
-        }
-        state.source_generation = state.source_generation.wrapping_add(1);
-        // The user's new source intent immediately invalidates commands that
-        // were issued by the previous source, even while file I/O is pending.
-        state.revision = fresh_revision();
-        state.source_generation
-    };
-    let agent = cx.global::<WindowVisualPreferences>().agent_path.clone();
+    let state = cx.global_mut::<WindowVisualPreferences>();
+    let manual = selection.origin == SelectionOrigin::Manual;
+    // A newer file choice supersedes the old read but inherits any automatic
+    // agent selection already deferred behind the user's choice.
+    state.pending_manual = manual.then(|| state.pending_manual.unwrap_or_default());
+    let generation = state.advance_source();
+    let agent = state.agent_path.clone();
     let builtin = VisualConfig::from_preferences(super::current(cx));
     let handle = window.window_handle();
     let load = cx.background_executor().spawn(async move {
         let value = match &selection.path {
-            Some(path) => visual_config::load(path, agent.as_deref())?,
-            None => builtin,
+            Some(path) => visual_config::load(path, agent.as_deref()),
+            None => Ok(builtin),
         };
-        anyhow::Ok((selection, value))
+        (selection, agent, value)
     });
     cx.spawn(async move |cx| {
-        let loaded = load.await;
+        let (selection, agent, loaded) = load.await;
         let _ = handle.update(cx, |_, window, cx| {
-            if cx.global::<WindowVisualPreferences>().source_generation != generation {
+            let state = cx.global_mut::<WindowVisualPreferences>();
+            if state.source_generation != generation {
                 return;
             }
+            if manual && state.agent_path != agent {
+                // Recheck the same file against the current agent before
+                // committing. The older request checked a different owner.
+                load_selection(selection, window, cx);
+                return;
+            }
+            let pending = state.pending_manual.take();
             match loaded {
-                Ok((selection, value)) => install(selection, value, window, cx),
-                Err(error) => report(format!("Визуальный конфиг не применён: {error:#}"), cx),
+                Ok(value) => install(selection, value, window, cx),
+                Err(error) => {
+                    if pending.is_some_and(|pending| pending.deferred_agent) {
+                        follow_agent_binding(window, cx);
+                    }
+                    report(format!("Визуальный конфиг не применён: {error:#}"), cx);
+                }
             }
         });
     })
@@ -291,22 +329,40 @@ fn install(selection: WindowSelection, value: VisualConfig, _window: &mut Window
 }
 
 pub(in crate::ui) fn update(cx: &mut App, change: impl FnOnce(&mut VisualConfig)) {
-    let previous = cx.global::<WindowVisualPreferences>().value.clone();
-    let mut value = (*previous).clone();
-    change(&mut value);
-    if value == *previous {
-        return;
+    if let Err(error) = edit(cx, Validate::Changed, change) {
+        report(format!("Визуальный конфиг: {error:#}"), cx);
     }
-    if let Err(error) = value.validate() {
-        return report(format!("Визуальный конфиг: {error:#}"), cx);
+}
+
+enum Validate {
+    Changed,
+    /// A package request checks the entire document even if its values match.
+    Always,
+}
+
+fn edit(
+    cx: &mut App,
+    validate: Validate,
+    change: impl FnOnce(&mut VisualConfig),
+) -> anyhow::Result<()> {
+    let previous = current(cx);
+    let mut value = previous.clone();
+    change(&mut value);
+    let changed = value != *previous;
+    if changed || matches!(validate, Validate::Always) {
+        value.validate()?;
+    }
+    if !changed {
+        return Ok(());
     }
     let state = cx.global_mut::<WindowVisualPreferences>();
     state.value = Arc::new(value);
-    state.revision = fresh_revision();
     state.selection.origin = SelectionOrigin::Manual;
-    state.source_generation = state.source_generation.wrapping_add(1);
+    state.pending_manual = None;
+    state.advance_source();
     apply(cx);
     persist(cx);
+    Ok(())
 }
 
 fn apply(cx: &mut App) {
@@ -458,10 +514,11 @@ pub(in crate::ui) fn package_update(
     {
         return Err("Некорректный пакет визуальных настроек".into());
     }
-    let mut next = current(cx).clone();
-    next.package_visual_settings
-        .insert(package.to_owned(), values);
-    next.validate().map_err(|error| format!("{error:#}"))?;
-    update(cx, |config| *config = next);
+    edit(cx, Validate::Always, |config| {
+        config
+            .package_visual_settings
+            .insert(package.into(), values);
+    })
+    .map_err(|error| format!("{error:#}"))?;
     Ok(revision(cx))
 }

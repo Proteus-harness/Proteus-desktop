@@ -3,7 +3,7 @@
 //! identities and contents; gesture, preview, insertion geometry and motion
 //! are shared. A drop can reorder the source list or use its explicit removal target.
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -23,8 +23,42 @@ use removal::{Removal, RemovalTarget};
 #[cfg(test)]
 pub(crate) use tests::ObservedBounds;
 
+use super::decoration::Decoration;
 use super::kit::RowRule as _;
 use super::{drag, fade, motion};
+
+/// The strip keeps its usual cross-axis size during an insertion.
+pub(super) enum GapLayout {
+    IconRow,
+    IconColumn,
+    TabRow,
+}
+
+/// The dragged item stays full size inside its clipped, animated slot.
+#[derive(IntoElement)]
+pub(super) struct InsertionGap {
+    pub(super) id: ElementId,
+    pub(super) open: bool,
+    pub(super) length: Pixels,
+    pub(super) layout: GapLayout,
+    pub(super) child: Option<AnyElement>,
+}
+
+impl RenderOnce for InsertionGap {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let share = motion::glide(self.id, self.open, motion::BASE, window, cx);
+        let length = self.length * share;
+        let gap = match self.layout {
+            GapLayout::IconRow => h_flex().h_7().w(length).justify_center(),
+            GapLayout::IconColumn => v_flex().min_w_8().h(length).items_center().justify_center(),
+            GapLayout::TabRow => h_flex().h_full().w(length),
+        };
+        gap.flex_none()
+            .overflow_hidden()
+            .opacity(share * share)
+            .children(self.child)
+    }
+}
 
 type Preview = Rc<dyn Fn(&mut App) -> Option<AnyElement>>;
 type Move = Rc<dyn Fn(SharedString, Option<SharedString>, &mut Window, &mut App)>;
@@ -65,6 +99,7 @@ pub(crate) struct List {
     revision: Option<u64>,
     separated: bool,
     drag_on_move: bool,
+    compact: bool,
     removal: Option<Removal>,
 }
 
@@ -81,6 +116,7 @@ impl List {
             revision: None,
             separated: false,
             drag_on_move: false,
+            compact: false,
             removal: None,
         }
     }
@@ -97,10 +133,15 @@ impl List {
         self
     }
 
-    /// Compact items can start moving at the native pointer threshold.
-    /// Rows with other actions keep their hold gesture.
+    /// Start moving at the native pointer threshold instead of waiting for a hold.
     pub fn drag_on_move(mut self) -> Self {
         self.drag_on_move = true;
+        self
+    }
+
+    /// Restrict the gesture to the intrinsic width of a tag instead of a full row.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -599,7 +640,7 @@ impl RenderOnce for List {
                 };
                 div()
                     .id(ElementId::Name(row.id))
-                    .when(!drag_on_move, |row| row.w_full())
+                    .when(!self.compact, |row| row.w_full())
                     .min_w_0()
                     .max_w_full()
                     .flex_none()
@@ -789,7 +830,7 @@ impl RenderOnce for List {
                 moved: self.moved,
                 revision: self.revision,
                 installed_drag,
-                compact: drag_on_move,
+                compact: self.compact,
                 removal,
                 gap: if self.separated {
                     super::prefs::scaled(8.).to_pixels(window.rem_size())
@@ -1014,39 +1055,13 @@ impl Global for Scopes {}
 /// Excludes a native interactive child from a containing row's hold
 /// gesture without consuming its event or altering its layout/focus.
 pub(crate) fn interactive(child: AnyElement) -> impl IntoElement {
-    Interactive { child }
+    Interactive.decorate(child)
 }
 
-struct Interactive {
-    child: AnyElement,
-}
-impl Element for Interactive {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+struct Interactive;
+
+impl Decoration for Interactive {
+    fn before_prepaint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let scope = cx
             .try_global::<Scopes>()
             .and_then(|scopes| scopes.0.last())
@@ -1055,18 +1070,5 @@ impl Element for Interactive {
             let clipped = bounds.intersect(&window.content_mask().bounds);
             let _ = scope.update(cx, |state, _| state.exclusions.push(clipped));
         }
-        self.child.prepaint(window, cx);
-    }
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
     }
 }

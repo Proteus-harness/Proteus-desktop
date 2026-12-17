@@ -11,14 +11,14 @@ impl Runtime {
     ) {
         if from == to
             || !self.lifetime.session()
-            || self.extension.manifest.surfaces.document.is_none()
+            || self.extension().manifest.surfaces.document.is_none()
         {
             return;
         }
         let Some(host) = self.scopes.get(context).map(|scope| &scope.host) else {
             return;
         };
-        let (Some(session), Some(api)) = (host.session_dir(cx), host.api(cx)) else {
+        let Some((session, api)) = host.session_api(cx, None) else {
             return;
         };
         let connection = api.connection_id();
@@ -51,12 +51,10 @@ impl Runtime {
                 {
                     return None;
                 }
-                let host = attached.host_in(&self.scopes);
-                (host.session_dir(cx).as_deref() == Some(session)
-                    && host
-                        .api(cx)
-                        .is_some_and(|api| api.connection_id() == connection))
-                .then(|| id.clone())
+                let host = attached.host_in(&self.scopes)?;
+                host.session_api(cx, Some(session))
+                    .filter(|(_, api)| api.connection_id() == connection)
+                    .map(|_| id.clone())
             })
             .collect();
         for id in views {
@@ -295,7 +293,7 @@ mod tests {
                         argument: Some("old".into()),
                         content: None,
                         context: host.scope(),
-                        host,
+                        pending_host: Some(host),
                         window: if id == "sibling" {
                             sibling_handle
                         } else {

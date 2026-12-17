@@ -75,7 +75,7 @@ fn terminal_binding_is_visible_before_completion_and_survives_snapshot() {
 }
 
 #[test]
-fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
+fn tool_results_preserve_text_precedence_status_and_terminal_metadata() {
     use proteus_contracts::domain::ToolContent;
 
     let thread = Uuid::from_u128(1);
@@ -152,23 +152,18 @@ fn owned_tool_results_match_borrowed_folding_for_all_text_precedence_cases() {
                             error.clone(),
                             metadata.clone(),
                         );
-                        let mut borrowed = initial.clone();
-                        let mut owned = initial.clone();
+                        let mut transcript = initial.clone();
                         let expected = result.text_or_status();
-                        let event = Event::ToolFinished { result };
                         assert_eq!(
-                            borrowed.apply_runtime(thread, &event),
-                            owned.apply_runtime_owned(thread, event),
+                            transcript.apply_runtime_owned(thread, Event::ToolFinished { result }),
+                            Change::Updated(0),
                         );
-                        let actual = owned.entries()[0].tool.as_deref().unwrap();
+                        let actual = transcript.entries()[0].tool.as_deref().unwrap();
+                        assert_eq!(actual.status, if ok { "done" } else { "failed" });
+                        assert_eq!(actual.args, serde_json::json!({"cmd":"synthetic"}));
                         assert_eq!(actual.result.as_deref(), Some(expected.as_str()));
                         assert_eq!(actual.terminal.as_ref(), Some(expected_terminal));
                         assert_eq!(actual.metadata, metadata);
-                        assert_eq!(
-                            serde_json::to_vec(actual).unwrap(),
-                            serde_json::to_vec(borrowed.entries()[0].tool.as_deref().unwrap())
-                                .unwrap(),
-                        );
                     }
                 }
             }
@@ -250,21 +245,20 @@ fn owned_tool_results_keep_child_routing_and_orphan_behavior() {
             call: ToolCall::new("same", "child_tool", serde_json::Value::Null),
         },
     );
-    let mut borrowed = initial.clone();
     let mut owned = initial.clone();
-    for call_id in ["same", "orphan", "same"] {
+    for (call_id, expected) in [
+        ("same", Change::Updated(1)),
+        ("orphan", Change::None),
+        ("same", Change::Updated(1)),
+    ] {
         let event = Event::ToolFinished {
             result: ToolResult::ok(call_id.into(), "complete"),
         };
-        assert_eq!(
-            borrowed.apply_runtime(child, &event),
-            owned.apply_runtime_owned(child, event),
-        );
-        assert_eq!(
-            serde_json::to_vec(borrowed.entries()[1].subagent.as_deref().unwrap()).unwrap(),
-            serde_json::to_vec(owned.entries()[1].subagent.as_deref().unwrap()).unwrap(),
-        );
+        assert_eq!(owned.apply_runtime_owned(child, event), expected);
         assert_eq!(owned.entries()[0].tool.as_ref().unwrap().status, "running");
+        let tool = &owned.entries()[1].subagent.as_ref().unwrap().tools[0];
+        assert_eq!(tool.result.as_deref(), Some("complete"));
+        assert_eq!(tool.name, "child_tool");
     }
     assert_eq!(
         initial.entries()[1].subagent.as_ref().unwrap().tools[0].status,
@@ -640,6 +634,51 @@ fn repeated_snapshots_reuse_metrics_and_remeasure_only_changed_footers() {
 }
 
 #[test]
+fn known_prefix_footers_are_updated_after_visible_splices() {
+    let mut transcript = Transcript::default();
+    let mut rows: Vec<_> = (1..=6)
+        .map(|id| message("assistant", Some(Uuid::from_u128(id)), "text"))
+        .collect();
+    transcript.reset(rows.clone());
+    let previous = transcript.entries().to_vec();
+    rows[0].turn_metrics = Some(Box::new(AppTurnMetrics {
+        models: Vec::new(),
+        output_tokens: Some(12),
+        elapsed_ms: None,
+    }));
+    rows[2].message_id = Some(Uuid::from_u128(50));
+    rows[3].message_id = Some(Uuid::from_u128(51));
+    rows[5].text = "revised tail".into();
+    let (logical, visible) = transcript.reset_with_display_changes(rows, true);
+    assert_eq!(
+        logical,
+        Change::Spliced {
+            start: 0,
+            removed: 6,
+            inserted: 6,
+        }
+    );
+    assert_eq!(
+        visible,
+        [
+            Change::Spliced {
+                start: 2,
+                removed: 2,
+                inserted: 0,
+            },
+            Change::Spliced {
+                start: 2,
+                removed: 0,
+                inserted: 2,
+            },
+            Change::Updated(0),
+            Change::Updated(5),
+        ]
+    );
+    assert_eq!(visible, window_changes(&previous, transcript.entries()));
+}
+
+#[test]
 fn canonical_user_date_overrides_the_optimistic_send_time() {
     let mut transcript = Transcript::default();
     let change = transcript.push_user(None, "sent", vec![]);
@@ -804,7 +843,6 @@ fn every_tool_update_is_scoped_to_the_emitting_thread() {
     }
     for order in [[root, child_a, child_b], [child_b, root, child_a]] {
         let mut transcript = initial.clone();
-        let mut borrowed = initial.clone();
         for thread in order {
             let key = u64::try_from(thread.as_u128()).unwrap();
             let terminal = proteus_contracts::contracts::ToolTerminalRef {
@@ -833,10 +871,6 @@ fn every_tool_update_is_scoped_to_the_emitting_thread() {
                     result: ToolResult::ok(id.into(), key.to_string()),
                 },
             ] {
-                assert_eq!(
-                    borrowed.apply_runtime(thread, &event),
-                    Change::Updated(index)
-                );
                 assert_eq!(
                     transcript.apply_runtime_owned(thread, event),
                     Change::Updated(index)

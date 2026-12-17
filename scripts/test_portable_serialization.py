@@ -73,9 +73,7 @@ def is_locked(destination):
 
 class PortableSerializationTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='portable-serialization-')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='portable-serialization-')))
 
     def test_overlapping_default_base_updates_preserve_both_components(self):
         first = configure(self.root)
@@ -392,6 +390,14 @@ class PortableSerializationTests(unittest.TestCase):
         portable = configure(self.root)
         seed(portable.PORTABLE, 'old')
 
+        # A copied read-only subtree must not mask the build error on cleanup.
+        assets = portable.PORTABLE / 'assets'
+        assets.mkdir()
+        (assets / 'notice').write_text('keep')
+        (assets / 'linked').symlink_to(portable.PORTABLE / 'core.txt')
+        assets.chmod(0o555)
+        self.addCleanup(assets.chmod, 0o755)
+
         def fail(*args):
             self.assertTrue(is_locked(portable.PORTABLE))
             raise RuntimeError('synthetic assembly failure')
@@ -400,6 +406,8 @@ class PortableSerializationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'synthetic assembly failure'):
             portable.main(['--components', 'core', '--no-archive'])
         self.assertEqual((portable.PORTABLE / 'core.txt').read_text(), 'old')
+        self.assertEqual(stat.S_IMODE(assets.stat().st_mode), 0o555)
+        self.assertEqual((assets / 'notice').read_text(), 'keep')
         self.assertEqual(list(portable.BUILD.glob('Proteus.next-*')), [])
         self.assertTrue(lock_path(portable.PORTABLE).exists())
         self.assertFalse(is_locked(portable.PORTABLE))

@@ -84,21 +84,17 @@ pub(super) fn discover(root: Option<PathBuf>, current: Option<PathBuf>) -> Catal
             ..Catalog::default()
         };
     };
-    let current = current.and_then(|path| path.canonicalize().ok());
-    let mut catalog = Catalog::default();
-    let mut entries = 0;
-    let mut metadata_bytes = 0;
-    scan(
-        &root,
-        &root,
-        0,
-        &current,
-        &mut HashSet::new(),
-        &mut HashSet::new(),
-        &mut entries,
-        &mut metadata_bytes,
-        &mut catalog,
-    );
+    let mut walk = CatalogWalk {
+        root: &root,
+        current: current.and_then(|path| path.canonicalize().ok()),
+        directories: HashSet::new(),
+        files: HashSet::new(),
+        visited_entries: 0,
+        metadata_bytes: 0,
+        catalog: Catalog::default(),
+    };
+    scan(&mut walk, &root, 0);
+    let mut catalog = walk.catalog;
     mark_duplicate_names(&mut catalog.files);
     catalog.files.sort_by(|a, b| {
         a.display_name()
@@ -123,41 +119,41 @@ fn mark_duplicate_names(files: &mut [ConfigFile]) {
     }
 }
 
-fn scan(
-    root: &Path,
-    directory: &Path,
-    depth: usize,
-    current: &Option<PathBuf>,
-    directories: &mut HashSet<PathBuf>,
-    files: &mut HashSet<PathBuf>,
-    visited_entries: &mut usize,
-    metadata_bytes: &mut usize,
-    catalog: &mut Catalog,
-) {
+struct CatalogWalk<'a> {
+    root: &'a Path,
+    current: Option<PathBuf>,
+    directories: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    visited_entries: usize,
+    metadata_bytes: usize,
+    catalog: Catalog,
+}
+
+fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
     let physical = match directory.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && depth == 0 => return,
         Err(error) => {
-            catalog.problem.get_or_insert_with(|| {
+            walk.catalog.problem.get_or_insert_with(|| {
                 format!("Не удалось прочитать {}: {error}", directory.display())
             });
             return;
         }
     };
-    if directories.contains(&physical) {
+    if walk.directories.contains(&physical) {
         return;
     }
-    if directories.len() >= MAX_DIRECTORIES {
-        catalog
+    if walk.directories.len() >= MAX_DIRECTORIES {
+        walk.catalog
             .problem
             .get_or_insert_with(|| "Список ограничен; другой файл можно выбрать вручную".into());
         return;
     }
-    directories.insert(physical);
+    walk.directories.insert(physical);
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) => {
-            catalog.problem.get_or_insert_with(|| {
+            walk.catalog.problem.get_or_insert_with(|| {
                 format!("Не удалось прочитать {}: {error}", directory.display())
             });
             return;
@@ -165,13 +161,13 @@ fn scan(
     };
     let mut paths = Vec::new();
     for entry in entries {
-        if *visited_entries >= MAX_ENTRIES {
-            catalog.problem.get_or_insert_with(|| {
+        if walk.visited_entries >= MAX_ENTRIES {
+            walk.catalog.problem.get_or_insert_with(|| {
                 "Список ограничен; другой файл можно выбрать вручную".into()
             });
             break;
         }
-        *visited_entries += 1;
+        walk.visited_entries += 1;
         match entry {
             Ok(entry) => {
                 let path = entry.path();
@@ -184,7 +180,7 @@ fn scan(
                 }
             }
             Err(error) => {
-                catalog
+                walk.catalog
                     .problem
                     .get_or_insert_with(|| format!("Не удалось прочитать список: {error}"));
             }
@@ -205,19 +201,9 @@ fn scan(
                 continue;
             }
             if depth < MAX_DEPTH {
-                scan(
-                    root,
-                    &path,
-                    depth + 1,
-                    current,
-                    directories,
-                    files,
-                    visited_entries,
-                    metadata_bytes,
-                    catalog,
-                );
+                scan(walk, &path, depth + 1);
             } else {
-                catalog.problem.get_or_insert_with(|| {
+                walk.catalog.problem.get_or_insert_with(|| {
                     "Глубина списка ограничена; другой файл можно выбрать вручную".into()
                 });
             }
@@ -228,14 +214,15 @@ fn scan(
             let Ok(physical) = path.canonicalize() else {
                 continue;
             };
-            let is_current = current.as_ref() == Some(&physical);
-            if !files.insert(physical) {
+            let is_current = walk.current.as_ref() == Some(&physical);
+            if !walk.files.insert(physical) {
                 continue;
             }
-            let metadata = profile_metadata(&path, metadata_bytes, &mut catalog.problem);
-            catalog.files.push(ConfigFile {
+            let metadata =
+                profile_metadata(&path, &mut walk.metadata_bytes, &mut walk.catalog.problem);
+            walk.catalog.files.push(ConfigFile {
                 relative: path
-                    .strip_prefix(root)
+                    .strip_prefix(walk.root)
                     .unwrap_or(&path)
                     .display()
                     .to_string(),
@@ -248,8 +235,8 @@ fn scan(
             });
         }
         // A child directory may have filled the same catalog.
-        if catalog.files.len() >= MAX_CONFIGS {
-            catalog.problem.get_or_insert_with(|| {
+        if walk.catalog.files.len() >= MAX_CONFIGS {
+            walk.catalog.problem.get_or_insert_with(|| {
                 "Список ограничен; другой файл можно выбрать вручную".into()
             });
             break;

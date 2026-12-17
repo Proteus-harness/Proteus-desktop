@@ -286,9 +286,12 @@ fn mcp_search_indexes_rendered_controls_and_reveals_only_the_matching_server() {
             error: None,
         }],
     };
+    let mut rows = super::super::mcp_rows::Rows::default();
+    let atlas = rows.push();
+    let local = rows.push();
     let search = |query| {
         let mut finder = Finder::new(query);
-        search_addons(&draft, Some(&addons), &mut finder);
+        search_addons(&draft, Some(&addons), &rows, &mut finder);
         finder.finish()
     };
     for query in [
@@ -300,27 +303,46 @@ fn mcp_search_indexes_rendered_controls_and_reveals_only_the_matching_server() {
         assert_eq!(hits.len(), 1, "{query}");
         assert_eq!(
             hits[0].target,
-            spot::Destination::new(PageId::Mcp)
-                .open(vec!["mcp:atlas".into(), "mcp-advanced:atlas".into()])
-                .spot(r#"mcp-field:"atlas":timeout_ms"#.into())
+            spot::Destination::profile_mcp(atlas)
+                .open(vec![atlas.key(), atlas.advanced()])
+                .spot(atlas.field("timeout_ms"))
         );
     }
-    for (query, server) in [("MCP atlas", "atlas"), ("remote", "package:remote")] {
-        let key = format!("mcp:{server}");
-        assert_eq!(
-            search(query)[0].target,
-            spot::Destination::new(PageId::Mcp)
-                .open(vec![key.clone()])
-                .spot(key)
-        );
-    }
-    assert_eq!(search("local cwd")[0].target.open, ["mcp:local"]);
+    assert_eq!(
+        search("MCP atlas")[0].target,
+        spot::Destination::profile_mcp(atlas)
+    );
+    assert_eq!(
+        search("remote")[0].target,
+        spot::Destination::package_mcp("package:remote")
+    );
+    assert_eq!(search("local cwd")[0].target.open, [local.key()]);
     for query in ["MCP", "remote timeout_ms", "private-command"] {
         assert!(search(query).is_empty(), "{query}");
     }
     let mut pending = Finder::new("atlas");
-    search_addons(&draft, None, &mut pending);
+    search_addons(&draft, None, &rows, &mut pending);
     assert_eq!(pending.finish().len(), 1);
+}
+
+#[::core::prelude::v1::test]
+fn same_named_mcp_drafts_keep_their_distinct_search_anchors() {
+    let mut draft = Draft::default();
+    let mut rows = super::super::mcp_rows::Rows::default();
+    let ids = std::array::from_fn::<_, 2, _>(|_| {
+        let ix = draft.add_mcp();
+        draft.edit_mcp(ix, |server| server.name = "same".into());
+        rows.push()
+    });
+    let mut finder = Finder::new("same timeout_ms");
+    search_addons(&draft, None, &rows, &mut finder);
+    let hits = finder.finish();
+    assert_eq!(hits.len(), 2);
+    for (hit, id) in hits.iter().zip(ids) {
+        assert_eq!(hit.target.open, [id.key(), id.advanced()]);
+        assert_eq!(hit.target.spot, Some(id.field("timeout_ms")));
+    }
+    assert_ne!(hits[0].place, hits[1].place);
 }
 
 #[::core::prelude::v1::test]
@@ -477,4 +499,65 @@ fn nested_key_search_skips_empty_selectors_and_private_defaults() {
     );
     assert!(search("missing").is_empty());
     assert!(search("private-value").is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn model_search_follows_the_visible_id_control_in_each_catalogue() {
+    for field in ModelText::ALL {
+        for &alias in names::model_field(field) {
+            assert_eq!(alias, fold(alias));
+        }
+    }
+    for models_writable in [true, false] {
+        let snapshot = ConfigBuilderSnapshot {
+            writable: true,
+            model_writable: true,
+            models_writable,
+            model: Some("private".into()),
+            models: [(
+                "private".into(),
+                ConfigBuilderModelPreset {
+                    model: "fast".into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let draft = Draft::from_snapshot(&snapshot);
+        let target = ModelTarget::Root;
+        let spot = if models_writable {
+            spot::model_row(&target, ModelText::Model.title())
+        } else {
+            spot::model_target(&target)
+        };
+        for term in ["ID модели", "model id", ModelText::Model.placeholder()] {
+            let mut finder = Finder::new(term);
+            search_models(&draft, &snapshot, &mut finder);
+            let hits = finder.finish();
+            assert_eq!(hits.len(), 1, "{term}");
+            assert_eq!(hits[0].target.spot.as_ref(), Some(&spot));
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn field_name_qualified_by_its_place_beats_description_only_matches() {
+    let mut finder = Finder::new("review ID модели");
+    let place = "Модели · review";
+    for _ in 0..LIMIT {
+        finder.add(
+            Hit::new("Провайдер", place, PageId::Models),
+            &["example-provider"],
+        );
+    }
+    finder.add_named(
+        Hit::new("Модель", place, PageId::Models),
+        names::model_field(ModelText::Model),
+        &[],
+    );
+    finder.keep_best(0);
+    let hits = finder.finish();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Модель");
 }

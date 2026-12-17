@@ -239,7 +239,7 @@ impl DeclarativeView {
             node,
             self.settings_page(),
             layout_parent.as_ref(),
-            &super::inline_content::Routes::default(),
+            &super::content::Routes::default(),
             window,
             cx,
         );
@@ -250,19 +250,11 @@ impl DeclarativeView {
         node: &Node,
         settings: bool,
         layout_parent: Option<&Token>,
-        routes: &super::inline_content::Routes,
+        routes: &super::content::Routes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match node {
-            Node::SettingRow { control, .. } => {
-                self.prepare_fields_in(control, true, layout_parent, routes, window, cx)
-            }
-            Node::PanelEditor { children } => {
-                for child in children {
-                    self.prepare_fields_in(child, false, layout_parent, routes, window, cx);
-                }
-            }
             Node::RichText { id, html, inlines } => {
                 let root;
                 let parent = if self.fields.shared_rich_text.contains(id) {
@@ -285,16 +277,8 @@ impl DeclarativeView {
                 } else {
                     layout_parent
                 };
-                self.prepare_content(id, language, source, parent, window, cx);
+                self.prepare_content(id, language, source, parent, routes, window, cx);
             }
-            Node::Sortable { items, .. } => {
-                for item in items {
-                    for child in &item.children {
-                        self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
-                    }
-                }
-            }
-
             Node::Steps {
                 id,
                 options,
@@ -386,23 +370,6 @@ impl DeclarativeView {
                         picker
                     });
                     self.fields.pickers.insert(id.clone(), picker);
-                }
-            }
-            Node::Disclosure {
-                id, open, children, ..
-            } => {
-                self.fields.disclosures.entry(id.clone()).or_insert(*open);
-                let branch = layout_parent.map(|parent| {
-                    let gate = Token::branch();
-                    let linked = gate.set_parent(parent);
-                    debug_assert!(linked);
-                    self.fields
-                        .disclosure_layout
-                        .insert(std::ptr::from_ref(node), gate.clone());
-                    gate
-                });
-                for child in children {
-                    self.prepare_fields_in(child, settings, branch.as_ref(), routes, window, cx);
                 }
             }
             Node::Diff {
@@ -774,17 +741,30 @@ impl DeclarativeView {
                     self.fields.lists.insert(id.clone(), list);
                 }
             }
-            Node::Tabs { tabs, .. } => {
-                for tab in tabs {
-                    for child in &tab.children {
-                        self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
-                    }
-                }
-            }
             _ => {
-                for child in node.layout_children() {
-                    self.prepare_fields_in(child, settings, layout_parent, routes, window, cx);
-                }
+                let settings = match node {
+                    Node::SettingRow { .. } => true,
+                    Node::PanelEditor { .. } => false,
+                    _ => settings,
+                };
+                let branch = if let Node::Disclosure { id, open, .. } = node {
+                    self.fields.disclosures.entry(id.clone()).or_insert(*open);
+                    layout_parent.map(|parent| {
+                        let gate = Token::branch();
+                        let linked = gate.set_parent(parent);
+                        debug_assert!(linked);
+                        self.fields
+                            .disclosure_layout
+                            .insert(std::ptr::from_ref(node), gate.clone());
+                        gate
+                    })
+                } else {
+                    None
+                };
+                let parent = branch.as_ref().or(layout_parent);
+                node.visit_children(|child| {
+                    self.prepare_fields_in(child, settings, parent, routes, window, cx);
+                });
             }
         }
     }

@@ -1,5 +1,5 @@
 //! Bounded display projection of the app-server protocol. No transcript cache.
-use super::{Event, Item, ItemKind, Model, Summary};
+use super::{Delta, DeltaKind, Event, Item, ItemKind, Model, Summary};
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -290,7 +290,14 @@ fn item_with_primary_text(
 
 pub fn notification(method: &str, params: &Value) -> Option<Event> {
     let turn_id = || text(params, "turnId");
-    let id = || text(params, "itemId");
+    let delta = |kind, separator: Option<&str>| {
+        Event::Delta(Delta {
+            kind,
+            id: text(params, "itemId"),
+            turn_id: turn_id(),
+            text: separator.map_or_else(|| text(params, "delta"), str::to_owned),
+        })
+    };
     Some(match method {
         "item/started" | "item/completed" => Event::ItemUpsert(item(
             &params["item"],
@@ -304,27 +311,11 @@ pub fn notification(method: &str, params: &Value) -> Option<Event> {
                 })
                 .and_then(Value::as_i64),
         )?),
-        "item/agentMessage/delta" | "item/plan/delta" => Event::TextDelta {
-            id: id(),
-            turn_id: turn_id(),
-            delta: text(params, "delta"),
-        },
-        "item/reasoning/summaryTextDelta" => Event::ReasoningDelta {
-            id: id(),
-            turn_id: turn_id(),
-            delta: text(params, "delta"),
-        },
-        "item/reasoning/summaryPartAdded" => Event::ReasoningDelta {
-            id: id(),
-            turn_id: turn_id(),
-            delta: "\n".into(),
-        },
+        "item/agentMessage/delta" | "item/plan/delta" => delta(DeltaKind::Text, None),
+        "item/reasoning/summaryTextDelta" => delta(DeltaKind::Reasoning, None),
+        "item/reasoning/summaryPartAdded" => delta(DeltaKind::Reasoning, Some("\n")),
         "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
-            Event::ToolOutputDelta {
-                id: id(),
-                turn_id: turn_id(),
-                delta: text(params, "delta"),
-            }
+            delta(DeltaKind::ToolOutput, None)
         }
         "turn/started" => Event::TurnStarted {
             id: text(&params["turn"], "id"),

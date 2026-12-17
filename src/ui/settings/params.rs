@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::editors::{ParameterMode, form_fields, module_key};
-use super::widgets::{MenuOption, card, card_cell, hashed_id, section, select_menu};
+use super::widgets::{MenuOption, card, card_cell, hashed_id, section, select_menu_in};
 use crate::settings::FieldPath;
 use crate::settings::catalog::{editable_params, module_info};
 use crate::ui::kit;
@@ -97,11 +97,7 @@ impl SettingsView {
                 let (slot, module) = (slot.to_string(), module.to_string());
                 let id = hashed_id("params-mode", &(&slot, &module));
                 if !json && self.editors.form_error(&slot, &module) {
-                    let view = cx.weak_entity();
-                    let page = self.page.clone();
-                    let profile_revision = self.profile_revision;
-                    let edit_revision = self.edit_revision;
-                    return select_menu(
+                    return select_menu_in(
                         id,
                         "JSON…",
                         vec![MenuOption {
@@ -109,25 +105,16 @@ impl SettingsView {
                             value: (),
                             checked: false,
                         }],
-                        move |(), cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                // A retained menu can still report a click after navigation
-                                // or after an edit the user has not agreed to discard.
-                                if this.page != page
-                                    || this.profile_revision != profile_revision
-                                    || this.edit_revision != edit_revision
-                                    || !this.editors.form_error(&slot, &module)
-                                {
-                                    return;
-                                }
+                        self.draft_choice(cx, move |this, (), _, cx| {
+                            if this.editors.form_error(&slot, &module) {
                                 this.switch_mode(
                                     &slot,
                                     &module,
                                     ParameterMode::DiscardInvalidFormAndOpenJson,
                                     cx,
                                 )
-                            });
-                        },
+                            }
+                        }),
                     );
                 }
                 let target = if json {

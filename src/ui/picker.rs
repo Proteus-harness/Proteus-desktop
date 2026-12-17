@@ -75,8 +75,6 @@ pub(super) struct Picker<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     options: Vec<Choice<T>>,
     matches: Vec<MatchedChoice>,
-    // Row -> match. A heading points to the first choice in its visible group.
-    rows: Vec<usize>,
     cursor: usize,
     empty: SharedString,
     placeholder: SharedString,
@@ -111,7 +109,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             list_focus: cx.focus_handle(),
             options,
             matches: Vec::new(),
-            rows: Vec::new(),
             cursor: 0,
             empty,
             placeholder,
@@ -294,8 +291,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         let query = self.search.read(cx).value().trim().to_lowercase();
         // Only `keep` survives a rematch. Release old indices before building new ones.
         self.matches = Vec::new();
-        self.rows = Vec::new();
-        (self.matches, self.rows) = matching(&self.options, &query);
+        self.matches = matching(&self.options, &query);
         self.cursor = keep
             .as_ref()
             .and_then(|value| {
@@ -387,10 +383,10 @@ fn clicked_match<T: PartialEq>(
     }
 }
 
-fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<usize>) {
+fn matching<T>(options: &[Choice<T>], query: &str) -> Vec<MatchedChoice> {
     let terms: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
-    let mut rows = Vec::new();
+    let mut row = 0;
     let mut previous_group = None;
     // Consecutive model choices often share a provider name. Only normalize
     // it when a query term is missing from the choice's own label.
@@ -420,29 +416,45 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> (Vec<MatchedChoice>, Vec<u
             }
         }
         if group.is_some() && group != previous_group {
-            rows.push(matches.len());
+            row += 1;
         }
         previous_group = group;
-        let row = rows.len();
-        rows.push(matches.len());
         matches.push(MatchedChoice { option: index, row });
+        row += 1;
     }
-    (matches, rows)
+    matches
+}
+
+fn row_count(matches: &[MatchedChoice]) -> usize {
+    matches.last().map_or(0, |item| item.row + 1)
+}
+
+/// A heading immediately precedes its first choice. Locate the first row
+/// once, then walk the visible range without a second index for hidden rows.
+fn visible_matches(
+    matches: &[MatchedChoice],
+    range: std::ops::Range<usize>,
+) -> impl Iterator<Item = (usize, usize, &MatchedChoice)> {
+    let mut index = matches.partition_point(|item| item.row < range.start);
+    range.map(move |row| {
+        if matches[index].row < row {
+            index += 1;
+        }
+        (row, index, &matches[index])
+    })
 }
 
 impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.rows.len();
+        let count = row_count(&self.matches);
         let has_header = self.searchable || self.title.is_some() || self.back.is_some();
         let focused = self.contains_focused(window, cx);
         let rows = uniform_list(
             "picker-rows",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                range
-                    .map(|row| {
-                        let index = this.rows[row];
-                        let item = &this.matches[index];
+                visible_matches(&this.matches, range)
+                    .map(|(row, index, item)| {
                         let option = &this.options[item.option];
                         if let Some(title) = item.heading_at(row, option) {
                             return h_flex()
@@ -638,7 +650,6 @@ mod tests {
             .collect();
         let indices = |query| {
             matching(&options, query)
-                .0
                 .into_iter()
                 .map(|choice| choice.option)
                 .collect::<Vec<_>>()
@@ -692,12 +703,9 @@ mod tests {
     fn visible_rows<'a, T>(
         options: &'a [Choice<T>],
         matches: &[MatchedChoice],
-        rows: &[usize],
     ) -> Vec<(usize, Option<&'a str>)> {
-        rows.iter()
-            .enumerate()
-            .map(|(row, &index)| {
-                let item = &matches[index];
+        visible_matches(matches, 0..row_count(matches))
+            .map(|(row, index, item)| {
                 let heading = item.heading_at(row, &options[item.option]);
                 (index, heading.map(SharedString::as_str))
             })
@@ -718,9 +726,9 @@ mod tests {
             selected: false,
             group: Some(group.into()),
         });
-        let (choices, rows) = matching(&options, "astra");
+        let choices = matching(&options, "astra");
         assert_eq!(
-            visible_rows(&options, &choices, &rows),
+            visible_rows(&options, &choices),
             [
                 (0, Some("OpenAI")),
                 (0, None),
@@ -735,10 +743,10 @@ mod tests {
                 MatchedChoice { option: 3, row: 3 },
             ],
         );
-        let (choices, rows) = matching(&options, "opencode flash");
+        let choices = matching(&options, "opencode flash");
         assert_eq!(choices, [MatchedChoice { option: 2, row: 1 }]);
         assert_eq!(
-            visible_rows(&options, &choices, &rows),
+            visible_rows(&options, &choices),
             [(0, Some("OpenCode Go")), (0, None)]
         );
     }
@@ -758,7 +766,7 @@ mod tests {
             selected: label.ends_with("remote"),
             group: group.map(Into::into),
         });
-        let (choices, rows) = matching(&options, "ος астра");
+        let choices = matching(&options, "ος астра");
         assert_eq!(
             choices,
             [
@@ -769,7 +777,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            visible_rows(&options, &choices, &rows),
+            visible_rows(&options, &choices),
             [
                 (0, Some("  ΟΣ  ")),
                 (0, None),
@@ -782,6 +790,25 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn virtual_ranges_keep_the_choice_index_at_group_boundaries() {
+        let matches = [
+            MatchedChoice { option: 0, row: 1 },
+            MatchedChoice { option: 2, row: 2 },
+            MatchedChoice { option: 5, row: 4 },
+        ];
+        let cells = [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2)];
+        for start in 0..=row_count(&matches) {
+            for end in start..=row_count(&matches) {
+                let actual = visible_matches(&matches, start..end)
+                    .map(|(row, index, _)| (row, index))
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, &cells[start..end]);
+            }
+        }
+        assert_eq!(visible_matches(&[], 0..0).next(), None);
+    }
+
+    #[::core::prelude::v1::test]
     fn pointer_row_follows_visible_value_across_options_refresh() {
         let choice = |value: &'static str| Choice {
             label: value.into(),
@@ -790,10 +817,10 @@ mod tests {
             group: None,
         };
         let options = [choice("retained"), choice("other")];
-        let (all, _) = matching(&options, "");
+        let all = matching(&options, "");
         assert_eq!(clicked_match(&options, &all, 1, &"retained"), Some(0));
         assert_eq!(clicked_match(&options, &all, 1, &"removed"), None);
-        let (filtered, _) = matching(&options, "other");
+        let filtered = matching(&options, "other");
         assert_eq!(clicked_match(&options, &filtered, 0, &"retained"), None);
     }
 

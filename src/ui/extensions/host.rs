@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppSessionActivity;
@@ -12,6 +12,20 @@ use crate::ui::workspace::Workspace;
 mod scope;
 pub(in crate::ui) use scope::{Lifetime, RuntimeScope, ViewOwner};
 
+// A destination selects data, never permissions. RuntimeScope remains
+// monotonic when a view is rebound, including to a local or isolated owner.
+#[derive(Clone)]
+enum Destination {
+    Panel,
+    Command,
+    Content(WeakEntity<Chat>, ChatKey),
+    Document {
+        root: ChatKey,
+        // Only a detached document may fall back to its original chat.
+        inherited: Option<(WeakEntity<Chat>, ChatKey)>,
+    },
+}
+
 /// What an extension gets from the client: read access to the active chat's
 /// session,
 /// the server API, host events and navigation. It holds no strong reference,
@@ -24,15 +38,7 @@ pub(in crate::ui) use scope::{Lifetime, RuntimeScope, ViewOwner};
 pub(in crate::ui) struct Host {
     workspace: WeakEntity<Workspace>,
     extension: &'static str,
-    /// A retained content view belongs to its original chat, even in a background tab.
-    bound: Option<(WeakEntity<Chat>, ChatKey)>,
-    /// A detached document can read its own root chat from another window.
-    /// Dynamic panels never use this as a fallback when no space is selected.
-    inherited: Option<(WeakEntity<Chat>, ChatKey)>,
-    /// A retained document keeps its root while another space is displayed.
-    space: Option<ChatKey>,
-    /// Composer controls follow the currently addressed chat, including a child.
-    command_chat: bool,
+    destination: Destination,
     runtime_scope: RuntimeScope,
 }
 
@@ -57,7 +63,7 @@ impl Host {
         }
         let id = crate::tabs::document(self.extension, argument);
         let _ = self.workspace.update(cx, |workspace, cx| {
-            if let Some(root) = &self.space {
+            if let Some(root) = self.pinned_root() {
                 workspace.set_document_title_for_space(root, &id, title, cx);
                 return;
             }
@@ -81,80 +87,85 @@ impl Host {
                 .insert(self.extension, process);
         });
     }
-    pub(in crate::ui) fn session_snapshot(
+    pub(in crate::ui) fn session_snapshot<'a>(
         &self,
         include_entries: bool,
-        entry_tools: Option<&[String]>,
-        cx: &App,
-    ) -> crate::declarative::protocol::Outgoing<'static> {
-        use crate::declarative::session::SnapshotEntries;
+        entry_tools: Option<&'a [String]>,
+        cx: &'a App,
+    ) -> crate::declarative::protocol::Outgoing<'a> {
+        use crate::declarative::session::Entries;
 
-        let projection = self
-            .supports_core(cx)
-            .then(|| {
-                self.read(cx, |host| {
-                    host.session().map(|session| {
-                        (
-                            Box::new(session_projection::state(session, host.activity().cloned())),
-                            if !include_entries {
-                                SnapshotEntries::All(Vec::new())
-                            } else if let Some(names) = entry_tools {
-                                session_projection::tool_entries(session, names)
-                            } else {
-                                SnapshotEntries::All(session_projection::entries(
-                                    session,
-                                    0..session.transcript.entries().len(),
-                                ))
-                            },
-                        )
-                    })
-                })
-                .flatten()
-            })
-            .flatten();
-        let (state, entries) = projection.map_or(
-            (None, SnapshotEntries::All(Vec::new())),
-            |(state, entries)| (Some(state), entries),
-        );
+        let session_dir = self.session_dir(cx);
+        let projection = session_dir
+            .as_ref()
+            .and_then(|_| self.view(cx))
+            .and_then(|host| Some((host.session()?, host.activity().cloned())));
+        let (state, rows) = projection.map_or((None, &[][..]), |(session, activity)| {
+            (
+                Some(Box::new(session_projection::state(session, activity))),
+                if include_entries {
+                    session.transcript.entries()
+                } else {
+                    &[]
+                },
+            )
+        });
         crate::declarative::protocol::Outgoing::SessionSnapshot {
             context: self.scope(),
-            session_dir: self.session_dir(cx),
+            session_dir,
             state,
-            entries,
+            entries: Entries::snapshot(rows, entry_tools),
         }
     }
 
+    pub(in crate::ui) fn accepts_session_event(
+        &self,
+        source: EntityId,
+        event: &SessionChanged,
+        cx: &App,
+    ) -> bool {
+        self.workspace.entity_id() == source
+            && self.session_dir(cx).as_ref() == Some(&event.session_dir)
+    }
+
+    /// Register with the workspace even before a Core chat opens. On delivery
+    /// the runtime checks the current scope, not a Host captured here.
     pub(in crate::ui) fn subscribe_session<T: 'static>(
         &self,
         cx: &mut Context<T>,
-        mut on_event: impl FnMut(&mut T, &SessionChanged, &mut Context<T>) + 'static,
+        mut on_event: impl FnMut(&mut T, EntityId, &SessionChanged, &mut Context<T>) + 'static,
     ) -> Option<Subscription> {
-        if !self.runtime_scope.lifetime.session() || !self.supports_core(cx) {
+        if !self.runtime_scope.lifetime.session() || self.runtime_scope.content_only {
             return None;
         }
-        let host = self.clone();
         Some(cx.subscribe(
             &self.workspace.upgrade()?,
-            move |this, _, event: &SessionChanged, cx| {
-                if host.session_dir(cx).as_ref() == Some(&event.session_dir) {
-                    on_event(this, event, cx)
-                }
+            move |this, workspace, event: &SessionChanged, cx| {
+                on_event(this, workspace.entity_id(), event, cx);
             },
         ))
     }
     pub(in crate::ui) fn identity(&self) -> EntityId {
-        self.bound
-            .as_ref()
-            .map_or_else(|| self.workspace.entity_id(), |(chat, _)| chat.entity_id())
+        match &self.destination {
+            Destination::Content(chat, _) => chat.entity_id(),
+            _ => self.workspace.entity_id(),
+        }
     }
+
+    fn pinned_root(&self) -> Option<&ChatKey> {
+        match &self.destination {
+            Destination::Document { root, .. } => Some(root),
+            _ => None,
+        }
+    }
+
     /// Retained documents use a stable context inside the shared process;
     /// panels follow the displayed space, composer controls the command chat,
     /// and bound content its own chat.
     pub(in crate::ui) fn scope(&self) -> String {
         self.runtime_scope.context().unwrap_or_else(|| {
-            let context =
-                space_context(self.workspace.entity_id().to_string(), self.space.as_ref());
-            if self.command_chat {
+            let context = space_context(self.workspace.entity_id().to_string(), self.pinned_root());
+            if matches!(self.destination, Destination::Command) {
                 format!("{context}:command")
             } else {
                 context
@@ -167,17 +178,15 @@ impl Host {
     }
 
     fn retains_process(&self) -> bool {
-        self.runtime_scope.lifetime.session() && self.bound.is_none()
+        self.runtime_scope.lifetime.session()
+            && !matches!(self.destination, Destination::Content(..))
     }
 
     /// Root settings/preview scope. Clones and with_extension preserve this
     /// owner, so every nested renderer stays outside production runtimes.
     pub(in crate::ui) fn isolated(mut self, lifetime: Lifetime) -> Self {
         self.runtime_scope = RuntimeScope::isolated(lifetime);
-        self.bound = None;
-        self.inherited = None;
-        self.space = None;
-        self.command_chat = false;
+        self.destination = Destination::Panel;
         self
     }
 
@@ -189,9 +198,8 @@ impl Host {
     }
 
     pub(in crate::ui) fn inherit(&mut self, source: Option<(WeakEntity<Chat>, ChatKey)>) {
-        if self.bound.is_none() {
-            self.inherited =
-                source.filter(|(_, key)| self.space.as_ref().is_none_or(|root| root == key));
+        if let Destination::Document { root, inherited } = &mut self.destination {
+            *inherited = source.filter(|(_, key)| key == root);
         }
     }
 
@@ -199,34 +207,24 @@ impl Host {
         if !self.runtime_scope.lifetime.session() {
             return None;
         }
-        if let Some(source) = &self.bound {
-            return Some(source.clone());
+        if let Destination::Content(chat, key) = &self.destination {
+            return Some((chat.clone(), key.clone()));
         }
         let workspace = self.workspace.upgrade()?;
         let workspace = workspace.read(cx);
-        if let Some(root) = self.context_key(|| {
-            self.dynamic_key(
-                || workspace.space_root_key(),
-                || workspace.active_chat_key(),
-            )
-        }) {
-            return workspace
-                .chats
-                .get(&root.tab_id())
-                .map(|chat| (chat.view.downgrade(), root.clone()))
-                .or_else(|| self.inherited_root(&root).cloned());
-        }
-        None
+        let root = self.workspace_key(workspace)?;
+        workspace
+            .chats
+            .get(&root.tab_id())
+            .map(|chat| (chat.view.downgrade(), root.clone()))
+            .or_else(|| self.inherited_root(&root).cloned())
     }
 
     pub(in crate::ui) fn new(workspace: WeakEntity<Workspace>, extension: &'static str) -> Self {
         Self {
             workspace,
             extension,
-            bound: None,
-            inherited: None,
-            space: None,
-            command_chat: false,
+            destination: Destination::Panel,
             runtime_scope: RuntimeScope {
                 content_only: super::find(extension)
                     .is_some_and(|entry| !entry.manifest.dependencies.core),
@@ -237,37 +235,37 @@ impl Host {
 
     pub(in crate::ui) fn for_chat(mut self, chat: WeakEntity<Chat>, key: ChatKey) -> Self {
         self.runtime_scope.content_only |= key.proteus_dir().is_none();
-        self.bound = Some((chat, key));
-        self.space = None;
-        self.command_chat = false;
+        self.destination = Destination::Content(chat, key);
         self
     }
 
     /// Saved conversations can render content without handing any renderer
     /// credentials or a command capability for the foreign session.
     pub(in crate::ui) fn content_only(mut self) -> Self {
-        self.runtime_scope.content_only = true;
+        self.restrict_core();
         self
+    }
+
+    /// A route may lose Core access, but reusing it cannot grant it.
+    pub(in crate::ui) fn restrict_core(&mut self) {
+        self.runtime_scope.content_only = true;
     }
 
     /// Pin a document to its root without creating another extension process.
     /// An isolated/local host retains its narrower runtime capabilities.
     pub(in crate::ui) fn for_space(mut self, root: ChatKey) -> Self {
         self.runtime_scope.content_only |= root.proteus_dir().is_none();
-        self.space = Some(root);
-        self.bound = None;
-        self.inherited = None;
-        self.command_chat = false;
+        self.destination = Destination::Document {
+            root,
+            inherited: None,
+        };
         self
     }
 
     /// Composer badges address the same dynamic chat as the input, without
     /// allocating another process or borrowing a currently rendering Chat.
     pub(in crate::ui) fn for_command_chat(mut self) -> Self {
-        self.command_chat = true;
-        self.bound = None;
-        self.space = None;
-        self.inherited = None;
+        self.destination = Destination::Command;
         self
     }
 
@@ -294,13 +292,8 @@ impl Host {
         }
         let workspace = self.workspace.upgrade()?;
         let workspace = workspace.read(cx);
-        let key = self.context_key(|| {
-            self.dynamic_key(
-                || workspace.space_root_key(),
-                || workspace.active_chat_key(),
-            )
-        });
-        let project = if self.space.is_some() {
+        let key = self.workspace_key(workspace);
+        let project = if self.pinned_root().is_some() {
             // Late metadata can fill this in; another displayed folder cannot.
             workspace.known_project(key.as_ref())?
         } else {
@@ -310,13 +303,17 @@ impl Host {
     }
 
     pub(in crate::ui) fn read<R>(&self, cx: &App, read: impl FnOnce(&HostView) -> R) -> Option<R> {
+        Some(read(&self.view(cx)?))
+    }
+
+    fn view<'a>(&self, cx: &'a App) -> Option<HostView<'a>> {
         if !self.runtime_scope.lifetime.session() {
             return None;
         }
         let chat = self.chat(cx);
         let workspace = self.workspace.upgrade()?.read(cx);
         let chat = chat.as_ref().map(|chat| chat.read(cx));
-        Some(read(&HostView { workspace, chat }))
+        Some(HostView { workspace, chat })
     }
 
     /// The active chat, for extensions that change its session settings.
@@ -324,25 +321,21 @@ impl Host {
         if !self.runtime_scope.lifetime.session() {
             return None;
         }
-        if let Some((chat, _)) = &self.bound {
-            return chat.upgrade();
-        }
-        let workspace = self.workspace.upgrade()?;
-        let workspace = workspace.read(cx);
-        if let Some(root) = &self.space {
-            return workspace
+        let workspace = || Some(self.workspace.upgrade()?.read(cx));
+        match &self.destination {
+            Destination::Content(chat, _) => chat.upgrade(),
+            Destination::Document { root, .. } => workspace()?
                 .chats
                 .get(&root.tab_id())
                 .map(|chat| chat.view.clone())
-                .or_else(|| self.inherited_root(root)?.0.upgrade());
+                .or_else(|| self.inherited_root(root)?.0.upgrade()),
+            Destination::Command => workspace()?.active_chat_view().cloned(),
+            Destination::Panel => {
+                let workspace = workspace()?;
+                workspace.space_root_key()?;
+                workspace.space_root_chat_view().cloned()
+            }
         }
-        if self.command_chat {
-            return workspace.active_chat_view().cloned();
-        }
-        if workspace.space_root_key().is_some() {
-            return workspace.space_root_chat_view().cloned();
-        }
-        None
     }
 
     /// Core capability is attached to the addressed conversation, not the
@@ -351,65 +344,80 @@ impl Host {
         self.session_dir(cx).is_some()
     }
 
-    pub(in crate::ui) fn api(&self, cx: &App) -> Option<Api> {
-        if !self.supports_core(cx) {
+    /// Resolve the addressed Core conversation and its connection together.
+    /// Check an explicit command target before reading its workspace API.
+    pub(in crate::ui) fn session_api(
+        &self,
+        cx: &App,
+        expected: Option<&Path>,
+    ) -> Option<(PathBuf, Api)> {
+        let session = self.session_dir(cx)?;
+        if expected.is_some_and(|expected| expected != session.as_path()) {
             return None;
         }
-        self.workspace.upgrade()?.read(cx).api()
+        let api = self.workspace.upgrade()?.read(cx).api()?;
+        Some((session, api))
     }
 
     /// Immutable host identity is safe to inspect while its Chat is rendering.
     /// Do not route metadata reads through Host::read: that leases the Chat again.
     pub(in crate::ui) fn session_dir(&self, cx: &App) -> Option<PathBuf> {
-        self.context_session(|| {
-            let workspace = self.workspace.upgrade()?;
-            let workspace = workspace.read(cx);
-            self.dynamic_key(
-                || workspace.space_root_key(),
-                || workspace.active_chat_key(),
-            )
-        })
+        let workspace = || Some(self.workspace.upgrade()?.read(cx));
+        self.context_session(
+            || workspace()?.space_root_key(),
+            || workspace()?.active_chat_key(),
+        )
     }
 
-    fn context_session(&self, active: impl FnOnce() -> Option<ChatKey>) -> Option<PathBuf> {
+    fn context_session(
+        &self,
+        panel: impl FnOnce() -> Option<ChatKey>,
+        command: impl FnOnce() -> Option<ChatKey>,
+    ) -> Option<PathBuf> {
         if !self.runtime_scope.lifetime.session() || self.runtime_scope.content_only {
             return None;
         }
-        self.context_key(active)?
+        self.context_key(panel, command)?
             .proteus_dir()
             .map(std::path::Path::to_path_buf)
             .and_then(nonempty_session)
     }
 
-    fn context_key(&self, active: impl FnOnce() -> Option<ChatKey>) -> Option<ChatKey> {
-        self.bound
-            .as_ref()
-            .map(|(_, key)| key.clone())
-            .or_else(|| self.space.clone())
-            .or_else(active)
+    fn workspace_key(&self, workspace: &Workspace) -> Option<ChatKey> {
+        self.context_key(
+            || workspace.space_root_key(),
+            || workspace.active_chat_key(),
+        )
     }
 
-    /// Keep selection lazy: querying a bound/local host never reads another
-    /// chat, and an empty command target never falls back to the area's root.
-    fn dynamic_key(
+    /// Select exactly one source. Never read the workspace for bound metadata
+    /// or fall back to the root when the command target disappears.
+    fn context_key(
         &self,
-        root: impl FnOnce() -> Option<ChatKey>,
+        panel: impl FnOnce() -> Option<ChatKey>,
         command: impl FnOnce() -> Option<ChatKey>,
     ) -> Option<ChatKey> {
-        if self.command_chat { command() } else { root() }
+        match &self.destination {
+            Destination::Content(_, key) | Destination::Document { root: key, .. } => {
+                Some(key.clone())
+            }
+            Destination::Panel => panel(),
+            Destination::Command => command(),
+        }
     }
 
     fn inherited_root(&self, root: &ChatKey) -> Option<&(WeakEntity<Chat>, ChatKey)> {
-        self.space
-            .as_ref()
-            .filter(|fixed| *fixed == root)
-            .and_then(|_| self.inherited.as_ref())
-            .filter(|(_, key)| key == root)
+        match &self.destination {
+            Destination::Document {
+                root: fixed,
+                inherited,
+            } if fixed == root => inherited.as_ref().filter(|(_, key)| key == root),
+            _ => None,
+        }
     }
 
     fn displays_space(&self, workspace: &Workspace) -> bool {
-        self.space
-            .as_ref()
+        self.pinned_root()
             .is_none_or(|root| workspace.space_root_key().as_ref() == Some(root))
     }
 
@@ -438,7 +446,7 @@ impl Host {
         if !self.runtime_scope.lifetime.session() {
             return None;
         }
-        let bound = self.bound.is_some();
+        let bound = matches!(self.destination, Destination::Content(..));
         let workspace = self.workspace.upgrade()?;
         Some(
             cx.subscribe(&workspace, move |this, _, event: &HostEvent, cx| {
@@ -511,15 +519,15 @@ pub(in crate::ui) struct OpenDocument {
     pub focus: bool,
 }
 
-/// Read-only view of the workspace for one call of [`Host::read`].
+/// Borrowed chat and workspace during a synchronous read or snapshot.
 pub(in crate::ui) struct HostView<'a> {
     workspace: &'a Workspace,
     chat: Option<&'a Chat>,
 }
 
-impl HostView<'_> {
+impl<'a> HostView<'a> {
     /// Session of the active chat.
-    pub(in crate::ui) fn session(&self) -> Option<&Session> {
+    pub(in crate::ui) fn session(&self) -> Option<&'a Session> {
         self.chat
             .filter(|chat| chat.supports_core())
             .map(|chat| &chat.session)

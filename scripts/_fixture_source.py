@@ -75,7 +75,7 @@ def portable_fixture(scripts, prefix, forbidden, *, require_node, check_origin=F
         "portable_modules": stub_module("portable_modules", assemble=forbidden, require_node=require_node),
         "portable_state": state,
         "release_metadata": stub_module("release_metadata", **extra_metadata,
-            forge_build_environment=lambda _root: {},
+            compiler_environment=lambda _root, *, partial: {},
             install_component_notices=forbidden, source_record=forbidden,
             version=forbidden, write_manifest=forbidden),
     }

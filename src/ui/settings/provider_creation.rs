@@ -8,33 +8,192 @@ use super::{
     spot,
     widgets::{card, hashed_id, note, row, section},
 };
-use crate::ui::kit::ButtonLabel as _;
+use crate::ui::kit::{ButtonLabel as _, Hint as _};
 use crate::{
     catalog::connections::{self, Discovery},
     settings::catalog::PageId,
     ui::{kit, prefs},
 };
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Templates {
+    installed: Option<Vec<crate::catalog::Installed>>,
+    pub(super) discovery: Option<Arc<Discovery>>,
+    generation: u64,
+}
 
 pub(super) struct Creation {
     generation: uuid::Uuid,
     name: Entity<InputState>,
-    selected: Option<usize>,
-    discovery: Option<Discovery>,
+    selected: usize,
+    discovery: Arc<Discovery>,
     error: Option<String>,
     _changes: Subscription,
 }
 
 impl SettingsView {
-    pub(super) fn begin_provider_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // A single background scan supplies the + menu and the sign-in command.
+    pub(super) fn prepare_provider_templates(&mut self, cx: &mut Context<Self>) {
+        if self.page != PageId::Providers || self.snapshot().is_none() {
+            return;
+        }
+        let installed = &prefs::current(cx).catalogs.installed;
+        if self.provider_templates.installed.as_ref() == Some(installed) {
+            return;
+        }
+        let installed = installed.clone();
+        self.provider_auth.invalidate_discovery();
+        let generation = self.provider_templates.generation.wrapping_add(1);
+        self.provider_templates = Templates {
+            generation,
+            installed: Some(installed.clone()),
+            discovery: None,
+        };
+        cx.spawn(async move |this, cx| {
+            let discovery = cx
+                .background_executor()
+                .spawn(async move { connections::discover(&installed) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.provider_templates.generation == generation {
+                    this.provider_templates.discovery = Some(Arc::new(discovery));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn provider_add_button(&self, cx: &Context<Self>) -> AnyElement {
+        let button = kit::button("provider-add")
+            .icon(Lucide::Plus)
+            .quiet(cx)
+            .small();
+        if self.provider_creation.is_some() {
+            return button
+                .hint("Вернуться к новому подключению", cx)
+                .on_click(cx.listener(|this, _, window, cx| this.show_creation_tab(window, cx)))
+                .into_any_element();
+        }
+        let Some(templates) = self.provider_templates.discovery.clone() else {
+            return button
+                .disabled(true)
+                .hint("Читаю установленные модули…", cx)
+                .into_any_element();
+        };
+        let view = cx.weak_entity();
+        let blocked = self.profile_blocked();
+        crate::ui::context::menu_button(
+            "provider-add-menu",
+            button
+                .hint(blocked.unwrap_or("Добавить провайдера"), cx)
+                .disabled(!self.catalog_idle() || blocked.is_some()),
+            false,
+            move |mut menu, _, _| {
+                for (index, choice) in templates.choices.iter().enumerate() {
+                    let view = view.clone();
+                    let templates = templates.clone();
+                    menu = menu.item(PopupMenuItem::new(choice.template.title.clone()).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if this
+                                    .provider_templates
+                                    .discovery
+                                    .as_ref()
+                                    .is_some_and(|d| Arc::ptr_eq(d, &templates))
+                                {
+                                    this.begin_provider_creation(
+                                        templates.clone(),
+                                        index,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
+                        },
+                    ));
+                }
+                if templates.choices.is_empty() {
+                    menu = menu.label(if templates.problems.is_empty() {
+                        "Нет установленных провайдеров"
+                    } else {
+                        "Не удалось загрузить провайдеров"
+                    });
+                }
+                if !templates.problems.is_empty() {
+                    let details = view.clone();
+                    let problems = templates.problems.join(" · ");
+                    menu = menu.item(PopupMenuItem::new("Ошибки проверки модулей…").on_click(
+                        move |_, _, cx| {
+                            let _ = details.update(cx, |this, cx| {
+                                this.show_feedback(problems.clone(), true, cx);
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                if templates.choices.is_empty() || !templates.problems.is_empty() {
+                    let retry = view.clone();
+                    menu = menu.item(PopupMenuItem::new("Проверить снова").on_click(
+                        move |_, _, cx| {
+                            let _ = retry.update(cx, |this, cx| {
+                                // Repairs to a bundle don't change the catalog receipts.
+                                this.provider_templates.installed = None;
+                                this.clear_feedback();
+                                this.prepare_provider_templates(cx);
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                let view = view.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("Каталог модулей").on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.go_to(&spot::Destination::new(PageId::Catalog), window, cx)
+                            });
+                        }),
+                    )
+            },
+        )
+        .align_end()
+        .into_any_element()
+    }
+
+    fn begin_provider_creation(
+        &mut self,
+        discovery: Arc<Discovery>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(reason) = self.profile_blocked() {
             self.show_feedback(reason, true, cx);
             return;
         }
         if !self.catalog_idle() {
+            return;
+        }
+        self.open_provider_draft(discovery, index, window, cx);
+    }
+
+    fn open_provider_draft(
+        &mut self,
+        discovery: Arc<Discovery>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.provider_creation.is_some() || index >= discovery.choices.len() {
             return;
         }
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Например, work-api"));
@@ -53,31 +212,13 @@ impl SettingsView {
         self.provider_creation = Some(Creation {
             generation,
             name,
-            selected: None,
-            discovery: None,
+            selected: index,
+            discovery,
             error: None,
             _changes: changes,
         });
-        let installed = prefs::current(cx).catalogs.installed.clone();
-        cx.spawn(async move |this, cx| {
-            let discovery = cx
-                .background_executor()
-                .spawn(async move { connections::discover(&installed) })
-                .await;
-            this.update(cx, |this, cx| {
-                if let Some(state) = this
-                    .provider_creation
-                    .as_mut()
-                    .filter(|state| state.generation == generation)
-                {
-                    state.discovery = Some(discovery);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+        self.choose_provider_template(index, window, cx);
+        self.show_creation_tab(window, cx);
     }
 
     fn choose_provider_template(
@@ -92,8 +233,7 @@ impl SettingsView {
         let Some(choice) = self
             .provider_creation
             .as_ref()
-            .and_then(|state| state.discovery.as_ref())
-            .and_then(|d| d.choices.get(index))
+            .and_then(|state| state.discovery.choices.get(index))
         else {
             return;
         };
@@ -101,7 +241,7 @@ impl SettingsView {
         let Some(state) = self.provider_creation.as_mut() else {
             return;
         };
-        state.selected = Some(index);
+        state.selected = index;
         state.error = None;
         state
             .name
@@ -114,28 +254,7 @@ impl SettingsView {
         state: &Creation,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let cancel = kit::button("provider-create-cancel")
-            .faded_label("Отмена")
-            .quiet(cx)
-            .small()
-            .disabled(self.catalogs.busy())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.provider_creation = None;
-                cx.notify();
-            }));
-        let Some(discovery) = &state.discovery else {
-            return section(
-                "Новое подключение",
-                None,
-                Some(cancel.into_any_element()),
-                card(
-                    [note("Читаю установленные модули…", cx).into_any_element()],
-                    cx,
-                ),
-                cx,
-            )
-            .into_any_element();
-        };
+        let discovery = &state.discovery;
         let choices: Vec<_> = discovery
             .choices
             .iter()
@@ -143,10 +262,8 @@ impl SettingsView {
             .map(|(index, choice)| (index, choice.template.title.clone()))
             .collect();
         let selected = state.selected;
-        let label = selected
-            .and_then(|index| discovery.choices.get(index))
-            .map(|choice| choice.template.title.clone())
-            .unwrap_or_else(|| "Выбрать провайдера".into());
+        let choice = &discovery.choices[selected];
+        let label = choice.template.title.clone();
         let view = cx.weak_entity();
         let selector = crate::ui::context::menu_button(
             "provider-template-menu",
@@ -159,7 +276,7 @@ impl SettingsView {
                 choices.iter().fold(menu, |menu, (index, title)| {
                     let (view, index) = (view.clone(), *index);
                     menu.item(
-                        crate::ui::selection::menu_option(title.clone(), selected == Some(index))
+                        crate::ui::selection::menu_option(title.clone(), selected == index)
                             .on_click(move |_, window, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     this.choose_provider_template(index, window, cx);
@@ -171,98 +288,55 @@ impl SettingsView {
         )
         .settings_selector()
         .into_any_element();
-        let description = selected
-            .and_then(|index| discovery.choices.get(index))
-            .map(|choice| choice.template.description.clone().into());
+        let description = Some(choice.template.description.clone().into());
         let mut rows = vec![row("Провайдер", description, selector, false, cx).into_any_element()];
-        if let Some((index, choice)) = state
-            .selected
-            .and_then(|index| discovery.choices.get(index).map(|choice| (index, choice)))
-        {
-            rows.push(
-                row(
-                    "Имя подключения",
-                    Some(
-                        "Уникальное имя в этом конфиге. На него ссылаются настройки моделей."
-                            .into(),
-                    ),
-                    kit::input(&state.name)
+        rows.push(
+            row(
+                "Имя подключения",
+                Some("Уникальное имя в этом конфиге. На него ссылаются настройки моделей.".into()),
+                kit::input(&state.name)
+                    .small()
+                    .w(prefs::scaled(260.))
+                    .disabled(!choice.named || self.catalogs.busy()),
+                false,
+                cx,
+            )
+            .into_any_element(),
+        );
+        let id = state.name.read(cx).value().to_string();
+        let problem = self
+            .snapshot()
+            .and_then(|snapshot| choice.check_id(&id, snapshot).err())
+            .map(|error| error.to_string());
+        rows.extend(problem.as_ref().map(|error| {
+            note(error.clone(), cx)
+                .text_color(crate::ui::theme::danger_text(cx.theme()))
+                .into_any_element()
+        }));
+        rows.push(
+            h_flex()
+                .px_4()
+                .pb_3()
+                .justify_end()
+                .child(
+                    kit::button(hashed_id("provider-create-submit", &selected))
+                        .label("Добавить в профиль")
                         .small()
-                        .w(prefs::scaled(260.))
-                        .disabled(!choice.named || self.catalogs.busy()),
-                    false,
-                    cx,
+                        .disabled(
+                            problem.is_some()
+                                || !self.catalog_idle()
+                                || self.profile_blocked().is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.create_provider(cx))),
                 )
                 .into_any_element(),
-            );
-            let id = state.name.read(cx).value().to_string();
-            let problem = self
-                .snapshot()
-                .and_then(|snapshot| choice.check_id(&id, snapshot).err())
-                .map(|error| error.to_string());
-            rows.extend(problem.as_ref().map(|error| {
-                note(error.clone(), cx)
-                    .text_color(crate::ui::theme::danger_text(cx.theme()))
-                    .into_any_element()
-            }));
-            rows.push(
-                h_flex()
-                    .px_4()
-                    .pb_3()
-                    .justify_end()
-                    .child(
-                        kit::button(hashed_id("provider-create-submit", &index))
-                            .label("Добавить в профиль")
-                            .small()
-                            .disabled(
-                                problem.is_some()
-                                    || !self.catalog_idle()
-                                    || self.profile_blocked().is_some(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.create_provider(cx))),
-                    )
-                    .into_any_element(),
-            );
-        } else {
-            if discovery.choices.is_empty() {
-                rows.push(note("В установленных модулях нет вариантов подключения. Добавьте модуль из каталога.",cx).into_any_element());
-            }
-            rows.extend(
-                discovery
-                    .problems
-                    .iter()
-                    .map(|problem| note(problem.clone(), cx).into_any_element()),
-            );
-            rows.push(
-                h_flex()
-                    .px_4()
-                    .pb_3()
-                    .child(
-                        kit::button("provider-create-catalog")
-                            .faded_label("Открыть каталог модулей")
-                            .quiet(cx)
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.provider_creation = None;
-                                this.go_to(&spot::Destination::new(PageId::Catalog), window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
+        );
         rows.extend(state.error.as_ref().map(|error| {
             note(error.clone(), cx)
                 .text_color(crate::ui::theme::danger_text(cx.theme()))
                 .into_any_element()
         }));
-        section(
-            "Новое подключение",
-            None,
-            Some(cancel.into_any_element()),
-            card(rows, cx),
-            cx,
-        )
-        .into_any_element()
+        section("Новое подключение", None, None, card(rows, cx), cx).into_any_element()
     }
 
     fn create_provider(&mut self, cx: &mut Context<Self>) {
@@ -276,13 +350,7 @@ impl SettingsView {
         let Some(state) = self.provider_creation.as_ref() else {
             return;
         };
-        let Some(choice) = state
-            .discovery
-            .as_ref()
-            .and_then(|d| state.selected.and_then(|index| d.choices.get(index)))
-        else {
-            return;
-        };
+        let choice = &state.discovery.choices[state.selected];
         let id = state.name.read(cx).value().to_string();
         let Some(snapshot) = self.snapshot() else {
             return;
@@ -304,38 +372,14 @@ impl SettingsView {
         let previous = self.baseline.clone();
         self.catalogs.operation = Some(Operation::Global);
         profile.submit(request, cx, move |this, result, cx| {
-            this.finish_provider_registration(result, submitted_revision, &previous, cx);
+            let activate =
+                result.is_ok() && this.page == PageId::Providers && this.creating_provider();
+            this.finish_provider_write(None, result, submitted_revision, &previous, cx);
+            if activate {
+                this.select_provider(&id);
+            }
         });
         cx.notify();
-    }
-
-    fn finish_provider_registration(
-        &mut self,
-        result: anyhow::Result<
-            proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot,
-        >,
-        submitted_revision: u64,
-        previous: &crate::settings::Draft,
-        cx: &mut Context<Self>,
-    ) {
-        let accepted = result.is_ok();
-        if let Err(error) = &result
-            && let Some(state) = self.provider_creation.as_mut()
-        {
-            state.error = Some(format!("Не удалось добавить подключение. {error:#}"));
-        }
-        self.finish_catalog_profile_write(
-            result,
-            submitted_revision,
-            ProfileChange::Connection(previous),
-            |_| {},
-            "Подключение добавлено",
-            cx,
-        );
-        cx.notify();
-        if accepted {
-            self.provider_creation = None;
-        }
     }
 
     pub(super) fn provider_models<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
@@ -409,39 +453,51 @@ impl SettingsView {
         let id = id.to_owned();
         self.catalogs.operation = Some(Operation::Global);
         profile.submit(request, cx, move |this, result, cx| {
-            this.finish_provider_removal(&id, result, submitted_revision, &previous, cx);
+            this.finish_provider_write(Some(&id), result, submitted_revision, &previous, cx);
         });
         cx.notify();
     }
 
-    fn finish_provider_removal(
+    fn finish_provider_write(
         &mut self,
-        id: &str,
-        result: anyhow::Result<
-            proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot,
-        >,
+        removed: Option<&str>,
+        result: anyhow::Result<ConfigBuilderSnapshot>,
         submitted_revision: u64,
         previous: &crate::settings::Draft,
         cx: &mut Context<Self>,
     ) {
-        if result.is_ok() && self.edit_revision != submitted_revision {
-            if let Some(config) = self.draft.config.get_mut("model") {
-                config.remove(id);
+        let accepted = result.is_ok();
+        let message = if let Some(id) = removed {
+            if accepted && self.edit_revision != submitted_revision {
+                if let Some(config) = self.draft.config.get_mut("model") {
+                    config.remove(id);
+                }
+                self.editors
+                    .fields
+                    .retain(|path, _| path.slot != "model" || path.module != id);
+                self.editors.json.remove(&("model".into(), id.to_owned()));
             }
-            self.editors
-                .fields
-                .retain(|path, _| path.slot != "model" || path.module != id);
-            self.editors.json.remove(&("model".into(), id.to_owned()));
-        }
+            "Подключение удалено"
+        } else {
+            if let Err(error) = &result
+                && let Some(state) = self.provider_creation.as_mut()
+            {
+                state.error = Some(format!("Не удалось добавить подключение. {error:#}"));
+            }
+            "Подключение добавлено"
+        };
         self.finish_catalog_profile_write(
             result,
             submitted_revision,
             ProfileChange::Connection(previous),
             |_| {},
-            "Подключение удалено",
+            message,
             cx,
         );
         cx.notify();
+        if accepted && removed.is_none() {
+            self.close_creation_tab(cx);
+        }
     }
 }
 

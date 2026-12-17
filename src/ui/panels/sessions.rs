@@ -102,15 +102,16 @@ impl ProjectCount {
 }
 
 impl Item {
-    fn id(&self) -> ItemId {
-        match self {
+    fn slot(&self) -> LayoutSlot {
+        let id = match self {
             Self::Heading(label) => ItemId::Heading(label),
             Self::Project { path, .. } => ItemId::Project(path.clone()),
             Self::More { path, .. } => ItemId::More(path.clone()),
             Self::Archive { .. } => ItemId::Archive,
             Self::Session { key, .. } => ItemId::Session(key.clone()),
             Self::Empty => ItemId::Empty,
-        }
+        };
+        LayoutSlot { id, focus: None }
     }
 }
 
@@ -120,7 +121,8 @@ struct SessionLayout<'a> {
     searching: bool,
     at: Instant,
     limit: usize,
-    ordinal: usize,
+    items: Vec<Item>,
+    session_slots: Vec<usize>,
     first_match: Option<usize>,
 }
 
@@ -139,7 +141,6 @@ impl SessionLayout<'_> {
         depth: usize,
         appearing: bool,
         order_group: Option<&Rc<OrderGroup>>,
-        items: &mut Vec<Item>,
         cx: &App,
     ) {
         let dir = &row.summary.key;
@@ -148,10 +149,12 @@ impl SessionLayout<'_> {
             || (row.on_active_path && self.current != Some(dir));
         let branch_fits = !self.searching && row.children.len() <= self.limit;
         let key = Rc::new(dir.clone());
-        items.push(Item::Session {
+        let ordinal = self.session_slots.len();
+        self.session_slots.push(self.items.len());
+        self.items.push(Item::Session {
             key: key.clone(),
             index: row.index,
-            ordinal: self.ordinal,
+            ordinal,
             appearing,
             look: Look {
                 selected: self.current == Some(dir),
@@ -164,9 +167,8 @@ impl SessionLayout<'_> {
             order_group: order_group.cloned(),
         });
         if self.first_match.is_none() && row.direct_match {
-            self.first_match = Some(self.ordinal);
+            self.first_match = Some(ordinal);
         }
-        self.ordinal += 1;
         if open && !row.children.is_empty() {
             let child_group = if row.mark.archived {
                 None
@@ -179,7 +181,6 @@ impl SessionLayout<'_> {
                 depth + 1,
                 appearing,
                 child_group.as_ref(),
-                items,
                 cx,
             );
         }
@@ -191,11 +192,10 @@ impl SessionLayout<'_> {
         depth: usize,
         appearing: bool,
         order_group: Option<&Rc<OrderGroup>>,
-        items: &mut Vec<Item>,
         cx: &App,
     ) {
         for row in rows {
-            self.add(row, depth, appearing, order_group, items, cx);
+            self.add(row, depth, appearing, order_group, cx);
         }
     }
 
@@ -217,7 +217,8 @@ impl Workspace {
             searching: !self.session_list.search.is_empty(),
             at,
             limit: self.session_list.animation_row_limit(window),
-            ordinal: 0,
+            items: Vec::new(),
+            session_slots: Vec::new(),
             first_match: None,
         };
         let preferences = prefs::current(cx);
@@ -234,14 +235,13 @@ impl Workspace {
                 .projects
                 .sort_by_key(|project| !preferences.pinned_projects.contains(project.path));
         }
-        let mut items = Vec::new();
         if !listing.pinned.is_empty() {
-            items.push(Item::Heading("Закреплённые"));
+            layout.items.push(Item::Heading("Закреплённые"));
             let group = layout.order_group(listing.pinned.len(), || OrderGroup::Pinned);
-            layout.add_all(&listing.pinned, 0, false, group.as_ref(), &mut items, cx);
+            layout.add_all(&listing.pinned, 0, false, group.as_ref(), cx);
         }
         if !listing.projects.is_empty() {
-            items.push(Item::Heading("Проекты"));
+            layout.items.push(Item::Heading("Проекты"));
         }
         for (index, project) in listing.projects.iter().enumerate() {
             let path: Rc<Path> = project.path.into();
@@ -252,7 +252,7 @@ impl Workspace {
                 .codex_catalogs
                 .get(project.path)
                 .is_some_and(|cursor| cursor.has_more());
-            items.push(Item::Project {
+            layout.items.push(Item::Project {
                 path: path.clone(),
                 index,
                 open,
@@ -275,10 +275,10 @@ impl Workspace {
                 layout.order_group(project.rows.len(), || OrderGroup::Project(path.clone()));
             let hidden = visit_project_rows(&project.rows, all, |row, extra| {
                 let appearing = appearing || (opening_more && extra);
-                layout.add(row, 1, appearing, group.as_ref(), &mut items, cx);
+                layout.add(row, 1, appearing, group.as_ref(), cx);
             });
             if !layout.searching && (project.rows.len() > PROJECT_ROWS || has_more) {
-                items.push(Item::More {
+                layout.items.push(Item::More {
                     path,
                     index,
                     hidden,
@@ -289,36 +289,27 @@ impl Workspace {
         }
         if layout.searching {
             if !listing.archived.is_empty() {
-                items.push(Item::Heading("Архив"));
-                layout.add_all(&listing.archived, 0, false, None, &mut items, cx);
+                layout.items.push(Item::Heading("Архив"));
+                layout.add_all(&listing.archived, 0, false, None, cx);
             }
         } else if listing.archived_count > 0 {
             let animate = listing.archived_count <= layout.limit;
-            items.push(Item::Archive {
+            layout.items.push(Item::Archive {
                 count: listing.archived_count,
                 animate,
             });
             if self.show_archived {
                 let appearing = animate && layout.opening(ARCHIVE, cx);
-                layout.add_all(&listing.archived, 0, appearing, None, &mut items, cx);
+                layout.add_all(&listing.archived, 0, appearing, None, cx);
             }
         }
         let catalog_notice = self.render_codex_catalog_notice(cx);
-        if layout.searching && items.is_empty() && catalog_notice.is_none() {
-            items.push(Item::Empty);
+        if layout.searching && layout.items.is_empty() && catalog_notice.is_none() {
+            layout.items.push(Item::Empty);
         }
-        let mut session_slots = Vec::new();
-        let mut slots = Vec::with_capacity(items.len());
-        for item in &items {
-            let slot = LayoutSlot {
-                id: item.id(),
-                focus: None,
-            };
-            if slot.session().is_some() {
-                session_slots.push(slots.len());
-            }
-            slots.push(slot);
-        }
+        let mut items = layout.items;
+        let session_slots = layout.session_slots;
+        let mut slots: Vec<_> = items.iter().map(Item::slot).collect();
         if let Some(renaming) = &self.renaming
             && let Some(&slot) = session_slots
                 .iter()

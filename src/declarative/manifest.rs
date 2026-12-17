@@ -293,27 +293,43 @@ fn discover_sources_with<T>(
     user: Option<&Path>,
     project: impl Fn(PathBuf, Manifest) -> T,
 ) -> (Vec<T>, Vec<Problem>) {
-    let (mut found, mut problems) = discover_with(bundled, |_| true, &project);
-    if let Some(user) = user {
-        let (installed, errors) = discover_with(
-            user,
-            |dir| {
-                dir.file_name()
-                    .is_none_or(|name| !bundled.join(name).is_dir())
-            },
-            project,
-        );
-        found.extend(installed);
-        problems.extend(errors);
+    let mut installed = Vec::new();
+    let mut problems = Vec::new();
+    let sources = std::iter::once((bundled, false)).chain(user.map(|root| (root, true)));
+    for (root, is_user) in sources {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                !is_hidden(path)
+                    && path.is_dir()
+                    && (!is_user
+                        || path
+                            .file_name()
+                            .is_none_or(|name| !bundled.join(name).is_dir()))
+            })
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            match load(&dir) {
+                Ok(manifest) => installed.push(project(dir, manifest)),
+                Err(error) => problems.push(Problem {
+                    dir,
+                    error: format!("{error:#}"),
+                }),
+            }
+        }
     }
-    (found, problems)
+    (installed, problems)
 }
 
 /// Reads every `<root>/<id>/extension.json`, sorted by folder name. A
 /// missing root means no extensions.
 #[cfg(test)]
 pub fn discover(root: &Path) -> (Vec<Installed>, Vec<Problem>) {
-    discover_with(root, |_| true, runtime_installation)
+    discover_sources(root, None)
 }
 
 fn runtime_installation(dir: PathBuf, manifest: Manifest) -> Installed {
@@ -322,33 +338,6 @@ fn runtime_installation(dir: PathBuf, manifest: Manifest) -> Installed {
         dir,
         manifest,
     }
-}
-
-fn discover_with<T>(
-    root: &Path,
-    include: impl Fn(&Path) -> bool,
-    project: impl Fn(PathBuf, Manifest) -> T,
-) -> (Vec<T>, Vec<Problem>) {
-    let mut installed = Vec::new();
-    let mut problems = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return (installed, problems);
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| !is_hidden(path) && path.is_dir() && include(path))
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        match load(&dir) {
-            Ok(manifest) => installed.push(project(dir, manifest)),
-            Err(error) => problems.push(Problem {
-                dir,
-                error: format!("{error:#}"),
-            }),
-        }
-    }
-    (installed, problems)
 }
 
 /// Detect package replacement and source edits without rebuilding the client.

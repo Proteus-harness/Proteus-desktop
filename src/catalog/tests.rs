@@ -158,8 +158,16 @@ fn installation_binding_update_and_removal_use_the_existing_formats() {
     let profile = fixture.0.join("profile.toml");
     let mut draft = Draft::default();
     for entry in &catalog.entries {
-        let installed =
-            install::prepare(&locations, &source, &catalog, entry, None, &profile, &[]).unwrap();
+        let installed = install::prepare(
+            &locations,
+            &source,
+            &catalog,
+            entry,
+            None,
+            &profile,
+            Default::default(),
+        )
+        .unwrap();
         install::connect(&mut draft, &installed, None).unwrap();
         assert!(install::connected(&installed, &draft));
         let mut newer = entry.clone();
@@ -171,7 +179,7 @@ fn installation_binding_update_and_removal_use_the_existing_formats() {
             &newer,
             Some(&installed),
             &profile,
-            &[],
+            Default::default(),
         )
         .unwrap();
         install::connect(&mut draft, &updated, Some(&installed)).unwrap();
@@ -197,7 +205,7 @@ fn installation_binding_update_and_removal_use_the_existing_formats() {
                 &newer,
                 Some(&installed),
                 &profile,
-                &[],
+                Default::default(),
             )
             .unwrap();
             assert_ne!(retried.target, updated.target);
@@ -223,7 +231,10 @@ fn installation_binding_update_and_removal_use_the_existing_formats() {
             extension,
             None,
             &profile,
-            &[extension.id.clone()]
+            install::ObservedExtension {
+                occupied: true,
+                ..Default::default()
+            }
         )
         .is_err()
     );
@@ -321,7 +332,7 @@ fn mcp_conflicts_dont_overwrite_manual_edits_and_receipts_are_profile_scoped() {
         entry,
         None,
         &profile,
-        &[],
+        Default::default(),
     )
     .unwrap();
     let mut prefs = Preferences::default();
@@ -444,7 +455,17 @@ fn repository_without_index_lists_agent_skills_as_installable_entries() {
         &source,
         catalog.revision.as_deref(),
         &[pdf.path.clone()],
-        || install::prepare(&locations, &source, &catalog, pdf, None, &fixture.0, &[]),
+        || {
+            install::prepare(
+                &locations,
+                &source,
+                &catalog,
+                pdf,
+                None,
+                &fixture.0,
+                Default::default(),
+            )
+        },
     )
     .unwrap();
     assert!(locations.skills.join("pdf/forms/form.txt").is_file());
@@ -505,14 +526,33 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
     let source = source(&repo);
     let locations = fixture.locations();
     let profile = fixture.0.join("profile.toml");
-    assert!(install::prepare(&locations, &source, &catalog, entry, None, &profile, &[]).is_err());
+    assert!(
+        install::prepare(
+            &locations,
+            &source,
+            &catalog,
+            entry,
+            None,
+            &profile,
+            Default::default()
+        )
+        .is_err()
+    );
     assert_eq!(fs::read_dir(&locations.extensions).unwrap().count(), 0);
 
     let skill = package.join("skills/guide/SKILL.md");
     fs::create_dir_all(skill.parent().unwrap()).unwrap();
     fs::write(&skill, "# Original").unwrap();
-    let previous =
-        install::prepare(&locations, &source, &catalog, entry, None, &profile, &[]).unwrap();
+    let previous = install::prepare(
+        &locations,
+        &source,
+        &catalog,
+        entry,
+        None,
+        &profile,
+        Default::default(),
+    )
+    .unwrap();
     let destination = locations.extensions.join(&entry.id);
     assert_eq!(manifest::load(&destination).unwrap().id, entry.id);
     // The catalog folder is named demo, not catalog-demo. Validation must use
@@ -532,7 +572,10 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
             &newer,
             Some(&previous),
             &profile,
-            &[entry.id.clone()],
+            install::ObservedExtension {
+                occupied: true,
+                ..Default::default()
+            },
         )
         .is_err()
     );
@@ -555,7 +598,10 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
         &newer,
         Some(&previous),
         &profile,
-        &[entry.id.clone()],
+        install::ObservedExtension {
+            occupied: true,
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(updated.target, previous.target);
@@ -575,9 +621,65 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
         &newer,
         Some(&updated),
         &profile,
-        &[entry.id.clone()],
+        install::ObservedExtension {
+            occupied: true,
+            ..Default::default()
+        },
     )
     .unwrap_err();
     assert!(error.to_string().contains("входит в сборку Proteus"));
     assert_eq!(manifest::load(&destination).unwrap().title, "Updated");
+}
+
+#[test]
+fn official_catalog_can_repair_unreceipted_extension_in_its_user_folder() {
+    use crate::declarative::manifest;
+
+    let fixture = Fixture::new();
+    let locations = fixture.locations();
+    let profile = fixture.0.join("profile.toml");
+    let repo = Contents::folder(&example())
+        .unwrap()
+        .install(&fixture.0, "repo", false)
+        .unwrap();
+    let catalog = schema::read(&repo, "example", &Default::default()).unwrap();
+    let entry = catalog
+        .entries
+        .iter()
+        .find(|entry| entry.kind == Kind::ClientExtension)
+        .unwrap();
+    let destination = locations.extensions.join(&entry.id);
+    fs::create_dir_all(&destination).unwrap();
+    let original = "{broken legacy manifest";
+    fs::write(destination.join(manifest::MANIFEST), original).unwrap();
+
+    let source = open::OFFICIAL[1].source();
+    let inventory = inventory::Inventory::read(
+        None,
+        &locations.bundled_extensions,
+        Some(&locations.extensions),
+    );
+    let found = inventory.find(&source, entry.kind, &entry.id).unwrap();
+    assert!(found.problem.is_some());
+    assert!(found.version.is_none());
+    let result = install::prepare(
+        &locations,
+        &source,
+        &catalog,
+        entry,
+        None,
+        &profile,
+        install::ObservedExtension {
+            occupied: false,
+            repair_path: Some(found.path.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(result.target, Target::Folder { path: destination });
+    assert_eq!(result.version, entry.version);
+    let (installed, problems) =
+        manifest::discover_sources(&locations.bundled_extensions, Some(&locations.extensions));
+    assert!(problems.is_empty());
+    assert_eq!(installed[0].id(), entry.id);
+    assert_eq!(installed.len(), 1);
 }

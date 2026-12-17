@@ -1,10 +1,8 @@
-//! Registry regressions. Fixtures do not call attach, render or reload.
-//! Fixtures construct Runtime directly and explicitly register it; production
-//! factory registration still needs separate source/integration verification.
+//! Registry regressions through the runtime factory, without attaching views
+//! or starting a package process.
 
 use super::super::super::{
-    Host, Installed, LiveRuntimes, Runtime, Runtimes, ViewRuntimes, live_runtimes,
-    register_runtime, rehost_runtime, runtime_of,
+    Host, Installed, Runtime, Runtimes, live_runtimes, rehost_runtime, runtime_for, runtime_of,
 };
 use super::runtimes;
 use crate::ui::extensions::host::Lifetime;
@@ -34,7 +32,12 @@ fn fixture(
     } else {
         host.isolated(lifetime)
     };
-    let installed = Box::leak(Box::new(Installed {
+    let runtime = runtime_for(&host, installation(extension), window, cx);
+    (workspace, host, runtime)
+}
+
+fn installation(extension: &str) -> &'static Installed {
+    Box::leak(Box::new(Installed {
         dir: "/synthetic-registry-fixture".into(),
         revision: 0,
         manifest: serde_json::from_value(serde_json::json!({
@@ -42,19 +45,7 @@ fn fixture(
             "command": ["never-start"], "surfaces": {"document": {}}
         }))
         .unwrap(),
-    }));
-    let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
-    register_runtime(&installed.manifest.id, &runtime, cx);
-    if let Some(owner) = host.runtime_scope().owner {
-        cx.default_global::<ViewRuntimes>()
-            .0
-            .insert((owner, extension), runtime.downgrade());
-    } else {
-        cx.default_global::<Runtimes>()
-            .0
-            .insert((host.identity(), extension), runtime.downgrade());
-    }
-    (workspace, host, runtime)
+    }))
 }
 
 fn ids(runtimes: Vec<Entity<Runtime>>) -> HashSet<EntityId> {
@@ -76,7 +67,7 @@ fn rehost_keeps_displaced_recipient_and_changes_only_default_selection() {
             runtime_of(&host_b, cx).unwrap().entity_id(),
             retained.entity_id()
         );
-        rehost_runtime(&moved, &host_b, cx);
+        rehost_runtime(&moved, &host_b, Some(moved.read(cx).extension()), cx);
         assert_eq!(
             runtime_of(&host_a, cx).unwrap().entity_id(),
             moved.entity_id()
@@ -89,7 +80,7 @@ fn rehost_keeps_displaced_recipient_and_changes_only_default_selection() {
         assert_eq!(ids(runtimes("registry-fixture", cx)), expected);
         assert_eq!(ids(live_runtimes(None, cx)), expected);
         // Repeated moves/aliases do not duplicate fanout or reload recipients.
-        rehost_runtime(&moved, &host_b, cx);
+        rehost_runtime(&moved, &host_b, Some(moved.read(cx).extension()), cx);
         assert_eq!(ids(runtimes("registry-fixture", cx)), expected);
     });
 }
@@ -99,10 +90,11 @@ fn owned_views_and_other_packages_preserve_lookup_and_fanout_boundaries() {
     with_context(|window, cx| {
         let (_a, production_host, production) =
             fixture("registry-fixture", Lifetime::Workspace, window, cx);
-        let (_b, settings_host, settings) =
-            fixture("registry-fixture", Lifetime::Settings, window, cx);
-        let (_c, preview_host, preview) =
-            fixture("registry-fixture", Lifetime::Preview, window, cx);
+        let settings_host = production_host.clone().isolated(Lifetime::Settings);
+        let preview_host = production_host.clone().isolated(Lifetime::Preview);
+        let installed = installation("registry-fixture");
+        let settings = runtime_for(&settings_host, installed, window, cx);
+        let preview = runtime_for(&preview_host, installed, window, cx);
         let (_d, foreign_host, foreign) = fixture("other-fixture", Lifetime::Workspace, window, cx);
         for (host, runtime) in [
             (&production_host, &production),
@@ -133,12 +125,17 @@ fn owned_views_and_other_packages_preserve_lookup_and_fanout_boundaries() {
 }
 
 #[::core::prelude::v1::test]
-fn registering_again_does_not_duplicate_or_change_defaults() {
+fn selecting_again_does_not_duplicate_or_change_defaults() {
     with_context(|window, cx| {
         let (_a, host_a, first) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
         let (_b, host_b, second) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
-        register_runtime("registry-fixture", &first, cx);
-        register_runtime("registry-fixture", &first, cx);
+        let installed = first.read(cx).extension();
+        for _ in 0..2 {
+            assert_eq!(
+                runtime_for(&host_a, installed, window, cx).entity_id(),
+                first.entity_id(),
+            );
+        }
         assert_eq!(
             runtime_of(&host_a, cx).unwrap().entity_id(),
             first.entity_id()
@@ -157,25 +154,29 @@ fn registering_again_does_not_duplicate_or_change_defaults() {
 #[::core::prelude::v1::test]
 fn expired_weak_entries_are_skipped_and_pruned_without_removing_live_entries() {
     with_context(|window, cx| {
-        let (_a, _host_a, old) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
+        let (_a, host_a, old) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
         let (_b, _host_b, live) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
         // Deterministic expired-reference fixture, not a native GC timing test.
-        cx.default_global::<LiveRuntimes>().0.insert(
-            old.entity_id(),
-            ("registry-fixture", WeakEntity::new_invalid()),
-        );
+        cx.global_mut::<Runtimes>()
+            .live
+            .get_mut(&old.entity_id())
+            .unwrap()
+            .entity = WeakEntity::new_invalid();
+        assert!(runtime_of(&host_a, cx).is_none());
         assert_eq!(
             ids(runtimes("registry-fixture", cx)),
             HashSet::from([live.entity_id()])
         );
-        assert_eq!(cx.global::<LiveRuntimes>().0.len(), 2);
+        assert_eq!(cx.global::<Runtimes>().live.len(), 2);
         let (_c, _host_c, new) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
-        assert!(!cx.global::<LiveRuntimes>().0.contains_key(&old.entity_id()));
+        let registry = cx.global::<Runtimes>();
+        assert!(!registry.live.contains_key(&old.entity_id()));
+        assert!(!registry.defaults.values().any(|id| *id == old.entity_id()));
         assert_eq!(
             ids(runtimes("registry-fixture", cx)),
             HashSet::from([live.entity_id(), new.entity_id()])
         );
-        assert_eq!(cx.global::<LiveRuntimes>().0.len(), 2);
+        assert_eq!(cx.global::<Runtimes>().live.len(), 2);
     });
 }
 
@@ -196,9 +197,39 @@ fn snapshots_release_the_global_borrow_before_subsequent_registration() {
 #[::core::prelude::v1::test]
 fn empty_registry_needs_no_default_global() {
     with_context(|_window, cx| {
-        assert!(cx.try_global::<LiveRuntimes>().is_none());
+        assert!(cx.try_global::<Runtimes>().is_none());
         assert!(runtimes("absent-fixture", cx).is_empty());
         assert!(live_runtimes(None, cx).is_empty());
-        assert!(cx.try_global::<LiveRuntimes>().is_none());
+        assert!(cx.try_global::<Runtimes>().is_none());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_new_selection_does_not_use_or_rehost_the_previous_default() {
+    with_context(|window, cx| {
+        let (_workspace, host, old) =
+            fixture("registry-fixture", Lifetime::Workspace, window, cx);
+        let mut successor = old.read(cx).extension().clone();
+        successor.revision += 1;
+        successor.manifest.title = "Successor".into();
+        let successor: &'static Installed = Box::leak(Box::new(successor));
+
+        // A worker may publish the new catalogue before UI reload runs.
+        // Lookup must not borrow old (it may already be updating a view).
+        let new = old.update(cx, |_, cx| runtime_for(&host, successor, window, cx));
+        assert_ne!(new.entity_id(), old.entity_id());
+        assert_eq!(new.read(cx).title(), "Successor");
+        assert_ne!(old.read(cx).title(), "Successor");
+        rehost_runtime(&old, &host, Some(successor), cx);
+        assert_eq!(runtime_of(&host, cx).unwrap().entity_id(), new.entity_id());
+        let sibling = new.update(cx, |_, cx| runtime_for(&host, successor, window, cx));
+        assert_eq!(sibling.entity_id(), new.entity_id());
+
+        // Tests keep both entities alive. The displaced old one remains a
+        // fanout recipient, not a candidate for new surfaces.
+        assert_eq!(
+            ids(runtimes("registry-fixture", cx)),
+            HashSet::from([old.entity_id(), new.entity_id()])
+        );
     });
 }

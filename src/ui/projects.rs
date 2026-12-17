@@ -7,6 +7,7 @@ use crate::tabs::ChatKey;
 use gpui_kit::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 impl Workspace {
     /// A lifecycle acknowledgement may arrive before the catalog catches up.
@@ -42,28 +43,41 @@ impl Workspace {
         }
     }
 
-    /// Directly opening a saved tab restores its original driver. A folder
-    /// action, however, must not implicitly opt in to the external agent.
+    /// Explicitly opening a saved tab restores its driver. Every implicit
+    /// project candidate uses the requested driver and the current archive.
     fn available_project_chats<'a>(
         &'a self,
         project: &'a Path,
+        agent: AgentKind,
         cx: &'a App,
     ) -> impl Iterator<Item = &'a ConversationSummary> {
-        let marks = &prefs::current(cx).sessions;
-        let agent = self.windows.new_chat_agent();
-        project_roots(&self.sessions, project).filter(move |row| {
-            AgentKind::for_key(&row.key) == agent
-                && !self.deleting_sessions.contains(&row.key)
-                && !marks.get_ref(&row.key).is_some_and(|mark| mark.archived)
-        })
+        project_chats(
+            &self.sessions,
+            project,
+            agent,
+            &prefs::current(cx).sessions,
+            &self.deleting_sessions,
+        )
+    }
+
+    fn last_project_chat_for(&self, project: &Path, agent: AgentKind, cx: &App) -> Option<ChatKey> {
+        last_project_candidate(self.available_project_chats(project, agent, cx))
     }
 
     pub(super) fn last_project_chat(&self, project: &Path, cx: &App) -> Option<ChatKey> {
-        // Catalog refreshes can reorder equal timestamps. Keep the menu's
-        // destination stable across refreshes and manual sidebar sorting.
-        self.available_project_chats(project, cx)
-            .max_by_key(|row| (row.updated_at_ms, &row.key))
-            .map(|row| row.key.clone())
+        self.last_project_chat_for(project, self.windows.new_chat_agent(), cx)
+    }
+
+    fn codex_project_exclusions(&self, cx: &App) -> HashSet<String> {
+        prefs::current(cx)
+            .sessions
+            .archived_keys()
+            .chain(self.deleting_sessions.iter().cloned())
+            .filter_map(|key| match key {
+                ChatKey::Codex(id) => Some(id),
+                ChatKey::Proteus(_) => None,
+            })
+            .collect()
     }
 
     /// A retained menu may outlive a catalog update or an archive action.
@@ -79,7 +93,7 @@ impl Workspace {
             return;
         }
         if !self
-            .available_project_chats(project, cx)
+            .available_project_chats(project, self.windows.new_chat_agent(), cx)
             .any(|row| &row.key == key)
         {
             self.report(
@@ -113,7 +127,7 @@ impl Workspace {
         self.session_list.collapsed.remove(&project);
         let agent = self.windows.new_chat_agent();
         if agent == AgentKind::Codex {
-            if let Some(key) = latest_main_session(&self.sessions, &project, agent) {
+            if let Some(key) = self.last_project_chat_for(&project, agent, cx) {
                 return self.open_chat(key, project_open(), window, cx);
             }
         }
@@ -132,13 +146,25 @@ impl Workspace {
     ) {
         let epoch = self.session_catalog_epoch;
         if agent == AgentKind::Codex {
+            // The reader may only stop once it finds an eligible root.
+            let excluded = Arc::new(self.codex_project_exclusions(cx));
+            let read_excluded = Arc::clone(&excluded);
             return self.call_codex_in(
                 window,
                 cx,
-                move |service| Ok((service.list_until_main(&project)?, project)),
+                move |service| {
+                    let summaries =
+                        service.list_until_main(&project, |id| !read_excluded.contains(id))?;
+                    Ok((summaries, project))
+                },
                 move |this, (summaries, project), window, cx| {
-                    if epoch != this.session_catalog_epoch {
-                        if navigation == this.navigation_generation {
+                    let current = navigation == this.navigation_generation;
+                    if epoch != this.session_catalog_epoch
+                        || (current && *excluded != this.codex_project_exclusions(cx))
+                    {
+                        // A local archive change can invalidate the stopping
+                        // point without changing the server catalog epoch.
+                        if current {
                             this.request_project_catalog(project, agent, navigation, window, cx);
                         }
                         return;
@@ -184,7 +210,7 @@ impl Workspace {
         if self.navigation_generation != navigation {
             return;
         }
-        if let Some(key) = latest_main_session(&self.sessions, &project, agent) {
+        if let Some(key) = self.last_project_chat_for(&project, agent, cx) {
             self.open_chat(key, project_open(), window, cx);
         } else if agent == AgentKind::Codex {
             self.new_codex(project, None, window, cx);
@@ -222,6 +248,7 @@ impl Workspace {
         if let Some(chat) = self.active_chat_view()
             && let Some(key) = self.active_chat_key()
             && AgentKind::for_key(&key) == agent
+            && project_chat_available(&key, &prefs::current(cx).sessions, &self.deleting_sessions)
             && chat.read(cx).is_blank(cx)
             && self.project_for_key(Some(&key)) == project
         {
@@ -234,7 +261,7 @@ impl Workspace {
             return self.start_chat(None, None, window, cx);
         }
         // Inherit from the same main chat folder navigation picks, including ties.
-        let source = match latest_main_session(&self.sessions, &project, AgentKind::Proteus) {
+        let source = match self.last_project_chat_for(&project, AgentKind::Proteus, cx) {
             Some(ChatKey::Proteus(path)) => Some(path),
             _ => None,
         };
@@ -318,31 +345,56 @@ fn merge_project_codex_rows(
     );
 }
 
-fn project_roots<'a>(
+fn project_chats<'a>(
     sessions: &'a [ConversationSummary],
     project: &'a Path,
+    agent: AgentKind,
+    marks: &'a crate::sessions::SessionMarks,
+    deleting: &'a HashSet<ChatKey>,
 ) -> impl Iterator<Item = &'a ConversationSummary> {
-    sessions
-        .iter()
-        .filter(move |summary| summary.workspace_path == project && summary.parent.is_none())
+    sessions.iter().filter(move |row| {
+        row.workspace_path == project
+            && row.parent.is_none()
+            && AgentKind::for_key(&row.key) == agent
+            && project_chat_available(&row.key, marks, deleting)
+    })
 }
 
-/// Folder navigation chooses a main conversation belonging to the requested
-/// driver, never a newer implementation subagent or another driver's chat.
-fn latest_main_session(
-    sessions: &[ConversationSummary],
-    project: &Path,
-    agent: AgentKind,
+fn project_chat_available(
+    key: &ChatKey,
+    marks: &crate::sessions::SessionMarks,
+    deleting: &HashSet<ChatKey>,
+) -> bool {
+    !deleting.contains(key) && !marks.get_ref(key).is_some_and(|mark| mark.archived)
+}
+
+fn last_project_candidate<'a>(
+    rows: impl Iterator<Item = &'a ConversationSummary>,
 ) -> Option<ChatKey> {
-    project_roots(sessions, project)
-        .filter(|summary| AgentKind::for_key(&summary.key) == agent)
-        .max_by_key(|summary| summary.updated_at_ms)
-        .map(|summary| summary.key.clone())
+    // Refreshes may reorder equal timestamps; choose the same chat on every
+    // implicit project entry point regardless of list order.
+    rows.max_by_key(|row| (row.updated_at_ms, &row.key))
+        .map(|row| row.key.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sessions::SessionMarks;
+
+    fn latest(
+        sessions: &[ConversationSummary],
+        project: &Path,
+        agent: AgentKind,
+    ) -> Option<ChatKey> {
+        last_project_candidate(project_chats(
+            sessions,
+            project,
+            agent,
+            &SessionMarks::default(),
+            &HashSet::new(),
+        ))
+    }
 
     fn summary(
         key: ChatKey,
@@ -417,15 +469,15 @@ mod tests {
             ),
         ];
         assert_eq!(
-            latest_main_session(&sessions, Path::new("/project"), AgentKind::Proteus),
+            latest(&sessions, Path::new("/project"), AgentKind::Proteus),
             Some(core)
         );
         assert_eq!(
-            latest_main_session(&sessions, Path::new("/project"), AgentKind::Codex),
+            latest(&sessions, Path::new("/project"), AgentKind::Codex),
             Some(codex)
         );
         assert_eq!(
-            latest_main_session(&sessions, Path::new("/missing"), AgentKind::Codex),
+            latest(&sessions, Path::new("/missing"), AgentKind::Codex),
             None
         );
     }
@@ -480,7 +532,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn project_catalog_uses_last_occurrence_to_resolve_equal_timestamps() {
+    fn project_catalog_uses_last_occurrence_but_selection_breaks_timestamp_ties_by_id() {
         use crate::agents::codex::Summary;
 
         let make = |id: &str, title: &str| Summary {
@@ -516,8 +568,8 @@ mod tests {
         assert_eq!(sessions[3].key, a);
         assert_eq!(sessions[3].preview.as_deref(), Some("final"));
         assert_eq!(
-            latest_main_session(&sessions, Path::new("/project"), AgentKind::Codex),
-            Some(a)
+            latest(&sessions, Path::new("/project"), AgentKind::Codex),
+            Some(b)
         );
     }
 }

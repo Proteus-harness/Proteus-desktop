@@ -11,9 +11,8 @@ use gpui_kit::*;
 
 use super::{
     SLOW,
-    appearance::Appearance,
+    appearance::{Appearance, PopupOrigin},
     ease_enter,
-    reveal::{PopupOrigin, Reveal},
 };
 
 const POPUP_MARGIN: Pixels = px(12.);
@@ -318,8 +317,9 @@ pub(in crate::ui) fn popup(
             )
         });
     let surface = match frame.effect {
-        Effect::Reveal => Reveal::popup(
+        Effect::Reveal => Appearance::reveal(
             id,
+            frame.progress,
             if fixed.is_some_and(|position| position.placement == Some(Placement::Top)) {
                 PopupOrigin::Bottom
             } else {
@@ -327,9 +327,8 @@ pub(in crate::ui) fn popup(
             },
             surface.into_any_element(),
         )
-        .with_progress(frame.progress)
         .into_any_element(),
-        Effect::Float => Appearance::popup(
+        Effect::Float => Appearance::floating(
             id,
             frame.progress,
             surface,

@@ -1,5 +1,5 @@
 //! Codex history keeps only a bounded window. Cursor metadata contains no text.
-use super::super::history::Direction;
+use super::super::row_layout::Direction;
 use super::*;
 use crate::transcript::Entry;
 
@@ -27,9 +27,7 @@ impl Chat {
         }
         let incoming = match event {
             Event::ItemUpsert(item) => Some((&item.turn_id, &item.id)),
-            Event::TextDelta { id, turn_id, .. }
-            | Event::ReasoningDelta { id, turn_id, .. }
-            | Event::ToolOutputDelta { id, turn_id, .. } => Some((turn_id, id)),
+            Event::Delta(delta) => Some((&delta.turn_id, &delta.id)),
             _ => None,
         };
         if incoming.is_none_or(|(turn, id)| self.session.transcript.external_contains(turn, id)) {

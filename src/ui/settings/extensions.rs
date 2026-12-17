@@ -211,8 +211,8 @@ impl SettingsView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.catalogs.operation = None;
-                if result.is_ok() && applied && this.page == PageId::Extension(id) {
-                    this.set_page(PageId::Extensions, cx);
+                if result.is_ok() && applied {
+                    this.forget_extension_tab(&id, cx);
                 }
                 this.extension_notice = Some(match result {
                     Ok(_) => Feedback {

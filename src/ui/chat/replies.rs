@@ -7,9 +7,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::*;
 
-use super::Chat;
+use super::{Chat, row_id};
 use crate::declarative::protocol::Content;
 use crate::transcript::{Entry, Role};
 use crate::ui::extensions::{Host, content};
@@ -25,6 +26,18 @@ pub(super) struct Replies {
 pub(super) enum Part {
     Plain(Arc<str>),
     Content(Entity<content::ContentView>),
+}
+
+impl Part {
+    pub(super) fn element(self, key: u64) -> AnyElement {
+        match self {
+            Self::Content(view) => view.into_any_element(),
+            Self::Plain(text) => {
+                SelectableText::new(row_id("plain-reply", key), SharedString::from(text))
+                    .into_any_element()
+            }
+        }
+    }
 }
 
 const PLAIN: &str = "text/plain";

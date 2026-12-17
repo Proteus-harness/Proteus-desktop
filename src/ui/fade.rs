@@ -104,11 +104,11 @@ impl RenderOnce for Caption {
                 .try_global::<crate::ui::prefs::WindowVisualPreferences>()
                 .map(|prefs| prefs.value.hints)
                 .unwrap_or_default();
-            crate::ui::kit::caption_hint_content(
+            crate::ui::tip::TooltipContent::filtered(
                 hints,
-                &text,
-                clipped.get(),
+                Some((&text, clipped.get())),
                 self.description.as_deref(),
+                None,
                 self.context.as_deref(),
             )
         };

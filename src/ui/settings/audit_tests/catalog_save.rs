@@ -82,7 +82,11 @@ fn delayed_catalog_install_and_remove_preserve_late_edits_through_next_save() {
                 tools_enabled: view.draft.tools.iter().cloned().collect(),
                 ..snapshot("initial")
             };
-            view.accept_save(saved, view.edit_revision);
+            view.accept_save(
+                saved,
+                view.edit_revision,
+                ProfileChange::Save(&Draft::default()),
+            );
             assert!(!view.dirty());
             assert_eq!(
                 view.baseline
@@ -219,15 +223,16 @@ fn catalog_removal_rebinds_retained_mcp_editor_and_reports_raw_overlap() {
                 before: view.baseline.addons.clone(),
                 replacement: None,
             };
-            view.open.insert(super::super::spot::mcp("keep"));
+            let removed = view.mcp_rows.at(0);
+            view.open.insert(view.mcp_rows.at(1).key());
             view.prepare_mcp_forms(window, cx);
             let super::super::editors::TextInput::Line(input) =
-                view.editors.mcp[&1].inputs[&McpText::TimeoutMs].clone()
+                view.editors.mcp[&view.mcp_rows.at(1)].inputs[&McpText::TimeoutMs].clone()
             else {
                 panic!("single line timeout");
             };
             input.update(cx, |state, cx| state.set_value("invalid-ms", window, cx));
-            view.mcp_text_changed(1, McpText::TimeoutMs, "invalid-ms", cx);
+            view.mcp_text_changed(view.mcp_rows.at(1), McpText::TimeoutMs, "invalid-ms", cx);
             view.finish_catalog_profile_write(
                 Ok(with_addons(
                     json!({"addons":{},"mcp_servers":[{"name":"keep","command":"two"}]}),
@@ -239,13 +244,13 @@ fn catalog_removal_rebinds_retained_mcp_editor_and_reports_raw_overlap() {
                 cx,
             );
             let super::super::editors::TextInput::Line(retained) =
-                &view.editors.mcp[&0].inputs[&McpText::TimeoutMs]
+                &view.editors.mcp[&view.mcp_rows.at(0)].inputs[&McpText::TimeoutMs]
             else {
                 panic!("single line timeout");
             };
             assert_eq!(retained.entity_id(), input.entity_id());
             assert_eq!(input.read(cx).value().as_ref(), "invalid-ms");
-            assert!(!view.editors.mcp.contains_key(&1));
+            assert!(!view.editors.mcp.contains_key(&removed));
             input
         })
     });
@@ -277,18 +282,18 @@ fn catalog_removal_rebinds_retained_mcp_editor_and_reports_raw_overlap() {
         assert!(view.baseline.addons.mcp_servers.is_empty());
         assert_eq!(view.draft.addons.mcp_servers.len(), 1);
         assert!(
-            view.catalog_conflict
+            view.profile_conflict
                 .as_ref()
                 .is_some_and(|text| text.contains("Конфликт: MCP keep"))
         );
         view.update_draft(cx, |draft| draft.set_tool("unrelated", true));
         assert!(
-            view.catalog_conflict.is_some(),
+            view.profile_conflict.is_some(),
             "unrelated edits must not dismiss the conflict"
         );
         assert!(view.dirty());
         view.discard(cx);
-        assert!(view.catalog_conflict.is_none());
+        assert!(view.profile_conflict.is_none());
     });
 }
 
@@ -309,26 +314,26 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
                     replacement: None,
                 };
                 view.catalogs.operation = Some(Operation::Global);
-                for name in ["a", "b"] {
-                    view.open.insert(super::super::spot::mcp(name));
+                for ix in [1, 2] {
+                    view.open.insert(view.mcp_rows.at(ix).key());
                 }
                 view.prepare_mcp_forms(window, cx);
                 let super::super::editors::TextInput::Line(name) =
-                    view.editors.mcp[&2].inputs[&McpText::Name].clone()
+                    view.editors.mcp[&view.mcp_rows.at(2)].inputs[&McpText::Name].clone()
                 else {
                     panic!("line name");
                 };
                 name.update(cx, |state, cx| state.set_value("a", window, cx));
-                view.mcp_text_changed(2, McpText::Name, "a", cx);
+                view.mcp_text_changed(view.mcp_rows.at(2), McpText::Name, "a", cx);
                 let mut inputs = Vec::new();
                 for (ix, raw) in [(1, "first-invalid"), (2, "second-invalid")] {
                     let super::super::editors::TextInput::Line(input) =
-                        view.editors.mcp[&ix].inputs[&McpText::TimeoutMs].clone()
+                        view.editors.mcp[&view.mcp_rows.at(ix)].inputs[&McpText::TimeoutMs].clone()
                     else {
                         panic!("line timeout");
                     };
                     input.update(cx, |state, cx| state.set_value(raw, window, cx));
-                    view.mcp_text_changed(ix, McpText::TimeoutMs, raw, cx);
+                    view.mcp_text_changed(view.mcp_rows.at(ix), McpText::TimeoutMs, raw, cx);
                     inputs.push(input);
                 }
                 // Both parsed rows are now identical, but their input buffers
@@ -355,7 +360,7 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
                 let start = if remove_other { 0 } else { 1 };
                 assert_eq!(view.editors.mcp.len(), 2);
                 for (offset, input) in inputs.iter().enumerate() {
-                    let form = &view.editors.mcp[&(start + offset)];
+                    let form = &view.editors.mcp[&view.mcp_rows.at(start + offset)];
                     let super::super::editors::TextInput::Line(retained) =
                         &form.inputs[&McpText::TimeoutMs]
                     else {
@@ -400,7 +405,6 @@ fn delayed_catalog_ack_keeps_duplicate_mcp_names_and_distinct_raw_editors() {
 #[::core::prelude::v1::test]
 fn removing_one_mcp_server_keeps_its_neighbors_raw_editors_and_callbacks() {
     use super::super::editors::TextInput;
-    use super::super::spot;
 
     let mut cx = context();
     let (window, view) = view(&mut cx);
@@ -409,31 +413,43 @@ fn removing_one_mcp_server_keeps_its_neighbors_raw_editors_and_callbacks() {
             view.accept(with_addons(json!({"addons":{},"mcp_servers":[
                 {"name":"head","command":"one"},
                 {"name":"drop","command":"same"}, {"name":"keep","command":"same"}]})));
-            for name in ["head", "drop", "keep"] {
-                view.open.insert(spot::mcp(name));
+            for ix in 0..3 {
+                view.open.insert(view.mcp_rows.at(ix).key());
             }
             view.prepare_mcp_forms(window, cx);
             // Equal parsed rows are reachable while editing names; their
             // retained input states are still independent.
-            view.mcp_text_changed(2, McpText::Name, "drop", cx);
+            view.mcp_text_changed(view.mcp_rows.at(2), McpText::Name, "drop", cx);
             assert_eq!(
                 view.draft.addons.mcp_servers[1],
                 view.draft.addons.mcp_servers[2]
             );
-            let TextInput::Line(head) = view.editors.mcp[&0].inputs[&McpText::TimeoutMs].clone()
+            let TextInput::Line(head) =
+                view.editors.mcp[&view.mcp_rows.at(0)].inputs[&McpText::TimeoutMs].clone()
             else {
                 panic!("line timeout");
             };
-            let TextInput::Line(input) = view.editors.mcp[&2].inputs[&McpText::TimeoutMs].clone()
+            let TextInput::Line(input) =
+                view.editors.mcp[&view.mcp_rows.at(2)].inputs[&McpText::TimeoutMs].clone()
             else {
                 panic!("line timeout");
             };
             input.update(cx, |state, cx| state.set_value("invalid-ms", window, cx));
-            view.mcp_text_changed(2, McpText::TimeoutMs, "invalid-ms", cx);
-            view.remove_mcp_server(1, cx);
+            view.mcp_text_changed(view.mcp_rows.at(2), McpText::TimeoutMs, "invalid-ms", cx);
+            let removed = view.mcp_rows.at(1);
+            let retained = view.mcp_rows.at(2);
+            view.open.insert(retained.advanced());
+            view.remove_mcp_server(removed, cx);
+            assert!(!view.open.contains(&removed.key()));
+            assert!(view.open.contains(&retained.key()));
+            assert!(view.open.contains(&retained.advanced()));
+            // An input queued for the deleted row cannot write its neighbour.
+            view.mcp_text_changed(removed, McpText::Name, "lost-owner", cx);
+            assert_eq!(view.draft.addons.mcp_servers[1].name, "drop");
             assert_eq!(view.editors.mcp.len(), 2);
             for (ix, expected) in [(0, &head), (1, &input)] {
-                let TextInput::Line(actual) = &view.editors.mcp[&ix].inputs[&McpText::TimeoutMs]
+                let TextInput::Line(actual) =
+                    &view.editors.mcp[&view.mcp_rows.at(ix)].inputs[&McpText::TimeoutMs]
                 else {
                     panic!("line timeout");
                 };
@@ -441,7 +457,7 @@ fn removing_one_mcp_server_keeps_its_neighbors_raw_editors_and_callbacks() {
             }
             assert_eq!(input.read(cx).value().as_ref(), "invalid-ms");
             assert!(
-                view.editors.mcp[&1]
+                view.editors.mcp[&view.mcp_rows.at(1)]
                     .errors
                     .contains_key(&McpText::TimeoutMs)
             );

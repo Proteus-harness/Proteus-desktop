@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use subscriptions::Subscriptions;
-pub use types::{CatalogEvent, Event, Item, ItemKind, Model, Page, Summary};
+pub use types::{CatalogEvent, Delta, DeltaKind, Event, Item, ItemKind, Model, Page, Summary};
 
 #[derive(Clone)]
 pub struct CodexService {

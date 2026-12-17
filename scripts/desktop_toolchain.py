@@ -7,6 +7,9 @@ import tomllib
 
 def cargo_option(arg):
     """Split a Cargo switch; None means no attached operand, unlike `-p=`."""
+    # Only plain -j takes attached jobs here; do not widen the runner's flag clusters.
+    if arg.startswith("-j"):
+        return "--jobs", arg[2:].removeprefix("=") if len(arg) > 2 else None
     # Only strip flags without operands: -vvFfoo selects a feature, -pFoo a package.
     if arg.startswith("-"):
         cluster = arg[1:].lstrip("qrv")

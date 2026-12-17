@@ -20,11 +20,7 @@ use serde_json::Value;
 
 use super::{SettingsView, widgets::hashed_id};
 use crate::ui::kit::ButtonLabel as _;
-use crate::{
-    catalog::connections,
-    settings::catalog::PageId,
-    ui::{kit, prefs},
-};
+use crate::{catalog::connections, settings::catalog::PageId, ui::kit};
 
 #[derive(Clone)]
 struct Connection {
@@ -50,8 +46,15 @@ impl Drop for Entry {
 #[derive(Default)]
 pub(super) struct State {
     revision: Option<u64>,
+    checked: std::collections::HashSet<String>,
     generation: u64,
     entries: HashMap<String, Entry>,
+}
+
+impl State {
+    pub(super) fn invalidate_discovery(&mut self) {
+        self.revision = None;
+    }
 }
 
 impl Drop for State {
@@ -64,11 +67,22 @@ impl Drop for State {
 
 impl SettingsView {
     pub(super) fn prepare_provider_auth(&mut self, cx: &mut Context<Self>) {
-        if self.page != PageId::Providers
-            || self.provider_auth.revision == Some(self.profile_revision)
-        {
+        if self.page != PageId::Providers {
             return;
         }
+        if self.provider_auth.revision != Some(self.profile_revision) {
+            self.provider_auth.entries.clear();
+            self.provider_auth.checked.clear();
+            self.provider_auth.revision = Some(self.profile_revision);
+            self.provider_auth.generation = self.provider_auth.generation.wrapping_add(1);
+        }
+        let Some(provider) = self.selected_provider() else {
+            return;
+        };
+        if self.provider_auth.checked.contains(provider) {
+            return;
+        }
+        let provider = provider.to_owned();
         let Some(profile) = &self.context.profile else {
             return;
         };
@@ -85,19 +99,15 @@ impl SettingsView {
         let Some(snapshot) = self.snapshot().cloned() else {
             return;
         };
-        for entry in self.provider_auth.entries.values() {
-            entry.cancel.store(true, Ordering::Release);
-        }
-        self.provider_auth.entries.clear();
-        self.provider_auth.revision = Some(self.profile_revision);
-        self.provider_auth.generation = self.provider_auth.generation.wrapping_add(1);
+        let Some(discovery) = self.provider_templates.discovery.clone() else {
+            return;
+        };
+        self.provider_auth.checked.insert(provider.clone());
         let generation = self.provider_auth.generation;
-        let installed = prefs::current(cx).catalogs.installed.clone();
         cx.spawn(async move |this, cx| {
             let entries = cx
                 .background_executor()
                 .spawn(async move {
-                    let discovery = connections::discover(&installed);
                     let mut result = HashMap::new();
                     for plugin in &snapshot.plugins {
                         let Some(program) = resolve_program(&plugin.command) else {
@@ -106,7 +116,7 @@ impl SettingsView {
                         for export in plugin
                             .exports
                             .iter()
-                            .filter(|export| export.slot == "model")
+                            .filter(|export| export.slot == "model" && export.id == provider)
                         {
                             let config = snapshot
                                 .module_config
@@ -162,7 +172,7 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.provider_auth.generation == generation {
-                    this.provider_auth.entries = entries;
+                    this.provider_auth.entries.extend(entries);
                     cx.notify();
                 }
             });

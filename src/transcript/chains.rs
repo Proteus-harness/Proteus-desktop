@@ -26,7 +26,7 @@ fn can_join_run(entry: &Entry) -> bool {
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
     match tool_group(entries, ix)? {
         ToolGroup::Folded(rows) => Some(rows),
-        ToolGroup::Unfolded(_) => None,
+        ToolGroup::Unfolded(_) | ToolGroup::Tail(..) => None,
     }
 }
 
@@ -34,6 +34,8 @@ pub(crate) enum ToolGroup {
     Folded(Range<usize>),
     /// Every row in this part of the candidate span stays independent.
     Unfolded(Range<usize>),
+    /// Visible reasoning and the start of the fold whose activity it shares.
+    Tail(Range<usize>, usize),
 }
 
 pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
@@ -49,7 +51,7 @@ pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
             } else if run.contains(&ix) {
                 ToolGroup::Folded(run)
             } else {
-                ToolGroup::Unfolded(end..span.end)
+                ToolGroup::Tail(end..span.end, start)
             });
         }
         if entry.streaming {
@@ -232,7 +234,7 @@ mod tests {
         rows[1] = entry(1, true);
         rows[2].streaming = true;
         assert!(matches!(tool_group(&rows, 0), Some(ToolGroup::Folded(rows)) if rows == (0..2)));
-        assert!(matches!(tool_group(&rows, 3), Some(ToolGroup::Unfolded(rows)) if rows == (2..4)));
+        assert!(matches!(tool_group(&rows, 3), Some(ToolGroup::Tail(rows, 0)) if rows == (2..4)));
     }
 
     #[test]

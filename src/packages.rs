@@ -2,8 +2,8 @@
 //! imports. No manifest semantics here: each consumer validates its format.
 
 use std::{
-    collections::BTreeMap,
-    io::{Cursor, Read},
+    collections::{BTreeMap, btree_map::Entry},
+    io::{BufReader, Read, Seek},
     path::{Component, Path, PathBuf},
 };
 
@@ -18,26 +18,107 @@ struct File {
 }
 pub struct Contents(BTreeMap<PathBuf, File>);
 
-impl Contents {
-    pub fn zip(path: &Path) -> Result<Self> {
+#[derive(Default)]
+struct PackageReader {
+    files: BTreeMap<PathBuf, File>,
+    bytes: u64,
+}
+
+impl PackageReader {
+    /// The same budget applies to archives, local folders and bundled workers.
+    /// Bound the read too: a local file can change after we inspect its metadata.
+    fn add(
+        &mut self,
+        path: PathBuf,
+        mode: Option<u32>,
+        size: u64,
+        source: impl Read,
+    ) -> Result<()> {
         ensure!(
-            std::fs::metadata(path)?.len() <= 64 * 1024 * 1024,
-            "ZIP превышает 64 МиБ"
+            self.files.len() < MAX_FILES && size <= MAX_BYTES - self.bytes,
+            "Слишком большой пакет: не более {MAX_FILES} файлов и 128 МиБ"
         );
-        Self::zip_bytes(&std::fs::read(path)?)
+        let Entry::Vacant(slot) = self.files.entry(path) else {
+            bail!("Повтор пути файла в пакете");
+        };
+        // Reserve only after checking the shared budget; do not round a
+        // decompressed worker up to the next power of two.
+        let mut content = Vec::new();
+        content.try_reserve_exact(size as usize)?;
+        source.take(size + 1).read_to_end(&mut content)?;
+        ensure!(
+            content.len() as u64 == size,
+            "Неверный размер файла: {}",
+            slot.key().display()
+        );
+        slot.insert(File { content, mode });
+        self.bytes += size;
+        Ok(())
     }
 
+    fn local(&mut self, relative: PathBuf, path: &Path, metadata: std::fs::Metadata) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        self.add(
+            relative,
+            Some(metadata.permissions().mode()),
+            metadata.len(),
+            std::fs::File::open(path)?,
+        )
+    }
+
+    fn collect(&mut self, root: &Path, parent: &Path) -> Result<()> {
+        for entry in std::fs::read_dir(root.join(parent))? {
+            let entry = entry?;
+            ensure!(
+                entry.file_name() != ".git",
+                "Метаданные .git не входят в пакет"
+            );
+            let relative = parent.join(entry.file_name());
+            let metadata = std::fs::symlink_metadata(entry.path())?;
+            ensure!(
+                !metadata.is_symlink(),
+                "Ссылки в пакетах не поддерживаются: {}",
+                relative.display()
+            );
+            if metadata.is_dir() {
+                self.collect(root, &relative)?;
+                continue;
+            }
+            ensure!(metadata.is_file(), "Ожидался обычный файл");
+            self.local(relative, &entry.path(), metadata)?;
+        }
+        Ok(())
+    }
+}
+
+impl Contents {
+    pub fn zip(path: &Path) -> Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let before = file.metadata()?;
+        ensure!(before.len() <= 64 * 1024 * 1024, "ZIP превышает 64 МиБ");
+        let contents = Self::read_zip(BufReader::new(&file))?;
+        let after = file.metadata()?;
+        ensure!(
+            after.len() == before.len() && after.modified()? == before.modified()?,
+            "ZIP изменился во время чтения"
+        );
+        Ok(contents)
+    }
+
+    #[cfg(test)]
     pub fn zip_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut archive =
-            zip::ZipArchive::new(Cursor::new(bytes)).context("Не удалось прочитать ZIP")?;
+        Self::read_zip(std::io::Cursor::new(bytes))
+    }
+
+    fn read_zip(source: impl Read + Seek) -> Result<Self> {
+        let mut archive = zip::ZipArchive::new(source).context("Не удалось прочитать ZIP")?;
         ensure!(
             archive.len() <= MAX_FILES,
             "В ZIP больше {MAX_FILES} записей"
         );
-        let mut files = Self(BTreeMap::new());
-        let mut total = 0u64;
+        let mut contents = PackageReader::default();
         for ix in 0..archive.len() {
-            let mut entry = archive.by_index(ix)?;
+            let entry = archive.by_index(ix)?;
             let path = relative(entry.name())?;
             let mode = entry.unix_mode();
             ensure!(
@@ -47,41 +128,21 @@ impl Contents {
             if entry.is_dir() {
                 continue;
             }
-            let size = entry.size();
-            total = total.checked_add(size).context("Слишком большой ZIP")?;
-            ensure!(total <= MAX_BYTES, "Распакованный пакет превышает 128 МиБ");
-            let mut content = Vec::new();
-            entry.by_ref().take(size + 1).read_to_end(&mut content)?;
-            ensure!(content.len() as u64 == size, "Неверный размер файла в ZIP");
-            ensure!(
-                files.0.insert(path, File { content, mode }).is_none(),
-                "Повторный путь файла в ZIP"
-            );
+            contents.add(path, mode, entry.size(), entry)?;
         }
-        Ok(files)
+        Ok(Self(contents.files))
     }
 
     /// Read only one native package; never walk the bundle's other binaries.
     pub(crate) fn bundled_module(root: &Path, id: &str) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
         let binary = PathBuf::from(format!("bin/proteus-{id}-module"));
         let path = root.join(&binary);
         let metadata = std::fs::symlink_metadata(&path)?;
-        ensure!(
-            metadata.is_file() && metadata.len() <= MAX_BYTES,
-            "Неверный файл модуля"
-        );
-        let mut files = Self(BTreeMap::new());
-        files.0.insert(
-            binary,
-            File {
-                content: std::fs::read(path)?,
-                mode: Some(metadata.permissions().mode()),
-            },
-        );
-        let mut total = metadata.len();
-        files.collect(root, &Path::new("share/modules").join(id), &mut total)?;
-        Ok(files)
+        ensure!(metadata.is_file(), "Неверный файл модуля");
+        let mut contents = PackageReader::default();
+        contents.local(binary, &path, metadata)?;
+        contents.collect(root, &Path::new("share/modules").join(id))?;
+        Ok(Self(contents.files))
     }
 
     /// Stream only the selected files out of the verified archive, without
@@ -91,10 +152,9 @@ impl Contents {
         let directory = Path::new("share/modules").join(id);
         let stream = flate2::read::GzDecoder::new(reader).take(2 * 1024 * 1024 * 1024);
         let mut archive = tar::Archive::new(stream);
-        let mut files = Self(BTreeMap::new());
-        let mut total = 0u64;
+        let mut contents = PackageReader::default();
         for item in archive.entries()? {
-            let mut item = item?;
+            let item = item?;
             if item.header().entry_type().is_dir() {
                 continue;
             }
@@ -111,67 +171,20 @@ impl Contents {
                 "Ожидался обычный файл модуля"
             );
             let mode = Some(item.header().mode()?);
-            let size = item.size();
-            total = total.checked_add(size).context("Слишком большой модуль")?;
-            ensure!(
-                total <= MAX_BYTES && files.0.len() < MAX_FILES,
-                "Слишком большой пакет"
-            );
-            let mut content = Vec::new();
-            item.by_ref().take(size + 1).read_to_end(&mut content)?;
-            ensure!(content.len() as u64 == size, "Неверный размер файла");
-            ensure!(
-                files.0.insert(path, File { content, mode }).is_none(),
-                "Повтор пути модуля"
-            );
+            contents.add(path, mode, item.size(), item)?;
         }
         ensure!(
-            files.0.contains_key(&binary) && files.0.contains_key(&directory.join("module.json")),
+            contents.files.contains_key(&binary)
+                && contents.files.contains_key(&directory.join("module.json")),
             "В поставке нет модуля {id}"
         );
-        Ok(files)
+        Ok(Self(contents.files))
     }
 
     pub fn folder(path: &Path) -> Result<Self> {
-        let mut files = Self(BTreeMap::new());
-        files.collect(path, Path::new(""), &mut 0)?;
-        Ok(files)
-    }
-
-    fn collect(&mut self, root: &Path, parent: &Path, total: &mut u64) -> Result<()> {
-        for entry in std::fs::read_dir(root.join(parent))? {
-            let entry = entry?;
-            ensure!(
-                entry.file_name() != ".git",
-                "Метаданные .git не входят в пакет"
-            );
-            let relative = parent.join(entry.file_name());
-            let metadata = std::fs::symlink_metadata(entry.path())?;
-            ensure!(
-                !metadata.is_symlink(),
-                "Ссылки в пакетах не поддерживаются: {}",
-                relative.display()
-            );
-            if metadata.is_dir() {
-                self.collect(root, &relative, total)?;
-                continue;
-            }
-            ensure!(metadata.is_file(), "Ожидался обычный файл");
-            *total += metadata.len();
-            ensure!(
-                *total <= MAX_BYTES && self.0.len() < MAX_FILES,
-                "Слишком большой пакет"
-            );
-            use std::os::unix::fs::PermissionsExt;
-            self.0.insert(
-                relative,
-                File {
-                    content: std::fs::read(entry.path())?,
-                    mode: Some(metadata.permissions().mode()),
-                },
-            );
-        }
-        Ok(())
+        let mut contents = PackageReader::default();
+        contents.collect(path, Path::new(""))?;
+        Ok(Self(contents.files))
     }
 
     pub fn text(&self, name: &str) -> Result<&str> {
@@ -294,5 +307,18 @@ pub fn publish(temporary: &Path, destination: &Path, replace: bool) -> Result<()
     if exists {
         let _ = std::fs::remove_dir_all(backup);
     }
+    Ok(())
+}
+
+#[test]
+fn changed_package_entry_is_bounded_and_not_committed() -> Result<()> {
+    let mut reader = PackageReader::default();
+    let mut grown = std::io::Cursor::new(b"abcdef");
+    assert!(reader.add("file".into(), None, 3, &mut grown).is_err());
+    assert_eq!(grown.position(), 4);
+    assert!(reader.add("file".into(), None, 3, &b"ab"[..]).is_err());
+    reader.add("file".into(), None, 3, &b"abc"[..])?;
+    assert_eq!(reader.bytes, 3);
+    assert_eq!(reader.files[Path::new("file")].content, b"abc");
     Ok(())
 }

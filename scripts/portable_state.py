@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 import package_record
+from portable_modules import verify_hooks
 from runtime_paths import (binary_paths, desktop_compatibility, extension_manifests, validate_command, validate_extension_protocol,
                            verify_feature_requirements, verify_installed_extension_id)
 from storage_compatibility import verify_storage
@@ -14,8 +15,9 @@ from component_names import (COMPONENTS, DESKTOP_ENTRYPOINTS, HOOK_LAUNCHERS, OP
                              TUI_AUDIO_LICENSE, TUI_BINARY, primary_license_files)
 
 # Owned Cargo executables; unlike module workers they have no package manifest.
-COMPONENT_BINARIES = {"core": "proteus", "desktop": "proteus-native"}
-READY_EXECUTABLES = (*(f"bin/{name}" for name in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
+COMPONENT_BINARIES = {"core": ("proteus", TUI_BINARY), "desktop": ("proteus-native",)}
+# Only the primary executables are required for legacy bases without a TUI.
+READY_EXECUTABLES = (*(f"bin/{outputs[0]}" for outputs in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
 
 
 def verify_tui_files(base, record):
@@ -43,8 +45,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
     """
     try:
         record = package_record.read(base)
-        required = (*READY_EXECUTABLES, "share/system_proxy.py")
-        if any(not (base / name).is_file() for name in required):
+        if any(not (base / name).is_file() for name in READY_EXECUTABLES):
             raise ValueError("missing runtime or launcher")
         for name in READY_EXECUTABLES:
             if not os.access(base / name, os.X_OK):
@@ -116,12 +117,17 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
             desktop_update=desktop_update,
         )
     if verify_compatibility or retain_desktop:
-        # Keep repair possible, but do not build unrelated components when
-        # their retained launcher is already missing its migration helper.
-        helper = base / "share/settings-migration.py"
-        if not helper.is_file() or helper.stat().st_size == 0:
-            raise SystemExit("Packaged Desktop requires nonempty share/settings-migration.py; "
+        # A selected Desktop replaces both helpers; a retained one needs them now.
+        from install import incomplete_desktop_helper
+        if missing := incomplete_desktop_helper(base):
+            raise SystemExit(f"Packaged Desktop requires nonempty {missing}; "
                              "include desktop in --components to restore it")
+        # Keep old launchers (including 0.2.0) without a bundled installer usable.
+        installer = base / "share/install.py"
+        if not installer.is_file() or not installer.stat().st_size:
+            if b"--seed-profiles" in (base / "proteus-native").read_bytes():
+                raise SystemExit("Packaged Desktop requires nonempty share/install.py; "
+                                 "include desktop in --components to restore it")
     if verify_compatibility:
         _verify_extensions(
             record, extension_specs,
@@ -131,6 +137,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
         for path, spec in extension_specs:
             verify_installed_extension_id(path, spec.get("id"))
     if verify_compatibility:
+        verify_hooks(base)
         verify_storage(base, module_exports)
     return record
 
@@ -193,13 +200,13 @@ def read_bundled_module(path):
     return spec, program
 
 
-def clear_modules(stage):
-    root = stage / "share/modules"
-    optional = root / "opencode-runtime"
+def module_replacements(stage, manifests):
+    """Describe exactly what a Modules-first rebuild will retire."""
+    optional = stage / "share/modules/opencode-runtime"
     runtime_present = (stage / OPENCODE_WORKER).is_file() and (stage / OPENCODE_LAUNCHER).is_file()
     preserved = None
     retired_programs = set()
-    for path in root.glob("*/module.json"):
+    for path in manifests:
         _, program = read_bundled_module(path)
         if runtime_present and path.parent == optional and program == OPENCODE_LAUNCHER:
             preserved = optional
@@ -208,6 +215,12 @@ def clear_modules(stage):
     # A retired manifest can share its executable with the retained runtime.
     if preserved is not None:
         retired_programs.discard(OPENCODE_LAUNCHER)
+    return preserved, retired_programs
+
+
+def clear_modules(stage):
+    root = stage / "share/modules"
+    preserved, retired_programs = module_replacements(stage, root.glob("*/module.json"))
     for program in retired_programs:
         (stage / program).unlink(missing_ok=True)
     for name in HOOK_LAUNCHERS:

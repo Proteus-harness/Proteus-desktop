@@ -64,6 +64,8 @@ class TrackedSourcesTests(unittest.TestCase):
         self.put(self.core, f"{sdk}/worker.mjs", worker)
         self.put(self.modules, f"{adapter}/sdk-pin.json", pin)
         self.put(self.modules, f"{adapter}/inspect.mjs", b"// inert fixture")
+        self.put(self.modules, f"{adapter}/src/entry.mjs", b"// inert entry")
+        self.git(self.modules, "add", "--", f"{adapter}/src")
         fixture = "tests/fixtures/worker-wire.mjs"
         self.put(self.modules, f"{adapter}/tests/worker.test.mjs", b"// uses worker-wire")
         self.put(self.modules, fixture, b"// shared wire")
@@ -73,6 +75,7 @@ class TrackedSourcesTests(unittest.TestCase):
         self.git(self.modules, "add", "--", f"{adapter}/sdk-pin.json", f"{adapter}/inspect.mjs")
         self.git(self.modules, "add", "--", f"{adapter}/tests", "tests/fixtures")
         portable_modules.assemble(self.core, self.modules, self.stage)
+        portable_modules.verify_hooks(self.stage, required=True)
         self.assertEqual((self.stage / "share" / fixture).read_bytes(), b"// shared wire")
         self.assertFalse((self.stage / "share/tests/fixtures/unrelated.mjs").exists())
         self.assertEqual((self.stage / "share/modules/hook-process/worker.mjs").read_bytes(), worker)
@@ -82,8 +85,9 @@ class TrackedSourcesTests(unittest.TestCase):
         self.assertTrue((self.stage / "bin/proteus-hook-worker").stat().st_mode & 0o111)
 
         (self.core / sdk / "worker.mjs").write_bytes(b"pin mismatch")
+        portable_modules.assemble(self.core, self.modules, self.stage)
         with self.assertRaisesRegex(SystemExit, "Portable hook SDK pin mismatch"):
-            portable_modules.assemble(self.core, self.modules, self.stage)
+            portable_modules.verify_hooks(self.stage, required=True)
 
     def test_unmerged_index_stages_copy_the_current_worktree_file_once(self):
         name = "configs/in-progress.toml"

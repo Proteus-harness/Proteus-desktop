@@ -8,20 +8,6 @@ use proteus_contracts::app_protocol::http::SetConfigBuilderRequest;
 use proteus_contracts::domain::{BehaviorModeDefinition, PermissionMode};
 use serde_json::{Map, Value};
 
-/// Profile area touched by an edit.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Area {
-    Models,
-    Modes,
-    Mode,
-    Tools,
-    Hooks,
-    Mcp,
-    Skills,
-    Packages,
-    Slot(String),
-}
-
 /// Address of one module config value:
 /// `module_config[slot][module][keys[0]][keys[1]]…`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -203,7 +189,7 @@ impl Draft {
 
     /// Report only edits that the server can persist. Navigation and dirty
     /// checks use the same decisions as Save, without owning the payload.
-    fn edits<'a>(&'a self, baseline: &'a Draft) -> impl Iterator<Item = Edit<'a>> {
+    pub(super) fn edits<'a>(&'a self, baseline: &'a Draft) -> impl Iterator<Item = Edit<'a>> {
         let permission = if self.mode != baseline.mode {
             serde_json::from_value(Value::String(self.mode.clone())).ok()
         } else {
@@ -236,38 +222,6 @@ impl Draft {
             .chain(roles)
             .chain(selections)
             .chain(configs)
-    }
-
-    /// Profile areas that differ from `baseline`, in a stable order.
-    pub fn areas(&self, baseline: &Draft) -> Vec<Area> {
-        let mut areas = BTreeSet::new();
-        for edit in self.edits(baseline) {
-            let area = match edit {
-                Edit::Model | Edit::Models | Edit::Role(..) => Area::Models,
-                Edit::Mode(_) => Area::Mode,
-                Edit::Modes => Area::Modes,
-                Edit::Tools => Area::Tools,
-                Edit::Hooks => Area::Hooks,
-                Edit::Module(slot, _) | Edit::Config(slot, ..) => Area::Slot(slot.to_owned()),
-                Edit::Addons => {
-                    let (before, after) = (&baseline.addons, &self.addons);
-                    if before.mcp_servers != after.mcp_servers
-                        || before.addons.disabled_mcp_servers != after.addons.disabled_mcp_servers
-                    {
-                        areas.insert(Area::Mcp);
-                    }
-                    if before.addons.disabled_skills != after.addons.disabled_skills {
-                        areas.insert(Area::Skills);
-                    }
-                    if before.addons.plugins != after.addons.plugins {
-                        areas.insert(Area::Packages);
-                    }
-                    continue;
-                }
-            };
-            areas.insert(area);
-        }
-        areas.into_iter().collect()
     }
 
     /// Minimal save request: only sections that differ from `baseline`.
@@ -317,7 +271,7 @@ impl Draft {
 
 type SlotConfig = BTreeMap<String, Value>;
 
-enum Edit<'a> {
+pub(super) enum Edit<'a> {
     Module(&'a str, &'a str),
     Config(&'a str, &'a SlotConfig, Option<&'a SlotConfig>),
     Hooks,

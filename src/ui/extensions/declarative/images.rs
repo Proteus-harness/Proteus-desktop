@@ -266,7 +266,15 @@ mod tests {
         let old = Arc::downgrade(&image);
         let old_frame = image.image();
         drop(image);
-        RASTERS.with(|cache| cache.borrow_mut().reserve(cache::MAX_CACHE_PIXELS, 0));
+        let other = images.key(source, 10., 10.).unwrap();
+        RASTERS.with(|cache| {
+            assert!(
+                cache
+                    .borrow_mut()
+                    .get_or_reserve(&other, cache::MAX_CACHE_PIXELS, 0, &Arc::new(()))
+                    .is_none()
+            );
+        });
         assert!(
             old.upgrade().is_none(),
             "a view-local map must not pin an evicted bitmap"

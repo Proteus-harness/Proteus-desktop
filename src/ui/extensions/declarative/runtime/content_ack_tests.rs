@@ -81,7 +81,7 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
                     argument: None,
                     content: Some(source(7)),
                     context: host.scope(),
-                    host,
+                    pending_host: Some(host),
                     window: window.window_handle(),
                     route_generation: 0,
                     queue: ContentQueue::default(),
@@ -424,7 +424,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
                         argument: None,
                         content: None,
                         context: host.scope(),
-                        host: host.clone(),
+                        pending_host: Some(host.clone()),
                         window: window.window_handle(),
                         route_generation: 0,
                         queue: ContentQueue::default(),
@@ -449,7 +449,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
     let opt_in_signals = runtime.update(&mut cx, |runtime, cx| {
         // Model the manifest/process replacement from reload, keeping both views.
         runtime.stop(Reset::Restart, cx);
-        runtime.extension = opt_in;
+        runtime.bind_package(opt_in);
         let (process, signals) = Process::spawn(opt_in).unwrap();
         runtime.process = Some(process);
         runtime.render("panel", cx);
@@ -466,7 +466,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
 
     let downgraded_signals = runtime.update(&mut cx, |runtime, cx| {
         runtime.stop(Reset::Restart, cx);
-        runtime.extension = downgraded;
+        runtime.bind_package(downgraded);
         let (process, signals) = Process::spawn(downgraded).unwrap();
         runtime.process = Some(process);
         runtime.render("panel", cx);
@@ -518,7 +518,7 @@ fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately()
                     argument: None,
                     content: None,
                     context: host.scope(),
-                    host: host.clone(),
+                    pending_host: Some(host.clone()),
                     window: window.window_handle(),
                     route_generation: 0,
                     queue: ContentQueue::default(),
@@ -539,7 +539,7 @@ fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately()
         let new = runtime_for(&host, b, window, cx);
         assert_ne!(new.entity_id(), old.entity_id());
         assert_eq!(new.read(cx).title(), "Version B");
-        rehost_runtime(&old, &host, cx);
+        rehost_runtime(&old, &host, Some(b), cx);
         assert_eq!(runtime_of(&host, cx).unwrap().entity_id(), new.entity_id());
         old.update(cx, |runtime, cx| runtime.render("old-panel", cx));
     });

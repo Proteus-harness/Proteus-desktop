@@ -9,13 +9,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
 
+use super::SettingsView;
 use super::widgets::{
-    Fit, MenuOption, changed_dot, described, disclosure, field_row, hashed_id, nested,
-    nested_group, select_menu,
+    MenuOption, changed_dot, described, disclosure, hashed_id, nested, nested_group, select_menu_in,
 };
-use super::{SettingsView, spot};
 use crate::settings::mcp::{McpProblem, McpText, SAFETY_TITLES, mcp_text, safety_title};
-use crate::ui::kit;
+use crate::ui::kit::{self, RowFit};
 use crate::ui::kit::Hint as _;
 
 const MAIN: [McpText; 5] = [
@@ -133,12 +132,13 @@ impl SettingsView {
         problems: &[McpProblem],
         cx: &Context<Self>,
     ) -> AnyElement {
+        let row = self.mcp_rows.at(ix);
         let saved = self.draft.mcp_baseline(&self.baseline, ix);
         let text_row = |field: McpText| self.mcp_text_row(ix, field, server, saved, problems, cx);
         let mut rows: Vec<AnyElement> = MAIN.into_iter().map(&text_row).collect();
         rows.push(self.mcp_safety_row(ix, server, saved, cx));
 
-        let key = spot::mcp_advanced(&server.name);
+        let key = row.advanced();
         let changed = saved.is_some_and(|saved| {
             saved.supports_parallel_tool_calls != server.supports_parallel_tool_calls
                 || ADVANCED
@@ -146,7 +146,7 @@ impl SettingsView {
                     .any(|field| mcp_text(saved, field) != mcp_text(server, field))
         });
         let header = disclosure(
-            hashed_id("mcp-advanced", &ix),
+            hashed_id("mcp-advanced", &row),
             self.is_open(&key),
             format!("Дополнительно · {}", ADVANCED.len() + 1),
             changed,
@@ -166,14 +166,14 @@ impl SettingsView {
                 .py_2()
                 .justify_end()
                 .child(
-                    kit::button(hashed_id("mcp-remove", &ix))
+                    kit::button(hashed_id("mcp-remove", &row))
                         .icon(Lucide::Trash)
                         .faded_label("Удалить сервер")
                         .quiet(cx)
                         .xsmall()
                         .hint("Убрать сервер из профиля при сохранении", cx)
                         .on_click(
-                            cx.listener(move |this, _, _, cx| this.remove_mcp_server(ix, cx)),
+                            cx.listener(move |this, _, _, cx| this.remove_mcp_server(row, cx)),
                         ),
                 )
                 .into_any_element(),
@@ -191,14 +191,15 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let form = self.editors.mcp.get(&ix);
+        let row = self.mcp_rows.at(ix);
+        let form = self.editors.mcp.get(&row);
         let short = is_short(field);
         let fit = if field.is_multiline() {
-            Fit::Below
+            RowFit::Below
         } else if short {
-            Fit::Fixed
+            RowFit::Fixed
         } else {
-            Fit::Fill
+            RowFit::Fill
         };
         let control = self.text_control(form.and_then(|form| form.inputs.get(&field)), short, cx);
         let error = form
@@ -228,18 +229,14 @@ impl SettingsView {
         let (title, about, key) = describe_field(field);
         let changed = saved.is_some_and(|saved| mcp_text(saved, field) != mcp_text(server, field));
         let title = row_title(
-            hashed_id("mcp-field", &(ix, key)),
+            hashed_id("mcp-field", &(row, key)),
             title,
             about,
             key,
             changed,
             cx,
         );
-        self.spotted(
-            &spot::mcp_field(&server.name, key),
-            field_row(title, control, fit),
-            cx,
-        )
+        self.spotted(&row.field(key), kit::settings_row(title, control, fit), cx)
     }
 
     fn mcp_safety_row(
@@ -249,6 +246,7 @@ impl SettingsView {
         saved: Option<&ConfiguredMcpServerConfig>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let row = self.mcp_rows.at(ix);
         let options = SAFETY_TITLES
             .iter()
             .map(|(safety, title)| MenuOption {
@@ -257,32 +255,25 @@ impl SettingsView {
                 checked: *safety == server.safety,
             })
             .collect();
-        let view = cx.weak_entity();
-        let menu = select_menu(
-            hashed_id("mcp-safety", &ix),
+        let menu = select_menu_in(
+            hashed_id("mcp-safety", &row),
             safety_title(&server.safety),
             options,
-            move |safety, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.update_draft(cx, |draft| {
-                        draft.edit_mcp(ix, |server| server.safety = safety)
-                    })
-                });
-            },
+            self.draft_choice(cx, move |this, safety, _, cx| {
+                this.update_draft(cx, |draft| {
+                    draft.edit_mcp(ix, |server| server.safety = safety)
+                })
+            }),
         );
         let title = row_title(
-            hashed_id("mcp-field", &(ix, "safety")),
+            hashed_id("mcp-field", &(row, "safety")),
             SAFETY.0,
             "Класс действий инструментов сервера для политики подтверждений. Для MCP «Только чтение» и «Пишет файлы» считаются как «Запускает команды».",
             SAFETY.1,
             saved.is_some_and(|saved| saved.safety != server.safety),
             cx,
         );
-        self.spotted(
-            &spot::mcp_field(&server.name, SAFETY.1),
-            field_row(title, menu, Fit::Fixed),
-            cx,
-        )
+        self.spotted(&row.field(SAFETY.1), kit::settings_row(title, menu, RowFit::Fixed), cx)
     }
 
     fn mcp_parallel_row(
@@ -292,17 +283,21 @@ impl SettingsView {
         saved: Option<&ConfiguredMcpServerConfig>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let row = self.mcp_rows.at(ix);
         let parallel = server.supports_parallel_tool_calls;
-        let switch = kit::switch(hashed_id("mcp-parallel", &ix))
+        let switch = kit::switch(hashed_id("mcp-parallel", &row))
             .checked(parallel)
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
+                let Some(ix) = this.mcp_rows.index(row) else {
+                    return;
+                };
                 this.update_draft(cx, |draft| {
                     draft.edit_mcp(ix, |server| server.supports_parallel_tool_calls = checked)
                 });
             }));
         let title = row_title(
-            hashed_id("mcp-field", &(ix, "parallel")),
+            hashed_id("mcp-field", &(row, "parallel")),
             PARALLEL.0,
             "Модель может вызывать инструменты сервера одновременно. Инструменты с пометкой readOnlyHint параллельны и без этого.",
             PARALLEL.1,
@@ -310,8 +305,8 @@ impl SettingsView {
             cx,
         );
         self.spotted(
-            &spot::mcp_field(&server.name, PARALLEL.1),
-            field_row(title, switch, Fit::Fixed),
+            &row.field(PARALLEL.1),
+            kit::settings_row(title, switch, RowFit::Fixed),
             cx,
         )
     }

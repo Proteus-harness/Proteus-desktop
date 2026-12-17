@@ -84,12 +84,21 @@ impl Node {
         &'a self,
         visit: &mut impl FnMut(&'a Pane) -> Option<R>,
     ) -> Option<R> {
+        self.find_map_sized_pane(None, &mut |pane, _| visit(pane))
+    }
+
+    /// The size belongs to the immediate child, not to any enclosing split.
+    pub(super) fn find_map_sized_pane<'a, R>(
+        &'a self,
+        size: Option<&'a Size>,
+        visit: &mut impl FnMut(&'a Pane, Option<&'a Size>) -> Option<R>,
+    ) -> Option<R> {
         match self {
-            Node::Pane(pane) => visit(pane),
+            Node::Pane(pane) => visit(pane, size),
             Node::Split(split) => split
                 .children
                 .iter()
-                .find_map(|child| child.node.find_map_pane(visit)),
+                .find_map(|child| child.node.find_map_sized_pane(Some(&child.size), visit)),
         }
     }
 

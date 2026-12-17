@@ -129,7 +129,8 @@ impl Workspace {
 
     /// Panes placed where they are while they glide to a new arrangement.
     /// Each keeps its final size and is clipped by its moving frame, so
-    /// contents do not reflow on every frame; layout seams stay transparent.
+    /// contents do not reflow on every frame. The rectangles already leave
+    /// room between panes for the unpainted seams.
     fn render_moving_panes(
         &mut self,
         frames: &[Frame],
@@ -138,8 +139,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line = cx.theme().transparent;
-        let half = split::DIVIDER / 2.;
         let mut area = div().relative().size_full();
         for frame in frames {
             let Some(pane) = layout.pane(frame.id) else {
@@ -168,28 +167,6 @@ impl Workspace {
                     .opacity(frame.opacity)
                     .child(content),
             );
-            if rect.x > half {
-                area = area.child(
-                    div()
-                        .absolute()
-                        .left(prefs::scaled(rect.x - half))
-                        .top(prefs::scaled(rect.y))
-                        .w(px(1.))
-                        .h(prefs::scaled(rect.h))
-                        .bg(line),
-                );
-            }
-            if rect.y > half {
-                area = area.child(
-                    div()
-                        .absolute()
-                        .left(prefs::scaled(rect.x))
-                        .top(prefs::scaled(rect.y - half))
-                        .w(prefs::scaled(rect.w))
-                        .h(px(1.))
-                        .bg(line),
-                );
-            }
         }
         area.into_any_element()
     }

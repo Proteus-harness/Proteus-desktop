@@ -20,6 +20,7 @@ HEADLESS_PACKAGES = {
 }
 # These take a value but do not select packages, targets or tests.
 BUILD_OUTPUT_OPTIONS = {"--target-dir", "--profile", "--color", "--message-format"}
+VALUE_OPTIONS = BUILD_OUTPUT_OPTIONS | {"--jobs", "--package", "--test"}
 
 
 # These flags take no value and do not change which packages or tests Cargo runs.
@@ -30,20 +31,7 @@ CARGO_BUILD_FLAGS = frozenset({
 HEADLESS_FLAGS = {"--lib", "--doc", "--no-run", "--no-fail-fast"}
 
 
-def neutral_build_option(arg, remaining):
-    """Consume only options whose value cannot change the selected Cargo tests."""
-    option, separator, value = arg.partition("=")
-    if option in BUILD_OUTPUT_OPTIONS:
-        if not separator:
-            value = next(remaining, "")
-        return bool(value) and not value.startswith("-")
-    if option in ("-j", "--jobs"):
-        if not separator:
-            value = next(remaining, "")
-    elif arg.startswith("-j"):
-        value = arg[2:]
-    else:
-        return False
+def valid_jobs(value):
     if value == "default":
         return True
     digits = value[1:] if value.startswith(("+", "-")) else value
@@ -60,14 +48,18 @@ def cargo_plan(args, *, wire=False):
     package_selected = integration = filtered = False
     arguments = iter(args)
     for arg in arguments:
-        if arg in CARGO_BUILD_FLAGS or neutral_build_option(arg, arguments):
+        if arg in CARGO_BUILD_FLAGS:
+            continue
+        option, value = cargo_option(arg)
+        if option in VALUE_OPTIONS and value is None:
+            value = next(arguments, "")
+        if option in BUILD_OUTPUT_OPTIONS and value and not value.startswith("-"):
+            continue
+        if option == "--jobs" and valid_jobs(value):
             continue
         # Any explicit scope excludes the extra wire test, but a recognized
         # package selection may still qualify for a headless check.
         wire = False
-        option, value = cargo_option(arg)
-        if option in ("--package", "--test") and value is None:
-            value = next(arguments, "")
         if option == "--package":
             if value not in HEADLESS_PACKAGES:
                 return CargoPlan()

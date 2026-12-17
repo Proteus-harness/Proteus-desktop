@@ -16,40 +16,6 @@ fn child_started() -> Event {
     }
 }
 
-fn assert_projection(left: &Transcript, right: &Transcript) {
-    assert_eq!(left.entries().len(), right.entries().len());
-    for (left, right) in left.entries().iter().zip(right.entries()) {
-        assert_eq!(
-            (
-                left.key,
-                left.message_id,
-                left.role,
-                left.text.as_ref(),
-                &left.images,
-                left.streaming,
-                left.time,
-            ),
-            (
-                right.key,
-                right.message_id,
-                right.role,
-                right.text.as_ref(),
-                &right.images,
-                right.streaming,
-                right.time,
-            ),
-        );
-        assert_eq!(
-            serde_json::to_value(left.tool.as_deref()).unwrap(),
-            serde_json::to_value(right.tool.as_deref()).unwrap(),
-        );
-        assert_eq!(
-            serde_json::to_value(left.subagent.as_deref()).unwrap(),
-            serde_json::to_value(right.subagent.as_deref()).unwrap(),
-        );
-    }
-}
-
 fn tool(transcript: &Transcript, nested: bool) -> &AppTranscriptTool {
     if nested {
         &transcript.entries()[0].subagent.as_ref().unwrap().tools[0]
@@ -59,7 +25,7 @@ fn tool(transcript: &Transcript, nested: bool) -> &AppTranscriptTool {
 }
 
 #[test]
-fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
+fn owned_calls_keep_routing_and_arbitrary_arguments() {
     for args in [
         Value::Null,
         json!(false),
@@ -68,9 +34,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
         json!([null, "escaped\"\n🦀", {"nested": [1, 2]}]),
         json!({"body": "content\n🦀".repeat(16_384), "enabled": true}),
     ] {
-        let mut borrowed = Transcript::default();
         let mut owned = Transcript::default();
-        borrowed.set_root_thread(Some(ROOT));
         owned.set_root_thread(Some(ROOT));
         let call = |id, name| {
             ToolCall::new(id, name, args.clone())
@@ -170,9 +134,7 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
                 Change::Updated(2),
             ),
         ] {
-            assert_eq!(borrowed.apply_runtime(thread, &event), expected);
             assert_eq!(owned.apply_runtime_owned(thread, event), expected);
-            assert_projection(&borrowed, &owned);
         }
         assert!(!owned.entries()[0].streaming);
         let child = owned.entries()[2].subagent.as_ref().unwrap();
@@ -181,6 +143,9 @@ fn owned_calls_match_borrowed_projection_for_routing_and_arbitrary_arguments() {
         assert_eq!(child.tools[1].effective_args.as_ref(), Some(&args));
         let root_tool = owned.entries()[1].tool.as_deref().unwrap();
         assert_eq!(root_tool.name, "root");
+        assert_eq!(root_tool.args, args);
+        assert_eq!(child.tools[0].args, args);
+        assert_eq!(child.tools[1].args, args);
         assert_eq!(root_tool.effective_args.as_ref(), Some(&args));
         assert_eq!(owned.entries().len(), 3);
     }

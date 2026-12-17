@@ -10,8 +10,9 @@ use gpui_kit::*;
 
 use super::widgets::changed_dot;
 use super::{LoadState, SettingsView};
-use crate::settings::catalog::{PageId, area_labels, page_text};
-use crate::ui::extensions;
+use crate::declarative::manifest::Installed;
+use crate::settings::catalog::{PageId, changed_pages, page_labels, page_text};
+use crate::ui::extensions::SettingsSurface;
 use crate::ui::fade::{caption, faded};
 use crate::ui::floor::floor;
 use crate::ui::kit;
@@ -20,7 +21,20 @@ use crate::ui::motion::{Spinner, late_in, switch_in};
 use crate::ui::prefs;
 
 impl SettingsView {
-    pub(super) fn render_frame(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn frame_key(&self) -> String {
+        match self.page {
+            PageId::Providers if self.creating_provider() => "Providers:new".to_owned(),
+            PageId::Providers => format!("Providers:{:?}", self.selected_provider()),
+            _ => format!("{:?}", self.page),
+        }
+    }
+
+    pub(super) fn render_frame(
+        &self,
+        extension: Option<&'static Installed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.page.is_agent() {
             match &self.state {
                 LoadState::Unavailable => {
@@ -83,10 +97,8 @@ impl SettingsView {
             }
         }
         if let PageId::Extension(id) = &self.page
-            && extensions::is_enabled(id, cx)
-            && extensions::find(id)
-                .is_some_and(|entry| !crate::ui::extensions::page_embedded(entry))
-            && let Some((_, page)) = &self.extension_view
+            && let Some((SettingsSurface::FullPage, owner, page)) = &self.extension_view
+            && *owner == id
         {
             return self
                 .page_keys(
@@ -94,13 +106,20 @@ impl SettingsView {
                         .size_full()
                         .min_w_0()
                         .min_h_0()
-                        .items_center()
-                        .px(page_gutter())
-                        .pt_8()
-                        .pb_10()
+                        .children(self.render_tabs(cx))
                         // The extension owns its scroll container; constrain
                         // the page without adding a second scrolling surface.
-                        .child(page_column(cx).h_full().min_h_0().child(page.view.clone())),
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .items_center()
+                                .px(page_gutter())
+                                .pt_8()
+                                .pb_10()
+                                .child(page_column(cx).h_full().min_h_0().child(page.clone())),
+                        ),
                 )
                 .into_any_element();
         }
@@ -128,13 +147,10 @@ impl SettingsView {
             PageId::Shortcuts => self.shortcuts_page(cx),
             PageId::Phone => self.phone_page(cx),
             PageId::Extensions => self.extensions_page(cx),
-            PageId::Extension(id) => self.extension_page(id, cx),
+            PageId::Extension(id) => self.extension_page(id, extension, cx),
         };
-        let (entry, switch) = match &self.page {
-            PageId::Extension(id) => (extensions::find(id), self.extension_switch(id, cx)),
-            _ => (None, None),
-        };
-        let (title, description) = entry.map_or_else(
+        let switch = extension.map(|entry| self.extension_switch(entry, cx));
+        let (title, description) = extension.map_or_else(
             || page_text(snapshot, &self.page),
             |entry| {
                 (
@@ -143,7 +159,9 @@ impl SettingsView {
                 )
             },
         );
-        let key = format!("{:?}", self.page);
+        // Each connection is its own page for animation and scroll layout,
+        // even though all of them share the same sidebar destination.
+        let key = self.frame_key();
         let heading = caption("settings-page-title", title.to_owned())
             .description((!description.trim().is_empty()).then(|| description.to_owned()));
         let column = page_column(cx)
@@ -165,12 +183,17 @@ impl SettingsView {
                             .child(heading),
                     )
                     .children(switch.map(|switch| div().flex_none().pt_1().child(switch)))
-                    .when(self.page == PageId::Providers, |header| {
-                        header
-                            .flex_wrap()
-                            .gap_y_2()
-                            .child(self.provider_actions(cx))
-                    }),
+                    .when(
+                        self.page == PageId::Providers && self.selected_provider().is_some(),
+                        |header| {
+                            header.child(self.settings_link(
+                                "provider-models".into(),
+                                "Модели",
+                                super::spot::Destination::new(PageId::Models),
+                                cx,
+                            ))
+                        },
+                    ),
             )
             .children(
                 matches!(self.page, PageId::Providers | PageId::Models)
@@ -218,6 +241,7 @@ impl SettingsView {
             crate::ui::wheel::middle::Target::Area(handle),
         );
         self.page_keys(v_flex().size_full())
+            .children(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(scroll))
             .when(self.page.is_agent(), |frame| {
                 frame.child(self.render_save_bar(cx))
@@ -288,7 +312,7 @@ impl SettingsView {
                 feedback.text.to_string(),
                 crate::ui::theme::danger_text(theme),
             )
-        } else if let Some(conflict) = &self.catalog_conflict {
+        } else if let Some(conflict) = &self.profile_conflict {
             (conflict.to_string(), crate::ui::theme::danger_text(theme))
         } else if *errors {
             (
@@ -297,7 +321,7 @@ impl SettingsView {
             )
         } else if dirty {
             let areas = snapshot
-                .map(|snapshot| area_labels(snapshot, &self.draft.areas(&self.baseline)))
+                .map(|snapshot| page_labels(snapshot, changed_pages(&self.draft, &self.baseline)))
                 .unwrap_or_default();
             (
                 format!("Не сохранено: {}", areas.join(", ")),

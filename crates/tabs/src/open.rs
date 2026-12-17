@@ -5,13 +5,6 @@ use super::is_chat;
 use super::layout::TabLayout;
 use super::tree::{Edge, PaneId};
 
-/// Where [`TabLayout::open`] puts a new chat or document.
-enum Target {
-    Pane(PaneId),
-    /// A new pane to the right of this one.
-    Split(PaneId),
-}
-
 impl TabLayout {
     /// Shows `id` where it is open, or opens it. An empty pane takes it
     /// first. A chat joins the chat in view; a document avoids covering a
@@ -23,17 +16,6 @@ impl TabLayout {
             return;
         }
         self.open_new(id, false, can_split);
-    }
-
-    /// Place a known-absent tab directly in its final pin group.
-    pub(super) fn open_new(&mut self, id: &str, pinned: bool, can_split: impl Fn(PaneId) -> bool) {
-        match self.open_target(id, can_split) {
-            Target::Pane(pane) => self.put(id, pane, None, pinned),
-            Target::Split(pane) => {
-                let new = self.new_pane(id, pinned);
-                self.root.insert_beside(pane, Edge::Right, new);
-            }
-        }
     }
 
     /// Opens `id` in `pane`, chosen by the user, or shows it where it is
@@ -48,7 +30,8 @@ impl TabLayout {
         }
     }
 
-    fn open_target(&self, id: &str, can_split: impl Fn(PaneId) -> bool) -> Target {
+    /// Place a known-absent tab directly in its final pin group.
+    pub(super) fn open_new(&mut self, id: &str, pinned: bool, can_split: impl Fn(PaneId) -> bool) {
         // Empty beats matching content, then focus breaks ties within a class.
         // Keep the first pane in reading order on equal ranks.
         let opens_chat = is_chat(id);
@@ -62,19 +45,27 @@ impl TabLayout {
             }
         });
         let ((_, matches, _), base) = best.expect("layout has a pane");
-        if matches || opens_chat {
-            return Target::Pane(base);
-        }
-        // All directions query the same immutable geometry.
-        let rects = self.rects();
-        let neighbor = [Edge::Right, Edge::Left, Edge::Bottom, Edge::Top]
-            .into_iter()
-            .find_map(|edge| Self::neighbor_in(&rects, base, edge));
-        match neighbor {
-            Some(pane) => Target::Pane(pane),
-            None if can_split(base) && !self.is_locked(base) => Target::Split(base),
-            None => Target::Pane(base),
-        }
+        let pane = if matches || opens_chat {
+            base
+        } else {
+            // All directions query the same immutable geometry.
+            let neighbor = {
+                let rects = self.rects();
+                [Edge::Right, Edge::Left, Edge::Bottom, Edge::Top]
+                    .into_iter()
+                    .find_map(|edge| Self::neighbor_in(&rects, base, edge))
+            };
+            if let Some(pane) = neighbor {
+                pane
+            } else if can_split(base) && !self.is_locked(base) {
+                let new = self.new_pane(id, pinned);
+                self.root.insert_beside(base, Edge::Right, new);
+                return;
+            } else {
+                base
+            }
+        };
+        self.put(id, pane, None, pinned);
     }
 
     /// Opens `id` in place of the preview tab, or like [`Self::open`] when
@@ -98,7 +89,7 @@ impl TabLayout {
                 target.show(id);
                 self.focused = pane;
             }
-            None => self.open(id, can_split),
+            None => self.open_new(id, false, can_split),
         }
         self.preview = Some(id.to_string());
         self.sync_chat_context();

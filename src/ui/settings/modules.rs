@@ -23,13 +23,19 @@ use super::widgets::{
 };
 use crate::settings::Draft;
 use crate::settings::catalog::{
-    CONTEXT_PROVIDER_SLOT, HOOK_SLOT, PackState, PageId, TOOL_SLOT, export_selected, pack_summary,
-    page_title, slot_page, slot_title,
+    CONTEXT_PROVIDER_SLOT, HOOK_SLOT, PackState, PageId, TOOL_SLOT, export_page, export_selected,
+    pack_summary, page_title, slot_page, slot_title,
 };
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::kit::Pressable as _;
 use crate::ui::tip::Tip as _;
+
+#[derive(Default)]
+pub(super) struct Switches {
+    revision: Option<u64>,
+    enabled: std::collections::HashMap<String, bool>,
+}
 
 fn module_key(id: &str) -> String {
     format!("module:{id}")
@@ -53,6 +59,104 @@ pub(super) fn disclosure_for_spot(snapshot: &ConfigBuilderSnapshot, key: &str) -
 }
 
 impl SettingsView {
+    // Keep the builder compatible with older Core versions. Only the Modules
+    // page needs this small list; never start a second discovery pass for it.
+    pub(super) fn prepare_component_switches(&mut self, cx: &mut Context<Self>) {
+        let revision = self.profile_revision;
+        if self.page != PageId::Modules
+            || self.component_switches.revision == Some(revision)
+            || !self.snapshot().is_some_and(|s| s.writable)
+        {
+            return;
+        }
+        let Some(profile) = self.context.profile.clone() else {
+            return;
+        };
+        self.component_switches.revision = Some(revision);
+        self.component_switches.enabled.clear();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { profile.api.component_switches(&profile.dir) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.profile_revision != revision {
+                    return;
+                }
+                match result {
+                    Ok(enabled) => this.component_switches.enabled = enabled,
+                    Err(error) => this.show_feedback(
+                        format!("Переключение модулей недоступно: {error:#}"),
+                        true,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn switch_component(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        if self.has_unsaved_changes()
+            || self.reloading
+            || self.component_switches.revision != Some(self.profile_revision)
+            || self.component_switches.enabled.get(&id) != Some(&!enabled)
+        {
+            return;
+        }
+        let Some(profile) = self.context.profile.clone() else {
+            return;
+        };
+        let previous = self.baseline.clone();
+        let revision = self.edit_revision;
+        self.saving = true;
+        self.clear_feedback();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    profile
+                        .api
+                        .set_component_enabled(&profile.dir, &id, enabled)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(snapshot) => {
+                        this.accept_save(
+                            snapshot,
+                            revision,
+                            super::save::ProfileChange::Connection(&previous),
+                        );
+                        this.load_addons(cx);
+                        this.show_feedback(
+                            if enabled {
+                                "Модуль включён"
+                            } else {
+                                "Модуль отключён · настройки сохранены"
+                            },
+                            false,
+                            cx,
+                        );
+                        cx.emit(super::SettingsEvent::Saved);
+                    }
+                    Err(error) => this.show_feedback(
+                        format!("Не удалось переключить модуль: {error:#}"),
+                        true,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn modules_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(snapshot) = self.snapshot() else {
             return Vec::new();
@@ -74,6 +178,24 @@ impl SettingsView {
     fn component_card(&self, plugin: &ConfigBuilderPlugin, cx: &Context<Self>) -> AnyElement {
         let snapshot = self.snapshot().expect("modules page needs a snapshot");
         let key = module_key(&plugin.id);
+        let enabled = self.component_switches.enabled.get(&plugin.id).copied();
+        let switch = enabled.map(|on| {
+            let id = plugin.id.clone();
+            let hint = if self.dirty() {
+                "Сначала сохраните или сбросьте изменения"
+            } else if on {
+                "Отключить модуль сразу, сохранив его настройки"
+            } else {
+                "Включить модуль с прежними настройками"
+            };
+            kit::switch(hashed_id("component-switch", &id))
+                .checked(on)
+                .disabled(self.has_unsaved_changes() || self.reloading)
+                .hint(hint, cx)
+                .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                    this.switch_component(id.clone(), !on, cx)
+                }))
+        });
         let header = item_row(
             package_heading_with_icon(
                 logo::render(plugin, snapshot, cx),
@@ -88,13 +210,11 @@ impl SettingsView {
                     chip(slot_title(snapshot, slot), Tone::Muted, cx).into_any_element()
                 }),
             ),
-            [],
+            (enabled == Some(false)).then(|| chip("отключён", Tone::Muted, cx).into_any_element()),
         );
+        let disabled = plugin.exports.is_empty() && plugin.tool_packs.is_empty();
         let body = self.reveal(&key, cx, || {
             let mut rows = Vec::new();
-            if plugin.exports.is_empty() && plugin.tool_packs.is_empty() {
-                rows.push(note("Модуль не объявил exports.", cx).into_any_element());
-            }
             if !plugin.tool_packs.is_empty() {
                 rows.extend(
                     plugin
@@ -123,15 +243,25 @@ impl SettingsView {
         });
         let header = h_flex()
             .id(hashed_id("module-open", &plugin.id))
-            .w_full()
+            .flex_1()
             .min_w_0()
             .relative()
-            .group("module-surface")
-            .cursor_pointer()
-            .pressable(cx)
-            .child(kit::surface_highlight("module-surface", cx))
-            .child(header.w_full().min_w_0())
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(&key, cx)));
+            .when(!disabled, |row| {
+                row.group("module-surface")
+                    .cursor_pointer()
+                    .pressable(cx)
+                    .child(kit::surface_highlight("module-surface", cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(&key, cx)))
+            })
+            .child(header.w_full().min_w_0());
+        // The disclosure and the switch are siblings so clicks never do both.
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .pr_3()
+            .child(header)
+            .children(switch);
         card(
             [v_flex()
                 .child(self.spotted(&spot::component(&plugin.id), header, cx))
@@ -252,21 +382,25 @@ impl SettingsView {
         if let Some(label) = export_badge(snapshot, &self.draft, export) {
             trailing.push(chip(label, Tone::Success, cx).into_any_element());
         }
-        let page = slot_page(&export.slot);
-        let key = if export.slot == CONTEXT_PROVIDER_SLOT {
-            spot::export(&export.slot, &export.id)
-        } else {
-            spot::module(&export.slot, &export.id)
-        };
-        let destination = Destination::new(page.clone())
-            .open(super::slots::implementation_disclosures(&export.slot))
-            .spot(key);
-        trailing.push(self.settings_link(
-            hashed_id("open-slot", &(&export.slot, &export.id)),
-            page_title(Some(snapshot), &page),
-            destination,
-            cx,
-        ));
+        if let Some(page) = export_page(snapshot, &export.slot) {
+            let key = if export.slot == CONTEXT_PROVIDER_SLOT {
+                spot::export(&export.slot, &export.id)
+            } else {
+                spot::module(&export.slot, &export.id)
+            };
+            let mut destination = Destination::new(page.clone())
+                .open(super::slots::implementation_disclosures(&export.slot))
+                .spot(key);
+            if page == PageId::Providers {
+                destination.provider = Some(export.id.clone());
+            }
+            trailing.push(self.settings_link(
+                hashed_id("open-slot", &(&export.slot, &export.id)),
+                page_title(Some(snapshot), &page),
+                destination,
+                cx,
+            ));
+        }
         self.spotted(
             &spot::export(&export.slot, &export.id),
             export_row(export, trailing, cx),

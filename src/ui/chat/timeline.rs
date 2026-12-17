@@ -16,7 +16,8 @@ use proteus_tabs::ChatKey;
 
 use super::{
     Chat,
-    scroller::{ChatScroller, HistoryRange, ScrollTarget},
+    row_layout::{HistoryRange, ScrollTarget},
+    scroller::ChatScroller,
 };
 use crate::api::Api;
 use crate::transcript::{Entry, Role};
@@ -66,6 +67,12 @@ impl Strokes {
         self.bounds.is_empty()
             || display_marks(turns, self.bounds.len(), center).start == self.first
     }
+}
+
+enum GutterUpdate {
+    KeepMarkers,
+    ReplaceMarkers(Range<usize>),
+    RefreshSource,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -132,8 +139,12 @@ impl Timeline {
     pub(super) fn gutter(timeline: Entity<Self>) -> impl IntoElement {
         canvas(
             move |bounds, window, cx| {
-                if timeline.read(cx).sync_lights_needs_layout(cx) {
-                    timeline.update(cx, |state, cx| state.sync_viewport(cx));
+                match timeline.read(cx).gutter_update(cx) {
+                    GutterUpdate::KeepMarkers => {}
+                    GutterUpdate::ReplaceMarkers(active) => {
+                        timeline.update(cx, |state, _| *state.active.get_mut() = active);
+                    }
+                    GutterUpdate::RefreshSource => timeline.update(cx, Self::sync_viewport),
                 }
                 let mut marks = timeline.clone().into_any_element();
                 marks.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
@@ -180,9 +191,9 @@ impl Timeline {
 
     /// Apply color-only changes at paint time. Different scroll windows must
     /// still rebuild their buttons because jumps and labels use absolute rows.
-    fn sync_lights_needs_layout(&self, cx: &App) -> bool {
+    fn gutter_update(&self, cx: &App) -> GutterUpdate {
         let Some(chat) = self.chat.upgrade() else {
-            return false;
+            return GutterUpdate::KeepMarkers;
         };
         let chat = chat.read(cx);
         let scroller = self.scroller.read(cx);
@@ -193,23 +204,23 @@ impl Timeline {
             || self.session.as_ref() != Some(&chat.session.key)
             || self.index_source(chat).is_some()
         {
-            return true;
+            return GutterUpdate::RefreshSource;
         }
         let marks = self.marks();
-        if marks.len() < 2 {
-            return false;
-        }
-        let next = visible_marks(marks, offset_rows(scroller.timeline_rows(), range));
+        let Some(next) = active_in_viewport(marks, scroller, range) else {
+            return GutterUpdate::KeepMarkers;
+        };
         let mut active = self.active.borrow_mut();
-        if *active == next {
-            return false;
+        if *active != next {
+            let center = self.held_center.unwrap_or_else(|| active_center(&next));
+            if !self.strokes.covers(marks.len(), center) {
+                // The current source and viewport already supplied this
+                // range. Recenter the buttons without reading either again.
+                return GutterUpdate::ReplaceMarkers(next);
+            }
+            *active = next;
         }
-        let center = self.held_center.unwrap_or_else(|| active_center(&next));
-        if !self.strokes.covers(marks.len(), center) {
-            return true;
-        }
-        *active = next;
-        false
+        GutterUpdate::KeepMarkers
     }
 
     fn sync_viewport(&mut self, cx: &mut Context<Self>) {
@@ -233,11 +244,7 @@ impl Timeline {
             self.held_center = None;
         }
         self.height = height;
-        *self.active.get_mut() = if self.marks().len() >= 2 {
-            visible_marks(self.marks(), offset_rows(scroller.timeline_rows(), range))
-        } else {
-            0..0
-        };
+        *self.active.get_mut() = active_in_viewport(self.marks(), scroller, range).unwrap_or(0..0);
     }
 
     fn index_source<'a>(&self, chat: &'a Chat) -> Option<(&'a Api, &'a str)> {
@@ -553,6 +560,14 @@ impl TurnRows<'_> {
     }
 }
 
+fn active_in_viewport(
+    marks: TurnRows<'_>,
+    scroller: &ChatScroller,
+    range: Option<HistoryRange>,
+) -> Option<Range<usize>> {
+    (marks.len() >= 2).then(|| visible_marks(marks, offset_rows(scroller.timeline_rows(), range)))
+}
+
 fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
     if rows.is_empty() {
         return 0..0;
@@ -663,9 +678,8 @@ fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {
     let range = document_range(chat);
     let loaded =
         loaded_user_row(chat.display_transcript().entries(), row, range).map(|(local, _)| local);
-    let can_seek = range.is_some_and(|range| {
-        row < range.total && !(range.start..range.start + range.rows).contains(&row)
-    }) && chat.history.turn_cursor().is_some()
+    let can_seek = range.is_some_and(|range| row < range.total && !range.resident().contains(&row))
+        && chat.history.turn_cursor().is_some()
         && chat.api.is_some();
     chat.scroller.update(cx, |scroll, cx| {
         if let Some(local) = loaded {

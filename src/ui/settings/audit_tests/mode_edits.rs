@@ -71,7 +71,11 @@ fn view(cx: &mut ::gpui::TestAppContext) -> (&mut ::gpui::VisualTestContext, Ent
 }
 fn clean(view: &SettingsView) {
     assert!(!view.dirty());
-    assert!(view.draft.areas(&view.baseline).is_empty());
+    assert!(
+        crate::settings::catalog::changed_pages(&view.draft, &view.baseline)
+            .next()
+            .is_none()
+    );
     assert!(view.draft.changes(&view.baseline).modes.is_none());
 }
 
@@ -113,10 +117,10 @@ fn behavior_actions_keep_unknown_tags_reject_stale_edits_and_keep_explicit_empty
     let (_, view) = view(&mut cx);
     view.update(&mut cx, |view, cx| {
         view.accept(mode_snapshot(None));
-        let revision = view.tag_revision();
+        let revision = view.draft_revision();
         view.override_behavior_list("review", ModeList::Tools, false, cx);
         view.override_behavior_list("review", ModeList::Hooks, true, cx);
-        assert_eq!(view.tag_revision(), revision, "reselecting isn't an edit");
+        assert_eq!(view.draft_revision(), revision, "reselecting isn't an edit");
         let expected = vec![json!("unknown-hook")];
         assert!(view.apply_behavior_tag_edit(
             "review",
@@ -201,11 +205,16 @@ fn saved_modes_acknowledge_only_the_submitted_revision_and_next_save_uses_new_ca
     view.update(&mut cx, |view, cx| {
         view.accept(mode_snapshot(None));
         view.behavior_text_changed("review", ModeText::Title, "Submitted", cx);
+        let submitted = view.draft.clone();
         let submitted_revision = view.edit_revision;
         let mut saved = mode_snapshot(None);
         saved.modes = view.draft.modes.clone();
         view.behavior_text_changed("review", ModeText::Instructions, "newer", cx);
-        view.accept_save(saved.clone(), submitted_revision);
+        view.accept_save(
+            saved.clone(),
+            submitted_revision,
+            crate::ui::settings::save::ProfileChange::Save(&submitted),
+        );
         assert_eq!(
             view.draft.modes["review"].instructions.as_deref(),
             Some("newer")

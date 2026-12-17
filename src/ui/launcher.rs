@@ -181,7 +181,10 @@ impl Launcher {
             }
             let running = if failed { 0 } else { current.running_chats(cx) };
             if running > 0 {
-                self.confirm_switch(workspace, running, window, cx);
+                let origin = view.entity_id();
+                if view.update(cx, |view, cx| view.can_leave_settings(cx)) {
+                    self.confirm_switch(origin, workspace, running, window, cx);
+                }
                 return;
             }
         }
@@ -191,6 +194,7 @@ impl Launcher {
     /// Asks before a folder switch ends runs that are still going.
     fn confirm_switch(
         &mut self,
+        origin: EntityId,
         workspace: PathBuf,
         running: usize,
         window: &mut Window,
@@ -211,7 +215,14 @@ impl Launcher {
                 .cancel_text("Отмена")
                 .on_ok(move |_, window, cx| {
                     launcher
-                        .update(cx, |this, cx| this.replace(workspace.clone(), window, cx))
+                        .update(cx, |this, cx| {
+                            if this
+                                .ready_workspace()
+                                .is_some_and(|view| view.entity_id() == origin)
+                            {
+                                this.replace(workspace.clone(), window, cx);
+                            }
+                        })
                         .ok();
                     true
                 })
@@ -219,6 +230,13 @@ impl Launcher {
     }
 
     fn replace(&mut self, workspace: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // An editor or Save may have become active while a dialog was open.
+        // Project entry, restart and native workspace replacement share this guard.
+        if let Stage::Ready { view, .. } = &self.stage
+            && !view.update(cx, |view, cx| view.begin_navigation(cx))
+        {
+            return;
+        }
         prefs::touch_recent(&workspace, cx);
         let startup = std::mem::take(&mut self.startup);
         let options = LaunchOptions {

@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from pathlib import Path
 
 import package_record
@@ -19,7 +18,7 @@ from package_publication import publish, staged_file, update_lock
 from portable_tui import prepare_tui
 from release_archive import linux_archive_stem, normalize_member, open_archive
 from release_metadata import command, manifest, package_version, version, worktree_status
-from release_modules import split_release
+from release_modules import modules_release_version, split_release
 from sources import run_logged as run
 from release_symbols import release_symbol_files
 from sources import ROOT, checkout_path, fetch_revision, release_source_path, require_source_pin, source_checkout
@@ -60,15 +59,6 @@ def prepare():
     else:
         print("Set these exact source paths for subsequent commands:")
         print("\n".join(lines))
-
-
-def modules_release_version(root):
-    workspace = tomllib.loads((root / "Cargo.toml").read_text()).get("workspace")
-    metadata = workspace.get("metadata", {}) if isinstance(workspace, dict) else None
-    match metadata:
-        case {"proteus": {"release-version": str(value)}}:
-            return value
-    raise SystemExit("Missing or invalid Modules workspace.metadata.proteus.release-version")
 
 
 def check_sources(tag=None, *, checked_heads=None):
@@ -136,12 +126,18 @@ def gates(section="all"):
     for name, path in (("core", source["harness"]), ("modules", source["modules"]), ("desktop", ROOT)):
         if section in ("all", name):
             run(["cargo", "fmt", "--all", "--", "--check"], path)
-            if name == "desktop":
-                # The dev wrapper otherwise prefers a matching sibling checkout.
-                env = {**os.environ, SPECS["extensions"]["env"]: str(source["extensions"])}
-                run([sys.executable, "scripts/test.py", "--build-extensions"], path, env=env)
-            else:
+            if name == "modules":
                 run([sys.executable, "scripts/test.py", "full"], path)
+                continue
+            # Dev wrappers otherwise prefer sibling checkouts. Only the checked
+            # delivery sources may supply fixtures to the release gates.
+            dependency, mode = (("modules", "full") if name == "core" else ("extensions", "--build-extensions"))
+            env = {**os.environ, SPECS[dependency]["env"]: str(source[dependency])}
+            if name == "core":
+                for key in ("PROTEUS_TEST_MODULE_BINARIES", "PROTEUS_TEST_REFERENCE_MODULE",
+                            "PROTEUS_TEST_SESSION_STORAGE_MODULE"):
+                    env.pop(key, None)
+            run([sys.executable, "scripts/test.py", mode], path, env=env)
             if name == "core":
                 sdk_gate(path)
                 tui_gate(source["tui"])
@@ -160,22 +156,38 @@ def tui_gate(source):
          "-p", "opencode-tui", "--lib", "--bins"], workspace, env=env)
 
 
-def source_tar_member(member):
-    # Safe extraction keeps Git's file modes but creates directories using the local umask.
-    if member.isdir():
-        member.mode = 0o755
-    return normalize_member(member)
+def _copy_source(source, output, name, skeleton):
+    """Stream payloads; preserve the path types used to validate later links."""
+    for member in source:
+        source.members.clear()  # Git emits no hard links; bodies are read only once.
+        checked = tarfile.data_filter(member, skeleton)
+        if checked.name != name and not checked.name.startswith(name + "/"):
+            raise tarfile.FilterError(f"Unexpected Git archive path: {checked.name}")
+        if checked.isfile():
+            # A later link through file/child must still fail as it does on extraction.
+            (skeleton / checked.name).touch(exist_ok=False)
+        elif checked.isdir() or checked.issym():
+            source.extract(member, skeleton, filter="data")
+            checked.mode = 0o755 if checked.isdir() else 0o777
+        else:
+            raise tarfile.FilterError(f"Unexpected Git archive entry: {checked.name}")
+        # Regenerate PAX path/link headers under the new prefix. Do not inherit
+        # Git's global commit comment, timestamps or extended header overrides.
+        checked.pax_headers = {}
+        checked.name = f"sources/{checked.name}"
+        output.addfile(normalize_member(checked), source.extractfile(member) if checked.isfile() else None)
 
 
-def _export_source(path, name, revision, exported):
+def _export_source(path, name, revision, output):
     args = ["git", "-c", "tar.umask=0022", "archive", "--format=tar",
             f"--prefix={name}/", revision]
     print("+", " ".join(args), flush=True)
     with subprocess.Popen(args, cwd=path, stdout=subprocess.PIPE) as snapshot:
         read_error = None
         try:
-            with tarfile.open(fileobj=snapshot.stdout, mode="r|") as archive:
-                archive.extractall(exported, filter="data")
+            with (tempfile.TemporaryDirectory(prefix="proteus-release-index-") as directory,
+                  tarfile.open(fileobj=snapshot.stdout, mode="r|") as source):
+                _copy_source(source, output, name, Path(directory))
         except tarfile.ReadError as error:
             # A failing git process may have emitted an empty or partial tar.
             read_error = error
@@ -194,20 +206,13 @@ def component_roots(source):
 
 
 def source_archive(roots, destination, records):
-    """Package one validated Git export at a time, without staging all sources at once."""
-    with (tempfile.TemporaryDirectory(prefix="proteus-release-sources-") as temporary,
-          staged_file(destination, prefix=".source-archive.") as staged):
-        exported = Path(temporary)
-        with open_archive(staged) as archive:
-            archive.add(exported, arcname="sources", recursive=False, filter=source_tar_member)
-            # Match tarfile's recursive lexical order, regardless of source map order.
-            for name, path in sorted((SOURCE_NAMES[component], root) for component, root in roots.items()):
-                _export_source(path, name, records[name]["commit"], exported)
-                component = exported / name
-                archive.add(component, arcname=f"sources/{name}", filter=source_tar_member)
-                shutil.rmtree(component)
-                # Never link the next Git export to inodes from this removed tree.
-                archive.inodes.clear()
+    """Stream committed files in stable component order and Git tree order."""
+    with staged_file(destination, prefix=".source-archive.") as staged, open_archive(staged) as archive:
+        header = tarfile.TarInfo("sources")
+        header.type, header.mode = tarfile.DIRTYPE, 0o755
+        archive.addfile(header)
+        for name, path in sorted((SOURCE_NAMES[component], root) for component, root in roots.items()):
+            _export_source(path, name, records[name]["commit"], archive)
 
 
 def symbol_archive(debug_root, destination, symbols):
@@ -264,7 +269,7 @@ def assets():
         archive_digest = package_record.file_sha256(staged_archive)
         if expected_digest != archive_digest:
             raise SystemExit("Release archive differs from the successfully relocated archive")
-        split_release(staged_archive, stage, release_version)
+        split_release(staged_archive, stage, release_version, modules_source=roots["modules"])
         shutil.copyfile(Path(__file__).with_name("install.py"), stage / "install.py")
         # Export the committed sources only for a portable that passed smoke.
         source_archive(roots, stage / f"{portable.name}-{release_version}-sources.tar.gz", embedded["sources"])

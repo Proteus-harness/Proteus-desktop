@@ -512,12 +512,6 @@ impl ExtensionPreferences {
         }
     }
 
-    /// Extensions in the saved order; ids it does not mention yet follow in
-    /// catalog order.
-    pub fn ordered<'a>(&self, known: &[&'a str]) -> Vec<&'a str> {
-        ordered(&self.order, known)
-    }
-
     /// Moves an extension in front of `before` or to the end of the list.
     pub fn move_extension(&mut self, known: &[&str], id: &str, before: Option<&str>) {
         move_before(&mut self.order, known, id, before);
@@ -544,12 +538,6 @@ impl ExtensionPreferences {
         self.badges.insert(id.to_string(), place);
     }
 
-    /// Icons in the saved order; ids the order does not mention yet follow
-    /// in catalog order.
-    pub fn badges_ordered<'a>(&self, known: &[&'a str]) -> Vec<&'a str> {
-        ordered(&self.badge_order, known)
-    }
-
     /// Puts an icon into `place`, in front of `before` or at its end.
     pub fn move_badge(
         &mut self,
@@ -574,24 +562,11 @@ impl ExtensionPreferences {
     }
 }
 
-fn ordered<'a>(saved: &[String], known: &[&'a str]) -> Vec<&'a str> {
-    let mut ordered: Vec<&'a str> = saved
-        .iter()
-        .filter_map(|id| known.iter().find(|known| *known == id).copied())
-        .collect();
-    for id in known {
-        if !ordered.contains(id) {
-            ordered.push(id);
-        }
-    }
-    ordered
-}
-
 fn move_before(saved: &mut Vec<String>, known: &[&str], id: &str, before: Option<&str>) {
     if before == Some(id) || !known.contains(&id) {
         return;
     }
-    let mut items = ordered(saved, known);
+    let mut items = crate::order::saved_then_rest(saved, known.iter().copied(), |id| id, Some);
     // A saved preference drop with a stale target has always meant append.
     let before = before.filter(|target| known.contains(target));
     crate::order::move_before(&mut items, &id, before.as_ref());
@@ -1173,10 +1148,14 @@ mod tests {
         assert!(!extensions.is_pinned("plan"));
     }
 
+    fn in_saved_order<'a>(saved: &[String], known: &[&'a str]) -> Vec<&'a str> {
+        crate::order::saved_then_rest(saved, known.iter().copied(), |id| id, Some)
+    }
+
     #[test]
     fn badges_move_between_places() {
         let mut extensions = ExtensionPreferences::default();
-        assert_eq!(extensions.badges_ordered(&KNOWN), KNOWN);
+        assert_eq!(in_saved_order(&extensions.badge_order, &KNOWN), KNOWN);
         assert_eq!(
             extensions.badge_place("plan", BadgePlace::ComposerStart),
             BadgePlace::ComposerStart
@@ -1187,18 +1166,18 @@ mod tests {
             BadgePlace::HeaderEnd
         );
         assert_eq!(
-            extensions.badges_ordered(&KNOWN),
+            in_saved_order(&extensions.badge_order, &KNOWN),
             ["files", "context", "plan"]
         );
         // Dropping an icon onto itself keeps the order.
         extensions.move_badge(&KNOWN, "plan", BadgePlace::ComposerStart, Some("plan"));
         assert_eq!(
-            extensions.badges_ordered(&KNOWN),
+            in_saved_order(&extensions.badge_order, &KNOWN),
             ["files", "context", "plan"]
         );
         // An extension added later joins at the end; a removed one is skipped.
         assert_eq!(
-            extensions.badges_ordered(&["plan", "quota", "files"]),
+            in_saved_order(&extensions.badge_order, &["plan", "quota", "files"]),
             ["files", "plan", "quota"]
         );
     }
@@ -1219,12 +1198,18 @@ mod tests {
     fn extensions_reorder_and_are_forgotten_on_removal() {
         let mut extensions = ExtensionPreferences::default();
         extensions.move_extension(&KNOWN, "files", Some("context"));
-        assert_eq!(extensions.ordered(&KNOWN), ["files", "context", "plan"]);
+        assert_eq!(
+            in_saved_order(&extensions.order, &KNOWN),
+            ["files", "context", "plan"]
+        );
         extensions.set_enabled("files", false);
         extensions.move_badge(&KNOWN, "files", BadgePlace::HeaderEnd, None);
         extensions.set_pinned("files", true);
         extensions.forget("files");
-        assert_eq!(extensions.ordered(&KNOWN), ["context", "plan", "files"]);
+        assert_eq!(
+            in_saved_order(&extensions.order, &KNOWN),
+            ["context", "plan", "files"]
+        );
         assert!(extensions.is_enabled("files") && !extensions.is_pinned("files"));
         assert!(extensions.badges.is_empty() && extensions.badge_order.len() == 2);
     }

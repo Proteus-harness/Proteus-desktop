@@ -862,3 +862,22 @@ fn github_avatar_accepts_only_positive_numbers_and_never_an_image_url() {
         assert!(parse(person.clone()).is_err());
     }
 }
+
+#[test]
+fn selected_children_exclude_hidden_tabs_but_validation_never_does() {
+    let mut root = json!({"type":"tabs","tabs":[
+        {"label":"a","children":[{"type":"divider"}]},
+        {"label":"b","children":[{"type":"spacer"},{"type":"divider"}]}
+    ]});
+    let node = parse(root.clone()).unwrap();
+    let mut children = 0;
+    node.visit_children(|_| children += 1);
+    assert_eq!(children, 3);
+    let selected = node.find_child(Some(1), |child, key| {
+        assert!(matches!(key, ChildKey::Tab(1, 0)));
+        Some(child)
+    });
+    assert!(matches!(selected, Some(Node::Spacer {})));
+    root["tabs"][0]["children"][0] = json!({"type":"steps","id":"s","action":"go","options":[]});
+    assert!(parse(root).is_err());
+}

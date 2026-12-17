@@ -16,9 +16,7 @@ import portable
 
 class DesktopToolchainTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="desktop toolchain ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="desktop toolchain ")))
         (self.root / "Cargo.toml").write_text('''
 [package]
 name = "proteus-native"

@@ -103,13 +103,15 @@ pub fn is_task(tool: &AppTranscriptTool) -> bool {
     task_child(tool).is_some()
 }
 
+fn recorded_child(tool: &AppTranscriptTool) -> Option<&str> {
+    tool.metadata.get("child_thread_id")?.as_str()
+}
+
 pub(super) fn task_child(tool: &AppTranscriptTool) -> Option<&str> {
-    match tool.metadata.get("tool").and_then(|value| value.as_str()) {
-        Some("task" | "spawn_agent" | "followup_task") => tool
-            .metadata
-            .get("child_thread_id")
-            .and_then(|value| value.as_str())
-            .filter(|id| !id.is_empty()),
+    match tool.metadata.get("tool")?.as_str()? {
+        "task" | "spawn_agent" | "followup_task" => {
+            recorded_child(tool).filter(|id| !id.is_empty())
+        }
         _ => None,
     }
 }
@@ -126,52 +128,50 @@ pub fn task_status(tool: &AppTranscriptTool) -> &str {
 
 /// Human captions from the resolved tool call. They never identify a session.
 pub fn task_caption(tool: &AppTranscriptTool) -> (&str, Option<&str>) {
-    let args = tool.effective_args.as_ref().unwrap_or(&tool.args);
+    let args = super::tool_args(tool);
     let text = |key| {
         args.get(key)
             .and_then(|value| value.as_str())
             .filter(|text| !text.is_empty())
     };
+    let role = || {
+        text("agent_type")
+            .or_else(|| text("role"))
+            .unwrap_or("Субагент")
+    };
     match tool.metadata.get("tool").and_then(|value| value.as_str()) {
         Some("followup_task") => (text("target").unwrap_or("Продолжение"), text("message")),
-        Some("spawn_agent") => (
-            text("agent_type")
-                .or_else(|| text("role"))
-                .unwrap_or("Субагент"),
-            text("task_name").or_else(|| text("description")),
-        ),
-        _ => (
-            text("agent_type")
-                .or_else(|| text("role"))
-                .unwrap_or("Субагент"),
-            text("description").or_else(|| text("prompt")),
-        ),
+        Some("spawn_agent") => (role(), text("task_name").or_else(|| text("description"))),
+        _ => (role(), text("description").or_else(|| text("prompt"))),
     }
 }
 
-fn task_binding(tool: &AppTranscriptTool) -> Option<&serde_json::Value> {
-    if !is_task(tool) {
+fn task_binding(tool: &AppTranscriptTool) -> Option<(&str, &serde_json::Value)> {
+    Some((task_child(tool)?, tool.metadata.get("subagent_session")?))
+}
+
+pub(crate) fn task_link(tool: &AppTranscriptTool) -> Option<(&str, AppSubagentSession)> {
+    let (child, value) = task_binding(tool)?;
+    Some((child, decode_session(value)?))
+}
+
+/// Reject sibling ids and paths before allocating. Return a child only after
+/// verifying the complete typed session, never from its display id alone.
+pub(crate) fn matching_task_child<'a>(
+    tool: &'a AppTranscriptTool,
+    session: &AppSubagentSession,
+    expected: Option<&str>,
+) -> Option<&'a str> {
+    if expected.is_some_and(|id| recorded_child(tool) != Some(id)) {
         return None;
     }
-    tool.metadata.get("subagent_session")
-}
-
-pub fn task_session(tool: &AppTranscriptTool) -> Option<AppSubagentSession> {
-    decode_session(task_binding(tool)?)
-}
-
-/// A parent scan usually sees several siblings first. Reject a definitely different
-/// path without allocating it. A possible match still needs the complete typed binding.
-pub fn task_session_matches(tool: &AppTranscriptTool, session: &AppSubagentSession) -> bool {
-    let Some(value) = task_binding(tool) else {
-        return false;
-    };
+    let (child, value) = task_binding(tool)?;
     if let Some(dir) = value.get("session_dir").and_then(serde_json::Value::as_str)
         && std::path::Path::new(dir) != session.session_dir
     {
-        return false;
+        return None;
     }
-    decode_session(value).as_ref() == Some(session)
+    (decode_session(value).as_ref() == Some(session)).then_some(child)
 }
 
 fn decode_session(value: &serde_json::Value) -> Option<AppSubagentSession> {
@@ -252,22 +252,22 @@ mod tests {
             metadata: json!({"child_thread_id": "looks-like-a-thread"}),
         };
         assert!(!is_task(&tool));
-        assert!(task_session(&tool).is_none());
+        assert!(task_link(&tool).is_none());
         tool.metadata["tool"] = json!("task");
         assert!(is_task(&tool));
         assert!(
-            task_session(&tool).is_none(),
+            task_link(&tool).is_none(),
             "old task remains a disabled strip"
         );
         tool.metadata["subagent_session"] = json!({
             "session_id": "00000000-0000-0000-0000-000000000001", "session_dir": "/saved/exact-child",
         });
         assert_eq!(
-            task_session(&tool).unwrap().session_dir.to_str(),
+            task_link(&tool).unwrap().1.session_dir.to_str(),
             Some("/saved/exact-child")
         );
         tool.metadata["subagent_session"]["session_dir"] = json!("relative/guess");
-        assert!(task_session(&tool).is_none());
+        assert!(task_link(&tool).is_none());
     }
 
     #[test]
@@ -287,17 +287,22 @@ mod tests {
             result: None,
             metadata: json!({"tool": "task", "child_thread_id": "child", "subagent_session": session}),
         };
-        assert!(task_session_matches(&tool, &session));
-        assert_eq!(task_session(&tool).as_ref(), Some(&session));
+        assert_eq!(matching_task_child(&tool, &session, None), Some("child"));
+        assert_eq!(
+            matching_task_child(&tool, &session, Some("child")),
+            Some("child")
+        );
+        assert_eq!(matching_task_child(&tool, &session, Some("other")), None);
+        assert_eq!(task_link(&tool), Some(("child", session.clone())));
         tool.metadata["subagent_session"]["extra"] = json!({"ignored": false});
-        assert!(!task_session_matches(&tool, &session));
-        assert!(task_session(&tool).is_none());
+        assert_eq!(matching_task_child(&tool, &session, None), None);
+        assert!(task_link(&tool).is_none());
         tool.metadata["subagent_session"]
             .as_object_mut()
             .unwrap()
             .remove("extra");
         tool.metadata["subagent_session"]["session_id"] = json!("not-a-uuid");
-        assert!(task_session(&tool).is_none());
+        assert!(task_link(&tool).is_none());
     }
 
     #[test]
@@ -318,7 +323,7 @@ mod tests {
         for kind in ["spawn_agent", "followup_task"] {
             tool.metadata["tool"] = json!(kind);
             assert!(is_task(&tool));
-            assert!(task_session(&tool).is_some());
+            assert!(task_link(&tool).is_some());
             assert_eq!(task_status(&tool), "unknown");
         }
         tool.metadata["tool"] = json!("spawn_agent");

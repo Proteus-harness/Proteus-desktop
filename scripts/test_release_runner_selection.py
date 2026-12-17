@@ -80,7 +80,8 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.assertTrue(self.runner.cargo_plan([*package, *flags]).headless)
                 self.assertIsNotNone(self.runner.cargo_plan(flags, wire=True).conformance)
-        for flags in (["--jobs", "--workspace"], ["--jobs=0"], ["-j-0"], ["-jbad"]):
+        for flags in (["--jobs", "--workspace"], ["--jobs=0"], ["-j-0"], ["-jbad"],
+                      ["-j=", "2"], ["-vj2"], ["-j2=3"], ["--color=", "always"]):
             with self.subTest(flags=flags):
                 self.assertFalse(self.runner.cargo_plan([*package, *flags]).headless)
                 self.assertIsNone(self.runner.cargo_plan(flags, wire=True).conformance)

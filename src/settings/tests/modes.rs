@@ -69,8 +69,7 @@ fn mode_catalogue_roundtrip_crud_and_save_cas_do_not_touch_models_or_baseline_to
             && request.hooks.is_none()
             && request.permission_mode.is_none()
     );
-    assert_eq!(draft.areas(&baseline), [Area::Modes]);
-    assert_eq!(area_page(&Area::Modes), PageId::Modes);
+    assert_eq!(changed_pages(&draft, &baseline).collect::<Vec<_>>(), [PageId::Modes]);
     draft.rename_mode("Custom / Ревью", "review").unwrap();
     assert!(!draft.is_dirty(&baseline));
     draft.add_mode("new").unwrap();

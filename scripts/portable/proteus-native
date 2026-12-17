@@ -12,47 +12,15 @@ if [ -f "${config_home}/environment" ]; then
   # Common environment for the GUI, owned server and process extensions.
   . "${config_home}/environment"
 fi
-configs="${config_home}/configs"
-bundled="${here}/share/configs"
-
-# Keep option-like operands on the legacy mkdir path, even if they exist.
-if [ "${configs#-}" != "${configs}" ] || [ ! -d "${configs}" ]; then
-  mkdir -p "${configs}"
-fi
-for source in "${bundled}"/*; do
-  name=${source##*/}
-  # Keep command substitution's historical trimming for LF-ending names.
-  case "${name}" in
-    *'
-') name=$(basename "${source}") ;;
-  esac
-  target="${configs}/${name}"
-  if [ -d "${source}" ]; then
-    # Same folder when configs is a symlink to the bundled copy.
-    if [ ! "${source}" -ef "${target}" ]; then
-      if [ "${target#-}" != "${target}" ] || [ ! -d "${target}" ]; then
-        mkdir -p "${target}"
-      fi
-      cp -R --update=none "${source}/." "${target}/"
-    fi
-  elif [ ! -e "${target}" ]; then
-    cp "${source}" "${target}"
-  fi
-done
-
-# Named profiles may include any of the seeded fragments. Update pristine stock
-# copies once even when the caller supplies an explicit profile or workspace.
-if [ ! -e "${configs}/.stock-tool-policies-v3" ] && [ ! "${configs}" -ef "${bundled}" ]; then
-  python3 "${here}/share/settings-migration.py" upgrade-stock-tool-policies --agent-config "${config_home}" >/dev/null || :
-fi
-
-export PROTEUS_BIN="${here}/bin/proteus"
-export PATH="${here}/bin:${PATH}"
 
 # With no arguments the app opens the default profile. Older restored profiles
 # can need session storage and the current bundled Go model command.
 if [ "$#" -eq 0 ] && [ -z "${PROTEUS_CONFIG_PATH+x}" ]; then
-  exec python3 "${here}/share/system_proxy.py" \
-    --upgrade-startup "${configs}/config.toml" "${here}/bin/proteus-native"
+  set -- --upgrade-startup "${config_home}/configs/config.toml" "${here}/bin/proteus-native"
+else
+  set -- "${here}/bin/proteus-native" "$@"
 fi
-exec python3 "${here}/share/system_proxy.py" "${here}/bin/proteus-native" "$@"
+
+export PROTEUS_BIN="${here}/bin/proteus"
+export PATH="${here}/bin:${PATH}"
+exec python3 "${here}/share/system_proxy.py" --seed-profiles "${config_home}" "$@"

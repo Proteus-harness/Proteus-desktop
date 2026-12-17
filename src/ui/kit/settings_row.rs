@@ -17,12 +17,22 @@ pub(super) fn settings_row_padding() -> Rems {
     prefs::scaled(4.)
 }
 
+/// How a row places its control.
+#[derive(Clone, Copy)]
+pub(crate) enum RowFit {
+    /// At its content width on the right, shrinking with the available row.
+    Fixed,
+    /// Fills the remaining width or wraps below the label in a narrow form.
+    Fill,
+    /// Under the title at full width.
+    Below,
+}
+
 #[derive(IntoElement)]
 pub(crate) struct SettingsRow {
     title: AnyElement,
     control: AnyElement,
-    below: bool,
-    fill_control: bool,
+    fit: RowFit,
     minimum_control_width: f32,
     style: StyleRefinement,
 }
@@ -30,13 +40,12 @@ pub(crate) struct SettingsRow {
 pub(crate) fn settings_row(
     title: impl IntoElement,
     control: impl IntoElement,
-    below: bool,
+    fit: RowFit,
 ) -> SettingsRow {
     SettingsRow {
         title: title.into_any_element(),
         control: control.into_any_element(),
-        below,
-        fill_control: false,
+        fit,
         // The standard switch is 36px wide. Wider controls opt into a useful
         // minimum; their preferred width still belongs to the control itself.
         minimum_control_width: 36.,
@@ -47,11 +56,6 @@ pub(crate) fn settings_row(
 impl SettingsRow {
     pub(crate) fn minimum_control_width(mut self, width: f32) -> Self {
         self.minimum_control_width = width;
-        self
-    }
-
-    pub(crate) fn fill_control(mut self) -> Self {
-        self.fill_control = true;
         self
     }
 }
@@ -72,7 +76,7 @@ impl RenderOnce for SettingsRow {
             .line_height(super::compact_row_line_height())
             .child(self.title);
         let row = div().flex().min_w_0().px_4();
-        let mut row = if self.below {
+        let mut row = if matches!(self.fit, RowFit::Below) {
             row.flex_col()
                 .py_1p5()
                 .gap_1p5()
@@ -85,7 +89,7 @@ impl RenderOnce for SettingsRow {
                 .py(settings_row_padding())
                 .gap_x_2()
                 .items_center();
-            if self.fill_control {
+            if matches!(self.fit, RowFit::Fill) {
                 row.w_full()
                     .flex_wrap()
                     .gap_y_1p5()

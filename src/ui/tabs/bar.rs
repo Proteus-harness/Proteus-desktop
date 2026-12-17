@@ -12,7 +12,8 @@ use super::arrange::{self, Frame};
 use super::menu::TabMenu;
 use super::tab::{BAR_HEIGHT, DraggedTab, MAX_WIDTH, TabState, min_width};
 use crate::tabs::{Pane, TabLayout};
-use crate::ui::motion::{BASE, Collapse, glide};
+use crate::ui::motion::Collapse;
+use crate::ui::reorder::{GapLayout, InsertionGap};
 use crate::ui::workspace::Workspace;
 use crate::ui::{drag, prefs};
 
@@ -148,15 +149,16 @@ impl Workspace {
         });
         let mut gap = |index: usize| {
             let open = frame.open_gap == Some(index);
-            TabGap {
+            InsertionGap {
                 id: SharedString::from(format!(
                     "tab-gap-{}-{index}-{}",
                     pane.id.0, frame.generation
                 ))
                 .into(),
                 open,
-                width: frame.gap_width,
-                tab: if open { dragged.take() } else { None },
+                length: frame.gap_width,
+                layout: GapLayout::TabRow,
+                child: if open { dragged.take() } else { None },
             }
             .into_any_element()
         };
@@ -239,28 +241,4 @@ fn reveal(id: &str, shown: f32, min: Rems, tab: AnyElement) -> AnyElement {
     collapse
         .squeeze(min, prefs::scaled(MAX_WIDTH))
         .into_any_element()
-}
-
-/// Room among the tabs where the dragged one would land. The tab keeps its
-/// width, clipped from the right, and fades in while the gap opens; a gap
-/// that shuts is empty.
-#[derive(IntoElement)]
-struct TabGap {
-    id: ElementId,
-    open: bool,
-    width: Pixels,
-    tab: Option<AnyElement>,
-}
-
-impl RenderOnce for TabGap {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let share = glide(self.id, self.open, BASE, window, cx);
-        h_flex()
-            .flex_none()
-            .h_full()
-            .w(self.width * share)
-            .overflow_hidden()
-            .opacity(share * share)
-            .children(self.tab)
-    }
 }

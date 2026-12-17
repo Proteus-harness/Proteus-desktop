@@ -2,6 +2,13 @@ use serde_json::json;
 
 use super::*;
 
+fn subject_key<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
+    subject(name, args).map(|(key, value)| {
+        assert!(std::ptr::eq(value, &args[key]));
+        key
+    })
+}
+
 #[test]
 fn known_tools_name_the_action_and_its_subject() {
     let args = json!({"cmd": "ls -la", "max_output_tokens": 400});

@@ -5,7 +5,7 @@ mod component;
 mod plugin;
 pub use plugin::{ZipImport, import_zip};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
 use proteus_contracts::domain::ConfiguredMcpServerConfig;
@@ -44,21 +44,26 @@ pub fn connected(installed: &Installed, draft: &Draft) -> bool {
     }
 }
 
+/// Evidence from the selected row and runtime registry, not a catalog receipt.
+#[derive(Default)]
+pub(crate) struct ObservedExtension {
+    pub occupied: bool,
+    pub repair_path: Option<PathBuf>,
+}
+
 /// Runs on a worker thread; source packages are built before any installation is replaced.
-pub fn prepare(
+pub(crate) fn prepare(
     locations: &Locations,
     source: &Source,
     catalog: &Catalog,
     entry: &Entry,
     previous: Option<&Installed>,
     profile: &Path,
-    taken_extensions: &[String],
+    extension: ObservedExtension,
 ) -> Result<Installed> {
     let entry = if entry.source.is_some() {
         catalog
-            .entries
-            .iter()
-            .find(|current| current.id == entry.id && current.kind == entry.kind)
+            .current_entry(entry)
             .ok_or_else(|| anyhow::anyhow!("Запись изменилась; обновите выбор"))?
     } else {
         entry
@@ -71,9 +76,9 @@ pub fn prepare(
     }
     let dir = schema::directory(&catalog.root, entry)?;
     let files = if super::prebuilt::official(source, entry) {
-        super::prebuilt::prepare(locations, entry)?
-    } else if entry.source.is_some() {
-        super::build::prepare(locations, source, catalog, entry)?
+        super::prebuilt::prepare(locations, source, catalog.revision.as_deref(), entry)?
+    } else if let Some(package) = &entry.source {
+        super::build::prepare(locations, source, catalog.revision.as_deref(), package)?
     } else {
         Contents::folder(&dir)?
     };
@@ -92,22 +97,29 @@ pub fn prepare(
             );
             Target::Mcp { server }
         }
-        Kind::ClientExtension | Kind::Skill | Kind::AgentPlugin => {
-            let (root, id) = match entry.kind {
-                Kind::ClientExtension => {
-                    let manifest =
-                        crate::declarative::manifest::parse(files.text("extension.json")?)?;
-                    ensure!(
-                        manifest.id == entry.id,
-                        "id каталога должен совпадать с extension.json"
-                    );
-                    let managed = previous.is_some_and(|old| matches!(&old.target, Target::Folder { path } if *path == locations.extensions.join(&entry.id)));
-                    ensure!(
-                        managed || !taken_extensions.contains(&entry.id),
-                        "Имя расширения занято"
-                    );
-                    (&locations.extensions, entry.id.clone())
+        Kind::ClientExtension => {
+            let manifest = crate::declarative::manifest::parse(
+                files.text(crate::declarative::manifest::MANIFEST)?,
+            )?;
+            ensure!(
+                manifest.id == entry.id,
+                "id каталога должен совпадать с extension.json"
+            );
+            let root = &locations.extensions;
+            let path = root.join(&entry.id);
+            let replace = match previous {
+                Some(old) => matches!(&old.target, Target::Folder { path: old } if *old == path),
+                None => {
+                    super::open::OFFICIAL[1].matches(source)
+                        && extension.repair_path.as_deref() == Some(path.as_path())
                 }
+            };
+            ensure!(replace || !extension.occupied, "Имя расширения занято");
+            crate::declarative::package::install_catalog(root, &entry.id, &files, replace)?;
+            Target::Folder { path }
+        }
+        Kind::Skill | Kind::AgentPlugin => {
+            let (root, id) = match entry.kind {
                 Kind::Skill => {
                     ensure!(
                         !files.text("SKILL.md")?.trim().is_empty(),
@@ -140,7 +152,7 @@ pub fn prepare(
                     });
                     (&locations.plugins, id)
                 }
-                Kind::McpServer | Kind::ProcessModule => unreachable!(),
+                Kind::ClientExtension | Kind::McpServer | Kind::ProcessModule => unreachable!(),
             };
             let path = root.join(&id);
             let managed = previous.is_some_and(
@@ -148,11 +160,7 @@ pub fn prepare(
             );
             // An existing immutable plugin version may only be reused by its receipt.
             if !(entry.kind == Kind::AgentPlugin && managed && path.exists()) {
-                if entry.kind == Kind::ClientExtension {
-                    crate::declarative::package::install_catalog(root, &id, &files, managed)?;
-                } else {
-                    files.install(root, &id, managed)?;
-                }
+                files.install(root, &id, managed)?;
             }
             Target::Folder { path }
         }

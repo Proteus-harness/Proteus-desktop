@@ -1,7 +1,7 @@
 //! Adapter from the current client model to the public extension projection.
 
 use crate::declarative::session::{self, Update};
-use crate::transcript::{Change, Role};
+use crate::transcript::Change;
 use crate::ui::{chat::Session, workspace::Workspace};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppSessionActivity;
@@ -39,34 +39,8 @@ pub(in crate::ui) fn entries(
     }
     session.transcript.entries()[range]
         .iter()
-        .map(|entry| session::Entry {
-            role: role_name(entry.role),
-            tool: entry.tool.clone(),
-            subagent: entry.subagent.clone(),
-        })
+        .map(session::Entry::capture)
         .collect()
-}
-
-pub(in crate::ui) fn tool_entries(session: &Session, names: &[String]) -> session::SnapshotEntries {
-    session::SnapshotEntries::Tools(
-        session
-            .transcript
-            .entries()
-            .iter()
-            .map(|entry| {
-                session::ToolEntry::project(role_name(entry.role), entry.tool.as_ref(), names)
-            })
-            .collect(),
-    )
-}
-
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Reasoning => "reasoning",
-        Role::System => "system",
-    }
 }
 
 pub(in crate::ui) fn changed(session: &Session, change: Change) -> Option<Update> {

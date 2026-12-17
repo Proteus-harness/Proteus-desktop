@@ -71,8 +71,16 @@ command = "old-provider"
 [components.active-provider.exports.model.existing]
 "#;
     std::fs::write(&profile, source_profile).unwrap();
-    let installed =
-        install::prepare(&locations, &source, &catalog, &entry, None, &profile, &[]).unwrap();
+    let installed = install::prepare(
+        &locations,
+        &source,
+        &catalog,
+        &entry,
+        None,
+        &profile,
+        Default::default(),
+    )
+    .unwrap();
     let Target::Component {
         command, exports, ..
     } = &installed.target

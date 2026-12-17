@@ -46,7 +46,11 @@ fn assert_clean(view: &SettingsView) {
     assert_eq!(view.draft, view.baseline);
     assert!(!view.dirty());
     assert!(!view.has_unsaved_changes());
-    assert!(view.draft.areas(&view.baseline).is_empty());
+    assert!(
+        crate::settings::catalog::changed_pages(&view.draft, &view.baseline)
+            .next()
+            .is_none()
+    );
     assert!(view.draft.changes(&view.baseline).module_config.is_empty());
 }
 
@@ -164,7 +168,10 @@ fn switch_revert_restores_explicit_and_omitted_defaults_without_reverting_siblin
                 );
                 assert_eq!(view.draft.value(&sibling), Some(&json!(true)));
                 assert!(view.dirty());
-                assert_eq!(view.draft.areas(&view.baseline).len(), 1);
+                assert_eq!(
+                    crate::settings::catalog::changed_pages(&view.draft, &view.baseline).count(),
+                    1
+                );
                 let saved = view.draft.changes(&view.baseline);
                 assert_eq!(
                     saved.module_config["tool"]["codex_patch"]["reject_self_move"],
@@ -255,7 +262,8 @@ fn retained_enum_menu_uses_the_current_schema_after_a_save_ack() {
             view: view.downgrade(),
         };
         view.update(cx, |view, cx| {
-            let submitted = view.edit_revision;
+            let submitted = view.draft.clone();
+            let submitted_revision = view.edit_revision;
             view.edit_field(
                 &FieldPath::new("context", "fixture", "note"),
                 Some(json!("kept")),
@@ -282,7 +290,11 @@ fn retained_enum_menu_uses_the_current_schema_after_a_save_ack() {
                 }],
                 ..Default::default()
             });
-            view.accept_save(snapshot, submitted);
+            view.accept_save(
+                snapshot,
+                submitted_revision,
+                crate::ui::settings::save::ProfileChange::Save(&submitted),
+            );
         });
         old_menu.select_choice(Some(json!(1)), cx);
         old_menu.select_choice(Some(json!(2)), cx);

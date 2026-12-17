@@ -1,7 +1,7 @@
 //! A surface of an installed extension: panel, document or icon.
 
 use crate::ui::kit::{ButtonLabel as _, Frame as _};
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 
 mod inline;
 mod preparation;
@@ -17,7 +17,7 @@ use super::render;
 use super::runtime::Runtime;
 use crate::declarative::presentation::{Face, Presentation};
 use crate::declarative::protocol::{Content, Outgoing, SurfaceKind};
-use crate::declarative::widget::{Node, PopupPage};
+use crate::declarative::widget::{ChildKey, Node, PopupPage};
 use crate::ui::kit;
 
 /// A user gesture can change content height. Runtime notifications and the
@@ -38,7 +38,20 @@ pub(super) enum Reset {
     Stop,
 }
 
-pub(super) type Snapshot = (Rc<Node>, HashMap<String, String>);
+// A tree and its shortcuts are one immutable process reply.
+pub(super) type Snapshot = Rc<ViewFrame>;
+
+pub(super) struct ViewFrame {
+    node: Node,
+    keys: HashMap<String, String>,
+}
+
+#[cfg(test)]
+impl ViewFrame {
+    pub(super) fn node(&self) -> &Node {
+        &self.node
+    }
+}
 
 /// A child keeps the last accepted home, if there was one. Its own tree and
 /// field keys remain live only for as long as that page is rendered.
@@ -50,29 +63,17 @@ enum PopupNavigation {
 }
 
 impl PopupNavigation {
-    fn before_replace(
-        &mut self,
-        next: &Node,
-        root: &mut Option<Rc<Node>>,
-        keys: &mut HashMap<String, String>,
-    ) {
+    fn before_replace(&mut self, next: &Node, current: &mut Option<Snapshot>) {
         match popup_page_of(next) {
             PopupPage::Home => *self = Self::Home,
-            PopupPage::Child if matches!(self, Self::Home) => {
-                let home = root.take().map(|root| (root, std::mem::take(keys)));
-                *self = Self::Child(home);
-            }
+            PopupPage::Child if matches!(self, Self::Home) => *self = Self::Child(current.take()),
             PopupPage::Child => {}
         }
     }
 
-    fn snapshot(
-        &self,
-        root: Option<&Rc<Node>>,
-        keys: &HashMap<String, String>,
-    ) -> Option<Snapshot> {
+    fn snapshot(&self, current: &Option<Snapshot>) -> Option<Snapshot> {
         match self {
-            Self::Home => root.map(|root| (Rc::clone(root), keys.clone())),
+            Self::Home => current.clone(),
             Self::Child(home) => home.clone(),
         }
     }
@@ -126,60 +127,55 @@ fn an_explicit_popup_page_does_not_follow_the_picker_back_button() {
 #[cfg(test)]
 #[::core::prelude::v1::test]
 fn navigating_children_retains_the_home_tree_and_its_original_keys() {
-    let page = |page: &str| {
-        Rc::new(
-            serde_json::from_value(serde_json::json!({
+    let frame = |page: &str, key: &str| {
+        Rc::new(ViewFrame {
+            node: serde_json::from_value(serde_json::json!({
                 "type": "stack", "popup_layout": { "page": page }, "children": [],
             }))
             .unwrap(),
-        )
+            keys: HashMap::from([("select".into(), key.into())]),
+        })
     };
-    let (home, child, new_home) = (page("home"), page("child"), page("home"));
+    let (home, child, new_home) = (
+        frame("home", "home-key"),
+        frame("child", "child-key"),
+        frame("home", "new-home-key"),
+    );
     let mut navigation = PopupNavigation::default();
-    let mut root = Some(Rc::clone(&home));
-    let mut keys: HashMap<String, String> = HashMap::from([("select".into(), "home-key".into())]);
-    let original_key = keys["select"].as_ptr();
+    let mut root = Some(home.clone());
 
-    navigation.before_replace(&child, &mut root, &mut keys);
+    navigation.before_replace(&child.node, &mut root);
     assert!(root.is_none());
-    assert!(keys.is_empty());
-    let PopupNavigation::Child(Some((stored_root, stored_keys))) = &navigation else {
-        panic!("the first child must retain the home");
-    };
-    assert!(Rc::ptr_eq(&home, stored_root));
-    assert_eq!(stored_keys["select"].as_ptr(), original_key);
-
     root = Some(Rc::clone(&child));
-    keys.insert("select".into(), "child-key".into());
-    navigation.before_replace(&child, &mut root, &mut keys);
-    let (tree, captured_keys) = navigation.snapshot(root.as_ref(), &keys).unwrap();
-    assert!(Rc::ptr_eq(&home, &tree));
-    assert_eq!(captured_keys["select"], "home-key");
+    navigation.before_replace(&child.node, &mut root);
+    let cached = navigation.snapshot(&root).unwrap();
+    assert!(Rc::ptr_eq(&home, &cached));
+    assert_eq!(cached.keys["select"], "home-key");
+    assert_eq!(root.as_ref().unwrap().keys["select"], "child-key");
 
-    navigation.before_replace(&new_home, &mut root, &mut keys);
+    navigation.before_replace(&new_home.node, &mut root);
     root = Some(Rc::clone(&new_home));
-    keys.insert("select".into(), "new-home-key".into());
-    let (tree, captured_keys) = navigation.snapshot(root.as_ref(), &keys).unwrap();
-    assert!(Rc::ptr_eq(&new_home, &tree));
-    assert_eq!(captured_keys["select"], "new-home-key");
+    let cached = navigation.snapshot(&root).unwrap();
+    assert!(Rc::ptr_eq(&new_home, &cached));
+    assert_eq!(cached.keys["select"], "new-home-key");
 }
 
 #[cfg(test)]
 #[::core::prelude::v1::test]
 fn first_child_reply_cannot_become_the_cached_home() {
     let mut navigation = PopupNavigation::default();
-    let child = Rc::new(
-        serde_json::from_value(serde_json::json!({
+    let child = Rc::new(ViewFrame {
+        node: serde_json::from_value(serde_json::json!({
             "type": "stack", "popup_layout": { "page": "child" }, "children": [],
         }))
         .unwrap(),
-    );
+        keys: HashMap::new(),
+    });
     let mut root = None;
-    let mut keys = HashMap::new();
-    navigation.before_replace(&child, &mut root, &mut keys);
+    navigation.before_replace(&child.node, &mut root);
     root = Some(Rc::clone(&child));
-    navigation.before_replace(&child, &mut root, &mut keys);
-    assert!(navigation.snapshot(root.as_ref(), &keys).is_none());
+    navigation.before_replace(&child.node, &mut root);
+    assert!(navigation.snapshot(&root).is_none());
 }
 
 pub(super) struct DeclarativeView {
@@ -188,14 +184,15 @@ pub(super) struct DeclarativeView {
     surface: SurfaceKind,
     /// Natural height inside the single host settings scroller.
     pub(super) embedded: bool,
-    root: Option<Rc<Node>>,
+    root: Option<Snapshot>,
     popup_navigation: PopupNavigation,
     preparation: Preparation,
     failure: Option<String>,
     action_failure: Option<String>,
     pub(super) images: super::images::Images,
     pub(super) root_revision: u64,
-    keys: HashMap<String, String>,
+    /// Positive mountability of this accepted tree, not its layout or source revision.
+    ready_tree: Cell<bool>,
     action_sequence: u64,
     pub(super) root_action_sequence: u64,
     resize_on_reply: bool,
@@ -218,7 +215,7 @@ impl DeclarativeView {
     /// Finite visual content keeps its authored width inside the common shell.
     /// Text and composite layouts continue to use the available column width.
     pub(super) fn preferred_width(&self) -> Option<f32> {
-        match self.root.as_deref()? {
+        match self.root_node()? {
             Node::Svg { width, .. } => Some(*width),
             _ => None,
         }
@@ -234,11 +231,15 @@ impl DeclarativeView {
     }
 
     pub(super) fn popup_tree(&self) -> Option<&Node> {
-        self.root.as_deref()
+        self.root_node()
+    }
+
+    fn root_node(&self) -> Option<&Node> {
+        self.root.as_deref().map(|frame| &frame.node)
     }
 
     pub(super) fn reset_nested_disclosures(&mut self, parent: &str) {
-        let Some(root) = self.root.as_deref() else {
+        let Some(root) = self.root.as_deref().map(|frame| &frame.node) else {
             return;
         };
         let mut children = None;
@@ -315,7 +316,7 @@ impl DeclarativeView {
             action_failure: None,
             images: super::images::Images::default(),
             root_revision: 0,
-            keys: HashMap::new(),
+            ready_tree: Cell::default(),
             action_sequence: 0,
             root_action_sequence: 0,
             resize_on_reply: false,
@@ -452,7 +453,7 @@ impl DeclarativeView {
             .fields
             .contents
             .values()
-            .filter_map(|content| content.view.as_ref())
+            .filter_map(super::rich_text::Content::view)
         {
             content.update(cx, |content, cx| {
                 content.rehost(workspace.clone(), window, cx)
@@ -470,9 +471,22 @@ impl DeclarativeView {
 
     pub(super) fn show(
         &mut self,
-        root: impl Into<Rc<Node>>,
+        root: Node,
         sequence: u64,
         keys: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.install_frame(sequence, || Rc::new(ViewFrame { node: root, keys }), cx)
+    }
+
+    pub(super) fn seed_popup(&mut self, frame: Snapshot, cx: &mut Context<Self>) {
+        self.install_frame(0, || frame, cx);
+    }
+
+    fn install_frame(
+        &mut self,
+        sequence: u64,
+        frame: impl FnOnce() -> Snapshot,
         cx: &mut Context<Self>,
     ) -> bool {
         if sequence < self.action_sequence {
@@ -482,9 +496,9 @@ impl DeclarativeView {
             cx.emit(WillResize);
         }
         self.failure = None;
-        let root = root.into();
-        self.images.prepare(root.as_ref(), cx);
-        self.root_revision = self.root_revision.wrapping_add(1);
+        let frame = frame();
+        self.images.prepare(&frame.node, cx);
+        self.advance_root_revision();
         if let (
             Some(Node::Stack {
                 transition: Some(old),
@@ -494,17 +508,16 @@ impl DeclarativeView {
                 transition: Some(new),
                 ..
             },
-        ) = (self.root.as_deref(), root.as_ref())
+        ) = (self.root.as_deref().map(|old| &old.node), &frame.node)
         {
             self.focus_page |= old != new;
         }
         if self.popup_page() {
             self.popup_navigation
-                .before_replace(&root, &mut self.root, &mut self.keys);
+                .before_replace(&frame.node, &mut self.root);
         }
-        self.keys = keys;
         self.accepted_source_revision = self.source_revision;
-        self.root = Some(root);
+        self.root = Some(frame);
         self.root_action_sequence = sequence;
         cx.notify();
         true
@@ -552,11 +565,25 @@ impl DeclarativeView {
         )
     }
 
+    fn advance_root_revision(&mut self) {
+        self.root_revision = self.root_revision.wrapping_add(1);
+        self.ready_tree.set(false);
+    }
+
+    pub(super) fn text_readiness_changed(&self, ready: impl FnOnce() -> bool) {
+        if self.ready_tree.get() && !ready() {
+            self.ready_tree.set(false);
+        }
+    }
+
     fn tree_ready(&self, cx: &App) -> bool {
         if self.source_revision.is_some() && self.accepted_source_revision.is_none() {
             return false;
         }
-        self.root.as_ref().is_some_and(|root| {
+        if self.ready_tree.get() {
+            return true;
+        }
+        let ready = self.root_node().is_some_and(|root| {
             !self.empty_root()
                 && !root.any(&mut |node| match node {
                     Node::Unknown => true,
@@ -567,12 +594,15 @@ impl DeclarativeView {
                         .is_none_or(|text| !text.ready(cx)),
                     _ => false,
                 })
-        })
+        });
+        // Readiness can arrive after this layout: never remember a negative.
+        self.ready_tree.set(ready);
+        ready
     }
 
     fn empty_root(&self) -> bool {
         matches!(
-            self.root.as_deref(),
+            self.root_node(),
             Some(Node::Stack { children, .. } | Node::Fill { children }) if children.is_empty()
         )
     }
@@ -581,24 +611,26 @@ impl DeclarativeView {
     /// Native HTML parsing can finish asynchronously; it must start even while
     /// the source is still mounted. Revision guards retain controls and caches.
     pub(super) fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
+        let Some(frame) = self.root.clone() else {
             return;
         };
         let scale = window.scale_factor() * crate::ui::prefs::scale(cx);
         let changed = self.preparation.for_frame(self.root_revision, scale);
-        if changed.images && self.images.sync_raster_owners(&root, scale) {
+        if changed.images && self.images.sync_raster_owners(&frame.node, scale) {
             cx.notify();
         }
         if changed.fields {
-            self.prune_fields(&root);
-            self.prepare_fields(&root, window, cx);
+            // An unprepared root may have borrowed ready controls from the
+            // previous one. Preparing can replace them or change their source.
+            self.ready_tree.set(false);
+            self.prune_fields(&frame.node);
+            self.prepare_fields(&frame.node, window, cx);
         }
     }
 
     /// Seed a reopened popup with its home screen while the process replies.
     pub(super) fn snapshot(&self) -> Option<Snapshot> {
-        self.popup_navigation
-            .snapshot(self.root.as_ref(), &self.keys)
+        self.popup_navigation.snapshot(&self.root)
     }
 
     pub(super) fn present(&mut self, presentation: Option<Presentation>, cx: &mut Context<Self>) {
@@ -648,9 +680,7 @@ impl DeclarativeView {
 
     /// Face of the compact icon; `None` shows the extension icon.
     pub(super) fn face(&self, cx: &App) -> Option<(SharedString, Hsla)> {
-        self.root
-            .as_ref()
-            .and_then(|root| render::compact(root, cx))
+        self.root_node().and_then(|root| render::compact(root, cx))
     }
 
     pub(super) fn error(&self, cx: &App) -> Option<String> {
@@ -680,8 +710,7 @@ impl DeclarativeView {
         self.failure = None;
         self.action_failure = None;
         self.images = super::images::Images::default();
-        self.root_revision = self.root_revision.wrapping_add(1);
-        self.keys.clear();
+        self.advance_root_revision();
         self.presentation = None;
         self.action_sequence = 0;
         self.root_action_sequence = 0;
@@ -761,7 +790,7 @@ impl Render for DeclarativeView {
         if !self.keep_root_focus && self.focus.is_focused(window) {
             // Follow visible tree order, not a HashMap of controls that also
             // contains hidden tabs and collapsed disclosures.
-            let focus = self.root.as_ref().and_then(|root| {
+            let focus = self.root_node().and_then(|root| {
                 let mut path = String::new();
                 (0..3).find_map(|priority| self.first_control(root, &mut path, priority, cx))
             });
@@ -775,15 +804,12 @@ impl Render for DeclarativeView {
             }
         }
         let error = self.error(cx);
-        let body = match &self.root {
-            Some(root) => {
-                let root = root.clone();
-                Some(self.node(&root, "root", cx))
-            }
-            None => None,
-        };
+        let body = self
+            .root
+            .clone()
+            .map(|frame| self.node(&frame.node, "root", cx));
         let waiting = self.root.is_none() && error.is_none() && self.surface != SurfaceKind::Badge;
-        let fill = matches!(self.root.as_deref(), Some(Node::Fill { .. }));
+        let fill = matches!(self.root_node(), Some(Node::Fill { .. }));
         let view = v_flex()
             .id(ElementId::Name(format!("declarative-{}", self.view).into()))
             .track_focus(&self.focus)
@@ -804,8 +830,7 @@ impl Render for DeclarativeView {
                         .ok();
                 if chord.as_deref() == Some("ctrl-f")
                     && let Some(focus) = this
-                        .root
-                        .as_ref()
+                        .root_node()
                         .and_then(|root| this.first_control(root, &mut String::new(), 3, cx))
                 {
                     focus.focus(window, cx);
@@ -814,7 +839,7 @@ impl Render for DeclarativeView {
                     return;
                 }
                 if !event.keystroke.modifiers.modified() && event.keystroke.key == "escape" {
-                    let search_focused = this.root.as_ref().is_some_and(|root| {
+                    let search_focused = this.root_node().is_some_and(|root| {
                         root.any(&mut |node| match node {
                             Node::Input {
                                 id, search: true, ..
@@ -838,7 +863,9 @@ impl Render for DeclarativeView {
                         .values()
                         .any(|input| input.state.focus_handle(cx).is_focused(window));
                 if !typing
-                    && let Some(action) = chord.and_then(|chord| this.keys.get(&chord)).cloned()
+                    && let Some(action) = chord
+                        .and_then(|chord| this.root.as_ref()?.keys.get(&chord))
+                        .cloned()
                 {
                     this.act(action, None, cx);
                     cx.stop_propagation();
@@ -963,57 +990,38 @@ impl DeclarativeView {
         if let Some(focus) = target.and_then(|target| self.target_focus(target, cx)) {
             return Some(focus);
         }
-        // Only tab choices are keyed by path. Before the first selection
-        // skip formatting; afterwards reuse one buffer across siblings.
+        if let Node::Disclosure { id, open, .. } = node
+            && !self.fields.disclosures.get(id).copied().unwrap_or(*open)
+        {
+            return None;
+        }
         const ROOT: &str = "root";
-        let descend = |child: &Node, path: &mut String, suffix: std::fmt::Arguments<'_>| {
+        let selected = match node {
+            Node::Tabs { tabs, .. } => {
+                Some(self.selected_tab(if path.is_empty() { ROOT } else { path }, tabs.len()))
+            }
+            _ => None,
+        };
+        node.find_child(selected, |child, key| {
             use std::fmt::Write as _;
             let parent = path.len();
+            // No path is needed before the first explicit tab selection.
             if !self.tabs.is_empty() {
                 if path.is_empty() {
                     path.push_str(ROOT);
                 }
-                path.write_fmt(suffix).expect("writing to a String");
+                match key {
+                    ChildKey::Index(i) => write!(path, ".{i}"),
+                    ChildKey::Setting(id) => write!(path, ".setting({}:{id})", id.len()),
+                    ChildKey::Item(id, i) => write!(path, ".sort({}:{id}).{i}", id.len()),
+                    ChildKey::Tab(tab, i) => write!(path, ".{tab}.{i}"),
+                }
+                .expect("writing to a String");
             }
             let focus = self.first_control(child, path, priority, cx);
             path.truncate(parent);
             focus
-        };
-        let children = match node {
-            Node::SettingRow { control, id, .. } => {
-                return descend(control, path, format_args!(".setting({}:{id})", id.len()));
-            }
-            Node::Sortable { items, .. } => {
-                return items.iter().find_map(|item| {
-                    item.children.iter().enumerate().find_map(|(i, child)| {
-                        descend(
-                            child,
-                            path,
-                            format_args!(".sort({}:{}).{i}", item.id.len(), item.id),
-                        )
-                    })
-                });
-            }
-
-            Node::Disclosure {
-                id, open, children, ..
-            } if self.fields.disclosures.get(id).copied().unwrap_or(*open) => children.as_slice(),
-            Node::PanelEditor { children } => children.as_slice(),
-            Node::Tabs { tabs, .. } => {
-                let key: &str = if path.is_empty() { ROOT } else { path };
-                let selected = self.selected_tab(key, tabs.len());
-                return tabs.get(selected).and_then(|tab| {
-                    tab.children.iter().enumerate().find_map(|(i, child)| {
-                        descend(child, path, format_args!(".{selected}.{i}"))
-                    })
-                });
-            }
-            _ => node.layout_children(),
-        };
-        children
-            .iter()
-            .enumerate()
-            .find_map(|(i, child)| descend(child, path, format_args!(".{i}")))
+        })
     }
 
     fn target_focus(&self, target: FocusTarget<'_>, cx: &App) -> Option<FocusHandle> {

@@ -9,14 +9,14 @@ fn patch(path: &str, added: &str) -> String {
 #[::core::prelude::v1::test]
 fn copy_all_shares_only_an_exact_file_block() {
     let raw = patch("a.txt", "новая строка");
-    let files = DiffView::parse(&raw, &[]);
+    let files = PatchInput::Embedded(&raw).files(&[]);
     let shared = PatchSource::embedded(&raw, &files);
     assert!(std::ptr::eq(
         shared.as_str().as_ref(),
         files[0].patch.as_str()
     ));
     for input in [format!("\n{raw}"), format!("{raw}{raw}")] {
-        let files = DiffView::parse(&input, &[]);
+        let files = PatchInput::Embedded(&input).files(&[]);
         assert_eq!(PatchSource::embedded(&input, &files).as_str(), input);
     }
     drop(files);

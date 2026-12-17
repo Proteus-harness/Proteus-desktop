@@ -189,7 +189,20 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
 
 /// Keep the common rows measured, so GPUI's logical anchor survives eviction.
 pub fn window_changes(old: &[Entry], new: &[Entry]) -> Vec<Change> {
-    let overlap = first_overlap(old, new);
+    window_changes_after_prefix(old, new, 0, Vec::new())
+}
+
+/// Prefix rows have equal keys at the same positions; only their recorded
+/// footer updates need to be applied after any splices.
+pub(super) fn window_changes_after_prefix(
+    old: &[Entry],
+    new: &[Entry],
+    prefix: usize,
+    mut changes: Vec<Change>,
+) -> Vec<Change> {
+    let overlap = (prefix != 0)
+        .then_some((0, 0))
+        .or_else(|| first_overlap(old, new));
     let Some((a, b)) = overlap else {
         return vec![Change::Spliced {
             start: 0,
@@ -197,22 +210,14 @@ pub fn window_changes(old: &[Entry], new: &[Entry]) -> Vec<Change> {
             inserted: new.len(),
         }];
     };
-    let common = old[a..]
-        .iter()
-        .zip(&new[b..])
-        .take_while(|(a, b)| a.key == b.key)
-        .count();
     // A provisional user row can gain its server ID between the shared
     // history and the assistant reply. Keep the reply anchored as well.
-    let suffix = old[a + common..]
-        .iter()
-        .rev()
-        .zip(new[b + common..].iter().rev())
-        .take_while(|(a, b)| a.key == b.key)
-        .count();
+    let (remaining, suffix) =
+        crate::order::shared_ends_by(&old[a + prefix..], &new[b + prefix..], |a, b| a.key == b.key);
+    let common = prefix + remaining;
     let old_end = old.len() - suffix;
     let new_end = new.len() - suffix;
-    let mut changes = Vec::new();
+    let footer_updates = changes.len();
     if old_end > a + common {
         changes.push(Change::Spliced {
             start: a + common,
@@ -234,8 +239,12 @@ pub fn window_changes(old: &[Entry], new: &[Entry]) -> Vec<Change> {
             inserted: new_end - b - common,
         });
     }
-    // A stable key can still carry final text, a new status or a footer.
-    for (from, to, count) in [(a, b, common), (old_end, new_end, suffix)] {
+    // All splices precede row updates, in the replacement window's coordinates.
+    changes.rotate_left(footer_updates);
+    for (from, to, count) in [
+        (a + prefix, b + prefix, remaining),
+        (old_end, new_end, suffix),
+    ] {
         for i in 0..count {
             if !super::same_row(&old[from + i], &new[to + i]) {
                 changes.push(Change::Updated(to + i));

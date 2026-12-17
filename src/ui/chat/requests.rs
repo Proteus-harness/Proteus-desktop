@@ -197,9 +197,9 @@ fn approval_body(request: &AppApprovalRequest) -> Option<Cow<'_, str>> {
         return preview.body.as_deref().map(Cow::Borrowed);
     }
     let args = &request.call.args;
-    let subject = tool_display::subject_key(&request.call.name, args)
-        .filter(|key| *key != JUSTIFICATION)
-        .and_then(|key| args.get(key).and_then(Value::as_str))
+    let subject = tool_display::subject(&request.call.name, args)
+        .filter(|(key, _)| *key != JUSTIFICATION)
+        .and_then(|(_, value)| value.as_str())
         .map(Cow::Borrowed);
     subject.or_else(|| approval_arguments(args).map(Cow::Owned))
 }

@@ -6,6 +6,7 @@
 mod arrange;
 mod bar;
 mod controls;
+mod document;
 mod drop;
 pub(super) mod menu;
 mod motion;
@@ -22,6 +23,8 @@ pub(super) use tab::BAR_HEIGHT;
 
 use gpui_kit::*;
 use std::borrow::Cow;
+
+use document::Target as DocumentTarget;
 
 use super::extensions::{self, Host, HostEvent, OpenDocument, SurfaceView};
 use super::prefs;
@@ -105,16 +108,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SurfaceView> {
-        if super::terminal::Target::parse(id).is_some() {
-            return self.ensure_agent_terminal(id, window, cx);
-        }
-        if let Some(target) = super::chat::readonly::Target::parse(id) {
-            return self.ensure_subagent_document(id, target, window, cx);
-        }
-        if id == super::operations::TAB {
-            return Some(self.ensure_operations_document(window, cx));
-        }
-        let (entry, argument) = extensions::document(id, cx)?;
+        let document = match DocumentTarget::resolve(id, cx)? {
+            DocumentTarget::Operations => return Some(self.ensure_operations_document(window, cx)),
+            DocumentTarget::AgentTerminal(target) => {
+                return self.ensure_agent_terminal(target, cx);
+            }
+            DocumentTarget::SavedSubagent(target) => {
+                return self.ensure_subagent_document(id, target, window, cx);
+            }
+            DocumentTarget::Extension(document) => document,
+        };
+        let entry = document.entry;
         if entry.manifest.dependencies.core && !self.core_context() {
             return None;
         }
@@ -126,7 +130,7 @@ impl Workspace {
             Some(root) => host.for_space(root),
             None => host,
         };
-        let view = extensions::build_document(host, argument, window, cx);
+        let view = extensions::build_document(host, document.argument.to_owned(), window, cx);
         self.documents.insert(id.to_string(), view.clone());
         Some(view)
     }
@@ -445,11 +449,7 @@ impl Workspace {
 /// Whether a tab id stands for something that can be shown. Chats whose
 /// sessions are gone are closed when the workspace starts.
 pub(super) fn tab_available(id: &str, cx: &App) -> bool {
-    id == super::operations::TAB
-        || tabs::is_chat(id)
-        || super::terminal::Target::parse(id).is_some()
-        || super::chat::readonly::Target::parse(id).is_some()
-        || extensions::document(id, cx).is_some()
+    tabs::is_chat(id) || DocumentTarget::resolve(id, cx).is_some()
 }
 
 #[cfg(test)]

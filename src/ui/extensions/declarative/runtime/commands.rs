@@ -4,33 +4,56 @@ use super::Runtime;
 use crate::declarative::protocol::{Outgoing, SessionSetting};
 use crate::ui::extensions::host::Host;
 use gpui_kit::*;
+use proteus_contracts::app_protocol::config::ConfigSummary;
 use std::{path::PathBuf, sync::Arc};
 
 pub(super) struct Setting {
     bytes: usize,
+    receipt: Receipt,
+    setting: SessionSetting,
+}
+
+// The worker consumes the value. Only correlation data may come back to
+// the UI; a view can move or disappear while the HTTP request is in flight.
+struct Receipt {
     generation: u64,
     context: String,
     view: Option<String>,
     id: String,
     session: PathBuf,
-    setting: SessionSetting,
 }
 
-impl Setting {
-    fn route(&self, runtime: &Runtime) -> Option<(String, Host)> {
+impl Receipt {
+    fn route<'a>(&self, runtime: &'a Runtime) -> Option<(&'a str, &'a Host)> {
         let (context, host) = if let Some(view) = self.view.as_deref() {
             let attached = runtime.views.get(view)?;
             attached.view.upgrade()?;
             // The attachment already has its destination Host during rehost,
             // even before the destination window's Scope is installed.
-            (attached.context.as_str(), attached.host_in(&runtime.scopes))
+            (attached.context.as_str(), attached.host_in(&runtime.scopes)?)
         } else {
-            (
-                self.context.as_str(),
-                &runtime.scopes.get(&self.context)?.host,
-            )
+            let (context, scope) = runtime.scopes.get_key_value(&self.context)?;
+            (context.as_str(), &scope.host)
         };
-        Some((context.to_owned(), host.clone()))
+        Some((context, host))
+    }
+
+    fn result(
+        self,
+        route: Option<(&str, &Host)>,
+        config: Option<Arc<ConfigSummary>>,
+        error: Option<String>,
+    ) -> Outgoing<'static> {
+        Outgoing::CommandResult {
+            context: match route {
+                Some((current, _)) if current != self.context => current.to_owned(),
+                _ => self.context,
+            },
+            id: self.id,
+            session_dir: self.session,
+            config,
+            error,
+        }
     }
 }
 
@@ -46,31 +69,32 @@ impl Runtime {
     ) {
         // The wire lease ends after dispatch. Bound the separate HTTP queue
         // independently, including values retained behind a stalled request.
-        let bytes = serde_json::to_vec(&setting)
-            .map_or(usize::MAX, |json| json.len())
+        let bytes = crate::json_size::compact(&setting)
+            .unwrap_or(usize::MAX)
             .saturating_add(context.len())
             .saturating_add(id.len())
             .saturating_add(view.as_ref().map_or(0, String::len))
             .saturating_add(session.as_os_str().len());
-        if self.settings.len() >= 32 || self.settings_bytes.saturating_add(bytes) > 8 * 1024 * 1024
-        {
-            self.send(&Outgoing::CommandResult {
-                context,
-                id,
-                session_dir: session,
-                config: None,
-                error: Some("session command queue is full; wait for pending commands".into()),
-            });
-            return;
-        }
-        self.settings_bytes += bytes;
-        self.settings.push_back(Setting {
-            bytes,
+        let receipt = Receipt {
             generation: self.generation,
             context,
             view,
             id,
             session,
+        };
+        if self.settings.len() >= 32 || self.settings_bytes.saturating_add(bytes) > 8 * 1024 * 1024
+        {
+            self.send(&receipt.result(
+                None,
+                None,
+                Some("session command queue is full; wait for pending commands".into()),
+            ));
+            return;
+        }
+        self.settings_bytes += bytes;
+        self.settings.push_back(Setting {
+            bytes,
+            receipt,
             setting,
         });
         self.next_setting(cx);
@@ -80,38 +104,41 @@ impl Runtime {
         if self.setting_running {
             return;
         }
-        let (request, api) = loop {
-            let Some(request) = self.settings.pop_front() else {
+        let (request, setting, api) = loop {
+            let Some(Setting {
+                bytes,
+                receipt: request,
+                setting,
+            }) = self.settings.pop_front()
+            else {
                 return;
             };
-            self.settings_bytes = self.settings_bytes.saturating_sub(request.bytes);
+            self.settings_bytes = self.settings_bytes.saturating_sub(bytes);
             if request.generation != self.generation {
                 continue;
             }
             let route = request.route(self);
-            let api = route.as_ref().and_then(|(_, host)| {
-                (host.session_dir(cx).as_ref() == Some(&request.session))
-                    .then(|| host.api(cx))
-                    .flatten()
-            });
+            let api = route
+                .as_ref()
+                .and_then(|(_, host)| host.session_api(cx, Some(&request.session)))
+                .map(|(_, api)| api);
             if let Some(api) = api {
-                break (request, api);
+                break (request, setting, api);
             }
-            self.send(&Outgoing::CommandResult {
-                context: route.map_or(request.context, |(context, _)| context),
-                id: request.id,
-                session_dir: request.session,
-                config: None,
-                error: Some("session command targets an inactive session".into()),
-            });
+            self.send(&request.result(
+                route,
+                None,
+                Some("session command targets an inactive session".into()),
+            ));
         };
         self.setting_running = true;
         cx.spawn(async move |this, cx| {
-            let session = request.session.clone();
-            let setting = request.setting.clone();
-            let result = cx
+            let (request, result) = cx
                 .background_executor()
-                .spawn(async move { api.set_session_setting(&session, setting) })
+                .spawn(async move {
+                    let result = api.set_session_setting(&request.session, setting);
+                    (request, result)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.setting_running = false;
@@ -145,13 +172,7 @@ impl Runtime {
                 } else {
                     config.map(Arc::new)
                 };
-                this.send(&Outgoing::CommandResult {
-                    context: route.map_or(request.context, |(context, _)| context),
-                    id: request.id,
-                    session_dir: request.session,
-                    config,
-                    error,
-                });
+                this.send(&request.result(route, config, error));
                 this.next_setting(cx);
             });
         })
@@ -186,7 +207,7 @@ mod tests {
                 revision: 1,
             }));
             let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
-            runtime.update(cx, |runtime, _| runtime.retired = true); // No worker process.
+            runtime.update(cx, |runtime, _| runtime.retire_package()); // No worker process.
             let views = [0, 1].map(|_| cx.new(|cx| {
                 DeclarativeView::new(runtime.clone(), host.clone(), SurfaceKind::Page, None, window, cx)
             }));
@@ -222,12 +243,16 @@ mod tests {
                         cx,
                     );
                 }
+                assert!(runtime.views[&id].pending_host.is_none());
                 let inflight = runtime.settings.pop_front().unwrap();
                 let queued = runtime.settings.pop_front().unwrap();
                 let fixed = runtime.settings.pop_front().unwrap();
+                let [inflight, queued, fixed] =
+                    [inflight, queued, fixed].map(|entry| entry.receipt);
                 assert_eq!(inflight.route(runtime).unwrap().0, old);
                 runtime.rehost(&id, destination.downgrade(), window.window_handle(), cx);
                 assert!(!runtime.scopes.contains_key(&new));
+                assert_eq!(runtime.views[&id].pending_host.as_ref().unwrap().scope(), new);
                 for setting in [&inflight, &queued] {
                     let (context, host) = setting.route(runtime).unwrap();
                     assert_eq!(context, new);
@@ -237,6 +262,7 @@ mod tests {
             })
         });
         runtime.update(&mut cx, |runtime, cx| {
+            assert!(runtime.views[&id].pending_host.is_none());
             assert_eq!(inflight.route(runtime).unwrap().0, new);
             assert_eq!(queued.route(runtime).unwrap().0, new);
             runtime.detach(&id, cx);

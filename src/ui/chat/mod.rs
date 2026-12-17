@@ -18,6 +18,7 @@ mod history;
 mod images;
 pub(in crate::ui) mod mobile;
 mod notice;
+mod patch;
 mod pump;
 mod question_card;
 pub(in crate::ui) mod readonly;
@@ -115,6 +116,19 @@ pub(super) enum ChatEvent {
     },
     /// The user sent a message, so the chat is worth keeping open.
     Sent,
+}
+
+fn row_id(name: &'static str, key: u64) -> ElementId {
+    ElementId::NamedInteger(name.into(), key)
+}
+
+/// Motion key of a row's expandable details; row keys repeat across chats.
+fn reveal_key(chat: EntityId, key: u64) -> SharedString {
+    format!("thread-row-{chat}-{key}").into()
+}
+
+fn chain_reveal_key(chat: EntityId, head: u64) -> SharedString {
+    format!("tool-chain-{chat}-{head}").into()
 }
 
 /// All resolved font metrics used by prose, native code and tool controls.
@@ -218,8 +232,8 @@ pub(super) struct Chat {
     /// Individual result/argument blocks the user asked to see in full.
     full_blocks: HashMap<u64, HashSet<tool_row::BlockPart>>,
     /// Shared diff state survives folding and virtualized chat rows.
-    tool_diffs: HashMap<u64, thread::PreparedDiff>,
-    patch_stats: tool_row::PatchStats,
+    tool_diffs: HashMap<u64, patch::PreparedDiff>,
+    patch_stats: patch::PatchStats,
     /// Folded tool runs the user opened, by the key of their first row.
     open_chains: HashSet<u64>,
     /// Rows pushed by live events, for enter motion.
@@ -503,7 +517,7 @@ impl Chat {
             expanded: HashSet::new(),
             full_blocks: HashMap::new(),
             tool_diffs: HashMap::new(),
-            patch_stats: tool_row::PatchStats::default(),
+            patch_stats: patch::PatchStats::default(),
             open_chains: HashSet::new(),
             fresh_rows: Recent::default(),
             stamp_tail: None,

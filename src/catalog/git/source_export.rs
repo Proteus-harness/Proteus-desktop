@@ -13,11 +13,71 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     Item, Source, check_files, fetch_files, file_oids, list, lock, repo_path, run, run_to_file,
-    schema,
+    schema, valid_revision,
 };
 
 const MAX_FILES: usize = 16_384;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+fn validate_revision(revision: &str) -> Result<()> {
+    ensure!(
+        valid_revision(revision),
+        "Неверная Git-ревизия исходников"
+    );
+    Ok(())
+}
+
+fn checked_blobs(
+    repo: &str,
+    files: &[&Item],
+    cache: &Path,
+    max_bytes: u64,
+) -> Result<(String, Vec<u64>)> {
+    let input = file_oids(files);
+    let metadata = match fetch_files(repo, &input, cache)? {
+        Some(present) => present,
+        None => check_files(repo, &input, cache)?,
+    };
+    let metadata = String::from_utf8(metadata).context("Неверные размеры Git-объектов")?;
+    let sizes = sizes(&metadata, files, max_bytes)?;
+    Ok((input, sizes))
+}
+
+// Read release metadata from the selected commit, not a mutable checkout.
+// Use the same raw Git objects and limits as source export, with no checkout filters.
+pub(in crate::catalog) fn read_source_file(
+    cache: &Path,
+    source: &Source,
+    revision: &str,
+    path: &str,
+) -> Result<Vec<u8>> {
+    validate_revision(revision)?;
+    schema::relative(Path::new(path))?;
+    let lock = lock(source)?;
+    let _guard = lock
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Предыдущее обновление каталога прервано"))?;
+    let repo = repo_path(cache, source);
+    let repo = repo.to_str().context("Путь к кэшу не в UTF-8")?;
+    let items = list(repo, revision, &[path], false, cache)?;
+    let [item] = items.as_slice() else {
+        anyhow::bail!("В выбранной ревизии нужен файл {path}");
+    };
+    ensure!(
+        item.path == path
+            && item.kind == "blob"
+            && matches!(item.mode.as_str(), "100644" | "100755"),
+        "Нужен обычный файл {path}"
+    );
+    let (_, sizes) = checked_blobs(repo, &[item], cache, 1024 * 1024)?;
+    let data = run(
+        &["--git-dir", repo, "cat-file", "blob", &item.oid],
+        cache,
+        None,
+    )?;
+    ensure!(data.len() as u64 == sizes[0], "Неверный размер {path}");
+    Ok(data)
+}
 
 /// Write the selected revision into a new directory, retaining workspace
 /// dependencies, executable modes and symlinks. Nothing is built or installed.
@@ -48,10 +108,7 @@ fn export_bounded(
     max_files: usize,
     max_bytes: u64,
 ) -> Result<()> {
-    ensure!(
-        matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Неверная Git-ревизия исходников"
-    );
+    validate_revision(revision)?;
     schema::relative(root)?;
     let root = root
         .components()
@@ -110,13 +167,7 @@ fn export_bounded(
             .context("Файл находится вне папки исходников")?;
     }
     let files = items.iter().collect::<Vec<_>>();
-    let input = file_oids(&files);
-    let metadata = match fetch_files(repo, &input, cache)? {
-        Some(present) => present,
-        None => check_files(repo, &input, cache)?,
-    };
-    let metadata = String::from_utf8(metadata).context("Неверные размеры Git-объектов")?;
-    let sizes = sizes(&metadata, &files, max_bytes)?;
+    let (input, sizes) = checked_blobs(repo, &files, cache, max_bytes)?;
 
     let staging = parent.join(format!(".source-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&staging)?;

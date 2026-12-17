@@ -8,10 +8,8 @@ import tomllib
 from component_names import OPENTUI_NOTICES
 
 
-def prepare_tui(desktop, source, build, environ=None):
-    """Return the prepared workspace and environment using the pinned native archive."""
-    if sys.platform != "linux":
-        raise SystemExit("Building the Proteus portable with its native TUI requires Linux")
+def tui_workspace(desktop, source, environ=None):
+    """Resolve the Rust workspace and Cargo environment without staging OpenTUI."""
     workspace = source / "packages/cli-rs"
     env = dict(os.environ if environ is None else environ)
     if not env.get("RUSTUP_TOOLCHAIN"):
@@ -23,6 +21,14 @@ def prepare_tui(desktop, source, build, environ=None):
         env["CARGO_TARGET_DIR"] = str(Path(target).expanduser().resolve())
     elif env.get("PROTEUS_FORGE_BINARY") and (target := env.get("CARGO_TARGET_DIR")):
         env["CARGO_TARGET_DIR"] = str(Path(target) / "tui")
+    return workspace, env
+
+
+def prepare_tui(desktop, source, build, environ=None):
+    """Return the prepared workspace and environment using the pinned native archive."""
+    if sys.platform != "linux":
+        raise SystemExit("Building the Proteus portable with its native TUI requires Linux")
+    workspace, env = tui_workspace(desktop, source, environ)
     if target := env.get("CARGO_BUILD_TARGET"):
         rust = subprocess.check_output(["rustc", "-vV"], cwd=workspace, env=env, text=True)
         if f"host: {target}" not in rust.splitlines():

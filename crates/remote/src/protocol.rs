@@ -299,6 +299,17 @@ pub struct Message {
     pub tool_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_layout: Option<ToolLayout>,
+    /// Only on the final visible row of a completed turn. Older peers ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnInfo>,
+}
+
+#[derive(Serialize)]
+pub struct TurnInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tps: Option<f64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 /// Bounded display text, fetched on disclosure of one visible tool.

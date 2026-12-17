@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::{
-    Locations, Source, local_backend, module_root,
+    Locations, Source, git, local_backend, module_root,
     open::OFFICIAL,
     schema::{self, Entry, Kind},
 };
@@ -26,9 +26,14 @@ pub fn official(source: &Source, entry: &Entry) -> bool {
             .is_some_and(|src| src.artifact.is_some())
 }
 
-pub fn prepare(locations: &Locations, entry: &Entry) -> Result<Contents> {
+pub fn prepare(
+    locations: &Locations,
+    source: &Source,
+    revision: Option<&str>,
+    entry: &Entry,
+) -> Result<Contents> {
     ensure!(schema::slug(&entry.id), "Неверный id модуля");
-    let version = semver::Version::parse(&entry.version).context("Неверная версия поставки")?;
+    let package = semver::Version::parse(&entry.version).context("Неверная версия модуля")?;
     if let Some(binary) = local_backend()
         && let Some(root) = module_root(&binary)
         && let Some(package) = bundled(root, entry)?
@@ -43,10 +48,33 @@ pub fn prepare(locations: &Locations, entry: &Entry) -> Result<Contents> {
         )),
         "Для этой системы нет готовой сборки. Исходники доступны в карточке модуля."
     );
+    // Do not consult a moving branch or check out the complete workspace.
+    let revision = revision.context("Обновите каталог: не выбрана ревизия Modules")?;
+    let metadata = git::read_source_file(&locations.cache, source, revision, "Cargo.toml")
+        .context("Не удалось прочитать Cargo.toml выбранной ревизии Modules. Обновите каталог.")?;
+    let version = workspace_release(&metadata, package)?;
     let cache = locations.cache.join("releases");
     let file = release(&cache, &version.to_string(), &entry.id)
         .with_context(|| format!("Не удалось получить готовую поставку {version}. Обновите источники или скачайте исходники из карточки."))?;
     Contents::release_module(file, &entry.id)
+}
+
+// Old catalogs predate the workspace release field and used the package tag.
+// A malformed explicit value is never a reason to try another release.
+fn workspace_release(data: &[u8], legacy: semver::Version) -> Result<semver::Version> {
+    let root: toml::Value = toml::from_str(std::str::from_utf8(data)?)
+        .context("Неверный Cargo.toml в выбранной ревизии Modules")?;
+    let mut value = &root;
+    let invalid = "Неверная версия выпуска Modules в Cargo.toml";
+    for key in ["workspace", "metadata", "proteus", "release-version"] {
+        let Some(next) = value.as_table().context(invalid)?.get(key) else {
+            return Ok(legacy);
+        };
+        value = next;
+    }
+    let version = semver::Version::parse(value.as_str().context(invalid)?).context(invalid)?;
+    ensure!(version.build.is_empty(), "{invalid}");
+    Ok(version)
 }
 
 // Never mix a library from one release with an executable from another.
@@ -176,6 +204,24 @@ mod tests {
         source.branch = Some("development".into());
         assert!(!official(&source, &index_entry()));
         assert!(!official(&OFFICIAL[1].source(), &index_entry()));
+    }
+
+    #[test]
+    fn release_tag_is_independent_of_package_version() {
+        let tag = |data: &[u8]| workspace_release(data, semver::Version::new(0, 2, 0));
+        let current = b"[workspace.metadata.proteus]\nrelease-version='0.3.1-beta.2'";
+        let version = tag(current).unwrap().to_string();
+        assert_eq!(version, "0.3.1-beta.2");
+        let file = "Proteus-module-hook-pack-0.3.1-beta.2-linux-x86_64.tar.gz";
+        let sums = format!("{}  {file}\n", "a".repeat(64));
+        assert_eq!(asset(&sums, &version, "hook-pack").unwrap().0, file);
+        assert_eq!(tag(b"[workspace]").unwrap().to_string(), "0.2.0");
+        for value in ["42", "'not-a-version'", "'0.3.1+local'"] {
+            assert!(
+                tag(format!("[workspace.metadata.proteus]\nrelease-version={value}").as_bytes())
+                    .is_err()
+            );
+        }
     }
 
     #[test]

@@ -75,7 +75,7 @@ fn peer() -> CodexService {
 }
 
 #[test]
-fn project_discovery_pages_past_fifty_children_without_resuming_threads() {
+fn project_discovery_skips_unavailable_roots_without_resuming_threads() {
     let service = peer_with(
         r#"
 import json,sys
@@ -89,7 +89,10 @@ for line in sys.stdin:
         requests+=1
         assert p['limit']==50
         if p['cursor'] is None:
-            result={'data':[{'id':'child:'+str(n),'cwd':p['cwd'],'parentThreadId':'older:main','updatedAt':100+n} for n in range(50)],'nextCursor':'after:50'}
+            rows=[{'id':'child:'+str(n),'cwd':p['cwd'],'parentThreadId':'older:main','updatedAt':100+n} for n in range(46)]
+            rows.extend([{'id':'archived','cwd':p['cwd'],'updatedAt':200}, {'id':'deleting','cwd':p['cwd'],'updatedAt':199},
+                         {'id':'superseded','cwd':p['cwd'],'updatedAt':198}, {'id':'superseded','cwd':'/other','updatedAt':198}])
+            result={'data':rows,'nextCursor':'after:50'}
         else:
             assert p['cursor']=='after:50'
             result={'data':[{'id':'older:main','cwd':p['cwd'],'name':'Find me after fifty','updatedAt':90}],'nextCursor':None}
@@ -98,14 +101,21 @@ for line in sys.stdin:
     print(json.dumps({'id':msg['id'],'result':result}),flush=True)
 "#,
     );
-    let summaries = service.list_until_main(Path::new("/synthetic")).unwrap();
+    let summaries = service
+        .list_until_main(Path::new("/synthetic"), |id| {
+            !matches!(id, "archived" | "deleting")
+        })
+        .unwrap();
     assert_eq!(summaries.len(), 51);
     assert_eq!(summaries.last().unwrap().id, "older:main");
     assert!(
-        summaries[..50]
+        summaries[..46]
             .iter()
             .all(|summary| summary.parent_thread_id.is_some())
     );
+    assert_eq!(summaries[46].id, "archived");
+    assert_eq!(summaries[47].id, "deleting");
+    assert_eq!(summaries[49].cwd, Path::new("/other"));
     assert_eq!(
         service.client.request("test/requests", json!({})).unwrap(),
         json!(2)

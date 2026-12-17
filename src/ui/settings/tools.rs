@@ -223,7 +223,26 @@ impl SettingsView {
                     Destination::new(PageId::Modules).spot(super::spot::component(component))
                 }
             }
-            ToolOrigin::Mcp { server, .. } => super::spot::mcp_target(server),
+            ToolOrigin::Mcp { server, .. } => {
+                let addons = self.addons()?;
+                if crate::settings::addons::package_servers(addons)
+                    .any(|entry| entry.name == server)
+                {
+                    Destination::package_mcp(server)
+                } else {
+                    let mut rows = self
+                        .draft
+                        .addons
+                        .mcp_servers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| entry.name == server);
+                    match (rows.next(), rows.next()) {
+                        (Some((ix, _)), None) => Destination::profile_mcp(self.mcp_rows.at(ix)),
+                        _ => Destination::new(PageId::Mcp),
+                    }
+                }
+            }
             ToolOrigin::Package(package) => {
                 let addons = self.addons()?;
                 let entry = self.draft.addons.addons.plugins.iter().find(|entry| {

@@ -26,6 +26,19 @@ OPENTUI_NOTICE_NAMES = (
 OPENTUI_NOTICES = {f"licenses/{name}": f"opentui/{name}" for name in OPENTUI_NOTICE_NAMES}
 
 
+def built_sources(components):
+    """Names of compiled inputs, including the terminal built with Core."""
+    return (*components, "tui") if "core" in components else tuple(components)
+
+
+def source_keys(components):
+    """External source to repositories.json key, in pin order."""
+    names = set(built_sources(components))
+    if "modules" in names:
+        names.add("core")  # Read-only hook SDK; this alone does not build the TUI.
+    return {name: key for key, name in PINNED_COMPONENTS.items() if name in names}
+
+
 def primary_license_files(directory):
     """Root license names copied into each component's Portable notice directory."""
     return (name for name in ("LICENSE", "LICENSE-GPL", "LICENSE-APACHE")

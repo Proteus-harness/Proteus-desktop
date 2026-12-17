@@ -6,7 +6,7 @@
 use super::geometry::Rect;
 use super::layout::TabLayout;
 use super::pane::Pane;
-use super::tree::{Edge, Node, PaneId};
+use super::tree::{Edge, PaneId};
 
 impl TabLayout {
     pub fn focus(&mut self, pane: PaneId) {
@@ -193,34 +193,19 @@ impl TabLayout {
     /// any: a weighted one, so fixed ones keep their pixels, then the
     /// focused one, else the first.
     fn placeholder(&self) -> Option<PaneId> {
-        type Candidate = ((bool, bool), PaneId);
-        fn all_empty(
-            node: &Node,
-            fixed: bool,
-            focused: PaneId,
-            best: &mut Option<Candidate>,
-        ) -> bool {
-            match node {
-                Node::Pane(pane) => {
-                    if !pane.tabs.is_empty() {
-                        return false;
-                    }
-                    let rank = (fixed, pane.id != focused);
-                    // Strict comparison preserves the first pane on ties.
-                    if best.is_none_or(|(current, _)| rank < current) {
-                        *best = Some((rank, pane.id));
-                    }
-                    true
-                }
-                Node::Split(split) => split
-                    .children
-                    .iter()
-                    .all(|child| all_empty(&child.node, child.size.is_fixed(), focused, best)),
-            }
-        }
-
         let mut best = None;
-        if !all_empty(&self.root, false, self.focused, &mut best) {
+        let occupied = self.root.find_map_sized_pane(None, &mut |pane, size| {
+            if !pane.tabs.is_empty() {
+                return Some(());
+            }
+            let rank = (size.is_some_and(|s| s.is_fixed()), pane.id != self.focused);
+            // Strict comparison preserves the first pane on ties.
+            if best.is_none_or(|(current, _)| rank < current) {
+                best = Some((rank, pane.id));
+            }
+            None
+        });
+        if occupied.is_some() {
             return None;
         }
         best.map(|(_, pane)| pane)

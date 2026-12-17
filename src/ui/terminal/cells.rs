@@ -1,7 +1,8 @@
 //! Shared cell geometry, colors, runs and cursor for local and agent terminals.
-use crate::terminal::{Run, Screen};
+use crate::terminal::{Grid, Run, Screen};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::{cell::Cell, rc::Rc};
 pub(in crate::ui) const PADDING: f32 = 8.;
 const LINE_HEIGHT: f32 = 1.3;
 fn color([r, g, b]: [u8; 3]) -> Hsla {
@@ -18,6 +19,40 @@ pub(in crate::ui) fn cell_size(font: &Font, size: Pixels, window: &Window) -> Si
         width,
         height: (size * LINE_HEIGHT).round(),
     }
+}
+
+/// Both terminals measure the same padded cell area. The owner decides
+/// when to schedule its resize, and whether a display is already present.
+pub(in crate::ui) fn viewport(
+    area: Rc<Cell<Option<Size<Pixels>>>>,
+    cell: Size<Pixels>,
+    changed: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> (Option<Grid>, impl IntoElement) {
+    let grid = area.get().map(|size| {
+        let columns = ((size.width.as_f32() - 2. * PADDING) / cell.width.as_f32()).floor();
+        let rows = ((size.height.as_f32() - 2. * PADDING) / cell.height.as_f32()).floor();
+        Grid::new(columns.max(0.) as usize, rows.max(0.) as usize)
+    });
+    let probe = canvas(
+        move |bounds, window, cx| {
+            if area.replace(Some(bounds.size)) != Some(bounds.size) {
+                changed(window, cx);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    (grid, probe)
+}
+
+pub(in crate::ui) fn wheel_lines(rest: &mut f32, event: &ScrollEvent, line: Pixels) -> Option<i32> {
+    *rest += event.delta.pixel_delta(line).y.as_f32() / line.as_f32();
+    let lines = rest.trunc();
+    (lines != 0.).then(|| {
+        *rest -= lines;
+        lines as i32
+    })
 }
 
 fn render_run(run: &Run, cell: Size<Pixels>) -> Div {

@@ -6,12 +6,12 @@ mod choices;
 pub(super) use choices::ChatModels;
 
 use super::widgets::{
-    Fit, MenuOption, card, disclosure, field_row, hashed_id, mono_line, nested_group, note, row,
-    section, select_menu,
+    MenuOption, card, disclosure, hashed_id, mono_line, nested_group, note, row, section,
+    select_menu_in,
 };
 use super::{SettingsView, spot};
 use crate::settings::catalog::{MODEL_SLOT, PageId};
-use crate::settings::models::{ModelTarget, ModelText, model_problems, model_text};
+use crate::settings::models::{ModelAccess, ModelTarget, ModelText, model_problems, model_text};
 use crate::ui::kit;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -20,18 +20,26 @@ use proteus_contracts::app_protocol::config_builder::{
 };
 use std::collections::HashSet;
 
-#[derive(Clone, Copy)]
-pub(super) enum ModelSelector<'a> {
-    Provider,
-    Profile,
-    Locked(&'a str),
-}
+pub(super) const PROFILE_MODEL_TITLE: &str = "Модель профиля";
 
-impl ModelSelector<'_> {
-    pub(super) fn title(self) -> &'static str {
+// Search and settings use the same access state as draft mutation. A
+// writable alias into a read-only catalogue replaces just the ID field.
+impl ModelAccess {
+    pub(super) fn selector_title(self) -> &'static str {
         match self {
-            Self::Profile => "Модель профиля",
+            Self::AliasOnly => PROFILE_MODEL_TITLE,
             _ => "Провайдер",
+        }
+    }
+
+    pub(super) fn has_selector(self, configured: bool) -> bool {
+        self != Self::Locked || configured
+    }
+
+    pub(super) fn basic_fields(self) -> &'static [ModelText] {
+        match self {
+            Self::AliasOnly => &[ModelText::Effort],
+            _ => &[ModelText::Model, ModelText::Effort],
         }
     }
 }
@@ -59,23 +67,6 @@ pub(super) const ADVANCED_SWITCH: &ModelSwitch = &ModelSwitch {
     summary: false,
 };
 
-// Search and the page must agree on which controls exist. A writable alias
-// into a read-only catalog replaces the ID field, not the effort label.
-pub(super) fn model_fields<'a>(
-    target: &ModelTarget,
-    model: Option<&'a ConfigBuilderModelPreset>,
-    snapshot: &ConfigBuilderSnapshot,
-) -> (Option<ModelSelector<'a>>, &'static [ModelText]) {
-    let basic = &[ModelText::Model, ModelText::Effort];
-    if !target.choice_writable(snapshot) {
-        (model.map(|m| ModelSelector::Locked(&m.provider)), basic)
-    } else if snapshot.models_writable {
-        (Some(ModelSelector::Provider), basic)
-    } else {
-        (Some(ModelSelector::Profile), &[ModelText::Effort])
-    }
-}
-
 impl SettingsView {
     pub(super) fn models_page(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(snapshot) = self.snapshot() else {
@@ -86,6 +77,7 @@ impl SettingsView {
         let changed = configured != target.configured(&self.baseline);
         let mut providers = spot::Destination::new(PageId::Providers);
         if let Some(model) = configured {
+            providers.provider = Some(model.provider.clone());
             providers = providers.spot(spot::module(MODEL_SLOT, &model.provider));
         }
         let hint = if changed {
@@ -94,7 +86,7 @@ impl SettingsView {
             "Для одного чата модель можно сменить над полем сообщения."
         };
         let root = section(
-            "Модель профиля",
+            PROFILE_MODEL_TITLE,
             Some(hint.into()),
             Some(self.settings_link("models-providers".into(), "Провайдеры", providers, cx)),
             self.model_settings(&target, configured, snapshot, cx),
@@ -121,7 +113,7 @@ impl SettingsView {
             );
         }
         parts.extend(
-            model_problems(&self.draft, snapshot)
+            model_problems(&self.draft, &self.baseline, snapshot)
                 .into_iter()
                 .map(|problem| {
                     div()
@@ -151,7 +143,7 @@ impl SettingsView {
             }
         };
         let selected = target.alias(&self.draft);
-        let summary = if !role.editable && model.is_none() {
+        let summary = if !role.editable {
             "Собственная конфигурация".into()
         } else {
             choice_label(selected, model, default_label(&target), detail)
@@ -202,8 +194,8 @@ impl SettingsView {
         snapshot: &ConfigBuilderSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (selector, basic) = model_fields(target, model, snapshot);
-        let editable = matches!(selector, Some(ModelSelector::Provider));
+        let access = target.access(snapshot);
+        let editable = access == ModelAccess::Preset;
         let mut rows = Vec::new();
         if *target == ModelTarget::Root
             && let Some(active) = self.chat_models.active()
@@ -223,16 +215,18 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        if let Some(selector) = selector {
-            let control = match selector {
-                ModelSelector::Provider => self.model_connection(target, model, snapshot, cx),
-                ModelSelector::Profile => self.readonly_model_choice(target, model, cx),
-                ModelSelector::Locked(id) => mono_line(id.to_owned(), cx).into_any_element(),
-            };
-            rows.push(row(selector.title(), None, control, false, cx).into_any_element());
+        let selector = match access {
+            ModelAccess::Preset => Some(self.model_connection(target, model, snapshot, cx)),
+            ModelAccess::AliasOnly => Some(self.profile_alias_choice(target, model, snapshot, cx)),
+            ModelAccess::Locked => {
+                model.map(|model| mono_line(model.provider.clone(), cx).into_any_element())
+            }
+        };
+        if let Some(control) = selector {
+            rows.push(row(access.selector_title(), None, control, false, cx).into_any_element());
         }
         if let Some(model) = model {
-            for &field in basic {
+            for &field in access.basic_fields() {
                 let control = if editable {
                     self.picker(target, model, field, cx)
                 } else {
@@ -257,7 +251,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        if matches!(selector, None | Some(ModelSelector::Locked(_))) {
+        if access == ModelAccess::Locked {
             rows.push(
                 div()
                     .px_4()
@@ -384,7 +378,7 @@ impl SettingsView {
                         None,
                         cx,
                     );
-                    field_row(label, self.model_input(target, field, cx), Fit::Fill)
+                    kit::settings_row(label, self.model_input(target, field, cx), kit::RowFit::Fill)
                         .into_any_element()
                 } else {
                     readonly_field(model, field, cx)
@@ -419,25 +413,23 @@ impl SettingsView {
             checked: model.is_some_and(|model| model.provider == module.id),
         }))
         .collect();
-        let view = cx.weak_entity();
         let target = target.clone();
-        select_menu(
+        select_menu_in(
             hashed_id("model-connection", &target),
             choice_label(selected, model, default, |model| model.provider.clone()),
             options,
-            move |provider, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    let next = provider.map(|id| target.preset_for_provider(&this.draft, id));
-                    this.select_target_model(&target, next, cx);
-                });
-            },
+            self.draft_choice(cx, move |this, provider: Option<String>, _, cx| {
+                let next = provider.map(|id| target.preset_for_provider(&this.draft, id));
+                this.select_target_model(&target, next, cx);
+            }),
         )
     }
 
-    fn readonly_model_choice(
+    fn profile_alias_choice(
         &self,
         target: &ModelTarget,
         model: Option<&ConfigBuilderModelPreset>,
+        snapshot: &ConfigBuilderSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
         let default = default_label(target);
@@ -455,7 +447,10 @@ impl SettingsView {
             value: None,
             checked: selected.is_none(),
         })
-        .chain(self.draft.models.iter().filter_map(|(alias, candidate)| {
+        .chain(snapshot.models.iter().filter_map(|(alias, candidate)| {
+            if !ModelAccess::accepted_alias(&self.draft, alias, candidate) {
+                return None;
+            }
             let checked = Some(alias.as_str()) == selected;
             if !checked && !seen.insert(route(candidate)) {
                 return None;
@@ -467,22 +462,18 @@ impl SettingsView {
             })
         }))
         .collect();
-        let view = cx.weak_entity();
         let target = target.clone();
-        select_menu(
+        select_menu_in(
             hashed_id("model-choice", &target),
             choice_label(selected, model, default, model_label),
             options,
-            move |value, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.update_draft(cx, |draft| target.set_choice(draft, value))
-                });
-            },
+            self.draft_choice(cx, move |this, value, _, cx| {
+                this.select_profile_alias(&target, value, cx)
+            }),
         )
     }
 }
 
-// A locked role can resolve from its source without a draft alias.
 fn choice_label(
     selected: Option<&str>,
     model: Option<&ConfigBuilderModelPreset>,

@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 use gpui_kit::*;
 
 use super::{Bitmap, SceneLease};
+use crate::ui::decoration::Decoration;
 
 pub(in super::super) fn visible(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> bool {
     let intersection = bounds.intersect(&mask);
@@ -48,57 +49,26 @@ pub(in super::super) fn retain<K: Clone + Eq + 'static>(
         id: id.into(),
         key,
         bitmap,
-        image: image.into_any_element(),
     }
+    .decorate(image.into_any_element())
 }
 
 struct RetainedImage<K> {
     id: ElementId,
     key: K,
     bitmap: Weak<Bitmap>,
-    image: AnyElement,
 }
 
-impl<K: Clone + Eq + 'static> Element for RetainedImage<K> {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
+impl<K: Clone + Eq + 'static> Decoration for RetainedImage<K> {
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
     }
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.image.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.image.prepaint(window, cx);
-    }
 
     fn paint(
-        &mut self,
+        &self,
+        image: &mut AnyElement,
         id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -106,7 +76,6 @@ impl<K: Clone + Eq + 'static> Element for RetainedImage<K> {
             return;
         }
         let bitmap = &self.bitmap;
-        let image = &mut self.image;
         with_lease(
             id.expect("RetainedImage has a stable id"),
             &self.key,

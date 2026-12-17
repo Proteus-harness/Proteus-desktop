@@ -1,6 +1,13 @@
 use std::{fs, path::PathBuf, process::Command};
 
 use super::*;
+use crate::catalog::schema::{Catalog, Entry};
+
+fn build(loc: &Locations, repo: &Source, catalog: &Catalog, pick: &Entry) -> Result<Contents> {
+    let entry = catalog.current_entry(pick).unwrap();
+    let package = entry.source.as_ref().unwrap();
+    prepare(loc, repo, catalog.revision.as_deref(), package)
+}
 
 struct Fixture(PathBuf);
 
@@ -106,12 +113,12 @@ fn builds_frozen_snapshot_and_keeps_shared_target_without_installing() {
     // A local working-tree edit must not contaminate the selected revision.
     fs::write(fixture.0.join("repository/source.txt"), "not committed").unwrap();
     let locations = fixture.locations();
-    let built = prepare(&locations, &source, &catalog, &catalog.entries[0]).unwrap();
+    let built = build(&locations, &source, &catalog, &catalog.entries[0]).unwrap();
     assert_eq!(built.text("source.txt").unwrap(), "exact snapshot");
     let target = PathBuf::from(built.text("target.txt").unwrap());
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("cache-marker"), "keep").unwrap();
-    let second = prepare(&locations, &source, &catalog, &catalog.entries[0]).unwrap();
+    let second = build(&locations, &source, &catalog, &catalog.entries[0]).unwrap();
     assert_eq!(second.text("target.txt").unwrap(), target.to_str().unwrap());
     assert_eq!(
         fs::read_to_string(target.join("cache-marker")).unwrap(),
@@ -131,7 +138,7 @@ fn failed_build_does_not_touch_installation_or_accept_stale_archive() {
     let installed = locations.extensions.join("demo");
     fs::create_dir_all(&installed).unwrap();
     fs::write(installed.join("keep"), "old version").unwrap();
-    let error = prepare(&locations, &source, &catalog, &catalog.entries[0])
+    let error = build(&locations, &source, &catalog, &catalog.entries[0])
         .err()
         .unwrap();
     let message = format!("{error:#}");
@@ -171,7 +178,7 @@ fn successful_exit_requires_a_fresh_archive_from_this_build() {
     );
     let locations = fixture.locations();
     let catalog = git::refresh(&locations.cache, &source).unwrap();
-    let error = prepare(&locations, &source, &catalog, &catalog.entries[0])
+    let error = build(&locations, &source, &catalog, &catalog.entries[0])
         .err()
         .unwrap();
     assert!(format!("{error:#}").contains("не создала указанный ZIP"));
@@ -209,7 +216,7 @@ fn artifact_parent_symlink_cannot_remove_an_external_archive_before_a_failed_bui
     );
     let locations = fixture.locations();
     let catalog = git::refresh(&locations.cache, &source).unwrap();
-    let error = prepare(&locations, &source, &catalog, &catalog.entries[0])
+    let error = build(&locations, &source, &catalog, &catalog.entries[0])
         .err()
         .unwrap();
     assert!(format!("{error:#}").contains("Родитель ZIP сборки находится вне workspace"));
@@ -237,9 +244,9 @@ fn selected_entry_metadata_comes_from_catalog_and_artifact_path_is_checked() {
     let (source, mut catalog) = fixture.repository(SUCCESS);
     let mut stale = catalog.entries[0].clone();
     stale.source.as_mut().unwrap().build = vec!["missing-stale-command".into()];
-    assert!(prepare(&fixture.locations(), &source, &catalog, &stale).is_ok());
+    assert!(build(&fixture.locations(), &source, &catalog, &stale).is_ok());
     catalog.entries[0].source.as_mut().unwrap().artifact = Some("../outside.zip".into());
-    let error = prepare(&fixture.locations(), &source, &catalog, &stale)
+    let error = build(&fixture.locations(), &source, &catalog, &stale)
         .err()
         .unwrap();
     assert!(format!("{error:#}").contains("внутри каталога"));

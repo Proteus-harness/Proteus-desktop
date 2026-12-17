@@ -1,10 +1,9 @@
 //! The same reservation ownership as codex-client's transport, with a count
 //! limit and interruptible backpressure for extension stdout.
 
-use std::sync::{
-    Arc, Condvar, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Condvar, Mutex};
+
+use super::Lifecycle;
 
 use anyhow::{Result, bail};
 
@@ -52,12 +51,12 @@ impl Budget {
     pub(super) fn try_reserve_with_headroom(
         self: &Arc<Self>,
         bytes: usize,
-        closed: &AtomicBool,
+        lifecycle: &Lifecycle,
         headroom_count: usize,
         headroom_bytes: usize,
     ) -> Result<Permit> {
         let mut used = self.used.lock().unwrap();
-        if closed.load(Ordering::Acquire) {
+        if lifecycle.is_closed() {
             bail!("транспорт расширения закрыт");
         }
         let headroom_count = headroom_count.min(self.count / 8);
@@ -79,14 +78,14 @@ impl Budget {
         })
     }
 
-    /// Stdout can block without losing messages. Shutdown sets `closed` under
-    /// this same lock before waking waiters, avoiding a lost notification.
-    pub(super) fn reserve(self: &Arc<Self>, bytes: usize, closed: &AtomicBool) -> Result<Permit> {
+    /// Stdout can block without losing messages. The budget mutex pairs the
+    /// condition check with the wake after a transport publishes termination.
+    pub(super) fn reserve(self: &Arc<Self>, bytes: usize, lifecycle: &Lifecycle) -> Result<Permit> {
         if bytes > self.bytes || self.count == 0 {
             bail!("сообщение превышает бюджет транспорта расширений");
         }
         let mut used = self.used.lock().unwrap();
-        while !closed.load(Ordering::Acquire) && !self.fits(&used, bytes) {
+        while !lifecycle.is_closed() && !self.fits(&used, bytes) {
             #[cfg(test)]
             {
                 used.waiters += 1;
@@ -97,7 +96,7 @@ impl Budget {
                 used.waiters -= 1;
             }
         }
-        if closed.load(Ordering::Acquire) {
+        if lifecycle.is_closed() {
             bail!("транспорт расширения закрыт");
         }
         used.count += 1;
@@ -108,9 +107,10 @@ impl Budget {
         })
     }
 
-    pub(super) fn close(&self, closed: &AtomicBool) {
+    pub(super) fn wake_stopped(&self) {
+        // Termination is already visible. Take the same lock as reserve so
+        // a waiter cannot miss the wake between its check and wait.
         let _used = self.used.lock().unwrap();
-        closed.store(true, Ordering::Release);
         self.available.notify_all();
     }
 

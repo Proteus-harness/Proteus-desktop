@@ -75,16 +75,22 @@ class BuildArtifactTests(unittest.TestCase):
 
     def test_sdk_follows_core_only_for_full_packages_and_dirty_is_not_a_clean_match(self):
         scripts = Path(__file__).resolve().parents[3] / 'scripts'
-        inputs = {'core': {'head': 'A', 'changes': []}, 'modules': {'head': 'B', 'changes': []}}
+        inputs = {'core': {'head': 'A', 'changes': []}, 'modules': {'head': 'B', 'changes': []},
+                  'tui': {'head': 'C', 'changes': []}}
         manifest = {'sources': {'Proteus-core': {'commit': 'A', 'dirty': False},
-                                'Proteus-modules': {'commit': 'B', 'dirty': False}}}
+                                'Proteus-modules': {'commit': 'B', 'dirty': False},
+                                'Proteus-tui': {'commit': 'C', 'dirty': False}}}
         with patch.object(sys, 'path', [str(scripts), *sys.path]):
             self.assertEqual(run.source_checks(manifest, ['core', 'modules'], inputs),
-                             dict.fromkeys(['core', 'modules', 'module_sdk'], 'same_clean_head'))
+                             dict.fromkeys(['core', 'modules', 'tui', 'module_sdk'], 'same_clean_head'))
             manifest['build_mode'] = 'partial'
             inputs['modules']['changes'] = [' M lib.rs']
             self.assertEqual(run.source_checks(manifest, ['modules'], inputs),
                              {'modules': 'dirty', 'module_sdk': 'unknown'})
             manifest['module_sdk_source'] = {'commit': 'A', 'dirty': True}
             self.assertEqual(run.source_checks(manifest, ['modules'], inputs)['module_sdk'], 'dirty')
-            self.assertEqual(run.source_checks(manifest, ['core'], inputs), {'core': 'same_clean_head'})
+            manifest['sources']['Proteus-tui']['commit'] = 'D'
+            self.assertEqual(run.source_checks(manifest, ['core'], inputs),
+                             {'core': 'same_clean_head', 'tui': 'different_head'})
+            del manifest['sources']['Proteus-tui']
+            self.assertEqual(run.source_checks(manifest, ['core'], inputs)['tui'], 'unknown')

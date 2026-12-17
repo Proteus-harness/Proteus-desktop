@@ -311,9 +311,7 @@ impl Router {
         if let Some(changed) = route.resync_items.as_mut() {
             let item_id = match &event {
                 Event::ItemUpsert(item) => Some(&item.id),
-                Event::TextDelta { id, .. }
-                | Event::ReasoningDelta { id, .. }
-                | Event::ToolOutputDelta { id, .. } => Some(id),
+                Event::Delta(delta) => Some(&delta.id),
                 _ => None,
             };
             if let Some(item_id) = item_id {
@@ -392,30 +390,16 @@ fn thread_id(params: &Value) -> Option<&str> {
         .or_else(|| params.pointer("/turn/threadId"))
         .and_then(Value::as_str)
 }
-// Measure the same compact JSON as Display without keeping the formatted bytes.
+
 fn json_bytes(value: &Value) -> usize {
-    use std::fmt::{self, Write as _};
-
-    struct Count(usize);
-    impl fmt::Write for Count {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.0 = self.0.checked_add(text.len()).ok_or(fmt::Error)?;
-            Ok(())
-        }
-    }
-
-    let mut count = Count(0);
-    write!(&mut count, "{value}").expect("compact JSON length must fit in usize");
-    count.0
+    crate::json_size::compact(value).expect("compact JSON length must fit in usize")
 }
 
 fn event_bytes(event: &Event) -> usize {
     match event {
         Event::Resynced { history, .. } => history.iter().map(item_bytes).sum::<usize>() + 1024,
         Event::ItemUpsert(item) => item_bytes(item),
-        Event::TextDelta { delta, .. }
-        | Event::ReasoningDelta { delta, .. }
-        | Event::ToolOutputDelta { delta, .. } => delta.len() + 512,
+        Event::Delta(delta) => delta.text.len() + 512,
         Event::PendingRequest { params, .. } | Event::Plan(params) | Event::Usage(params) => {
             json_bytes(params) + 1024
         }
@@ -436,6 +420,7 @@ fn item_bytes(item: &Item) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::codex::{Delta, DeltaKind};
     use serde_json::json;
     #[test]
     fn authoritative_deletion_before_start_response_cannot_reopen_a_stale_thread() {
@@ -471,11 +456,12 @@ mod tests {
         );
         router.deliver(
             "a",
-            Event::TextDelta {
+            Event::Delta(Delta {
+                kind: DeltaKind::Text,
                 id: "changed".into(),
                 turn_id: "old".into(),
-                delta: " live".into(),
-            },
+                text: " live".into(),
+            }),
         );
         router.deliver(
             "a",
@@ -507,7 +493,7 @@ mod tests {
         );
         assert!(matches!(
             events.try_recv().unwrap(),
-            Event::TextDelta { .. }
+            Event::Delta(Delta { kind: DeltaKind::Text, .. })
         ));
         assert!(matches!(
             events.try_recv().unwrap(),
@@ -596,7 +582,7 @@ mod tests {
             }),
         });
         assert!(
-            matches!(events.try_recv().unwrap(), Event::TextDelta { delta, .. } if delta=="continued")
+            matches!(events.try_recv().unwrap(), Event::Delta(Delta { kind: DeltaKind::Text, text, .. }) if text=="continued")
         );
     }
     #[test]

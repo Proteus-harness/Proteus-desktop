@@ -73,15 +73,11 @@ impl SettingsView {
 
     /// Appends a profile server and opens its form.
     fn add_mcp_server(&mut self, cx: &mut Context<Self>) {
-        let mut name = String::new();
+        let row = self.mcp_rows.push();
         self.update_draft(cx, |draft| {
-            let ix = draft.add_mcp();
-            name = draft.addons.mcp_servers[ix].name.clone();
+            draft.add_mcp();
         });
-        let key = spot::mcp(&name);
-        if !self.is_open(&key) {
-            self.toggle_open(&key, cx);
-        }
+        self.toggle_open(&row.key(), cx);
     }
 
     fn mcp_row(
@@ -97,7 +93,8 @@ impl SettingsView {
             McpServer::Profile(ix, entry) => Some((ix, entry)),
             McpServer::Package(..) => None,
         };
-        let key = spot::mcp(server_name);
+        let row = configured.map(|(ix, _)| self.mcp_rows.at(ix));
+        let key = row.map_or_else(|| spot::package_mcp(server_name), |row| row.key());
         let open = self.is_open(&key);
         let problems = || diagnostics.get_or_init(|| mcp_problems(&self.draft, self.addons()));
         let changed = on != self.baseline.mcp_enabled(server_name)
@@ -111,7 +108,8 @@ impl SettingsView {
         };
         let mut chips = vec![chip(origin, Tone::Muted, cx)];
         if configured.is_some_and(|(ix, _)| {
-            self.editors.mcp.get(&ix).is_some_and(McpForm::has_errors)
+            row.and_then(|row| self.editors.mcp.get(&row))
+                .is_some_and(McpForm::has_errors)
                 || problems().iter().any(|problem| problem.index == ix)
         }) {
             chips.push(chip("нужно исправить", Tone::Danger, cx));
@@ -162,6 +160,15 @@ impl SettingsView {
             )
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 cx.stop_propagation();
+                if let Some(row) = row
+                    && !this
+                        .mcp_rows
+                        .index(row)
+                        .and_then(|ix| this.draft.addons.mcp_servers.get(ix))
+                        .is_some_and(|server| server.name == name)
+                {
+                    return;
+                }
                 let checked = *checked;
                 this.update_draft(cx, |draft| draft.set_mcp(&name, checked));
             }));
@@ -232,19 +239,5 @@ impl SettingsView {
             );
         }
         content.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::spot;
-
-    #[test]
-    fn advanced_fields_do_not_share_a_disclosure_with_a_named_server() {
-        assert_ne!(spot::mcp_advanced("tools"), spot::mcp("tools:advanced"));
-        assert_ne!(
-            spot::mcp_advanced("package:tools"),
-            spot::mcp("package:tools:advanced")
-        );
     }
 }

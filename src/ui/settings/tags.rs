@@ -138,10 +138,6 @@ fn added_value(field: &ConfigField, text: &str) -> Option<Value> {
 }
 
 impl SettingsView {
-    pub(super) fn tag_revision(&self) -> (u64, u64) {
-        (self.profile_revision, self.edit_revision)
-    }
-
     fn apply_tag_edit(
         &mut self,
         path: &FieldPath,
@@ -218,7 +214,7 @@ impl SettingsView {
         };
         let path = path.clone();
         let view = cx.weak_entity();
-        let revision = self.tag_revision();
+        let revision = self.draft_revision();
         editor::render(
             Rc::new(editor::TagEditor {
                 key: format!("schema:{path:?}"),
@@ -228,7 +224,7 @@ impl SettingsView {
                 revision,
                 apply: Rc::new(move |field, expected, edit, cx| {
                     view.update(cx, |this, cx| {
-                        this.tag_revision() == revision
+                        this.draft_revision() == revision
                             && this.apply_tag_edit(&path, field, Some(expected), edit, cx)
                     })
                     .unwrap_or(false)

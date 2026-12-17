@@ -7,8 +7,9 @@ use gpui_kit::*;
 use std::rc::Rc;
 
 use super::extensions::{self, DraggedBadge, Host};
-use super::motion::{BASE, Slide, glide};
+use super::motion::Slide;
 use super::prefs;
+use super::reorder::{GapLayout, InsertionGap};
 use super::workspace::Workspace;
 use crate::preferences::BadgePlace;
 
@@ -119,12 +120,16 @@ impl Workspace {
         let dragged = frame.dragging.and_then(|id| self.badges.get(id).cloned());
         let gap = |index: usize| {
             let open = frame.open_gap == Some(index);
-            Gap {
+            InsertionGap {
                 id: SharedString::from(format!("badge-gap-{tag}-{index}-{generation}")).into(),
                 open,
                 length: frame.gap_length,
-                vertical,
-                icon: dragged
+                layout: if vertical {
+                    GapLayout::IconColumn
+                } else {
+                    GapLayout::IconRow
+                },
+                child: dragged
                     .clone()
                     .filter(|_| open)
                     .map(|view| item_box(place).child(view).into_any_element()),
@@ -252,35 +257,6 @@ fn item_box(place: BadgePlace) -> Div {
         item.px(crate::ui::prefs::scaled(2.))
     } else {
         item.px(px(1.))
-    }
-}
-
-/// Room among the icons where the dragged one would land. The icon keeps
-/// its size, clipped around its middle, and fades in while the gap opens;
-/// a gap that shuts is empty.
-#[derive(IntoElement)]
-struct Gap {
-    id: ElementId,
-    open: bool,
-    length: Pixels,
-    vertical: bool,
-    icon: Option<AnyElement>,
-}
-
-impl RenderOnce for Gap {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let share = glide(self.id, self.open, BASE, window, cx);
-        let gap = if self.vertical {
-            v_flex().min_w_8().h(self.length * share)
-        } else {
-            h_flex().h_7().w(self.length * share)
-        };
-        gap.flex_none()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .opacity(share * share)
-            .children(self.icon)
     }
 }
 

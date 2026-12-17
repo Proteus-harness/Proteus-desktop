@@ -110,6 +110,7 @@ class ShortcutTests(unittest.TestCase):
             default.write_text('model = "restored"\n[modules]\ncontext = "simple"\n')
             helper = Path(__file__).with_name("settings-migration.py")
             (base / "share/settings-migration.py").write_bytes(helper.read_bytes())
+            (base / "share/install.py").write_bytes(helper.with_name("install.py").read_bytes())
             (base / "share/system_proxy.py").write_bytes(source.with_name("system_proxy.py").read_bytes())
             (base / "bin").mkdir()
             binary = base / "bin/proteus-native"

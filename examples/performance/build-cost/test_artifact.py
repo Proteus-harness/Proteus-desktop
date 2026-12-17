@@ -16,26 +16,29 @@ class ArtifactTests(unittest.TestCase):
             bins.mkdir()
             share.mkdir()
             body = share / '.data'
+            app = bins / 'app'
             body.write_bytes(b'abc')
             os.link(body, share / 'same-inode')
             os.mkfifo(share / 'fifo')
             (share / 'cycle').symlink_to(root, target_is_directory=True)
-            (bins / 'app').write_bytes(b'code')
+            app.write_bytes(b'code')
             (bins / 'alias').symlink_to('app')
             (bins / 'missing').symlink_to('absent')
             observed = []
             stat = Path.stat
 
             def count(path, *args, **kwargs):
-                if path == body:
-                    observed.append(path)
+                if path in (body, app):
+                    observed.append((path, kwargs.get('follow_symlinks', True)))
                 return stat(path, *args, **kwargs)
 
             with patch.object(Path, 'stat', count):
                 self.assertEqual(artifact(root), {
                     'files': 3, 'bytes': 10, 'binaries': {'app': 4, 'alias': 4},
                 })
-            self.assertLessEqual(len(observed), 1)
+            self.assertEqual(observed.count((body, False)), 1)
+            self.assertEqual(observed.count((app, False)), 1)
+            self.assertNotIn((app, True), observed)
 
     def test_linked_bin_is_listed_but_not_counted_as_a_second_payload(self):
         with tempfile.TemporaryDirectory() as temporary:

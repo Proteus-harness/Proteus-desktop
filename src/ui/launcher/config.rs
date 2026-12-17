@@ -50,14 +50,25 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The native file dialog can finish after the active project changes.
+        // Carry the original launch folder even when validation runs later.
+        let workspace = match &self.stage {
+            Stage::Ready { view, .. } => Some(view.read(cx).active_project_path().to_path_buf()),
+            Stage::Picking { .. } => None,
+        };
         if let Some(path) = path {
-            self.open_config_path(path, window, cx);
+            self.open_config_path(path, workspace, window, cx);
         } else {
-            self.choose_config_file(window, cx);
+            self.choose_config_file(workspace, window, cx);
         }
     }
 
-    fn choose_config_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_config_file(
+        &mut self,
+        workspace: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -78,7 +89,7 @@ impl Launcher {
             };
             if let Some(path) = paths.into_iter().next() {
                 this.update_in(cx, |this, window, cx| {
-                    this.open_config_path(path, window, cx)
+                    this.open_config_path(path, workspace, window, cx)
                 })
                 .ok();
             }
@@ -86,11 +97,13 @@ impl Launcher {
         .detach();
     }
 
-    fn open_config_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = match &self.stage {
-            Stage::Ready { view, .. } => Some(view.read(cx).active_project_path().to_path_buf()),
-            Stage::Picking { .. } => None,
-        };
+    fn open_config_path(
+        &mut self,
+        path: PathBuf,
+        workspace: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected = cx
             .background_executor()
             .spawn(async move { selected_config(path) });

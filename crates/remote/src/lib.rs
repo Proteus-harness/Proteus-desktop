@@ -22,7 +22,7 @@ pub use protocol::{
     Ack, Action, Chat, Choice, Error, Folder, Folders, MAX_TEXT, Message, Prompt, Question, Role,
     State, valid_folder_name,
 };
-pub use protocol::{Setting, SettingChoice, ToolDetail, ToolLayout};
+pub use protocol::{Setting, SettingChoice, ToolDetail, ToolLayout, TurnInfo};
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;

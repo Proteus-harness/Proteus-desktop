@@ -7,16 +7,19 @@ use std::cell::Cell;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
+use crate::ui::decoration::Decoration;
+
 thread_local! {
     static DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(crate) fn surface(content: impl IntoElement, cx: &App) -> AnyElement {
+    let child = content.into_any_element();
     Surface {
-        child: content.into_any_element(),
         radius: cx.theme().radius_lg,
         fills: [cx.theme().group_box, cx.theme().accordion],
     }
+    .decorate(child)
     .into_any_element()
 }
 
@@ -73,7 +76,6 @@ fn surface_paint(group: &'static str, base: Hsla, hover: Hsla, edge: Pixels, cx:
 }
 
 struct Surface {
-    child: AnyElement,
     radius: Pixels,
     fills: [Hsla; 2],
 }
@@ -88,47 +90,12 @@ fn with_frame<R>(paint: impl FnOnce(usize) -> R) -> R {
     result
 }
 
-impl Element for Surface {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.prepaint(window, cx);
-    }
-
+impl Decoration for Surface {
     fn paint(
-        &mut self,
+        &self,
+        child: &mut AnyElement,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -137,7 +104,7 @@ impl Element for Surface {
                 .paint_quad(fill(bounds, self.fills[depth % 2]).corner_radii(
                     Corners::all(self.radius).clamp_radii_for_quad_size(bounds.size),
                 ));
-            self.child.paint(window, cx);
+            child.paint(window, cx);
         });
     }
 }

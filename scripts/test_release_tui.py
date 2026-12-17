@@ -15,9 +15,7 @@ import smoke_portable
 
 class TerminalPackagingTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="terminal package ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="terminal package ")))
         self.source = self.root / "tui"
         self.native = self.root / "static library"
         self.build = self.root / "build"

@@ -6,11 +6,14 @@ use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderPlugin, ConfigBuilderPluginExport, ConfigBuilderSlot, ConfigBuilderSnapshot,
     ConfigBuilderTool, ConfigBuilderToolPack,
 };
-use proteus_contracts::domain::{ConfigField, ConfigValueSchema, ModuleConfigSchema};
+use proteus_contracts::domain::ModuleConfigSchema;
 use serde_json::Value;
 
-use super::draft::{Area, Draft};
+use std::collections::BTreeSet;
+
+use super::draft::{Draft, Edit};
 use super::models::ModelTarget;
+pub use super::schema::{editable_field, editable_fields};
 
 pub const MODEL_SLOT: &str = "model";
 pub const HOOK_SLOT: &str = "hook";
@@ -129,10 +132,10 @@ pub(crate) fn ordered_page_slots(
 }
 
 /// Shared display order for the sidebar, keyboard navigation and search.
-/// Installed extensions follow the manager in the last group.
+/// Individual extension pages are tabs, not additional sidebar items.
 pub fn builtin_page_groups(
     snapshot: Option<&ConfigBuilderSnapshot>,
-) -> [(&'static str, Vec<PageId>); 5] {
+) -> [(&'static str, Vec<PageId>); 4] {
     let mut agent = vec![PageId::Modules];
     agent.extend(
         ordered_page_slots(snapshot)
@@ -147,6 +150,7 @@ pub fn builtin_page_groups(
                 PageId::Appearance,
                 PageId::Shortcuts,
                 PageId::Phone,
+                PageId::Extensions,
             ],
         ),
         (
@@ -169,7 +173,6 @@ pub fn builtin_page_groups(
             ],
         ),
         ("Работа агента", agent),
-        ("Расширения", vec![PageId::Extensions]),
     ]
 }
 
@@ -237,7 +240,7 @@ pub fn page_text<'a>(
             "Удалённый доступ к чатам с Android через интернет. Связка по QR-коду.",
         ),
         PageId::Extensions => (
-            "Управление расширениями",
+            "Расширения",
             "Установка, включение и порядок виджетов, визуализаций, панелей и вкладок.",
         ),
         // The client names installed extension pages after their manifests.
@@ -262,26 +265,58 @@ pub fn slot_page(slot: &str) -> PageId {
     }
 }
 
-/// Which page an edited area belongs to.
-pub fn area_page(area: &Area) -> PageId {
-    match area {
-        Area::Models => PageId::Models,
-        Area::Modes => PageId::Modes,
-        Area::Mode => PageId::Modes,
-        Area::Tools => PageId::Tools,
-        Area::Hooks => PageId::Hooks,
-        Area::Mcp => PageId::Mcp,
-        Area::Skills => PageId::Skills,
-        Area::Packages => PageId::Packages,
-        Area::Slot(slot) => slot_page(slot),
+/// Some process exports are configured outside the editable module slots.
+pub(crate) fn export_page(snapshot: &ConfigBuilderSnapshot, slot: &str) -> Option<PageId> {
+    match slot_page(slot) {
+        PageId::Slot(id) if id == slot && find_slot(snapshot, slot).is_none() => None,
+        page => Some(page),
     }
 }
 
-/// Labels of changed areas for the save bar, deduplicated in order.
-pub fn area_labels(snapshot: &ConfigBuilderSnapshot, areas: &[Area]) -> Vec<String> {
+/// Changed built-in sections first, then configured slots in source-key order.
+pub fn changed_pages<'a>(draft: &'a Draft, baseline: &'a Draft) -> impl Iterator<Item = PageId> + 'a {
+    let [mut models, mut modes, mut tools, mut hooks, mut mcp, mut skills, mut packages] = [false; 7];
+    let mut slots = BTreeSet::new();
+    for edit in draft.edits(baseline) {
+        match edit {
+            Edit::Model | Edit::Models | Edit::Role(..) => models = true,
+            Edit::Mode(_) | Edit::Modes => modes = true,
+            Edit::Tools => tools = true,
+            Edit::Hooks => hooks = true,
+            Edit::Module(slot, _) | Edit::Config(slot, ..) => {
+                slots.insert(slot);
+            }
+            Edit::Addons => {
+                let (before, after) = (&baseline.addons, &draft.addons);
+                mcp = before.mcp_servers != after.mcp_servers
+                    || before.addons.disabled_mcp_servers != after.addons.disabled_mcp_servers;
+                skills = before.addons.disabled_skills != after.addons.disabled_skills;
+                packages = before.addons.plugins != after.addons.plugins;
+            }
+        }
+    }
+    [
+        models.then_some(PageId::Models),
+        modes.then_some(PageId::Modes),
+        tools.then_some(PageId::Tools),
+        hooks.then_some(PageId::Hooks),
+        mcp.then_some(PageId::Mcp),
+        skills.then_some(PageId::Skills),
+        packages.then_some(PageId::Packages),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(slots.into_iter().map(slot_page))
+}
+
+/// Labels for the save bar; different pages may have the same title.
+pub fn page_labels(
+    snapshot: &ConfigBuilderSnapshot,
+    pages: impl IntoIterator<Item = PageId>,
+) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
-    for area in areas {
-        let label = page_title(Some(snapshot), &area_page(area));
+    for page in pages {
+        let label = page_title(Some(snapshot), &page);
         if !labels.contains(&label) {
             labels.push(label);
         }
@@ -337,24 +372,6 @@ pub fn exports<'a>(
 pub struct ModuleInfo<'a> {
     pub schema: Option<&'a ModuleConfigSchema>,
     pub description: Option<&'a str>,
-}
-
-/// A form needs at least one actionable leaf. Empty object groups and
-/// selectors with no choices do not create a parameter editor on their own.
-pub fn editable_field(field: &ConfigField) -> bool {
-    match &field.value {
-        ConfigValueSchema::Object { fields } => editable_fields(fields),
-        ConfigValueSchema::Enum { options } => !options.is_empty(),
-        ConfigValueSchema::Array { items } => match items.as_ref() {
-            ConfigValueSchema::Enum { options } => !options.is_empty(),
-            _ => true,
-        },
-        _ => true,
-    }
-}
-
-pub fn editable_fields(fields: &[ConfigField]) -> bool {
-    fields.iter().any(editable_field)
 }
 
 /// Saved keys remain editable as JSON even when a module has no usable
@@ -427,7 +444,11 @@ pub fn export_selected(
         },
         HOOK_SLOT => draft.hooks.contains(&export.id),
         TOOL_SLOT | CONTEXT_PROVIDER_SLOT => export.active,
-        slot => selected_module(snapshot, draft, slot) == Some(export.id.as_str()),
+        slot => match selected_module(snapshot, draft, slot) {
+            Some(id) => id == export.id,
+            // No editable selection: only the profile knows which exports it uses.
+            None => export.active && find_slot(snapshot, slot).is_none(),
+        },
     }
 }
 

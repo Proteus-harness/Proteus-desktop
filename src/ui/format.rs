@@ -54,69 +54,67 @@ pub fn clip_slice(text: &str, max_chars: usize) -> &str {
     }
 }
 
-/// The first lines of `text`, at most `max_chars` of it, without a mark of
+/// The first lines of `text`, with a byte cap, without a mark of
 /// what is left out: the caller fades the end out instead.
-pub fn peek_block(text: &str, max_lines: usize, max_chars: usize) -> String {
-    let inspect = max_chars.saturating_add(max_lines).saturating_add(4);
+pub fn peek_block(text: &str, max_lines: usize, max_bytes: usize) -> String {
+    let inspect = max_bytes.saturating_add(max_lines).saturating_add(4);
     let text = &text[..text.floor_char_boundary(inspect)];
-    let mut out = String::new();
-    for line in text.lines().take(max_lines) {
-        if out.len() + line.len() > max_chars {
-            push_line_prefix(&mut out, line, max_chars);
-            break;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
+    let (mut out, _) = block_prefix(&mut text.lines(), max_lines, max_bytes);
     out.truncate(out.trim_end().len());
     out
 }
 
 /// Leading part of a long tool result, kept short enough for the thread.
-pub fn clip_block(text: &str, max_lines: usize, max_chars: usize) -> String {
-    clip_block_counting(text, max_lines, max_chars, Iterator::count)
+pub fn clip_block(text: &str, max_lines: usize, max_bytes: usize) -> String {
+    clip_block_counting(text, max_lines, max_bytes, Iterator::count)
 }
 
 /// Let a retained preview reuse the same source's omitted-line count.
 pub(super) fn clip_block_counting<'a>(
     text: &'a str,
     max_lines: usize,
-    max_chars: usize,
+    max_bytes: usize,
     remaining: impl FnOnce(std::str::Lines<'a>) -> usize,
 ) -> String {
-    let mut out = String::new();
-    let mut lines = 0;
     let mut input = text.lines();
-    while let Some(line) = input.next() {
-        if lines == max_lines || out.len() + line.len() > max_chars {
-            // As in the collapsed preview, keep the visible part of the
-            // line, even when the byte limit is reached after earlier lines.
-            let partial = lines < max_lines && push_line_prefix(&mut out, line, max_chars);
-            let rest = remaining(input) + usize::from(!partial);
-            if rest == 0 {
-                out.truncate(out.trim_end().len());
-                out.push_str("\n… Текст обрезан");
-                return out;
-            }
-            if partial {
-                out.push_str("\n… Текст обрезан · ");
-            }
-            out.push_str(&format!("Ещё строк: {rest}"));
+    let (mut out, cut) = block_prefix(&mut input, max_lines, max_bytes);
+    // A byte cut already consumed its line. Skip the first omitted line otherwise.
+    if cut.is_some() || input.next().is_some() {
+        let partial = cut.is_some_and(|bytes| bytes != 0);
+        let rest = remaining(input) + usize::from(!partial);
+        if rest == 0 {
+            out.truncate(out.trim_end().len());
+            out.push_str("\n… Текст обрезан");
             return out;
         }
-        out.push_str(line);
-        out.push('\n');
-        lines += 1;
+        if partial {
+            out.push_str("\n… Текст обрезан · ");
+        }
+        out.push_str(&format!("Ещё строк: {rest}"));
+        return out;
     }
     out.truncate(out.trim_end().len());
     out
 }
 
-/// Append as much of the current line as the shared byte limit allows.
-fn push_line_prefix(out: &mut String, line: &str, max_bytes: usize) -> bool {
-    let cut = line.floor_char_boundary(max_bytes.saturating_sub(out.len()));
-    out.push_str(&line[..cut]);
-    cut != 0
+/// Both previews normalize line endings and stop at the same UTF-8 boundary.
+/// Some(n) means the byte limit cut a line, with n bytes fitting (possibly zero).
+fn block_prefix(
+    input: &mut std::str::Lines<'_>,
+    max_lines: usize,
+    max_bytes: usize,
+) -> (String, Option<usize>) {
+    let mut out = String::new();
+    for line in input.by_ref().take(max_lines) {
+        if out.len() + line.len() > max_bytes {
+            let cut = line.floor_char_boundary(max_bytes.saturating_sub(out.len()));
+            out.push_str(&line[..cut]);
+            return (out, Some(cut));
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, None)
 }
 
 const PREVIEW_LINES: usize = 8;

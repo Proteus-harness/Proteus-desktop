@@ -5,6 +5,7 @@ mod chat;
 mod chats;
 mod chrome;
 mod context;
+mod decoration;
 mod diff;
 mod divider;
 mod drag;

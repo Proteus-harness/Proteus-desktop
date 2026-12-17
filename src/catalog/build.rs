@@ -6,10 +6,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fs::{self, File},
     io::{Read, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{net::UnixStream, process::CommandExt as _},
-    },
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Command, Stdio},
     sync::{
@@ -23,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     Locations, Source, git,
-    schema::{self, Catalog, Entry},
+    schema::{self, SourcePackage},
 };
 use crate::packages::Contents;
 
@@ -33,18 +30,12 @@ const TIMEOUT: Duration = Duration::from_secs(60 * 60);
 static LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
 /// Build just this entry. Nothing is installed, replaced or connected here.
-pub fn prepare(
+pub(super) fn prepare(
     locations: &Locations,
     repository: &Source,
-    catalog: &Catalog,
-    selected: &Entry,
+    revision: Option<&str>,
+    package: &SourcePackage,
 ) -> Result<Contents> {
-    let entry = catalog
-        .entries
-        .iter()
-        .find(|entry| entry.id == selected.id && entry.kind == selected.kind)
-        .context("Запись изменилась; обновите выбор в каталоге")?;
-    let package = entry.source.as_ref().context("У записи нет исходников")?;
     let artifact = package
         .artifact
         .as_ref()
@@ -56,14 +47,8 @@ pub fn prepare(
             .is_some_and(|extension| extension == "zip"),
         "Результат сборки должен быть ZIP-пакетом"
     );
-    let revision = catalog
-        .revision
-        .as_deref()
-        .context("Обновите Git-источник перед установкой")?;
-    ensure!(
-        matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Неверная ревизия источника"
-    );
+    let revision = revision.context("Обновите Git-источник перед установкой")?;
+    ensure!(git::valid_revision(revision), "Неверная ревизия источника");
     let lock = LOCKS
         .lock()
         .map_err(|_| anyhow::anyhow!("Сборка каталога прервана"))?
@@ -158,17 +143,8 @@ fn run(argv: &[String], workspace: &Path, target: &Path, log: &Path) -> Result<(
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::from(OwnedFd::from(writer.try_clone()?)))
-        .stderr(Stdio::from(OwnedFd::from(writer)))
-        .process_group(0);
-    // SAFETY: the child executes only async-signal-safe prctl before exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+        .stderr(Stdio::from(OwnedFd::from(writer)));
+    crate::owned_child::configure(&mut command);
     let log_file = File::create(log)?;
     let mut child = command
         .spawn()

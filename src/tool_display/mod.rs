@@ -190,34 +190,25 @@ pub fn plan_steps(args: &Value) -> impl Iterator<Item = PlanStep<'_>> {
         })
 }
 
-/// Expanded cards and Copy need the source key, not a formatted caption.
-pub fn subject_key<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
-    select_subject(name, args, |_, value| has_subject(value).then_some(())).map(|(key, ())| key)
-}
-
-fn select_subject<'a, T>(
-    name: &str,
-    args: &'a Value,
-    project: impl Fn(&str, &Value) -> Option<T>,
-) -> Option<(&'a str, T)> {
+/// Keep the selected key and its original value together. Each surface
+/// still decides which kinds of value it can show or copy.
+pub fn subject<'a>(name: &str, args: &'a Value) -> Option<(&'a str, &'a Value)> {
     let args = args.as_object()?;
-    let project_key = |key: &'a str| {
-        args.get(key)
-            .and_then(|value| project(key, value))
-            .map(|value| (key, value))
+    let select = |key: &'a str| {
+        let value = args.get(key)?;
+        has_subject(value).then_some((key, value))
     };
     match known_subject(name) {
         Some("") => None,
-        Some(key) => project_key(key),
-        None => SUBJECT_KEYS.into_iter().find_map(&project_key).or_else(|| {
-            let (key, value) = args.iter().find(|(_, value)| {
-                value.as_str().is_some_and(|text| {
-                    (text.len() <= 120 || text.chars().nth(120).is_none())
-                        && !text.contains('\n')
-                        && !text.trim().is_empty()
-                })
-            })?;
-            project(key, value).map(|value| (key.as_str(), value))
+        Some(key) => select(key),
+        None => SUBJECT_KEYS.into_iter().find_map(select).or_else(|| {
+            args.iter().find_map(|(key, value)| {
+                let text = value.as_str()?;
+                ((text.len() <= 120 || text.chars().nth(120).is_none())
+                    && !text.contains('\n')
+                    && !text.trim().is_empty())
+                .then_some((key.as_str(), value))
+            })
         }),
     }
 }
