@@ -687,7 +687,6 @@ fn render_user(
     reply: Option<super::replies::Part>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let has_text = reply.is_some();
     v_flex()
         .w_full()
@@ -695,25 +694,33 @@ fn render_user(
         .gap_0p5()
         .children(render_sent_images(&entry.images, images, cx))
         .when_some(reply, |row, reply| {
-            row.child(
-                v_flex()
-                    .id(row_id("user-bubble", entry.key))
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.secondary)
-                    .text_color(theme.secondary_foreground)
-                    .child(
-                        div()
-                            .font_family(prefs::user_chat_font(cx))
-                            .text_size(prefs::chat_text(cx))
-                            .child(reply_element(entry.key, reply)),
-                    )
-                    .max_w(relative(0.85)),
-            )
+            row.child(user_bubble(
+                row_id("user-bubble", entry.key),
+                reply_element(entry.key, reply),
+                cx,
+            ))
         })
         .children(super::turn_footer::user_footer(entry, has_text, cx))
+        .into_any_element()
+}
+
+pub(super) fn user_bubble(id: ElementId, content: impl IntoElement, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .id(id)
+        .px_3()
+        .py_2()
+        .gap_1()
+        .rounded(theme.radius_lg)
+        .bg(theme.secondary)
+        .text_color(theme.secondary_foreground)
+        .child(
+            div()
+                .font_family(prefs::user_chat_font(cx))
+                .text_size(prefs::chat_text(cx))
+                .child(content),
+        )
+        .max_w(relative(0.85))
         .into_any_element()
 }
 

@@ -1365,16 +1365,15 @@ fn feedback_updates_only_the_final_row_and_preserves_browsing_and_disclosure_sta
 }
 
 #[test]
-fn receipt_identity_and_status_invalidate_the_local_tail_without_transcript_splices() {
+fn receipt_identity_invalidates_the_local_tail_without_transcript_splices() {
     let mut state = folded_tail(true);
-    let receipt = |id: &str, status| FooterState {
+    let receipt = |id: &str| FooterState {
         thinking: false,
-        receipt: Some((id.into(), status, 0)),
+        receipt: Some(id.into()),
     };
-    assert!(state.update_footer(receipt("send-1", "Отправляю")));
-    assert!(state.update_footer(receipt("send-1", "Отправлено")));
-    assert!(state.update_footer(receipt("send-2", "Отправляю")));
-    assert!(!state.update_footer(receipt("send-2", "Отправляю")));
+    assert!(state.update_footer(receipt("send-1")));
+    assert!(!state.update_footer(receipt("send-1")));
+    assert!(state.update_footer(receipt("send-2")));
     assert_eq!(state.row_count(), 50);
     assert!(state.following);
     assert_eq!(state.tail.height(), px(0.));
@@ -1472,7 +1471,7 @@ fn finishing_while_jump_is_hidden_does_not_revive_old_activity_on_remount() {
     let mut state = folded_tail(true);
     state.update_footer(FooterState {
         thinking: false,
-        receipt: Some(("send-1".into(), "Отправлено", 0)),
+        receipt: Some("send-1".into()),
     });
     assert!(!JumpStatus::new(false, state.footer.thinking, true).wave());
 }

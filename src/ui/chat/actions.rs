@@ -181,10 +181,10 @@ impl Chat {
             .as_ref()
             .map(|pending| pending.queued_user_messages.as_slice())
             .unwrap_or_default();
-        self.session.feedback.begin_with_names(
+        self.session.feedback.begin_send(
             request_id.clone(),
             request.text.clone(),
-            draft.image_names(),
+            draft.clone(),
             queued,
         );
         self.composer.update(cx, |state, cx| {

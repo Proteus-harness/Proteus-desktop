@@ -9,9 +9,8 @@ use crate::ui::wheel::fades::Edges;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::ui::chat) struct FooterState {
     pub thinking: bool,
-    /// Receipt text and images are immutable for an id. Only the short
-    /// identity/status/count are needed to invalidate its measured layout.
-    pub receipt: Option<(String, &'static str, usize)>,
+    /// Receipt text and images are immutable for an id.
+    pub receipt: Option<String>,
 }
 
 impl FooterState {

@@ -33,7 +33,7 @@ impl Attachment {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Attachments {
     items: Vec<Attachment>,
 }
@@ -55,6 +55,32 @@ impl Attachments {
         self.items.iter().map(|item| item.name.clone()).collect()
     }
 
+    pub(super) fn render_pending(&self, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        (!self.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_2()
+                .children(self.items.iter().enumerate().map(|(index, item)| {
+                    div()
+                        .id(("pending-attachment", index))
+                        .size(prefs::scaled(super::images::THUMB))
+                        .flex_none()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .tip_text(item.name.as_str())
+                        .child(
+                            img(item.preview.clone())
+                                .size_full()
+                                .rounded(theme.radius)
+                                .object_fit(ObjectFit::Cover),
+                        )
+                }))
+                .into_any_element()
+        })
+    }
+
     fn budget(&self) -> Budget {
         Budget {
             slots: MAX_INPUT_IMAGES.saturating_sub(self.items.len()),
@@ -73,7 +99,7 @@ impl Attachments {
 
     /// Adds an image the host accepts; the error says why it would not.
     #[cfg(test)]
-    fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<(), String> {
+    pub(super) fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<(), String> {
         self.add_prepared(attachment_io::prepare(name, bytes)?)
     }
 

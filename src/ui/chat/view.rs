@@ -1,3 +1,4 @@
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,7 +10,7 @@ use super::Chat;
 use super::row_layout::RowContext;
 use super::scroller::{ChatList, ChatScroller, FooterState};
 use crate::transcript::{ToolGroup, tool_chain, tool_chain_key, tool_group};
-use crate::ui::{Lucide, motion, prefs};
+use crate::ui::{motion, prefs};
 
 impl Render for Chat {
     /// The conversation: thread, pending requests and composer.
@@ -59,7 +60,7 @@ impl Render for Chat {
         let receipt = live
             .then(|| self.session.feedback.latest_receipt())
             .flatten()
-            .map(|(send, previous)| (send.id.clone(), send.status(), previous));
+            .map(|send| send.id.clone());
         let activity_head = activity_chain.and_then(|(key, open)| {
             (!open && receipt.is_none() && self.history.at_live_tail(&self.session.transcript))
                 .then_some(key)
@@ -355,41 +356,21 @@ impl Chat {
                 v_flex()
                     .w_full()
                     .max_w(prefs::chat_width(cx))
-                    .max_h(prefs::scaled(176.))
-                    .overflow_hidden()
                     .gap_2()
-                    .children(receipt.map(|(send, previous)| {
-                        let preview = send.preview();
-                        h_flex()
+                    .children(receipt.map(|send| {
+                        v_flex()
                             .id(SharedString::from(format!("sending-{}", send.id)))
                             .w_full()
-                            .justify_end()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.chat_secondary_foreground)
-                            .when(!preview.is_empty(), |receipt| {
-                                receipt
-                                    .child(div().min_w_0().child(crate::ui::fade::faded(preview)))
+                            .items_end()
+                            .gap_0p5()
+                            .children(send.attachments.render_pending(cx))
+                            .when(!send.text.is_empty(), |row| {
+                                row.child(super::thread::user_bubble(
+                                    "pending-bubble".into(),
+                                    SelectableText::new("pending-text", send.text.clone()),
+                                    cx,
+                                ))
                             })
-                            .when(!send.images.is_empty(), |receipt| {
-                                receipt.child(
-                                    h_flex()
-                                        .flex_none()
-                                        .gap_1()
-                                        .child(Icon::new(Lucide::Image).xsmall())
-                                        .child(send.images.len().to_string()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sending-status-{}", send.id)))
-                                    .flex_none()
-                                    .child(if previous == 0 {
-                                        send.status().to_owned()
-                                    } else {
-                                        format!("{} · +{previous}", send.status())
-                                    }),
-                            )
                     }))
                     .when(thinking, |footer| {
                         footer.child(

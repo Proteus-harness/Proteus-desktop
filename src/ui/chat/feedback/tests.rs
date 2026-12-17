@@ -249,12 +249,40 @@ fn an_image_only_send_requires_the_image_echo_and_preserves_the_receipt() {
 }
 
 #[test]
-fn large_drafts_keep_the_pending_receipt_bounded_in_both_dimensions() {
-    assert_eq!(super::preview("one\ntwo\nthree\nfour\nfive"), "one");
-    let text = "я".repeat(1_000_000);
-    let preview = super::preview(&text);
-    assert_eq!(preview.chars().count(), 96);
-    assert!(!preview.ends_with('…'));
+fn pending_bubble_keeps_the_full_draft_and_local_image_until_echo() {
+    use image::{ImageFormat, RgbImage};
+    use proteus_contracts::domain::ImageRef;
+    use std::io::Cursor;
+
+    let mut png = Cursor::new(Vec::new());
+    RgbImage::new(2, 2)
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let mut draft = super::Attachments::default();
+    draft.add("picture.png".into(), png.into_inner()).unwrap();
+    let text = format!("Первая строка\n{}\nПоследняя строка", "я".repeat(140));
+    let mut feedback = Feedback::default();
+    feedback.begin_send("one".into(), text.clone(), draft, &[]);
+
+    for accepted in [false, true] {
+        if accepted {
+            assert!(feedback.complete("one", true, None).is_none());
+        }
+        let pending = feedback.latest_receipt().unwrap();
+        assert_eq!(pending.text.as_str(), text);
+        assert_eq!(pending.attachments.image_names(), ["picture.png"]);
+    }
+
+    feedback.submitted(
+        &text,
+        &[ImageRef {
+            id: "picture".into(),
+            name: "picture.png".into(),
+            mime_type: "image/png".into(),
+            path: "/synthetic/picture.png".into(),
+        }],
+    );
+    assert!(feedback.latest_receipt().is_none());
 }
 
 #[test]
@@ -263,15 +291,14 @@ fn many_pending_sends_have_one_latest_receipt_without_losing_earlier_drafts() {
     for id in 0..100 {
         feedback.begin(id.to_string(), format!("message {id}"), &[], &[]);
     }
-    let (latest, previous) = feedback.latest_receipt().unwrap();
+    let latest = feedback.latest_receipt().unwrap();
     assert_eq!(latest.id, "99");
-    assert_eq!(previous, 99);
     assert_eq!(feedback.visible_sends().count(), 100);
     assert_eq!(
         feedback.complete("99", false, None).as_deref(),
         Some("message 99")
     );
-    assert_eq!(feedback.latest_receipt().unwrap().0.id, "98");
+    assert_eq!(feedback.latest_receipt().unwrap().id, "98");
 }
 
 #[test]

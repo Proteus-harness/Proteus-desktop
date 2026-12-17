@@ -5,8 +5,11 @@
 
 use std::collections::HashSet;
 
+use gpui_kit::SharedString;
 use proteus_contracts::app_protocol::{AppExecutionState, AppQueuedUserMessage, AppRunStatus};
 use proteus_contracts::domain::{Event, ImageRef, MessageId};
+
+use super::attachments::Attachments;
 
 #[derive(Default)]
 pub(super) struct Feedback {
@@ -19,9 +22,9 @@ pub(super) struct Feedback {
 
 pub(super) struct PendingSend {
     pub id: String,
-    pub text: String,
-    pub images: Vec<String>,
-    accepted: bool,
+    pub text: SharedString,
+    images: Vec<String>,
+    pub attachments: Attachments,
     message_id: Option<MessageId>,
     /// Taken only within one queue update, so a receipt can match at most once in it.
     queue_baseline: Option<HashSet<MessageId>>,
@@ -50,22 +53,34 @@ impl Feedback {
             id,
             text,
             images.iter().map(|image| image.name.clone()).collect(),
+            Attachments::default(),
             queued,
         );
     }
 
-    pub fn begin_with_names(
+    pub fn begin_send(
+        &mut self,
+        id: String,
+        text: String,
+        attachments: Attachments,
+        queued: &[AppQueuedUserMessage],
+    ) {
+        self.begin_with_names(id, text, attachments.image_names(), attachments, queued);
+    }
+
+    fn begin_with_names(
         &mut self,
         id: String,
         text: String,
         images: Vec<String>,
+        attachments: Attachments,
         queued: &[AppQueuedUserMessage],
     ) {
         self.sends.push(PendingSend {
             id,
-            text,
+            text: text.into(),
             images,
-            accepted: false,
+            attachments,
             message_id: None,
             queue_baseline: Some(queued.iter().map(|message| message.message_id).collect()),
         });
@@ -75,12 +90,8 @@ impl Feedback {
         self.sends.iter()
     }
 
-    /// A delayed connection may have many local sends. The footer shows only
-    /// the latest one and a count, while retaining every complete receipt.
-    pub fn latest_receipt(&self) -> Option<(&PendingSend, usize)> {
-        self.sends
-            .split_last()
-            .map(|(last, rest)| (last, rest.len()))
+    pub fn latest_receipt(&self) -> Option<&PendingSend> {
+        self.sends.last()
     }
 
     /// Successful HTTP acceptance alone does not remove the visible receipt:
@@ -96,16 +107,15 @@ impl Feedback {
     ) -> Option<String> {
         let index = self.sends.iter().position(|send| send.id == id)?;
         if success {
-            self.sends[index].accepted = true;
             self.sends[index].message_id = message_id;
             return None;
         }
-        Some(self.sends.remove(index).text)
+        Some(self.sends.remove(index).text.to_string())
     }
 
     pub fn submitted(&mut self, text: &str, images: &[ImageRef]) {
         if let Some(index) = self.sends.iter().position(|send| {
-            send.text == text
+            send.text.as_str() == text
                 && send.images.len() == images.len()
                 && send
                     .images
@@ -130,7 +140,7 @@ impl Feedback {
                 let fresh = baseline.insert(message.message_id);
                 if !matched
                     && fresh
-                    && send.text == message.text
+                    && send.text.as_str() == message.text
                     && send.images.len() == message.image_count
                 {
                     send.queue_baseline = None;
@@ -238,29 +248,6 @@ impl Feedback {
         // resurrect a failed indicator before a new run or reconnect.
         self.phase = Phase::Idle;
     }
-}
-
-impl PendingSend {
-    pub fn preview(&self) -> &str {
-        preview(&self.text)
-    }
-
-    pub fn status(&self) -> &'static str {
-        if self.accepted {
-            "Отправлено"
-        } else {
-            "Отправляю…"
-        }
-    }
-}
-
-fn preview(text: &str) -> &str {
-    for (index, (byte, ch)) in text.char_indices().enumerate() {
-        if index == 96 || matches!(ch, '\n' | '\r') {
-            return &text[..byte];
-        }
-    }
-    text
 }
 
 #[cfg(test)]

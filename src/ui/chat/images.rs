@@ -21,7 +21,7 @@ use crate::ui::prefs;
 use crate::ui::render_image::load as render_bitmap;
 use crate::ui::tip::Tip as _;
 
-const THUMB: f32 = 96.;
+pub(super) const THUMB: f32 = 96.;
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
