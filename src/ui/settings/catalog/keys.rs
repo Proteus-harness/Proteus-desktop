@@ -140,11 +140,7 @@ impl SettingsView {
         else {
             return;
         };
-        if entry
-            .source
-            .as_ref()
-            .is_some_and(|source| source.artifact.is_none())
-        {
+        if entry.manual_build_only() {
             self.download_catalog_source(source, entry, cx);
         } else {
             self.install_catalog_entry(source, entry, cx);

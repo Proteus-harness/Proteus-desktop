@@ -51,11 +51,14 @@ fn snapshot(stream: &str, seq: u64, root: u128) -> AppServerEvent {
 }
 
 fn apply_snapshot(session: &mut Session, history: &mut History, event: AppServerEvent) {
-    assert!(session.cursor.accept(&event));
+    let previous = session
+        .cursor
+        .accept_with_previous(&event)
+        .expect("accepted baseline");
     let AppServerEvent::SessionSnapshot { snapshot } = event else {
         panic!("expected snapshot");
     };
-    session.apply_snapshot(*snapshot, history);
+    session.apply_snapshot(*snapshot, previous, history);
 }
 
 fn ready() -> (Session, History) {

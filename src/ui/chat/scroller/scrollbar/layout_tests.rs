@@ -535,11 +535,7 @@ fn upward_traversal_keeps_content_and_thumb_steady_across_real_page_layouts() {
         );
         let top = bar.list.logical_scroll_top();
         let before = previous;
-        let model = (
-            bar.geometry.borrow().facts_revision(),
-            bar.unit(),
-            bar.max_offset(),
-        );
+        let model = (bar.geometry.borrow().facts_revision(), bar.max_offset());
         bar.list.scroll_by(px(-120.));
         draw(cx, &bar, range);
         let current = global_pixel(&bar, range);
@@ -560,7 +556,7 @@ fn upward_traversal_keeps_content_and_thumb_steady_across_real_page_layouts() {
             "current height facts must map native upward pixels 1:1 at {step}: {motion:?} vs {:?}",
             before - current
         );
-        if model == (geometry.facts_revision(), bar.unit(), bar.max_offset()) {
+        if model == (geometry.facts_revision(), bar.max_offset()) {
             assert!(
                 moved_thumb <= thumb + 0.00001,
                 "unchanged facts moved the thumb down on upward input at {step}: {thumb:?} -> {moved_thumb:?}"

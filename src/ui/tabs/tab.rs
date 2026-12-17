@@ -164,7 +164,7 @@ impl Workspace {
             Some(DocumentTarget::Extension(document)) => TabLabel {
                 icon: Icon::new(IconName::File),
                 title: self
-                    .document_titles
+                    .space_views.titles
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| document.title()),

@@ -47,7 +47,8 @@ fn layout(children: Vec<Child>, focused: u32) -> TabLayout {
         root: Node::Split(Split {
             axis: Axis::Column,
             children,
-        }),
+        })
+        .into(),
         focused: PaneId(focused),
         next_id: 100,
         ..TabLayout::default()
@@ -161,7 +162,7 @@ fn removed_holder_donates_to_previous_weighted_survivor_before_following_one() {
         ],
         0,
     );
-    layout.root.pane_mut(PaneId(0)).unwrap().pinned = 1;
+    layout.root_mut().pane_mut(PaneId(0)).unwrap().pinned = 1;
     assert_eq!(layout.validate(), Ok(()));
     layout.close("remove:wrapper");
     assert_eq!(pane_order(&layout), [PaneId(0), PaneId(1), PaneId(4)]);
@@ -234,7 +235,7 @@ fn explicit_keep_survives_even_when_fixed_and_empty() {
             ],
             0,
         );
-        layout.root.normalize(Some(PaneId(0)));
+        layout.root_mut().normalize(Some(PaneId(0)));
         assert!(layout.pane(PaneId(0)).is_some());
         assert_eq!(layout.focused, PaneId(0));
         assert_eq!(layout.validate(), Ok(()));
@@ -250,7 +251,7 @@ fn explicit_keep_survives_even_when_fixed_and_empty() {
 #[test]
 fn genuine_holder_stays_until_all_tabs_are_gone_then_weighted_focus_is_kept() {
     let mut layout = TabLayout {
-        root: holder(0, 1, "files:b").node,
+        root: holder(0, 1, "files:b").node.into(),
         focused: PaneId(1),
         next_id: 2,
         ..TabLayout::default()

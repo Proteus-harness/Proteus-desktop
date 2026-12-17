@@ -10,20 +10,16 @@ use std::{
 };
 
 use super::{
-    Locations, Source, git, local_backend, module_root,
-    open::OFFICIAL,
+    Locations, Source, git, local_backend, module_root, open,
     schema::{self, Entry, Kind},
 };
 use crate::packages::Contents;
 
 pub fn official(source: &Source, entry: &Entry) -> bool {
     entry.kind == Kind::ProcessModule
-        && OFFICIAL[0].matches(source)
+        && open::MODULES.matches(source)
         && matches!(source.branch.as_deref(), None | Some("main"))
-        && entry
-            .source
-            .as_ref()
-            .is_some_and(|src| src.artifact.is_some())
+        && entry.has_build_artifact()
 }
 
 pub fn prepare(
@@ -199,11 +195,11 @@ mod tests {
 
     #[test]
     fn only_default_official_modules_use_release_binaries() {
-        let mut source = OFFICIAL[0].source();
+        let mut source = open::MODULES.source();
         assert!(official(&source, &index_entry()));
         source.branch = Some("development".into());
         assert!(!official(&source, &index_entry()));
-        assert!(!official(&OFFICIAL[1].source(), &index_entry()));
+        assert!(!official(&open::EXTENSIONS.source(), &index_entry()));
     }
 
     #[test]

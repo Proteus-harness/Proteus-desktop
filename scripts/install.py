@@ -257,8 +257,10 @@ def menu_entry(root, prefix):
     launcher = str(prefix / "bin/proteus-native")
     escaped = re.sub(r'(["`$])', r'\\\\\1', launcher.replace("\\", "\\\\\\\\")).replace("%", "%%")
     icon = str(root / "current/share/icons/proteus-native.svg").replace("\\", "\\\\")
-    with entry.open("x") as f:
-        f.write(f"""[Desktop Entry]
+    with tempfile.TemporaryDirectory(dir=entry.parent, prefix=".menu-") as stage:
+        staged = Path(stage) / "entry"
+        with staged.open("x") as f:
+            f.write(f"""[Desktop Entry]
 Type=Application
 Name=Proteus
 Exec=/usr/bin/env "{escaped}"
@@ -267,6 +269,7 @@ Terminal=false
 Categories=Development;
 StartupWMClass=dev.proteus.native
 """)
+        _publish_new_file(staged, entry)
 
 
 def selected(root):

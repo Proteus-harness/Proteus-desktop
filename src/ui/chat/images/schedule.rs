@@ -107,7 +107,7 @@ pub(super) fn drain(cx: &mut App) {
                 }
                 let api = chat.api.as_ref()?;
                 if api.connection_id() != request.key.connection
-                    || chat.session.dir != request.key.dir
+                    || chat.session.dir() != request.key.dir.as_path()
                 {
                     return None;
                 }

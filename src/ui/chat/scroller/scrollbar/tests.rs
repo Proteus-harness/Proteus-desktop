@@ -14,9 +14,6 @@ fn fixture() -> HistoryScrollbar {
         }),
         false,
     );
-    let mut state = bar.state.get();
-    state.unit = Some(px(100.));
-    bar.state.set(state);
     bar
 }
 

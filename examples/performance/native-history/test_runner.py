@@ -7,8 +7,9 @@ import unittest
 import tomllib
 from unittest.mock import patch
 
+from native_memory import idle_medians
 from run import (check_snapshot, process_group, canonical_files, validate_canonical, profile, storage_binary,
-                 extension_tree_sha256, generation, verify_inputs, idle_cpu, idle_medians, observe_readiness,
+                 extension_tree_sha256, generation, verify_inputs, idle_cpu, observe_readiness,
                  save_case_report, traces)
 
 

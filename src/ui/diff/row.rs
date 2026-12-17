@@ -8,11 +8,10 @@ use gpui_kit::*;
 
 pub(super) fn row(file: &File, syntax: &super::syntax::Syntax, index: usize, cx: &App) -> Div {
     let row = h_flex().w_full().h(prefs::scaled(super::LINE)).flex_none();
-    let at = file.unified[index];
-    let line = &file.lines[at];
+    let line = &file.lines[index];
     match line.kind {
-        Kind::Hunk | Kind::Note => row.child(full(line, cx)),
-        _ => row.child(cell(file, at, index + 1, syntax, cx)),
+        Kind::Note => row.child(full(line, cx)),
+        _ => row.child(cell(file, index, index + 1, syntax, cx)),
     }
 }
 
@@ -83,7 +82,7 @@ fn cell(
                 .gap_2()
                 .whitespace_nowrap()
                 .child(super::syntax::code(
-                    ElementId::Name(format!("{}-{index}", file.path).into()),
+                    ElementId::Name(format!("{}-{}", file.path, file.parsed_index(index)).into()),
                     super::syntax::expand_tabs(&line.text).into(),
                     syntax.line(index, line.kind == Kind::Removed),
                 ))
@@ -129,10 +128,10 @@ mod tests {
         for (patch, expected) in cases {
             let file = &parse(patch, &[])[0];
             let columns = file
-                .unified
+                .lines
                 .iter()
                 .enumerate()
-                .map(|(n, &i)| labels(&file.lines[i], n + 1))
+                .map(|(n, line)| labels(line, n + 1))
                 .collect::<Vec<_>>();
             assert_eq!(
                 columns,

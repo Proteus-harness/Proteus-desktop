@@ -40,12 +40,8 @@ impl DeclarativeView {
 
     fn strip(&self, children: &[Node], edge: Edge, path: &str, cx: &mut Context<Self>) -> Div {
         let border = cx.theme().border;
-        let split = children
-            .iter()
-            .position(|child| matches!(child, Node::Spacer {}))
-            .unwrap_or(children.len());
-        let mut render = |index: usize, fit: Fit| {
-            let child = &children[index];
+        let mut children = children.iter().enumerate();
+        let mut render = |(index, child): (usize, &Node), fit: Fit| {
             let path = format!("{path}.{index}");
             let fit = match child {
                 Node::Button { label, .. } | Node::Menu { label, .. } if label.is_empty() => {
@@ -85,13 +81,17 @@ impl DeclarativeView {
                         Edge::Open => part.gap_px(),
                         _ => part.gap_0p5(),
                     })
-                    .children((0..split).map(|index| render(index, Fit::Shrink))),
+                    .children(
+                        children.by_ref()
+                            .take_while(|(_, child)| !matches!(child, Node::Spacer {}))
+                            .map(|item| render(item, Fit::Shrink)),
+                    ),
             )
             .child(
                 h_flex()
                     .flex_none()
                     .gap_0p5()
-                    .children((split + 1..children.len()).map(|index| render(index, Fit::Compact))),
+                    .children(children.map(|item| render(item, Fit::Compact))),
             )
     }
 

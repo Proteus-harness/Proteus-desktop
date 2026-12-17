@@ -73,7 +73,7 @@ impl Workspace {
         // Motion compares pane trees. Only a change during filtering
         // needs a snapshot, and even that excludes the reopen stack.
         let old = crate::ui::motion::plays(cx).then(|| {
-            if layout.root == self.layout.root {
+            if layout.root() == self.layout.root() {
                 Cow::Borrowed(&self.layout)
             } else {
                 Cow::Owned(layout.display_snapshot())
@@ -84,7 +84,7 @@ impl Workspace {
             self.tab_motion.record(&old, &layout);
         }
         self.spaces.save_active(layout.clone());
-        self.documents.retain(|id, _| {
+        self.space_views.documents.retain(|id, _| {
             let keep = layout.contains(id);
             // A parked area may still have the same document ID.
             if !keep && !self.spaces.contains(id) {
@@ -92,7 +92,7 @@ impl Workspace {
             }
             keep
         });
-        self.document_titles.retain(|id, _| layout.contains(id));
+        self.space_views.titles.retain(|id, _| layout.contains(id));
         self.sync_chats(Some(&layout), cx);
         self.layout = layout;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
@@ -122,7 +122,7 @@ impl Workspace {
         if entry.manifest.dependencies.core && !self.core_context() {
             return None;
         }
-        if let Some(view) = self.documents.get(id) {
+        if let Some(view) = self.space_views.documents.get(id) {
             return Some(view.clone());
         }
         let host = Host::new(cx.weak_entity(), entry.id());
@@ -131,7 +131,7 @@ impl Workspace {
             None => host,
         };
         let view = extensions::build_document(host, document.argument.to_owned(), window, cx);
-        self.documents.insert(id.to_string(), view.clone());
+        self.space_views.documents.insert(id.to_string(), view.clone());
         Some(view)
     }
 

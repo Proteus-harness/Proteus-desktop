@@ -368,8 +368,9 @@ impl SettingsView {
         let id = entry.id();
         let mut rows = match extensions::folder_of(entry) {
             None => {
-                let repository =
-                    crate::catalog::open::EXTENSIONS_REPOSITORY.trim_end_matches(".git");
+                let repository = crate::catalog::open::EXTENSIONS
+                    .url
+                    .trim_end_matches(".git");
                 let url = format!("{repository}/tree/main/packages/{id}");
                 let link = kit::button("extension-package-source")
                     .faded_label(format!("Proteus-desktop-extensions/packages/{id}"))

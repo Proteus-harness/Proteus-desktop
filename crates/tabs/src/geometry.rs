@@ -180,7 +180,7 @@ impl TabLayout {
     /// `at` pixels into the split, which has `total` pixels for its
     /// children. Each pane keeps at least `min` pixels.
     pub fn resize(&mut self, path: &[usize], index: usize, at: f32, total: f32, min: f32) {
-        let Some(split) = self.root.split_at_mut(path) else {
+        let Some(split) = self.root_mut().split_at_mut(path) else {
             return;
         };
         if index + 1 >= split.children.len() {
@@ -234,7 +234,7 @@ impl TabLayout {
     /// Gives every weighted child of the split at `path` the same share;
     /// fixed ones keep their pixels.
     pub fn reset(&mut self, path: &[usize]) {
-        if let Some(split) = self.root.split_at_mut(path) {
+        if let Some(split) = self.root_mut().split_at_mut(path) {
             for child in &mut split.children {
                 if !child.size.is_fixed() {
                     child.size = Size::Weight(1.);
@@ -252,7 +252,7 @@ impl TabLayout {
     /// Puts back sizes taken by [`Self::sizes`]; ignored when the split
     /// changed meanwhile.
     pub fn set_sizes(&mut self, path: &[usize], sizes: &[Size]) {
-        let Some(split) = self.root.split_at_mut(path) else {
+        let Some(split) = self.root_mut().split_at_mut(path) else {
             return;
         };
         let fits = split.children.len() == sizes.len()

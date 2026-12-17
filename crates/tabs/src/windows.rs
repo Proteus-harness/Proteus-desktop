@@ -13,7 +13,7 @@ impl TabLayout {
         // Opening imported tabs consults the active tab, not its visit history.
         // Park the original histories and discard the temporary import visits.
         let mut panes = Vec::new();
-        self.root.for_each_pane_mut(&mut |pane| {
+        self.root_mut().for_each_pane_mut(&mut |pane| {
             if let Some(active) = &pane.active {
                 panes.push((pane.id, active.clone(), std::mem::take(&mut pane.history)));
             }
@@ -28,7 +28,7 @@ impl TabLayout {
             }
         }
         for (id, active, history) in panes {
-            let pane = self.root.pane_mut(id).expect("existing pane remains open");
+            let pane = self.root_mut().pane_mut(id).expect("existing pane remains open");
             pane.active = Some(active);
             pane.history = history;
         }

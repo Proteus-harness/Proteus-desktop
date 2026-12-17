@@ -195,7 +195,6 @@ fn a_new_measurement_replaces_only_its_own_fixed_prior() {
     bar.list.remeasure_items(3..4);
     paint_short_prefix(cx, &bar, heights, px(700.));
     assert_eq!(bar.content_size().height, px(104_900.));
-    assert_eq!(bar.unit(), UNKNOWN_ROW_HEIGHT);
     assert_eq!(bar.list.logical_scroll_top(), anchor);
     let geometry = bar.geometry.borrow();
     assert_eq!(geometry.estimated_position(400, px(0.)), px(40_000.));

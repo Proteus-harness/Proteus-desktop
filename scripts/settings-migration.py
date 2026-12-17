@@ -24,7 +24,7 @@ SECTIONS = {
 }
 SECRET_FIELDS = {'api_key', 'access_token', 'refresh_token', 'password', 'client_secret', 'authorization', 'token'}
 EXCLUDED = {'secrets', 'sessions', '.proteus', '.env', 'environment', '__pycache__', 'cache'}
-WINDOW_STATE = {'tabs', 'tabs_workspace', 'sessions', 'recent'}
+WINDOW_STATE = {'tabs', 'tabs_workspace', 'sessions', 'pinned_projects', 'recent'}
 TOML_STRING = re.compile(r'# [^\n]*|#[^\n]*|"""[\s\S]*?"""|\x27\x27\x27[\s\S]*?\x27\x27\x27|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27')
 STORAGE_COMPONENT = '''
 [components.session-storage]
@@ -126,9 +126,22 @@ def _settings_json(value):
     return output.getvalue()
 
 
-def _portable_preferences(preferences):
+def _preferences_json(preferences, *, destination=None):
+    """Export no window state; on restore only the destination supplies it."""
+    current = None
+    if destination is not None:
+        try:
+            current = json.loads(read_settings(destination)) if destination.exists() else {}
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise ValueError(f'Cannot preserve window state from {destination}: invalid JSON') from error
+        if not isinstance(preferences, dict) or not isinstance(current, dict):
+            raise ValueError(f'Expected a JSON object for Desktop preferences: {destination}')
+        check_schema(current, destination, PREFERENCES_SCHEMA_VERSION)
     for key in WINDOW_STATE:
         preferences.pop(key, None)
+    if current:
+        # Keep local paths as written, in stable file order.
+        preferences.update((key, value) for key, value in current.items() if key in WINDOW_STATE)
     return _settings_json(preferences)
 
 
@@ -142,11 +155,11 @@ def _export_data(path, preferences_source, *, agent):
         reject_credentials(decoded, path)
         if suffix == '.json' and path == preferences_source:
             check_schema(decoded, path, PREFERENCES_SCHEMA_VERSION)
-            return _portable_preferences(decoded)
+            return _preferences_json(decoded)
         del decoded
     # If preferences.json is a directory, retain the old bytes decoder for its files.
     if preferences_source is not None:
-        return _portable_preferences(json.loads(data))
+        return _preferences_json(json.loads(data))
     return data
 
 
@@ -255,7 +268,9 @@ def read_archive(path):
 
     files = {}
     total = 0
-    with tarfile.open(path, 'r:gz') as archive:
+    # We already track member paths in files and extract regular members by TarInfo.
+    options = {'stream': True} if sys.version_info >= (3, 13) else {}
+    with tarfile.open(path, 'r:gz', **options) as archive:
         for member in archive:
             if not member.isfile() or member.name in files:
                 raise ValueError(f'Invalid archive member: {member.name}')
@@ -274,29 +289,20 @@ def read_archive(path):
     return manifest, files
 
 
-def preserve_window_state(preferences, destination):
-    """Archive preferences are portable; the destination owns its window state."""
-    try:
-        current = json.loads(read_settings(destination)) if destination.exists() else {}
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise ValueError(f'Cannot preserve window state from {destination}: invalid JSON') from error
-    if not isinstance(preferences, dict) or not isinstance(current, dict):
-        raise ValueError(f'Expected a JSON object for Desktop preferences: {destination}')
-    check_schema(current, destination, PREFERENCES_SCHEMA_VERSION)
-    for key in WINDOW_STATE:
-        preferences.pop(key, None)
-    # Keep the original local values (including paths), in stable file order.
-    preferences.update((key, value) for key, value in current.items() if key in WINDOW_STATE)
-
-
 def relocate(data, suffix, mappings, *, preferences_at=None, profile_at=None):
+    needs_round_trip = False
+
     def path_value(value):
+        nonlocal needs_round_trip
         for source, destination in mappings:
             if value == source or value.startswith(source + '/'):
-                return destination + value[len(source):]
+                moved = destination + value[len(source):]
+                needs_round_trip |= moved != value
+                return moved
         return value
 
     def visit(value):
+        nonlocal needs_round_trip
         if isinstance(value, dict):
             moved = {}
             for key, child in value.items():
@@ -311,7 +317,11 @@ def relocate(data, suffix, mappings, *, preferences_at=None, profile_at=None):
             for index, child in enumerate(value):
                 value[index] = visit(child)
             return value
-        return path_value(value) if isinstance(value, str) else value
+        if isinstance(value, str):
+            return path_value(value)
+        # Preserve the comparison of separately decoded NaNs.
+        needs_round_trip |= isinstance(value, float) and value != value
+        return value
 
     if suffix not in ('.json', '.toml'):
         return data
@@ -327,7 +337,7 @@ def relocate(data, suffix, mappings, *, preferences_at=None, profile_at=None):
     if suffix == '.json':
         value = visit(value)
         if preferences_at is not None:
-            preserve_window_state(value, preferences_at)
+            return _preferences_json(value, destination=preferences_at)
         return _settings_json(value)
 
     def literal(match):
@@ -344,7 +354,12 @@ def relocate(data, suffix, mappings, *, preferences_at=None, profile_at=None):
         return json.dumps(moved, ensure_ascii=False) if moved != original else token
 
     text = TOML_STRING.sub(literal, data.decode('utf-8'))
-    if tomllib.loads(text) != visit(value):
+    # Parse an edited spelling before inspecting the semantic rewrite, as before.
+    parsed = tomllib.loads(text) if needs_round_trip else None
+    expected = visit(value)
+    if not needs_round_trip:
+        return data
+    if (tomllib.loads(text) if parsed is None else parsed) != expected:
         raise ValueError('Cannot safely relocate this TOML representation')
     return text.encode()
 
@@ -476,6 +491,13 @@ def restore_archive(args):
     profiles = (path for path in data_by_path
                 if path.parent in profile_dirs and is_profile_filename(path.name))
     data_by_path.update(storage_updates(data_by_path, home, profiles=profiles))
+    destinations = len(data_by_path)
+    # Preserve member validation order, but never write one member over another.
+    # Archive names are canonical; aliases with '..' can only come from the roots.
+    if (destinations != len(files)
+            or (any('..' in location.parts for location in locations.values())
+                and len({os.path.normpath(path) for path in data_by_path}) != destinations)):
+        raise ValueError('Multiple settings files resolve to the same destination')
     apply_settings(state, data_by_path, args.dry_run)
 
 

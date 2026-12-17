@@ -25,7 +25,7 @@ impl TabLayout {
                 self.activate(pane, to);
             }
         } else {
-            self.root.for_each_pane_mut(&mut |pane| {
+            self.root_mut().for_each_pane_mut(&mut |pane| {
                 for tab in pane.tabs.iter_mut().chain(pane.history.iter_mut()) {
                     replace(tab, from, to);
                 }

@@ -52,7 +52,7 @@ impl SettingsView {
                 last_edit: None,
                 subscriptions: Vec::new(),
             };
-            for field in McpText::ALL {
+            for (field, _) in McpText::grouped() {
                 let (input, subscription) = TextInput::bind(
                     mcp_text(server, field),
                     placeholder(field),

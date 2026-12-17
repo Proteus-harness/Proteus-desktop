@@ -73,7 +73,7 @@ impl Chat {
         }
         self.config_generation = self.config_generation.wrapping_add(1);
         let generation = self.config_generation;
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         self.call(
             cx,
             move |api| api.local_config(&dir),
@@ -93,7 +93,7 @@ impl Chat {
     ) -> Arc<ConfigSummary> {
         let config = self.apply_config(config, cx);
         let generation = self.config_generation;
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         self.call_result(
             cx,
             move |api| api.active_config(&dir),
@@ -116,7 +116,7 @@ impl Chat {
 
     fn refresh_full_config(&mut self, cx: &mut Context<Self>) {
         let generation = self.config_generation;
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         self.call_result(
             cx,
             move |api| api.config(&dir),
@@ -144,7 +144,7 @@ impl Chat {
     }
 
     fn fetch_context(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         let Some(api) = self.api.clone() else {
             return;
         };
@@ -213,7 +213,7 @@ impl Chat {
             text,
             images: Vec::new(),
             options: RunOptions::default(),
-            session_dir: self.session.dir.clone(),
+            session_dir: self.session.dir().to_path_buf(),
         };
         let request_id = request.id.clone().expect("local sends have a request id");
         let queued = self
@@ -320,7 +320,7 @@ impl Chat {
         let Some(run) = &self.session.execution.active else {
             return;
         };
-        let (dir, run_id) = (self.session.dir.clone(), run.run_id.clone());
+        let (dir, run_id) = (self.session.dir().to_path_buf(), run.run_id.clone());
         let expected = run_id.clone();
         self.call_result(
             cx,
@@ -380,7 +380,7 @@ impl Chat {
             return;
         }
         cx.notify();
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         let connection = self.core_connection();
         self.call_result(
             cx,
@@ -475,7 +475,7 @@ impl Chat {
     }
 
     pub(super) fn delete_queued(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         self.call(
             cx,
             move |api| api.delete_queued(&dir, message_id),
@@ -487,7 +487,7 @@ impl Chat {
         if self.session.running() || !self.session.connected {
             return;
         }
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         self.call(
             cx,
             move |api| api.resend_queued(&dir, message_id),
@@ -517,7 +517,7 @@ impl Chat {
                 response
             }
         };
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         let connection = self.core_connection();
         let id = request_id.to_owned();
         self.answers_in_flight.insert(id.clone());

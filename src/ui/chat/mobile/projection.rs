@@ -6,7 +6,6 @@ use proteus_remote::{Choice, Error, Message, Prompt, Question, Role, State, Upda
 use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
 
 use super::super::{
-    history::History,
     patch::{MEASURE_CACHE_MIN_BYTES, ToolScalarCache, displayed_patch},
     session::Session,
     stamp::{TurnEnd, turn_end},
@@ -84,7 +83,7 @@ pub(super) fn input(request: &UserInputRequest) -> Option<Prompt> {
 struct View {
     address: Address,
     session: Session,
-    history: History,
+    history_has_earlier: bool,
     baseline: bool,
     tool_stats: Option<ToolCountsCache>,
 }
@@ -101,12 +100,12 @@ impl View {
             BatchItem::Barrier(PumpItem::Event(event)) => *event,
         };
         let session = &mut self.session;
-        if !session.cursor.accept(&event) {
+        let Some(previous) = session.cursor.accept_with_previous(&event) else {
             return Ok(false);
-        }
+        };
         match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
-                session.apply_snapshot(*snapshot, &mut self.history);
+                self.history_has_earlier = session.apply_tail_snapshot(*snapshot, previous);
                 self.baseline = true;
             }
             AppServerEvent::EventStreamLagged { .. } => {
@@ -135,7 +134,7 @@ impl View {
             }
             AppServerEvent::PendingRequestsUpdated { snapshot } => {
                 if !session.pending_cursor.accept_stream(
-                    &snapshot.session_id.to_string(),
+                    &snapshot.session_id,
                     &snapshot.stream_id,
                     snapshot.seq,
                 ) {
@@ -164,7 +163,7 @@ impl View {
                 .active
                 .as_ref()
                 .map(|run| run.run_id.clone()),
-            truncated: self.history.turn_cursor().is_some(),
+            truncated: self.history_has_earlier,
             ..Default::default()
         };
         let mut remaining = TEXT_BUDGET;
@@ -232,7 +231,7 @@ impl View {
         }
         state.messages.reverse();
         indices.reverse();
-        let complete = !session.running() && self.history.at_live_tail(&session.transcript);
+        let complete = !session.running();
         // Queue rows are not turn boundaries. Use the same ending as the
         // desktop, skipping reasoning which is never sent over this link.
         for (&index, msg) in indices.iter().zip(&mut state.messages) {
@@ -456,7 +455,7 @@ pub(super) fn follow(
     let mut view = View {
         address,
         session: Session::new(dir),
-        history: History::default(),
+        history_has_earlier: false,
         baseline: false,
         tool_stats: None,
     };
@@ -525,7 +524,7 @@ mod tests {
                 draft: false,
             },
             session,
-            history: History::default(),
+            history_has_earlier: false,
             baseline: false,
             tool_stats: None,
         }

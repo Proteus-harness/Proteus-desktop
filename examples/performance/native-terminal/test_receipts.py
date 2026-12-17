@@ -31,7 +31,7 @@ class ReceiptTests(unittest.TestCase):
                                                  "snapshot_seq": 0})
             process = Namespace(pid=42, poll=lambda: None)
 
-            original_save = runner.save
+            original_save = runner.helpers.save
             trace_saves = []
             state_saves = []
             trace_path = root / "trace.json"
@@ -65,13 +65,13 @@ class ReceiptTests(unittest.TestCase):
                 patch.object(runner, "prepare", return_value=(fixture, {})),
                 patch.object(runner, "enable_subreaper"),
                 patch.object(runner, "reap_adopted", return_value=[]),
-                patch.object(runner.signal, "signal"),
-                patch.object(runner.subprocess, "Popen", return_value=process),
+                patch.object(runner.helpers.signal, "signal"),
+                patch.object(runner.helpers.subprocess, "Popen", return_value=process),
                 patch.object(runner.helpers, "launched_executable", return_value={}),
                 patch.object(runner.helpers, "stop_native"),
                 patch.object(runner.helpers, "close_fixture"),
                 patch.object(runner.time, "sleep", side_effect=sleep),
-                patch.object(runner, "save", side_effect=save),
+                patch.object(runner.helpers, "save", side_effect=save),
                 redirect_stdout(io.StringIO()),
             ):
                 runner.run(args)
@@ -83,5 +83,7 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(state_saves[26]["status"], "running")
             self.assertEqual(state_saves[-1]["status"], "stopped")
             self.assertEqual(state_saves[-1], json.loads((root / "report.json").read_bytes()))
+            self.assertFalse((root / "samples.jsonl").exists())
+            self.assertNotIn("root_start_ticks", state_saves[-1])
             self.assertEqual(len(trace_saves), 3, "trace publications")
             self.assertEqual(trace_saves, [b"[]\n", trace_bytes(), trace_bytes()])

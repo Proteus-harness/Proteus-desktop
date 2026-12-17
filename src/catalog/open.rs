@@ -48,18 +48,19 @@ pub const OPEN: [Open; 4] = [
     },
 ];
 
-pub(crate) const EXTENSIONS_REPOSITORY: &str =
-    "https://github.com/Proteus-harness/Proteus-desktop-extensions.git";
+pub const MODULES: Open = Open {
+    title: "Proteus Modules",
+    url: "https://github.com/Proteus-harness/Proteus-modules.git",
+    about: "Процессные модули: Tools, модели, workflow, контекст, policy и hooks",
+};
 
-pub const OFFICIAL: [Open; 2] = [
-    Open {
-        title: "Proteus Modules",
-        url: "https://github.com/Proteus-harness/Proteus-modules.git",
-        about: "Процессные модули: Tools, модели, workflow, контекст, policy и hooks",
-    },
-    Open {
-        title: "Proteus Extensions",
-        url: EXTENSIONS_REPOSITORY,
-        about: "Панели, документы, виджеты и рендереры клиента",
-    },
-];
+pub const EXTENSIONS: Open = Open {
+    title: "Proteus Extensions",
+    url: "https://github.com/Proteus-harness/Proteus-desktop-extensions.git",
+    about: "Панели, документы, виджеты и рендереры клиента",
+};
+
+/// Presentation order, not package ownership.
+pub fn official() -> impl Iterator<Item = &'static Open> {
+    [&MODULES, &EXTENSIONS].into_iter()
+}

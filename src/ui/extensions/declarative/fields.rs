@@ -188,6 +188,9 @@ impl DeclarativeView {
                 fields.shared_rich_text.clear();
                 fields.shared_content.clear();
                 let tracks_layout = self.layout_owner.is_some();
+                if !tracks_layout $(&& fields.$map.is_empty())+ {
+                    return;
+                }
                 let mut ids = HashSet::new();
                 root.visit(&mut |node| {
                     // Layout needs duplicate leaf ids even before the first mount.

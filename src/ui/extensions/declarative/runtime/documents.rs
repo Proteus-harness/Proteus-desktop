@@ -156,7 +156,7 @@ mod tests {
                         .spaces
                         .set_active(Some("chat:/one"), layout.clone());
                     workspace.layout = layout;
-                    workspace.documents.insert(
+                    workspace.space_views.documents.insert(
                         "files:rename-me.txt".into(),
                         SurfaceView {
                             view: cx.new(|_| Document).into(),
@@ -182,7 +182,7 @@ mod tests {
                 workspace.test_tab_title("files:rename-me.txt", cx).as_ref(),
                 "rename-me.txt"
             );
-            workspace.documents["files:rename-me.txt"].view.entity_id()
+            workspace.space_views.documents["files:rename-me.txt"].view.entity_id()
         });
         assert!(window.downcast::<gpui_kit::base::Root>().is_some());
         assert!(window.downcast::<Launcher>().is_none());
@@ -210,7 +210,7 @@ mod tests {
                 Some("files:renamed.txt")
             );
             assert_eq!(
-                workspace.documents["files:renamed.txt"].view.entity_id(),
+                workspace.space_views.documents["files:renamed.txt"].view.entity_id(),
                 identity
             );
             assert!(!workspace.layout.contains("files:rename-me.txt"));

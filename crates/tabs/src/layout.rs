@@ -1,7 +1,7 @@
 //! The layout as a whole: the tree, which pane has the focus, the preview
 //! tab, and what can be read from them.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use super::tree::{Node, PaneId};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TabLayout {
-    pub root: Node,
+    pub(super) root: Arc<Node>,
     pub focused: PaneId,
     /// Tab that the next previewed document replaces, so browsing does not
     /// pile up tabs. Keeping or moving it makes it a regular tab.
@@ -32,7 +32,7 @@ pub struct TabLayout {
 impl Default for TabLayout {
     fn default() -> Self {
         Self {
-            root: Node::Pane(Pane::new(PaneId(0))),
+            root: Node::Pane(Pane::new(PaneId(0))).into(),
             focused: PaneId(0),
             preview: None,
             last_chat: None,
@@ -43,6 +43,15 @@ impl Default for TabLayout {
 }
 
 impl TabLayout {
+    /// Pane snapshots share this tree; focus and reopen history still belong to this layout.
+    pub fn root(&self) -> &Node {
+        &self.root
+    }
+
+    pub(super) fn root_mut(&mut self) -> &mut Node {
+        Arc::make_mut(&mut self.root)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.root.validate()?;
         let mut ids = HashSet::new();

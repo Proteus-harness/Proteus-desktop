@@ -3,7 +3,7 @@
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
+use crate::settings::addons::LiveAddons;
 
 use super::SettingsView;
 use super::spot::{self, Destination};
@@ -56,7 +56,7 @@ impl Availability {
     }
 }
 
-fn availability(id: &str, addons: Option<&AppAddonsSnapshot>, allowed: bool) -> Availability {
+fn availability(id: &str, addons: Option<&LiveAddons>, allowed: bool) -> Availability {
     let Some(addons) = addons else {
         return Availability::Unknown;
     };
@@ -274,8 +274,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn snapshot(id: &str, enabled: bool) -> AppAddonsSnapshot {
-        serde_json::from_value(json!({
+    fn snapshot(id: &str, enabled: bool) -> LiveAddons {
+        serde_json::from_value::<proteus_contracts::app_protocol::addons::AppAddonsSnapshot>(json!({
             "reload_error": null,
             "writable": true,
             "settings": {
@@ -297,6 +297,7 @@ mod tests {
             "plugins": []
         }))
         .unwrap()
+        .into()
     }
 
     #[::core::prelude::v1::test]

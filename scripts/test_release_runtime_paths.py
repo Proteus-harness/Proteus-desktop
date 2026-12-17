@@ -328,7 +328,8 @@ class RunCliTests(unittest.TestCase):
         scripts = native / "scripts"
         scripts.mkdir(parents=True)
         for name in ("run", "sources", "runtime_paths", "desktop_toolchain",
-                     "terminal_toolchain", "extension_packages", "package_record", "release_archive"):
+                     "terminal_toolchain", "extension_packages", "package_record",
+                     "release_archive", "package_publication"):
             shutil.copyfile(HERE / f"{name}.py", scripts / f"{name}.py")
         cls.launcher = scripts / "run.py"
         # Keep toolchain selection real, without a Ghostty download or build.

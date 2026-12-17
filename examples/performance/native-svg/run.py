@@ -134,7 +134,7 @@ def run(args):
             state["stage"] = "cleared"
             recorder.mark("cleared")
 
-    helpers.run_sampled(args, fixture, env, state, started, sampler=sampler, tick=tick,
+    helpers.run_observed(args, fixture, env, state, started, sampler=sampler, tick=tick,
                         update_receipts=update_receipts, reaper=(enable_subreaper, reap_adopted))
 
 

@@ -312,7 +312,7 @@ impl WindowGroup {
                 this.sessions_loading = false;
                 this.sessions_stale = false;
                 this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
-                this.notice = Some("Нет связи с агентом".into());
+                this.space_views.notice = Some("Нет связи с агентом".into());
                 // A Core failure cannot hide another driver's running turn or Stop.
                 this.status = Status::Ready;
                 cx.notify();
@@ -340,7 +340,7 @@ impl WindowGroup {
         let mut collect = |view: &Workspace, cx: &mut App| {
             for chat in view.chats.values() {
                 if chat.view.read(cx).core_connection() == Some(connection) {
-                    let dir = chat.view.read(cx).session.dir.clone();
+                    let dir = chat.view.read(cx).session.dir().to_path_buf();
                     chat.view
                         .update(cx, |chat, cx| chat.set_restarting_backend(true, cx));
                     chats.push((dir, chat.view.downgrade()));
@@ -390,7 +390,7 @@ impl WindowGroup {
                         view.update(cx, |view, cx| {
                             group.watch_backend(api.connection_id(), cx);
                             view.api = Some(api.clone());
-                            view.notice = None;
+                            view.space_views.notice = None;
                             cx.notify();
                         })
                         .ok();
@@ -615,8 +615,8 @@ impl Workspace {
     ) {
         let pinned = self.layout.is_pinned(id);
         let chat = self.chats.remove(id);
-        let document = self.documents.remove(id);
-        let title = self.document_titles.remove(id);
+        let document = self.space_views.documents.remove(id);
+        let title = self.space_views.titles.remove(id);
         let stream = tabs::chat_dir(id).and_then(|dir| self.startup_streams.remove(dir));
         self.opening.remove(id);
         self.update_tabs(cx, |layout| layout.extract(id));
@@ -631,10 +631,10 @@ impl Workspace {
                     }
                     if let Some(document) = document {
                         document.rehost(cx.weak_entity(), window, cx);
-                        this.documents.insert(id.to_owned(), document);
+                        this.space_views.documents.insert(id.to_owned(), document);
                     }
                     if let Some(title) = title {
-                        this.document_titles.insert(id.to_owned(), title);
+                        this.space_views.titles.insert(id.to_owned(), title);
                     }
                     if let Some(stream) = stream
                         && let Some(dir) = tabs::chat_dir(id)

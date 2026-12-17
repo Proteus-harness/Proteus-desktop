@@ -608,7 +608,7 @@ mod tests {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             workspace.update(cx, |workspace, cx| {
                 workspace.open_operations(window, cx);
-                let document = workspace.documents[operations::TAB].focus.clone();
+                let document = workspace.space_views.documents[operations::TAB].focus.clone();
                 workspace.session_list.focus.focus(window, cx);
                 assert!(!document.is_focused(window));
                 workspace.dismiss_session_list(window, cx);
@@ -731,7 +731,7 @@ for line in sys.stdin:
         query(cx, "needle");
         workspace.read_with(cx, |ws, _| {
             assert_eq!(ws.session_list.session_slots.len(), 2);
-            assert!(ws.chats.is_empty() && ws.notice.is_none());
+            assert!(ws.chats.is_empty() && ws.space_views.notice.is_none());
         });
     }
 

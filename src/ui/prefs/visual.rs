@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{ClientPreferences, Effects, persistence};
+use super::{ClientPreferences, persistence};
 use crate::preferences::VisualConfigRegistry;
 use crate::visual_config::{self, SelectionOrigin, VisualConfig, WindowSelection};
 use gpui_kit::*;
@@ -281,12 +281,15 @@ fn load_selection(selection: WindowSelection, window: &mut Window, cx: &mut App)
     state.pending_manual = manual.then(|| state.pending_manual.unwrap_or_default());
     let generation = state.advance_source();
     let agent = state.agent_path.clone();
-    let builtin = VisualConfig::from_preferences(super::current(cx));
+    let builtin = selection
+        .path
+        .is_none()
+        .then(|| VisualConfig::from_preferences(super::current(cx)));
     let handle = window.window_handle();
     let load = cx.background_executor().spawn(async move {
         let value = match &selection.path {
             Some(path) => visual_config::load(path, agent.as_deref()),
-            None => Ok(builtin),
+            None => Ok(builtin.expect("captured built-in selection")),
         };
         (selection, agent, value)
     });
@@ -366,25 +369,23 @@ fn edit(
 }
 
 fn apply(cx: &mut App) {
-    let value = current(cx).clone();
-    let mut projection = crate::preferences::Preferences::default();
-    value.apply_to_preferences(&mut projection);
+    let value = cx.global::<WindowVisualPreferences>().value.clone();
     let chat_font = super::super::theme::resolve(value.fonts.chat.as_deref(), cx);
     let user_chat_font = super::super::theme::resolve(value.fonts.user_chat.as_deref(), cx);
     let state = cx.global_mut::<WindowVisualPreferences>();
     state.chat_font = chat_font;
     state.user_chat_font = user_chat_font;
     super::super::extensions::bump_visual_render_generation(cx);
-    super::apply(
-        &projection,
-        Effects {
-            shortcuts: false,
-            renderers: false,
-            ..Effects::initial()
-        },
+    super::apply_theme(
+        value.theme,
+        &value.themes,
+        value.fonts.interface.as_deref(),
+        value.view,
         cx,
     );
+    super::apply_motion(value.motion, cx);
     // Notify dependent chats/renderers only with their explicit owner window.
+    cx.refresh_windows();
 }
 
 fn persist(cx: &mut App) {

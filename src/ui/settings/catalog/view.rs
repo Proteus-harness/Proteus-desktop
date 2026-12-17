@@ -390,12 +390,7 @@ impl SettingsView {
             &self.catalogs.operation,
             Some(super::Operation::Entry(source, id)) if item.key() == (source, id.as_str())
         );
-        if item
-            .entry
-            .source
-            .as_ref()
-            .is_some_and(|source| source.artifact.is_none())
-        {
+        if item.entry.manual_build_only() {
             let (source, entry) = (item.source.clone(), item.entry.clone());
             return kit::button(hashed_id("catalog-source-download", &(place, item.key())))
                 .faded_label("Скачать исходники")

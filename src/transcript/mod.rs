@@ -2,6 +2,7 @@
 //! the same way the server folds turn progress, so that the next snapshot
 //! replaces it without visible jumps.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -63,7 +64,7 @@ pub enum Change {
 #[derive(Default, Clone)]
 pub struct Transcript {
     entries: Vec<Entry>,
-    external_ids: HashMap<(String, String), u64>,
+    external_ids: HashMap<(Cow<'static, str>, Cow<'static, str>), u64>,
     turn_thread: Option<ThreadId>,
     /// A known snapshot root remains authoritative over child TurnStarted events.
     snapshot_root_known: bool,
@@ -103,41 +104,7 @@ impl Transcript {
         visible: bool,
     ) -> (Change, Vec<Change>) {
         let old = std::mem::take(&mut self.entries);
-        // A snapshot consumes the last old duplicate once; a page can reuse
-        // its first match repeatedly. Both index just what a short input needs.
-        let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
-        let mut entries = Vec::with_capacity(messages.len());
-        let mut local_rows = old.as_slice();
-        for (index, message) in messages.into_iter().enumerate() {
-            let role = role_of(&message.role);
-            let reused = match wire_identity(&message, role) {
-                Some(id) => previous
-                    .get(&id)
-                    .and_then(Cell::take)
-                    .map(|before| (before, before.time)),
-                // Rows without identity are matched by position and content.
-                None => old
-                    .get(index)
-                    .filter(|before| {
-                        identity_of(before).is_none()
-                            && before.role == role
-                            && before.text.as_ref() == message.text
-                    })
-                    .map(|before| {
-                        // Positional reuse keeps the row key, not the clock of
-                        // a different attachment-only or same-caption message.
-                        let time = before.time.filter(|_| before.images == message.images);
-                        (before, time)
-                    }),
-            };
-            let mut entry =
-                self.entry_from_message(message, role, reused.map(|(before, _)| before));
-            entry.time = entry.time.or_else(|| match reused {
-                Some((_, time)) => time,
-                None => local_time_of(&mut local_rows, &entry),
-            });
-            entries.push(entry);
-        }
+        let entries = self.snapshot_rows(messages, &old);
         let mut display = Vec::new();
         let mut splice_start = old.len().min(entries.len());
         for (index, (before, after)) in old.iter().zip(&entries).enumerate() {
@@ -171,6 +138,51 @@ impl Transcript {
         }
         self.entries = entries;
         (change, display)
+    }
+
+    /// Restore the same row identities without planning edits for a native list.
+    pub(crate) fn replace_snapshot(&mut self, messages: Vec<AppTranscriptMessage>) {
+        let old = std::mem::take(&mut self.entries);
+        self.entries = self.snapshot_rows(messages, &old);
+    }
+
+    fn snapshot_rows(&mut self, messages: Vec<AppTranscriptMessage>, old: &[Entry]) -> Vec<Entry> {
+        // A snapshot consumes the last old duplicate once; a page can reuse
+        // its first match repeatedly. Both index just what a short input needs.
+        let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
+        let mut entries = Vec::with_capacity(messages.len());
+        let mut local_rows = old;
+        for (index, message) in messages.into_iter().enumerate() {
+            let role = role_of(&message.role);
+            let reused = match wire_identity(&message, role) {
+                Some(id) => previous
+                    .get(&id)
+                    .and_then(Cell::take)
+                    .map(|before| (before, before.time)),
+                // Rows without identity are matched by position and content.
+                None => old
+                    .get(index)
+                    .filter(|before| {
+                        identity_of(before).is_none()
+                            && before.role == role
+                            && before.text.as_ref() == message.text
+                    })
+                    .map(|before| {
+                        // Positional reuse keeps the row key, not the clock of
+                        // a different attachment-only or same-caption message.
+                        let time = before.time.filter(|_| before.images == message.images);
+                        (before, time)
+                    }),
+            };
+            let mut entry =
+                self.entry_from_message(message, role, reused.map(|(before, _)| before));
+            entry.time = entry.time.or_else(|| match reused {
+                Some((_, time)) => time,
+                None => local_time_of(&mut local_rows, &entry),
+            });
+            entries.push(entry);
+        }
+        entries
     }
 
     pub fn prepend(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {

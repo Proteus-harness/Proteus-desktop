@@ -243,6 +243,33 @@ fn routing_changes_advance_same_source_and_preserve_custom_context() {
 }
 
 #[test]
+fn replacing_routing_fields_preserves_the_order_of_unrelated_context() {
+    let original = json!({
+        "before": ["世界", 1],
+        "contributors": {"outdated": {"discard": "界".repeat(131_072)}},
+        "between": {"retain": [null, false]},
+        "languages": [null, "old"],
+        "after": true,
+    });
+    let routes = [("math", "first"), ("math", "second")];
+    let projected = super::context_with_languages(&original, &routes);
+    let mut expected = original.clone();
+    expected["languages"] = json!(["math", "math"]);
+    expected["contributors"] = json!({"math": "first"});
+
+    assert!(matches!(projected, Cow::Owned(_)));
+    assert_eq!(projected.as_ref(), &expected);
+    assert_eq!(
+        serde_json::to_vec(projected.as_ref()).unwrap(),
+        serde_json::to_vec(&expected).unwrap(),
+    );
+    assert!(matches!(
+        super::context_with_languages(projected.as_ref(), &routes),
+        Cow::Borrowed(_)
+    ));
+}
+
+#[test]
 fn routing_match_checks_every_name_and_only_the_first_claim_for_each() {
     let routes = [("math", "first"), ("math", "second"), ("tex", "second")];
     let canonical = json!({

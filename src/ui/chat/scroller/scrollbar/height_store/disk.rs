@@ -11,14 +11,16 @@ fn name(identity: &Hash) -> String {
         .collect::<String>()
         + ".heights"
 }
-fn digest(spans: &[ColdSpan]) -> Hash {
-    let mut hash = Sha256::new();
+// The hash and the file consume the same body, in the same wire order.
+fn write_body(write: &mut impl Write, spans: &[ColdSpan]) -> io::Result<()> {
     for span in spans {
-        hash.update((span.rows as u64).to_le_bytes());
-        hash.update(span.pixels.to_le_bytes());
-        hash.update([span.kind]);
+        let mut record = [0; SPAN_BYTES];
+        record[..8].copy_from_slice(&(span.rows as u64).to_le_bytes());
+        record[8..16].copy_from_slice(&span.pixels.to_le_bytes());
+        record[16] = span.kind;
+        write.write_all(&record)?;
     }
-    hash.finalize().into()
+    Ok(())
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid scalar height cache")
@@ -233,7 +235,9 @@ pub(super) fn save(
     if size > budget || files == 0 {
         return Ok(false);
     }
-    let digest = digest(&snapshot.spans);
+    let mut hash = Sha256::new();
+    write_body(&mut hash, &snapshot.spans)?;
+    let digest: Hash = hash.finalize().into();
     fs::create_dir_all(root)?;
     let path = root.join(name(&snapshot.key.identity));
     // Normalize freshness in ColdSpan, then compare scalar digest on the disk
@@ -300,11 +304,7 @@ pub(super) fn save(
         write.write_all(&digest)?;
         write.write_all(&(snapshot.key.prefix as u64).to_le_bytes())?;
         write.write_all(&(count as u32).to_le_bytes())?;
-        for span in &snapshot.spans {
-            write.write_all(&(span.rows as u64).to_le_bytes())?;
-            write.write_all(&span.pixels.to_le_bytes())?;
-            write.write_all(&[span.kind])?;
-        }
+        write_body(&mut write, &snapshot.spans)?;
         write.flush()?;
         fs::rename(&draft, &path)
     })();

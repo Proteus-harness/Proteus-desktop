@@ -82,6 +82,11 @@ pub(crate) fn prepare(
     } else {
         Contents::folder(&dir)?
     };
+    let previous_folder = previous.and_then(|old| match &old.target {
+        Target::Folder { path } => Some((path, &old.version)),
+        _ => None,
+    });
+    let owns_folder = |path: &Path| previous_folder.is_some_and(|(old, _)| old == path);
     let target = match entry.kind {
         Kind::ProcessModule => component::prepare(locations, entry, &files)?,
         Kind::McpServer => {
@@ -110,7 +115,7 @@ pub(crate) fn prepare(
             let replace = match previous {
                 Some(old) => matches!(&old.target, Target::Folder { path: old } if *old == path),
                 None => {
-                    super::open::OFFICIAL[1].matches(source)
+                    super::open::EXTENSIONS.matches(source)
                         && extension.repair_path.as_deref() == Some(path.as_path())
                 }
             };
@@ -118,49 +123,40 @@ pub(crate) fn prepare(
             crate::declarative::package::install_catalog(root, &entry.id, &files, replace)?;
             Target::Folder { path }
         }
-        Kind::Skill | Kind::AgentPlugin => {
-            let (root, id) = match entry.kind {
-                Kind::Skill => {
-                    ensure!(
-                        !files.text("SKILL.md")?.trim().is_empty(),
-                        "Пустой SKILL.md"
-                    );
-                    (&locations.skills, entry.id.clone())
-                }
-                Kind::AgentPlugin => {
-                    plugin::name(files.text("plugin.json")?)?;
-                    let reusable = previous
-                        .filter(|old| old.version == entry.version)
-                        .and_then(|old| match &old.target {
-                            Target::Folder { path }
-                                if path.parent() == Some(locations.plugins.as_path())
-                                    && path.is_dir() =>
-                            {
-                                path.file_name().and_then(|name| name.to_str())
-                            }
-                            _ => None,
-                        });
-                    // Discarded drafts may leave an unreferenced version on disk.
-                    // A fresh installation never overwrites or adopts it silently.
-                    let id = reusable.map(str::to_string).unwrap_or_else(|| {
-                        format!(
-                            "{}-{}-{}",
-                            source.key(),
-                            key(&entry.id),
-                            uuid::Uuid::new_v4()
-                        )
-                    });
-                    (&locations.plugins, id)
-                }
-                Kind::ClientExtension | Kind::McpServer | Kind::ProcessModule => unreachable!(),
-            };
-            let path = root.join(&id);
-            let managed = previous.is_some_and(
-                |old| matches!(&old.target, Target::Folder { path: old } if *old == path),
+        Kind::Skill => {
+            ensure!(
+                !files.text("SKILL.md")?.trim().is_empty(),
+                "Пустой SKILL.md"
             );
+            let root = &locations.skills;
+            let path = root.join(&entry.id);
+            files.install(root, &entry.id, owns_folder(&path))?;
+            Target::Folder { path }
+        }
+        Kind::AgentPlugin => {
+            plugin::name(files.text("plugin.json")?)?;
+            let id = if let Some((path, version)) = previous_folder
+                && *version == entry.version
+                && path.parent() == Some(locations.plugins.as_path())
+                && path.is_dir()
+                && let Some(name) = path.file_name().and_then(|name| name.to_str())
+            {
+                name.to_owned()
+            } else {
+                // Discarded drafts may leave an unreferenced version on disk.
+                // A fresh installation never overwrites or adopts it silently.
+                format!(
+                    "{}-{}-{}",
+                    source.key(),
+                    key(&entry.id),
+                    uuid::Uuid::new_v4()
+                )
+            };
+            let path = locations.plugins.join(&id);
+            let managed = owns_folder(&path);
             // An existing immutable plugin version may only be reused by its receipt.
-            if !(entry.kind == Kind::AgentPlugin && managed && path.exists()) {
-                files.install(root, &id, managed)?;
+            if !(managed && path.exists()) {
+                files.install(&locations.plugins, &id, managed)?;
             }
             Target::Folder { path }
         }

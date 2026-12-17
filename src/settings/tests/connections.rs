@@ -10,6 +10,23 @@ use crate::settings::Draft;
 use crate::settings::catalog::{PageId, changed_pages};
 use crate::settings::mcp::{McpProblem, McpText, mcp_problems, mcp_text};
 
+#[test]
+fn mcp_text_controls_keep_their_form_order_and_disclosure() {
+    use McpText::*;
+
+    assert!(McpText::grouped().eq([
+        (Name, false),
+        (Command, false),
+        (Args, false),
+        (Cwd, false),
+        (Env, false),
+        (EnvAllowlist, true),
+        (TimeoutMs, true),
+        (MaxResponseBytes, true),
+        (ProtocolVersion, true),
+    ]));
+}
+
 /// Profile with the server `db` switched off.
 fn baseline() -> Draft {
     let mut draft = Draft::default();

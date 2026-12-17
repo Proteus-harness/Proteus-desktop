@@ -38,7 +38,6 @@ const UNKNOWN_ROW_HEIGHT: Pixels = px(100.);
 #[derive(Clone, Copy, Default)]
 struct State {
     range: Option<HistoryRange>,
-    unit: Option<Pixels>,
     pending: Option<ScrollTarget>,
     displayed: Option<(ScrollTarget, Pixels)>,
     local: Option<ScrollTarget>,
@@ -410,7 +409,6 @@ impl HistoryScrollbar {
                 .pin(self.list.logical_scroll_top(), position);
         }
         state.local = None;
-        state.unit = self.state.get().unit;
         if state.drag_height.is_none() {
             state.displayed = None;
         }
@@ -433,24 +431,11 @@ impl HistoryScrollbar {
         })
     }
 
-    /// Stable coordinates for never measured rows. Only their own completed
-    /// measurements replace this prior; resident sampling never rescales it.
-    fn unit(&self) -> Pixels {
-        if self.state.get().unit.is_none() {
-            let mut state = self.state.get();
-            state.unit = Some(UNKNOWN_ROW_HEIGHT);
-            self.state.set(state);
-        }
-        UNKNOWN_ROW_HEIGHT
-    }
-
     fn height(&self) -> Pixels {
         let state = self.state.get();
         state.drag_height.or(state.seek_height).unwrap_or_else(|| {
             let height = state.range.map_or(px(0.), |range| {
-                self.geometry
-                    .borrow()
-                    .document_height(range, self.unit(), self.padding)
+                self.geometry.borrow().document_height(range, self.padding)
             });
             height.max(self.list.viewport_bounds().size.height)
         })
@@ -461,11 +446,9 @@ impl HistoryScrollbar {
     }
 
     fn refresh_geometry(&self, range: HistoryRange, max: Pixels) {
-        let unit = self.unit();
         self.geometry.borrow_mut().refresh_observed(
             &self.list,
             range,
-            unit,
             self.padding,
             |_, _| max,
             std::iter::empty(),
@@ -497,19 +480,14 @@ impl HistoryScrollbar {
         // The row observer writes into a separate collector during list
         // measurement. Commit it only now; offset queries must never see new
         // heights combined with the mapping of a partially completed layout.
-        let unit = self.unit();
         let held = state.drag_height.or(state.seek_height);
         self.geometry.borrow_mut().refresh_observed(
             &self.list,
             range,
-            unit,
             self.padding,
             |geometry, viewport| {
-                let height = held.unwrap_or_else(|| {
-                    geometry
-                        .document_height(range, unit, self.padding)
-                        .max(viewport)
-                });
+                let height = held
+                    .unwrap_or_else(|| geometry.document_height(range, self.padding).max(viewport));
                 (height - viewport).max(px(0.))
             },
             self.measurements
@@ -564,7 +542,7 @@ impl HistoryScrollbar {
                 "row":range.start+top.item_ix,"row_offset":f32::from(top.offset_in_item),
                 "row_height":row_height,
                 "native_y":f32::from(self.list.scroll_px_offset_for_scrollbar().y),
-                "unit":self.state.get().unit.map(f32::from),"max":f32::from(self.max_offset()),
+                "unit":Some(f32::from(UNKNOWN_ROW_HEIGHT)),"max":f32::from(self.max_offset()),
                 "track":f32::from(geometry.position(top)),"map":geometry.diagnostic_mapping(),
                 "facts_revision":geometry.facts_revision(), "height_cache":geometry.diagnostic_cache(),
                 "bottom":self.at_bottom(range), "viewport":f32::from(self.list.viewport_bounds().size.height)})
@@ -632,7 +610,7 @@ impl ScrollbarHandle for HistoryScrollbar {
         }
         // Clamp and map the target using one snapshot of the extent.
         self.refresh_geometry(range, max);
-        let ordinal = f32::from(offset / self.unit());
+        let ordinal = f32::from(offset / UNKNOWN_ROW_HEIGHT);
         let target = if offset >= max {
             ScrollTarget {
                 row: range.total,

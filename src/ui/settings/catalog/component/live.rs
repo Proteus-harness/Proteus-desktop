@@ -200,7 +200,7 @@ fn install(
     assert_eq!(entry.version, version);
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
-            view.catalogs.loaded = vec![(source.clone(), catalog)];
+            view.catalogs.loaded = vec![(source.clone(), catalog.into())];
             let receipts = &prefs::current(cx).catalogs.installed;
             assert_eq!(view.catalog_items(receipts)[0].status, expected);
             view.install_catalog_entry(source, entry, cx);

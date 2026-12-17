@@ -364,6 +364,15 @@ def _ignore_replaced_modules(base):
     return ignore
 
 
+def _base_identity(base):
+    try:
+        info = base.stat()
+    except OSError:
+        # Leave diagnostics for a missing or unreadable input to read_record.
+        return None
+    return info.st_dev, info.st_ino
+
+
 def _update(args, selected, portable):
     base_input = args.base or portable
     if set(selected) == set(COMPONENTS):
@@ -385,6 +394,9 @@ def _update(args, selected, portable):
     if args.plan:
         return
     desktop_update = NATIVE if "desktop" in selected and "extensions" not in selected else None
+    # Our update lock does not cover publication of a separate ready bundle.
+    external = base is not None and base_input != portable and base != portable
+    generation = _base_identity(base) if external else None
     record = None if base is None else read_record(
         base, desktop_update=desktop_update, retain_desktop="desktop" not in selected,
     )
@@ -419,6 +431,8 @@ def _update(args, selected, portable):
                     # old module tree. Plan only from the locked, installed base.
                     ignore = _ignore_replaced_modules(base)
             shutil.copytree(base, stage, dirs_exist_ok=True, symlinks=True, ignore=ignore)
+            if external and (generation is None or _base_identity(base) != generation):
+                raise SystemExit(f"Ready base changed during staging: {base}; retry the update")
         if selected:
             assemble(stage, selected, roots, "debug" if args.debug else "release", record)
         # Reject incomplete selected packaging before replacing a working installation.

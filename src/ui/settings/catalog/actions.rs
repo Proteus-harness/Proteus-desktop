@@ -78,7 +78,7 @@ impl SettingsView {
                             let fresh = this.catalogs.loaded.iter().any(|(old, _)| *old == source);
                             match (catalog, fresh) {
                                 (Ok(catalog), false) => {
-                                    this.catalogs.loaded.push((source, catalog))
+                                    this.catalogs.loaded.push((source, Arc::new(catalog)))
                                 }
                                 (Err(_), false) if !absent.contains(&source) => absent.push(source),
                                 (Err(_), false) => {}

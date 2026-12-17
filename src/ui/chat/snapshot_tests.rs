@@ -45,13 +45,11 @@ fn deliver_snapshot(
     history: &mut History,
     event: AppServerEvent,
 ) -> Option<(Change, Vec<Change>)> {
-    if !session.cursor.accept(&event) {
-        return None;
-    }
+    let previous = session.cursor.accept_with_previous(&event)?;
     let AppServerEvent::SessionSnapshot { snapshot } = event else {
         panic!("expected snapshot");
     };
-    Some(session.apply_snapshot(*snapshot, history))
+    Some(session.apply_snapshot(*snapshot, previous, history))
 }
 
 fn runtime(session: &mut Session, thread: ThreadId, event: Event) -> Option<Change> {
@@ -540,14 +538,14 @@ fn app_run(
 
 /// Same accepted-baseline decision and ordering as the pump; no GPUI required.
 fn deliver_settlement(session: &mut Session, history: &mut History, event: AppServerEvent) -> bool {
-    if !session.cursor.accept(&event) {
+    let Some(previous) = session.cursor.accept_with_previous(&event) else {
         return false;
-    }
+    };
     let AppServerEvent::SessionSnapshot { snapshot } = event else {
         unreachable!();
     };
-    let settled = session.snapshot_settled_run(&snapshot).is_some();
-    session.apply_snapshot(*snapshot, history);
+    let settled = session.snapshot_settled_run(&snapshot, previous).is_some();
+    session.apply_snapshot(*snapshot, previous, history);
     settled
 }
 

@@ -52,7 +52,8 @@ pub(super) struct State {
     pub kind: Option<Kind>,
     /// One catalog, or one category of it, picked on the overview.
     pub scope: Option<Scope>,
-    pub loaded: Vec<(Source, Catalog)>,
+    /// Workers pin the selected revision without copying the whole index.
+    pub loaded: Vec<(Source, Arc<Catalog>)>,
     pub inventory: Inventory,
     pub inventory_generation: u64,
     details: Option<Details>,
@@ -172,7 +173,7 @@ impl State {
             self.details = None;
         }
         self.loaded.retain(|(old, _)| *old != source);
-        self.loaded.push((source, catalog));
+        self.loaded.push((source, Arc::new(catalog)));
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> (Self, Subscription) {

@@ -294,46 +294,72 @@ fn apply(value: &Preferences, effects: Effects, cx: &mut App) {
         super::extensions::bump_render_generation(cx);
     }
     if effects.theme {
-        super::theme::select(&value.themes, value.fonts.interface.as_deref(), cx);
-        match value.theme {
-            ThemePreference::System => Theme::change(appearance::current(cx), None, cx),
-            ThemePreference::Dark => Theme::change(ThemeMode::Dark, None, cx),
-            ThemePreference::Light => Theme::change(ThemeMode::Light, None, cx),
-        }
-        super::theme::project_interactions(cx);
-    }
-    // Keep rem-based controls proportional to their labels. Explicit
-    // appearance sizes such as the corner radius follow zoom alone.
-    if effects.sizes || effects.theme {
-        let scale = value.view.scale_factor();
-        let theme = Theme::global(cx);
-        let font_size = px(f32::from(value.view.interface_text) * scale);
-        let mono_font_size = px(BASE_MONO_FONT * scale);
-        let surface_radius = px(f32::from(value.view.surface_radius) * scale);
-        let control_radius = surface_radius / 2.;
-        if theme.font_size != font_size
-            || theme.mono_font_size != mono_font_size
-            || theme.radius != control_radius
-            || theme.radius_lg != surface_radius
-        {
-            Theme::update(cx, |theme| {
-                theme.font_size = font_size;
-                theme.mono_font_size = mono_font_size;
-                theme.radius = control_radius;
-                theme.radius_lg = surface_radius;
-            });
-        }
+        apply_theme(
+            value.theme,
+            &value.themes,
+            value.fonts.interface.as_deref(),
+            value.view,
+            cx,
+        );
+    } else if effects.sizes {
+        apply_sizes(value.view, cx);
     }
     if effects.shortcuts {
         super::keys::bind(&value.shortcuts, cx);
     }
     if effects.motion {
-        cx.set_reduce_motion(value.motion == MotionPreference::Off);
-        super::motion::settle_disclosures(cx);
+        apply_motion(value.motion, cx);
     }
     if effects.refresh {
         cx.refresh_windows();
     }
+}
+
+/// Reapply window metrics after loading the palette, regardless of what
+/// changed in the input. Theme::change can replace the existing theme.
+fn apply_theme(
+    mode: ThemePreference,
+    palettes: &preferences::ThemeNames,
+    interface_font: Option<&str>,
+    view: preferences::ViewPreferences,
+    cx: &mut App,
+) {
+    super::theme::select(palettes, interface_font, cx);
+    match mode {
+        ThemePreference::System => Theme::change(appearance::current(cx), None, cx),
+        ThemePreference::Dark => Theme::change(ThemeMode::Dark, None, cx),
+        ThemePreference::Light => Theme::change(ThemeMode::Light, None, cx),
+    }
+    super::theme::project_interactions(cx);
+    apply_sizes(view, cx);
+}
+
+// Keep rem-based controls proportional to their labels. Explicit
+// appearance sizes such as the corner radius follow zoom alone.
+fn apply_sizes(view: preferences::ViewPreferences, cx: &mut App) {
+    let scale = view.scale_factor();
+    let theme = Theme::global(cx);
+    let font_size = px(f32::from(view.interface_text) * scale);
+    let mono_font_size = px(BASE_MONO_FONT * scale);
+    let surface_radius = px(f32::from(view.surface_radius) * scale);
+    let control_radius = surface_radius / 2.;
+    if theme.font_size != font_size
+        || theme.mono_font_size != mono_font_size
+        || theme.radius != control_radius
+        || theme.radius_lg != surface_radius
+    {
+        Theme::update(cx, |theme| {
+            theme.font_size = font_size;
+            theme.mono_font_size = mono_font_size;
+            theme.radius = control_radius;
+            theme.radius_lg = surface_radius;
+        });
+    }
+}
+
+fn apply_motion(motion: MotionPreference, cx: &mut App) {
+    cx.set_reduce_motion(motion == MotionPreference::Off);
+    super::motion::settle_disclosures(cx);
 }
 
 #[cfg(test)]

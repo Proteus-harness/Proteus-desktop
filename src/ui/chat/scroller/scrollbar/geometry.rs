@@ -1,6 +1,6 @@
 //! Native pixel geometry over a sparse, history-wide map of scalar heights.
 //! Paging drops widgets, not measurements; only explicit seeks pin the track.
-use super::HistoryRange;
+use super::{HistoryRange, UNKNOWN_ROW_HEIGHT};
 use gpui_kit::{ListOffset, ListState, Pixels, px};
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -77,7 +77,6 @@ pub(super) struct Geometry {
     document_pixels: f64,
     before: f64,
     after: f64,
-    estimate: Pixels,
     viewport: Pixels,
     tail: Pixels,
     padding: Pixels,
@@ -159,10 +158,11 @@ impl Geometry {
         }
     }
 
-    pub fn document_height(&self, range: HistoryRange, prior: Pixels, padding: Pixels) -> Pixels {
+    pub fn document_height(&self, range: HistoryRange, padding: Pixels) -> Pixels {
         let pixels = self.cache.read(|map| {
             map.prefix(range.total)
-                + range.total.saturating_sub(map.total_rows()) as f64 * f64::from(f32::from(prior))
+                + range.total.saturating_sub(map.total_rows()) as f64
+                    * f64::from(f32::from(UNKNOWN_ROW_HEIGHT))
         });
         let local = if self.range == Some(range) {
             self.resident_delta
@@ -177,7 +177,6 @@ impl Geometry {
         &mut self,
         list: &ListState,
         range: HistoryRange,
-        estimate: Pixels,
         max: Pixels,
         padding: Pixels,
         measurements: impl Iterator<Item = (usize, Pixels)>,
@@ -185,7 +184,6 @@ impl Geometry {
         self.refresh_observed(
             list,
             range,
-            estimate,
             padding,
             |_, _| max,
             measurements.map(|(index, height)| (index, height, true)),
@@ -196,7 +194,6 @@ impl Geometry {
         &mut self,
         list: &ListState,
         range: HistoryRange,
-        estimate: Pixels,
         padding: Pixels,
         track_max: impl FnOnce(&Self, Pixels) -> Pixels,
         measurements: impl Iterator<Item = (usize, Pixels, bool)>,
@@ -204,7 +201,6 @@ impl Geometry {
         let viewport = list.viewport_bounds().size.height;
         let mut changed = std::mem::take(&mut self.invalidated)
             || self.range != Some(range)
-            || self.estimate != estimate
             || self.viewport != viewport
             || self.padding != padding;
         if self.range != Some(range) {
@@ -245,7 +241,6 @@ impl Geometry {
             self.range = Some(range);
             self.prefix_dirty = true;
         }
-        self.estimate = estimate;
         self.viewport = viewport;
         self.padding = padding;
         let mut updates = Vec::new();
@@ -337,7 +332,7 @@ impl Geometry {
                 self.resident_delta = 0.;
                 let estimates = map
                     .estimates_from(range.start)
-                    .chain(std::iter::repeat(f64::from(f32::from(self.estimate))));
+                    .chain(std::iter::repeat(f64::from(f32::from(UNKNOWN_ROW_HEIGHT))));
                 for (value, estimate) in self.heights.iter().zip(estimates) {
                     let value = value
                         .map(|height| f64::from(f32::from(height)))
@@ -414,7 +409,7 @@ impl Geometry {
         px(self.cache.read(|map| {
             map.prefix(row)
                 + row.saturating_sub(map.total_rows()) as f64
-                    * f64::from(f32::from(super::UNKNOWN_ROW_HEIGHT))
+                    * f64::from(f32::from(UNKNOWN_ROW_HEIGHT))
         }) as f32)
             + offset
     }
@@ -506,7 +501,7 @@ impl Geometry {
     pub fn reset_layout(&mut self) {
         let total = self.cache.read(|map| map.total_rows());
         self.cache.mutate(0..0, 0, |map, _| {
-            map.reset(total, f64::from(f32::from(super::UNKNOWN_ROW_HEIGHT)))
+            map.reset(total, f64::from(f32::from(UNKNOWN_ROW_HEIGHT)))
         });
         // Even an equivalent explicit reset may have discarded all scalars;
         // allow the following bind to reload its compatible disk estimates.
@@ -564,7 +559,7 @@ impl Geometry {
                     let estimates = map
                         .estimates_from(range.start + ix)
                         .map(|height| px(height as f32))
-                        .chain(std::iter::repeat(self.estimate));
+                        .chain(std::iter::repeat(UNKNOWN_ROW_HEIGHT));
                     heights[ix..].iter().zip(estimates).enumerate().find_map(
                         |(offset, (measured, estimate))| {
                             step(ix + offset, measured.unwrap_or(estimate))
@@ -638,7 +633,6 @@ mod tests {
             heights: (0..200)
                 .map(|ix| Some(px(if ix < 100 { 10. } else { 1000. })))
                 .collect(),
-            estimate: px(100.),
             max: px(100000.),
             ..Default::default()
         };
@@ -660,7 +654,6 @@ mod tests {
                 rows: 200,
                 total: 1000,
             },
-            px(100.),
             px(100000.),
             px(0.),
             std::iter::empty(),

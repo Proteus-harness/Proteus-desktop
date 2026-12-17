@@ -43,7 +43,7 @@ fn switch(view: &Entity<SettingsView>, path: FieldPath) -> FieldSpec {
 }
 
 fn assert_clean(view: &SettingsView) {
-    assert_eq!(view.draft, view.baseline);
+    assert_eq!(&view.draft, view.baseline.as_ref());
     assert!(!view.dirty());
     assert!(!view.has_unsaved_changes());
     assert!(

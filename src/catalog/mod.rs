@@ -145,7 +145,7 @@ impl Preferences {
         if self.official_sources_initialized {
             return;
         }
-        for official in &open::OFFICIAL {
+        for official in open::official() {
             let source = official.source();
             if !self.sources.iter().any(|old| official.matches(old)) {
                 self.sources.push(source);

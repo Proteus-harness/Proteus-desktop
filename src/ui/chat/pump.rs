@@ -165,9 +165,9 @@ impl Chat {
             return false;
         }
         let session = &mut self.session;
-        if !session.cursor.accept(&event) {
+        let Some(previous) = session.cursor.accept_with_previous(&event) else {
             return false;
-        }
+        };
         let state_changed = match &event {
             AppServerEvent::Runtime { envelope } => {
                 matches!(envelope.event, RuntimeEvent::TokenUsageUpdated { .. })
@@ -189,18 +189,16 @@ impl Chat {
                     && self
                         .api
                         .as_ref()
-                        .is_some_and(|api| api.finish_session_draft(&session.dir))
+                        .is_some_and(|api| api.finish_session_draft(session.dir()))
                 {
                     cx.emit(ChatEvent::DraftSubmitted);
                 }
-                let settled = session.snapshot_settled_run(&snapshot);
+                let settled = session.snapshot_settled_run(&snapshot, previous);
                 let error = settled.and_then(settled_error);
                 let settled = settled.is_some();
                 let cancelled = self.history.request_pending();
                 let scroller = self.scroller.read(cx);
-                let trim = if scroller.reading_paused()
-                    && session.durable_id() == Some(snapshot.session_id)
-                {
+                let trim = if scroller.reading_paused() && previous.same_session {
                     self.history.retain_evicted_reader(
                         &session.transcript,
                         snapshot.history.as_ref(),
@@ -209,7 +207,8 @@ impl Chat {
                 } else {
                     None
                 };
-                let (change, mut display) = session.apply_snapshot(*snapshot, &mut self.history);
+                let (change, mut display) =
+                    session.apply_snapshot(*snapshot, previous, &mut self.history);
                 if let Some(trim) = trim {
                     display.insert(0, trim);
                 }
@@ -294,7 +293,7 @@ impl Chat {
                 if self
                     .api
                     .as_ref()
-                    .is_some_and(|api| api.finish_session_draft(&session.dir))
+                    .is_some_and(|api| api.finish_session_draft(session.dir()))
                 {
                     // An authoritative echo can arrive even if the HTTP reply is lost.
                     cx.emit(ChatEvent::DraftSubmitted);
@@ -307,7 +306,7 @@ impl Chat {
             }
             AppServerEvent::PendingRequestsUpdated { snapshot } => {
                 let accepted = session.pending_cursor.accept_stream(
-                    &snapshot.session_id.to_string(),
+                    &snapshot.session_id,
                     &snapshot.stream_id,
                     snapshot.seq,
                 );

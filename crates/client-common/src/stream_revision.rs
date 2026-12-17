@@ -4,7 +4,7 @@ use std::borrow::Borrow;
 #[derive(Debug)]
 pub(super) struct StreamRevision<S> {
     pub(super) session: S,
-    stream: String,
+    pub(super) stream: String,
     seq: u64,
 }
 

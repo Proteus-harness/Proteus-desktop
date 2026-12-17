@@ -24,7 +24,7 @@ import uuid
 from json_lines import output_lines
 from extension_packages import PACKAGES_SUBDIR
 import package_record
-from package_publication import staged_file
+from package_publication import publish_report
 from component_names import OPENTUI_NOTICES, SOURCE_NAMES, TUI_BINARY, primary_license_files
 from install import reports_version
 from release_metadata import EXTRA_NOTICES
@@ -298,6 +298,44 @@ def verify_menu_entry(entry, launcher, app_id):
                 f"Wrong TryExec or Icon in relocated menu entry: {entry}")
 
 
+def _archive_stamp(stream):
+    try:
+        st = os.fstat(stream.fileno())
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISREG(st.st_mode) else None
+
+
+class _ArchiveDigest:
+    """Keep a SHA only for the entire unchanged, sequential raw archive."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.stamp = _archive_stamp(stream)
+        self.offset = 0
+        self.digest = hashlib.sha256() if self.stamp is not None else None
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def read(self, size=-1):
+        if self.digest is not None and self.stream.tell() != self.offset:
+            self.digest = None
+        data = self.stream.read(size)
+        if self.digest is not None:
+            self.digest.update(data)
+            self.offset += len(data)
+        return data
+
+    def sha256(self):
+        if (self.digest is not None and self.offset == self.stamp[0]
+                and self.stream.tell() == self.offset
+                and _archive_stamp(self.stream) == self.stamp):
+            return self.digest.hexdigest()
+        self.stream.seek(0)
+        return hashlib.file_digest(self.stream, "sha256").hexdigest()
+
+
 def probe(archive, extensions):
     if not __debug__:
         raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
@@ -307,7 +345,8 @@ def probe(archive, extensions):
         work = Path(temporary)
         relocated = work / "relocated"
         relocated.mkdir()
-        with tarfile.open(archive, fileobj=stream) as bundle:
+        checksum = _ArchiveDigest(stream)
+        with tarfile.open(archive, fileobj=checksum) as bundle:
             bundle.extractall(relocated, filter="data")
         portable = relocated / "Proteus"
         verify_extension_inventory(extensions, portable / "share/extensions")
@@ -480,32 +519,11 @@ entry = ''' + json.dumps(str(hook)) + "\n")
             assert matches_journal(journal, before, appended=True)
             assert (workspace / "smoke.txt").read_text() == "smoke\n"
         checks.append("authenticated_http_continues_same_session")
-        stream.seek(0)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = checksum.sha256()
         return {"status": "passed", "checks": checks, "source_manifest": source_manifest,
                 "archive": archive.name, "archive_sha256": digest,
                 "license_summary_sha256": license_summary_digest, "elf_build_ids": elf_build_ids,
                 "scope": "synthetic headless; native window and live provider not exercised"}
-
-
-def publish_report(path, report):
-    """Readers of the regular report path see either complete receipt, never half of one."""
-    data = json.dumps(report, indent=2) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        info = path.stat()
-    except FileNotFoundError:
-        info = None
-    # Explicit pipes, device outputs, hard-linked files and write errors retain
-    # the normal write semantics of --report instead of replacing their inode.
-    if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or not os.access(path, os.W_OK)):
-        path.write_text(data)
-        return
-    path = path.resolve()  # publish to the target, without replacing a caller's symlink
-    with staged_file(path, name="report.json") as staged:
-        staged.write_text(data)
-        if info:
-            staged.chmod(info.st_mode & 0o777)
 
 
 def main():

@@ -145,6 +145,18 @@ impl ShapedGlyphs {
         }
     }
 
+    #[inline]
+    fn first_at_or_after(&self, index: usize) -> Option<&ShapedGlyph> {
+        let glyphs = &self.glyphs;
+        if glyphs.len() >= 32 && self.order == GlyphIndexOrder::Ascending && glyphs[4].index < index
+        {
+            let tail = &glyphs[5..];
+            tail.get(tail.partition_point(|glyph| glyph.index < index))
+        } else {
+            glyphs.iter().find(|glyph| glyph.index >= index)
+        }
+    }
+
     fn split_at_index(&self, byte_index: usize, x_offset: Pixels) -> (Self, Self) {
         let rebase = |glyph: &ShapedGlyph| ShapedGlyph {
             index: glyph.index - byte_index,
@@ -296,26 +308,21 @@ impl LineLayout {
 
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
-        for run in &self.runs {
-            for glyph in &run.glyphs {
-                if glyph.index >= index {
-                    return glyph.position.x;
-                }
-            }
-        }
-        self.width
+        self.glyph_for_index(index)
+            .map_or(self.width, |(_, glyph)| glyph.position.x)
     }
 
     /// The corresponding Font at the given index
     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
-        for run in &self.runs {
-            for glyph in &run.glyphs {
-                if glyph.index >= index {
-                    return Some(run.font_id);
-                }
-            }
-        }
-        None
+        self.glyph_for_index(index).map(|(font, _)| font)
+    }
+
+    // Preserve first-hit paint order across independent font and bidi runs.
+    #[inline]
+    fn glyph_for_index(&self, index: usize) -> Option<(FontId, &ShapedGlyph)> {
+        self.runs
+            .iter()
+            .find_map(|run| Some((run.font_id, run.glyphs.first_at_or_after(index)?)))
     }
 
     /// Split this layout at a byte index, returning `(prefix, suffix)`.
@@ -1124,6 +1131,41 @@ mod tests {
             position: point(px(x), px(0.)),
             index,
             is_emoji: false,
+        }
+    }
+
+    #[test]
+    fn source_lookup_keeps_the_first_glyph_in_paint_order() {
+        let long = (0..60).map(|glyph| glyph_at(glyph as f32, glyph / 2));
+        let runs = [
+            vec![glyph_at(-2., 5), glyph_at(-1., 2)],
+            Vec::new(),
+            long.collect(),
+            vec![glyph_at(90., 32), glyph_at(91., 31), glyph_at(92., 33)],
+        ];
+        let layout = LineLayout {
+            width: px(100.),
+            len: 35,
+            runs: runs
+                .into_iter()
+                .enumerate()
+                .map(|(font, glyphs)| ShapedRun {
+                    font_id: FontId(font),
+                    glyphs: ShapedGlyphs::from_vec(glyphs),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for index in 0..=layout.len {
+            let expected = layout.runs.iter().find_map(|run| {
+                let glyph = run.glyphs.iter().find(|glyph| glyph.index >= index)?;
+                Some((run.font_id, glyph.position.x))
+            });
+            assert_eq!(
+                layout.x_for_index(index),
+                expected.map_or(layout.width, |hit| hit.1)
+            );
+            assert_eq!(layout.font_id_for_index(index), expected.map(|hit| hit.0));
         }
     }
 

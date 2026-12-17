@@ -31,7 +31,7 @@ impl TabLayout {
             return;
         }
         // Only the size along the path affects the lock, not the pane's origin.
-        let mut node = &mut self.root;
+        let mut node = self.root_mut();
         let (mut w, mut h) = (width, height);
         for at in parent {
             let Node::Split(split) = node else {
@@ -96,7 +96,7 @@ impl TabLayout {
             }
         }
         // Only the immediate split can hold a pane at a fixed size.
-        visit(&mut self.root, false);
+        visit(self.root_mut(), false);
     }
 
     /// Whether `pane` is empty and holds the room of fixed neighbours, some
@@ -116,7 +116,7 @@ impl TabLayout {
         let Some((parent, ix)) = self.parent_path(pane) else {
             return;
         };
-        let Some(split) = self.root.split_at_mut(&parent) else {
+        let Some(split) = self.root_mut().split_at_mut(&parent) else {
             return;
         };
         let others = || (0..split.children.len()).filter(move |&at| at != ix);

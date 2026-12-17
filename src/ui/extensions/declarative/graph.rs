@@ -14,6 +14,14 @@ const NODE_HEIGHT: f32 = 64.;
 
 type EdgeLine = (Point<f32>, Point<f32>, Hsla, bool, bool);
 
+fn paint_order(lines: &[EdgeLine], mixed: bool) -> impl Iterator<Item = &EdgeLine> {
+    // Keep source order within each priority, with only one pass for uniform edges.
+    lines
+        .iter()
+        .filter(move |line| !mixed || !line.3)
+        .chain(mixed.then_some(lines).into_iter().flatten().filter(|line| line.3))
+}
+
 enum Drag {
     Pan(Point<Pixels>, Point<Pixels>),
     Node(String, Point<Pixels>, Point<f32>),
@@ -89,9 +97,9 @@ impl Graph {
             .copied()
             .unwrap_or(point(node.x, node.y))
     }
-    fn edge_lines(&self, border: Hsla, primary: Hsla) -> Vec<EdgeLine> {
+    fn edge_lines(&self, border: Hsla, primary: Hsla) -> (Vec<EdgeLine>, bool) {
         if self.edges.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
 
         let mut positions: HashMap<&str, (Point<f32>, bool)> =
@@ -106,13 +114,15 @@ impl Graph {
             any_selected |= node.selected;
         }
 
-        let mut lines: Vec<_> = self
+        let mut classes = 0u8;
+        let lines = self
             .edges
             .iter()
             .filter_map(|edge| {
                 let &(from, from_selected) = positions.get(edge.from.as_str())?;
                 let &(to, to_selected) = positions.get(edge.to.as_str())?;
                 let linked = from_selected || to_selected;
+                classes |= 1 << u8::from(linked);
                 let color = match (any_selected, linked) {
                     (false, _) => border,
                     (true, true) => primary,
@@ -121,9 +131,7 @@ impl Graph {
                 Some((from, to, color, linked, edge.from == edge.to))
             })
             .collect();
-        // Draw selected edges last without reordering edges of equal priority.
-        lines.sort_by_key(|line| line.3);
-        lines
+        (lines, classes == 3)
     }
 
     fn zoom_at(&mut self, factor: f32, position: Option<Point<Pixels>>) {
@@ -178,7 +186,7 @@ impl Render for Graph {
             theme.muted_foreground,
             theme.primary,
         );
-        let lines = self.edge_lines(border, primary);
+        let (lines, mixed) = self.edge_lines(border, primary);
         let area = self.area.clone();
         let view = cx.entity_id();
         let edges = canvas(
@@ -189,7 +197,7 @@ impl Render for Graph {
                 }
             },
             move |bounds, _, window, _| {
-                for (from, to, color, _, self_loop) in &lines {
+                for (from, to, color, _, self_loop) in paint_order(&lines, mixed) {
                     paint_edge(
                         window,
                         bounds.origin + offset,

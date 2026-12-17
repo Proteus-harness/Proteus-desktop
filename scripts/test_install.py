@@ -143,6 +143,23 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"{expected} version mismatch"):
                     smoke_install.check(archive.parent, version, cli)
 
+    def test_failed_shortcut_close_keeps_the_menu_slot_free(self):
+        from contextlib import contextmanager
+        original = Path.open
+
+        @contextmanager
+        def failed_close(path, *args, **kwargs):
+            with original(path, *args, **kwargs) as stream:
+                yield stream
+            raise OSError("shortcut close")
+
+        with patch.dict(os.environ, {"XDG_DATA_HOME": str(self.prefix / "share")}):
+            with patch.object(Path, "open", failed_close), self.assertRaisesRegex(OSError, "shortcut close"):
+                install.menu_entry(self.root, self.prefix)
+            self.assertFalse(os.path.lexists(self.desktop))
+            install.menu_entry(self.root, self.prefix)
+            self.assertIn("StartupWMClass=dev.proteus.native", self.desktop.read_text())
+
     def test_already_installed_commands_and_existing_shortcut_are_preserved(self):
         self.command.parent.mkdir(parents=True)
         self.command.write_text("dev checkout")

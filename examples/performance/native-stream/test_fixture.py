@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, MESSAGE_ID, THREAD_ID, message
-from run import advance, check_copy, digest, launched_executable, save, stop_native
+from run import advance, check_copy, digest, finish_fixture, launched_executable, save, stop_native
 from scenario import BOOT, CHILD_ID, EXPECTED, PRIMARY, STAGES, emit_stage
 from status_demo import ANSWER, advance_control, begin, transcript
 
@@ -395,6 +395,41 @@ class StatusTransportTests(unittest.TestCase):
 
     def test_completed_plan_stays_running_until_answer_and_execution_finish(self):
         self.check_stages(("answer", "complete", "finish"), completed_plan=True)
+
+
+class TeardownTests(unittest.TestCase):
+    def test_close_failure_keeps_primary_and_restores_both_handlers(self):
+        attempts = []
+        primary = RuntimeError("scenario failed")
+
+        def close():
+            attempts.append("close")
+            raise OSError("fixture not quiet")
+
+        def restore_int():
+            attempts.append("sigint")
+            raise ValueError("cannot restore sigint")
+
+        fixture = SimpleNamespace(stopping=SimpleNamespace(set=lambda: attempts.append("stopping")),
+                                  close=close)
+        signals = SimpleNamespace(restore_steps=lambda: [
+            ("restore_signal_sigint", restore_int),
+            ("restore_signal_sigterm", lambda: attempts.append("sigterm")),
+        ])
+        state = {}
+        with self.assertRaises(RuntimeError) as error:
+            try:
+                raise primary
+            finally:
+                finish_fixture(fixture, None, signals, state, lambda: attempts.append("receipt"),
+                               primary)
+        self.assertIs(error.exception, primary)
+        self.assertEqual(attempts, ["stopping", "close", "sigint", "sigterm"])
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["teardown_errors"], [
+            "fixture_close: OSError: fixture not quiet",
+            "restore_signal_sigint: ValueError: cannot restore sigint",
+        ])
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc executable provenance")

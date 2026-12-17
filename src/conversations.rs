@@ -149,29 +149,35 @@ pub fn merge_codex_page(
     }
 }
 
-/// Resolve parent UUIDs while the driver's complete summary catalog is present.
-/// Missing parents remain accessible roots; no transcript is needed.
-pub fn from_proteus(sessions: Vec<AppSessionSummary>) -> Vec<ConversationSummary> {
+/// Keep other drivers' rows in place and replace the native catalog.
+pub fn refresh_proteus(rows: &mut Vec<ConversationSummary>, sessions: Vec<AppSessionSummary>) {
+    rows.retain(|summary| matches!(summary.key, ChatKey::Codex(_)));
+    let native_start = rows.len();
     let mut children = Vec::new();
-    let mut rows: Vec<_> = sessions
-        .into_iter()
-        .enumerate()
-        .map(|(index, summary)| {
-            if let Some(parent) = summary.parent_session_id {
-                children.push((index, parent));
-            }
-            ConversationSummary {
-                key: ChatKey::Proteus(summary.session_dir),
-                proteus_session_id: Some(summary.session_id),
-                parent: None,
-                workspace_path: summary.workspace_path,
-                message_count: summary.message_count,
-                updated_at_ms: summary.updated_at_ms,
-                preview: summary.preview,
-                activity: summary.activity,
-            }
-        })
-        .collect();
+    let incoming = sessions.into_iter().enumerate().map(|(index, summary)| {
+        if let Some(parent) = summary.parent_session_id {
+            children.push((index, parent));
+        }
+        ConversationSummary {
+            key: ChatKey::Proteus(summary.session_dir),
+            proteus_session_id: Some(summary.session_id),
+            parent: None,
+            workspace_path: summary.workspace_path,
+            message_count: summary.message_count,
+            updated_at_ms: summary.updated_at_ms,
+            preview: summary.preview,
+            activity: summary.activity,
+        }
+    });
+    if native_start == 0 {
+        *rows = incoming.collect();
+    } else {
+        rows.extend(incoming);
+    }
+
+    // Resolve parent UUIDs only against this complete native catalog. A
+    // missing parent stays accessible as a root; no transcript is needed.
+    let rows = &mut rows[native_start..];
     if !children.is_empty() {
         // A few child rows do not need an index of the entire catalog.
         // Keep the presized single-pass index for dense parent graphs.
@@ -210,6 +216,12 @@ pub fn from_proteus(sessions: Vec<AppSessionSummary>) -> Vec<ConversationSummary
             }
         }
     }
+}
+
+#[cfg(test)]
+pub fn from_proteus(sessions: Vec<AppSessionSummary>) -> Vec<ConversationSummary> {
+    let mut rows = Vec::new();
+    refresh_proteus(&mut rows, sessions);
     rows
 }
 

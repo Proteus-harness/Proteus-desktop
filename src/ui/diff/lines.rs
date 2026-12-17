@@ -47,7 +47,7 @@ impl Element for Lines {
     ) -> (LayoutId, ()) {
         let gutter = prefs::scaled(112.).to_pixels(window.rem_size());
         let width = self.code_width + gutter;
-        let count = self.file.unified.len();
+        let count = self.file.lines.len();
         let height = prefs::scaled(super::LINE).to_pixels(window.rem_size()) * count as f32;
         let mut style = Style::default();
         style.min_size.width = width.into();
@@ -84,7 +84,7 @@ impl Element for Lines {
             return Vec::new();
         }
         let height = prefs::scaled(super::LINE).to_pixels(window.rem_size());
-        let count = self.file.unified.len();
+        let count = self.file.lines.len();
         let start = ((mask.top() - bounds.top()) / height).floor().max(0.) as usize;
         let end = (((mask.bottom() - bounds.top()) / height).ceil() as usize).min(count);
         let mut visible = Vec::with_capacity(end.saturating_sub(start));

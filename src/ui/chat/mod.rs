@@ -354,7 +354,7 @@ impl Chat {
     ) {
         self.clear_error(cx);
         let events = prepared_stream.unwrap_or_else(|| {
-            crate::connection::spawn_pump(api.clone(), self.session.dir.clone())
+            crate::connection::spawn_pump(api.clone(), self.session.dir().to_path_buf())
         });
         let initial = stream_batch::initial_batch(&events);
         self.api = Some(api);

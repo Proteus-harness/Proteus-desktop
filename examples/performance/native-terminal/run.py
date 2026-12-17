@@ -8,8 +8,6 @@ import os
 from pathlib import Path
 import secrets
 import shutil
-import signal
-import subprocess
 import time
 
 from fixture import TerminalFixture, TRANSPORT
@@ -19,7 +17,7 @@ STREAM = HERE.parent / "native-stream"
 spec = importlib.util.spec_from_file_location("native_terminal_launch_helpers", STREAM / "run.py")
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
-save, digest = helpers.save, helpers.digest
+digest = helpers.digest
 
 
 def prepare(args):
@@ -45,7 +43,6 @@ def reap_adopted():
 def run(args):
     enable_subreaper()
     fixture, env = prepare(args)
-    process = None
     started = time.monotonic()
     state = {"status": "starting", "origin": fixture.origin,
              "launcher": str(args.native), "launcher_sha256": digest(args.native),
@@ -55,58 +52,19 @@ def run(args):
              "terminal_files_sha256": {str(path.relative_to(args.terminal)): digest(path)
                  for path in args.terminal.rglob("*") if path.is_file()}}
 
-    trace_size = None
+    def tick(process, _recorder):
+        if process.poll() is not None:
+            state["native_exit"] = process.returncode
+            raise RuntimeError(f"Native exited without a stop request ({process.returncode})")
+        if time.monotonic() - started > args.timeout:
+            raise TimeoutError("Terminal fixture deadline reached")
+        if fixture.connected.is_set() and state["status"] == "starting":
+            state.update(helpers.launched_executable(process.pid), status="running")
+            print("READY · synthetic session + Settings; GUI acceptance is separate", flush=True)
 
-    def record(*, force_trace=False):
-        nonlocal trace_size
-        with fixture.lock:
-            state.update(fixture.metrics(), fixture_errors=list(fixture.errors))
-            # The fixture appends trace records under this lock and never edits them.
-            size = len(fixture.trace)
-            if force_trace or size != trace_size:
-                save(args.output / "trace.json", fixture.trace)
-                trace_size = size
-        save(args.output / "state.json", state)
-
-    signals = helpers.StopSignals()
-    try:
-        fixture.start()
-        argv = [str(args.native), fixture.workspace, "--origin", fixture.origin, "--token", fixture.token]
-        save(args.output / "launch.json", {"argv": argv[:-1] + ["<redacted>"], "env": env})
-        with (args.output / "native.log").open("w") as log:
-            process = subprocess.Popen(argv, env={**os.environ, **env}, cwd=fixture.workspace,
-                                       stdout=log, stderr=log, start_new_session=True)
-        state["pid"] = process.pid
-        record()
-        print("STARTED " + json.dumps({"pid": process.pid, "output": str(args.output)}), flush=True)
-        while not signals.requested and not (args.output / "control/stop").exists():
-            if fixture.errors:
-                raise RuntimeError("; ".join(fixture.errors))
-            if process.poll() is not None:
-                state["native_exit"] = process.returncode
-                raise RuntimeError(f"Native exited without a stop request ({process.returncode})")
-            if time.monotonic() - started > args.timeout:
-                raise TimeoutError("Terminal fixture deadline reached")
-            if fixture.connected.is_set() and state["status"] == "starting":
-                state.update(helpers.launched_executable(process.pid), status="running")
-                print("READY · synthetic session + Settings; GUI acceptance is separate", flush=True)
-            record()
-            time.sleep(.1)
-        state["status"] = "stopped"
-    except BaseException as exc:
-        state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-        raise
-    finally:
-        fixture.stopping.set()
-        helpers.teardown(state, [
-            ("stop_native", lambda: helpers.stop_native(process) if process else None),
-            ("reap_children", lambda: state.update(reaped_children=reap_adopted())),
-            ("fixture_close", lambda: helpers.close_fixture(fixture)),
-            *signals.restore_steps(),
-            ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
-            ("state_receipt", lambda: record(force_trace=True)),
-            ("report_receipt", lambda: save(args.output / "report.json", state)),
-        ])
+    # The subreaper is already enabled. Trace rows are only appended under the lock.
+    helpers.run_observed(args, fixture, env, state, started, tick=tick,
+                         append_only_trace=True, reaper=(None, reap_adopted))
 
 
 def main():

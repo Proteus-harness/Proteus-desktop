@@ -51,6 +51,7 @@ mod widgets;
 mod audit_tests;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -95,7 +96,8 @@ pub struct SettingsView {
     /// One profile read is running; an already shown page stays in place.
     reloading: bool,
     addons: addons::AddonsState,
-    baseline: Draft,
+    /// A submitted connection can retain this exact accepted generation across a reload.
+    baseline: Rc<Draft>,
     draft: Draft,
     editors: Editors,
     provider_templates: provider_creation::Templates,
@@ -218,7 +220,7 @@ impl SettingsView {
                 previous: None,
                 _request: Task::ready(()),
             },
-            baseline: Draft::default(),
+            baseline: Rc::default(),
             draft: Draft::default(),
             editors: Editors::default(),
             provider_templates: Default::default(),
@@ -319,7 +321,7 @@ impl SettingsView {
 
     /// Accept a profile snapshot without changing newer local editor state.
     fn accept_baseline(&mut self, snapshot: ConfigBuilderSnapshot) {
-        self.baseline = Draft::from_snapshot(&snapshot);
+        self.baseline = Rc::new(Draft::from_snapshot(&snapshot));
         self.state = LoadState::Ready(Box::new(snapshot));
         self.profile_revision = self.profile_revision.wrapping_add(1);
     }
@@ -419,7 +421,7 @@ impl SettingsView {
     }
 
     fn reset_draft(&mut self) {
-        let baseline = self.baseline.clone();
+        let baseline = self.baseline.as_ref().clone();
         let before = std::mem::replace(&mut self.draft, baseline);
         self.remap_mcp_editors(&before.addons.mcp_servers);
         self.editors = Editors::default();

@@ -11,8 +11,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from fixture_server import Fixture, SESSION_ID, message, require
-from run import (StopSignals, delivered, digest, launched_executable, prepare_output,
-                 private_environment, record_delivery as record, stop_native)
+from run import (StopSignals, delivered, digest, finish_fixture, launched_executable, prepare_output,
+                 private_environment, record_delivery as record)
 
 REVISION = "synthetic-history-v1"
 PAGE = 50
@@ -119,6 +119,7 @@ def run(args):
                                ("history_demo.py", "fixture_server.py", "run.py", "status_demo.py")}}
 
     signals = StopSignals()
+    primary = None
     try:
         env = os.environ.copy()
         env.update(private_environment(args.output))
@@ -161,16 +162,16 @@ def run(args):
                 time.sleep(.1)
         state["status"] = "stopped"
     except BaseException as exc:
+        primary = exc
         state.update(status="failed", error=str(exc))
         raise
     finally:
-        fixture.stopping.set()
-        if process is not None:
-            stop_native(process)
-        fixture.close()
-        state["fixture_errors"] = fixture.errors
-        record(args.output, fixture, state)
-        signals.restore()
+        def receipt():
+            state["fixture_errors"] = fixture.errors
+            record(args.output, fixture, state)
+
+        finish_fixture(fixture, process, signals, state, receipt, primary,
+                       receipt_requires=("fixture_stopping", "stop_native", "fixture_close"))
 
 
 def main():

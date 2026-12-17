@@ -167,7 +167,7 @@ fn hidden_closed_replaced_and_foreign_connection_views_cannot_poll() {
     assert!(!view.read_with(&cx, |view, cx| view.current(entity, cx)));
     workspace.update(&mut cx, |workspace, _| {
         workspace.test_set_api(api);
-        workspace.documents.remove(&id);
+        workspace.space_views.documents.remove(&id);
     });
     assert!(
         !view.read_with(&cx, |view, cx| view.current(entity, cx)),

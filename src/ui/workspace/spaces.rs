@@ -11,20 +11,23 @@ use crate::conversations::ConversationSummary;
 use crate::tabs::{self, ChatKey};
 use crate::ui::extensions::{HostEvent, SurfaceView};
 
+/// The view state of either an active or a parked chat area.
 #[derive(Default)]
-pub(super) struct SpaceViews {
-    pub(super) documents: HashMap<String, SurfaceView>,
-    pub(super) titles: HashMap<String, SharedString>,
-    pub(super) navigation: crate::navigation::History<crate::ui::navigation::Destination>,
-    pub(super) strips: HashMap<tabs::PaneId, (ScrollHandle, Option<ShownTab>)>,
-    notice: Option<SharedString>,
+pub(in crate::ui) struct SpaceViews {
+    pub(in crate::ui) documents: HashMap<String, SurfaceView>,
+    pub(in crate::ui) titles: HashMap<String, SharedString>,
+    pub(in crate::ui) navigation: crate::navigation::History<crate::ui::navigation::Destination>,
+    /// Scroll and previous selection of each pane's tab strip.
+    pub(in crate::ui) strips: HashMap<tabs::PaneId, (ScrollHandle, Option<ShownTab>)>,
+    /// Error of a workspace call while no chat is open.
+    pub(in crate::ui) notice: Option<SharedString>,
 }
 
 impl Workspace {
     pub(in crate::ui) fn retained_documents(
         &self,
     ) -> impl Iterator<Item = (&String, &SurfaceView)> {
-        self.documents.iter().chain(
+        self.space_views.documents.iter().chain(
             self.parked_spaces
                 .values()
                 .flat_map(|space| space.documents.iter()),
@@ -34,7 +37,7 @@ impl Workspace {
     /// In-flight read results may fill the same retained hidden document, but
     /// cannot fill a closed tab or its replacement after a quick reopen.
     pub(in crate::ui) fn document_current(&self, id: &str, entity: EntityId) -> bool {
-        self.documents
+        self.space_views.documents
             .get(id)
             .is_some_and(|surface| surface.view.entity_id() == entity)
             || self.parked_spaces.values().any(|space| {
@@ -69,11 +72,11 @@ impl Workspace {
         let root = root.tab_id();
         if self.spaces.active_root() == Some(root.as_str()) {
             if self
-                .document_titles
+                .space_views.titles
                 .get(id)
                 .is_none_or(|old| old.as_ref() != title)
             {
-                self.document_titles.insert(id.to_owned(), title.into());
+                self.space_views.titles.insert(id.to_owned(), title.into());
                 cx.notify();
             }
         } else if let Some(parked) = self.parked_spaces.get_mut(&Some(root)) {
@@ -81,23 +84,8 @@ impl Workspace {
         }
     }
 
-    fn take_space_views(&mut self) -> SpaceViews {
-        SpaceViews {
-            documents: std::mem::take(&mut self.documents),
-            titles: std::mem::take(&mut self.document_titles),
-            navigation: std::mem::take(&mut self.navigation),
-            strips: std::mem::take(&mut self.tab_strips),
-            notice: self.notice.take(),
-        }
-    }
-
     fn restore_space_views(&mut self, root: Option<String>) {
-        let stored = self.parked_spaces.remove(&root).unwrap_or_default();
-        self.documents = stored.documents;
-        self.document_titles = stored.titles;
-        self.navigation = stored.navigation;
-        self.tab_strips = stored.strips;
-        self.notice = stored.notice;
+        self.space_views = self.parked_spaces.remove(&root).unwrap_or_default();
         self.split_drag = None;
         self.tab_drag = false;
         self.tab_drop = None;
@@ -139,14 +127,14 @@ impl Workspace {
             self.spaces.save_active(self.layout.clone());
         }
         let previous = self.spaces.active_root().map(str::to_owned);
-        let views = self.take_space_views();
+        let views = std::mem::take(&mut self.space_views);
         self.parked_spaces.insert(previous, views);
         self.spaces.select(root);
         self.layout = self.spaces.active_layout().clone();
         self.restore_space_views(Some(root.to_owned()));
-        let notice = self.notice.take();
+        let notice = self.space_views.notice.take();
         let session_opened = self.sync_chats(None, cx);
-        self.notice = notice;
+        self.space_views.notice = notice;
         self.windows.persist(cx.entity_id(), &self.spaces, cx);
         Self::announce_space_navigation(session_opened, cx);
         true
@@ -169,7 +157,7 @@ impl Workspace {
         self.layout = self.spaces.active_layout().clone();
         self.sync_chats(None, cx);
         if owner.as_deref() == self.spaces.active_root() {
-            self.notice = Some(message.into());
+            self.space_views.notice = Some(message.into());
         } else if let Some(parked) = self.parked_spaces.get_mut(&owner) {
             parked.notice = Some(message.into());
         }
@@ -192,16 +180,16 @@ impl Workspace {
         self.spaces.retain_documents(keep_document);
         self.windows
             .reuse_unchanged_layout(cx.entity_id(), &mut self.spaces);
-        self.documents.retain(|id, _| keep_document(id));
+        self.space_views.documents.retain(|id, _| keep_document(id));
         for parked in self.parked_spaces.values_mut() {
             parked.documents.retain(|id, _| keep_document(id));
             parked.titles.retain(|id, _| keep_document(id));
         }
-        self.document_titles.retain(|id, _| keep_document(id));
+        self.space_views.titles.retain(|id, _| keep_document(id));
         let after = self.spaces.active_root().map(str::to_owned);
         if before != after {
             // Explicit deletion closes the area's resources; hiding never does.
-            let _ = self.take_space_views();
+            drop(std::mem::take(&mut self.space_views));
             self.restore_space_views(after);
         }
         self.parked_spaces

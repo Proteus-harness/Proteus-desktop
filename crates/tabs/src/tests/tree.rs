@@ -215,7 +215,7 @@ fn validation_rejects_broken_layouts() {
         layout.validate().is_err()
     };
     fn pane(layout: &mut TabLayout, id: u32) -> &mut super::super::Pane {
-        layout.root.pane_mut(PaneId(id)).unwrap()
+        layout.root_mut().pane_mut(PaneId(id)).unwrap()
     }
     assert!(broken(|layout| pane(layout, 0).tabs.push("b".into())));
     assert!(broken(|layout| pane(layout, 0).active = Some("b".into())));
@@ -230,24 +230,24 @@ fn validation_rejects_broken_layouts() {
     assert!(broken(|layout| layout.focused = PaneId(7)));
     assert!(broken(|layout| layout.preview = Some("x".into())));
     assert!(broken(|layout| {
-        let Node::Split(split) = &mut layout.root else {
+        let Node::Split(split) = layout.root_mut() else {
             unreachable!()
         };
         split.children[0].size = Size::Weight(0.);
     }));
     assert!(broken(|layout| {
-        let Node::Split(split) = &mut layout.root else {
+        let Node::Split(split) = layout.root_mut() else {
             unreachable!()
         };
         split.children.pop();
     }));
     assert!(broken(|layout| {
-        let Node::Split(split) = &mut layout.root else {
+        let Node::Split(split) = layout.root_mut() else {
             unreachable!()
         };
         let mut inner = split.clone();
         inner.children[0].node = Node::Split(split.clone());
-        layout.root = Node::Split(inner);
+        layout.root = Node::Split(inner).into();
     }));
 }
 

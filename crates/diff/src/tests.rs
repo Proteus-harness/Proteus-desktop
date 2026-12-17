@@ -50,9 +50,9 @@ fn aligns_replacements_without_losing_unified_order() {
         ("src/a.rs", 2, 1)
     );
     assert_eq!(file.patch.as_str(), input);
-    assert_eq!((file.lines[2].old, file.lines[2].new), (Some(9), None));
-    assert_eq!((file.lines[5].old, file.lines[5].new), (Some(10), Some(11)));
-    assert_eq!(file.unified, [1, 2, 3, 4, 5]);
+    assert_eq!((file.lines[1].old, file.lines[1].new), (Some(9), None));
+    assert_eq!((file.lines[4].old, file.lines[4].new), (Some(10), Some(11)));
+    assert_eq!(parsed_indices(file), [1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn apply_patch_coordinates_are_unknown_and_moves_keep_both_paths() {
     assert_eq!(files.len(), 3);
     assert_eq!(files[0].path, "src/new.rs");
     assert_eq!(files[0].old_path.as_deref(), Some("old.rs"));
-    assert_eq!((files[0].lines[1].old, files[0].lines[2].new), (None, None));
+    assert_eq!((files[0].lines[0].old, files[0].lines[1].new), (None, None));
     assert_eq!(files[1].lines[0].new, Some(1));
     assert_eq!(files[2].status, "deleted");
 }
@@ -77,12 +77,12 @@ fn new_deleted_and_multiple_hunks_number_source_lines() {
     );
     assert_eq!(files.len(), 3);
     assert_eq!(files[0].status, "added");
-    assert_eq!(files[0].lines[1].new, Some(1));
+    assert_eq!(files[0].lines[0].new, Some(1));
     assert_eq!((files[0].added, files[0].removed), (1, 0));
     assert_eq!(files[1].path, "b");
     assert_eq!(files[1].status, "deleted");
-    assert_eq!(files[2].lines[4].old, Some(90));
-    assert_eq!(files[2].lines[5].new, Some(92));
+    assert_eq!(files[2].lines[2].old, Some(90));
+    assert_eq!(files[2].lines[3].new, Some(92));
 }
 
 #[test]
@@ -184,10 +184,10 @@ fn missing_newline_metadata_does_not_split_a_replacement() {
     let files = parse(input, &[]);
     let file = &files[0];
     assert_eq!(file.patch.as_str(), input);
-    assert_eq!(file.unified, [1, 2]);
+    assert_eq!(parsed_indices(file), [1, 2]);
+    assert!(file.lines[0].no_newline);
     assert!(file.lines[1].no_newline);
-    assert!(file.lines[2].no_newline);
-    assert_eq!((file.lines[1].old, file.lines[2].new), (Some(1), Some(1)));
+    assert_eq!((file.lines[0].old, file.lines[1].new), (Some(1), Some(1)));
 }
 
 #[test]
@@ -199,11 +199,11 @@ fn plain_unified_files_are_separate_and_header_like_source_is_content() {
         files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         ["first.txt", "second.txt", "new.txt", "gone.txt"]
     );
-    assert_eq!(files[0].lines[1].text, "-- source");
-    assert_eq!(files[0].lines[2].text, "++ source");
+    assert_eq!(files[0].lines[0].text, "-- source");
+    assert_eq!(files[0].lines[1].text, "++ source");
     assert_eq!((files[0].added, files[0].removed), (2, 2));
     assert_eq!(
-        (files[1].lines[1].old, files[1].lines[2].new),
+        (files[1].lines[0].old, files[1].lines[1].new),
         (Some(8), Some(9))
     );
     assert_eq!(files[2].status, "added");
@@ -233,8 +233,8 @@ fn metadata_without_a_patch_does_not_claim_to_know_the_contents() {
             "{status:?}"
         );
         assert_eq!(card.status, status);
-        assert_eq!(card.unified, [0]);
-        assert_eq!(card.unified, [0]);
+        assert_eq!(parsed_indices(card), [0]);
+        assert_eq!(parsed_indices(card), [0]);
         assert!(card.patch.is_empty());
     }
 }
@@ -289,8 +289,8 @@ HcmV?d00001
     assert_eq!(file.status, "added");
     assert_eq!(file.patch.as_str(), image);
     assert_eq!((file.added, file.removed), (0, 0));
-    assert_eq!(file.unified, [0]);
-    assert_eq!(file.unified, [0]);
+    assert_eq!(parsed_indices(file), [0]);
+    assert_eq!(parsed_indices(file), [0]);
     assert_eq!(file.lines[0].kind, Kind::Note);
     assert_eq!(file.lines[0].text, "Двоичный файл");
     assert_eq!(files[1].patch.as_str(), text);
@@ -324,7 +324,33 @@ fn interleaved_edits_preserve_source_order_across_anchors() {
     let patch =
         "*** Update File: a\n+a\n+b\n-x\n+c\n-y\n context\n-old\n@@ next\n+new\nnotice\n-other\n";
     let file = &parse(patch, &[])[0];
-    assert_eq!(file.unified, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]);
+    assert_eq!(parsed_indices(file), [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]);
     assert_eq!((file.added, file.removed), (4, 4));
-    assert_eq!(file.lines[9].kind, Kind::Note);
+    assert_eq!(file.lines[8].kind, Kind::Note);
+}
+
+fn parsed_indices(file: &File) -> Vec<usize> {
+    (0..file.lines.len()).map(|row| file.parsed_index(row)).collect()
+}
+
+#[test]
+fn invisible_hunks_keep_source_order_and_metadata_rules_without_display_rows() {
+    let raw = "*** Update File: x.rs\n+a\n@@ one\n@@ two\n\\ No newline at end of file\n-b\n@@ last";
+    let file = &parse(raw, &[])[0];
+    assert_eq!(file.patch.as_str(), raw);
+    assert_eq!(parsed_indices(file), [0, 3, 4]);
+    assert_eq!(
+        file.syntax_rows().map(|row| row.map(|(at, _)| at)).collect::<Vec<_>>(),
+        [Some(0), None, None, Some(1), Some(2), None],
+    );
+    assert!(!file.lines[0].no_newline);
+    assert_eq!(file.lines[1].kind, Kind::Note);
+
+    let info = FileInfo { path: "x.rs".into(), status: "modified".into(), message: Some("not a row".into()) };
+    let raw = "diff --git a/x.rs b/x.rs\n@@ heading";
+    let only_hunk = &parse(raw, &[info])[0];
+    assert_eq!(only_hunk.patch.as_str(), raw);
+    assert_eq!(only_hunk.status, "modified");
+    assert!(only_hunk.lines.is_empty());
+    assert_eq!(only_hunk.syntax_rows().map(|row| row.map(|(at, _)| at)).collect::<Vec<_>>(), [None]);
 }

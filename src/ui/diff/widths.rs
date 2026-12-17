@@ -120,10 +120,9 @@ mod tests {
     fn width(file: &File, font: &Font, size: Pixels) -> Pixels {
         let unit = f32::from(size) + font.family.len() as f32 + font.weight.0;
         let columns = file
-            .unified
+            .lines
             .iter()
-            .map(|&index| {
-                let line = &file.lines[index];
+            .map(|line| {
                 let mut text = line.text.replace('\t', "    ");
                 if line.no_newline {
                     text.push_str("  Нет перевода строки");

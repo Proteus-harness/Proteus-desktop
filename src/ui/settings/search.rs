@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use gpui_kit::*;
-use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
+use crate::settings::addons::LiveAddons;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 
@@ -105,12 +105,28 @@ impl Finder {
         names: &[&str],
         texts: &[&str],
     ) -> Option<&mut spot::Destination> {
-        let title = fold(&hit.title);
+        let rank = self.rank(&hit.title, &hit.place, names, texts)?;
+        self.accept(rank, || hit)
+    }
+
+    fn add_lazy(
+        &mut self,
+        title: &str,
+        place: &str,
+        texts: &[&str],
+        make_hit: impl FnOnce() -> Hit,
+    ) -> Option<&mut spot::Destination> {
+        let rank = self.rank(title, place, &[], texts)?;
+        self.accept(rank, make_hit)
+    }
+
+    fn rank(&mut self, title: &str, place: &str, names: &[&str], texts: &[&str]) -> Option<u8> {
+        let title = fold(title);
         let in_title = |term: &str| contains(&title, term);
         let in_name = |term: &str| in_title(term) || names.iter().any(|name| contains(name, term));
-        let mut place = None;
+        let mut folded_place = None;
         let mut in_place = |term: &str| {
-            self.terms.len() > 1 && contains(place.get_or_insert_with(|| fold(&hit.place)), term)
+            self.terms.len() > 1 && contains(folded_place.get_or_insert_with(|| fold(place)), term)
         };
         let rank = if self.exact(&title) || names.iter().any(|name| self.exact(name)) {
             0
@@ -151,12 +167,16 @@ impl Finder {
             }
             3
         };
+        Some(rank)
+    }
+
+    fn accept(&mut self, rank: u8, make_hit: impl FnOnce() -> Hit) -> Option<&mut spot::Destination> {
         // Later ties cannot displace earlier hits of the same rank. Keep
         // discovery order here: field groups retarget their own appended hits.
         let retained = &mut self.retained_by_rank[usize::from(rank)];
         if *retained < LIMIT {
             *retained += 1;
-            self.hits.push((rank, hit));
+            self.hits.push((rank, make_hit()));
             return self.hits.last_mut().map(|(_, hit)| &mut hit.target);
         }
         None
@@ -337,11 +357,9 @@ impl SettingsView {
         search_client_rows(&mut finder);
         let place = page_title(None, &PageId::Shortcuts);
         for command in Command::ALL {
-            finder.add(
-                Hit::new(command.title(), place.clone(), PageId::Shortcuts)
-                    .spot(spot::row(command.title())),
-                &[command.id(), "сочетание клавиш"],
-            );
+            finder.add_lazy(command.title(), &place, &[command.id(), "сочетание клавиш"], || {
+                Hit::new(command.title(), &place, PageId::Shortcuts).spot(spot::row(command.title()))
+            });
         }
         if let Some(snapshot) = snapshot {
             self.search_profile(snapshot, &mut finder);
@@ -509,7 +527,7 @@ impl SettingsView {
 // discovery is pending. Index names and field metadata, never field values.
 fn search_addons(
     draft: &Draft,
-    addons: Option<&AppAddonsSnapshot>,
+    addons: Option<&LiveAddons>,
     rows: &super::mcp_rows::Rows,
     finder: &mut Finder,
 ) {
@@ -590,9 +608,9 @@ fn search_mcp_fields(finder: &mut Finder, row: super::mcp_rows::Id, place: &str)
             }
         }
     };
-    for field in McpText::ALL {
+    for (field, advanced) in McpText::grouped() {
         let (title, _, key) = mcp_form::describe_field(field);
-        add((title, key), mcp_form::ADVANCED.contains(&field));
+        add((title, key), advanced);
     }
     add(mcp_form::SAFETY, false);
     add(mcp_form::PARALLEL, true);
@@ -628,9 +646,11 @@ fn search_client_rows(finder: &mut Finder) {
 fn search_tools(snapshot: &ConfigBuilderSnapshot, draft: &Draft, finder: &mut Finder) {
     let tools = page_title(None, &PageId::Tools);
     for tool in &snapshot.tools {
-        let mut hit = Hit::new(&tool.name, &tools, PageId::Tools);
-        hit.target = super::tools::tool_target(&tool.name);
-        finder.add(hit, &[&tool.description, &tool.source]);
+        finder.add_lazy(&tool.name, &tools, &[&tool.description, &tool.source], || {
+            let mut hit = Hit::new(&tool.name, &tools, PageId::Tools);
+            hit.target = super::tools::tool_target(&tool.name);
+            hit
+        });
     }
     for name in missing_tools(snapshot, draft) {
         finder.add(
@@ -676,8 +696,9 @@ impl Scope<'_> {
             let dotted = prefix
                 .as_ref()
                 .map(|prefix| format!("{prefix}.{}", field.key));
-            let target = finder.add(
-                Hit::new(&field.title, place, self.page.clone()),
+            let target = finder.add_lazy(
+                &field.title,
+                place,
                 &[
                     dotted.as_deref().unwrap_or(&field.key),
                     &field.description,
@@ -690,6 +711,7 @@ impl Scope<'_> {
                         .as_ref()
                         .map_or("", |section| section.description.as_str()),
                 ],
+                || Hit::new(&field.title, place, self.page.clone()),
             );
             let nested = match &field.value {
                 ConfigValueSchema::Object { fields } if !fields.is_empty() => Some(fields),

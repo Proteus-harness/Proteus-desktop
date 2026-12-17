@@ -7,6 +7,7 @@ does not edit screenshots or interact with the user's display.
 import argparse
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 import subprocess
 import sys
@@ -88,6 +89,19 @@ def screenshot(args, path):
                     "--path", str(path)], check=True, capture_output=True, text=True)
 
 
+def inspect_capture(path, stage, empty=False):
+    # A later replacement of the path cannot bind another PNG to these counts.
+    data = path.read_bytes()
+    with BytesIO(data) as frame:
+        counts = pixels(frame, stage)
+    accepted = all(count == 0 for count in counts) if empty else min(counts) >= 50000
+    if not accepted:
+        return counts, None
+    return counts, {"stage": stage, "empty": empty, "pixel_counts": counts,
+                    "expected_colors": colors(stage), "screenshot": path.name,
+                    "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def capture(args, stage, empty=False):
     path = args.output / ("cleared.png" if empty else f"stage-{stage:02}.png")
     deadline = time.monotonic() + 10
@@ -99,12 +113,9 @@ def capture(args, stage, empty=False):
                 serial += 1
             path = args.output / f"{stem}-{serial:03}.png"
         screenshot(args, path)
-        counts = pixels(path, stage)
-        accepted = all(count == 0 for count in counts) if empty else min(counts) >= 50000
-        if accepted:
-            return {"stage": stage, "empty": empty, "pixel_counts": counts,
-                    "expected_colors": colors(stage), "screenshot": path.name,
-                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        counts, accepted = inspect_capture(path, stage, empty)
+        if accepted is not None:
+            return accepted
         time.sleep(.2)
     raise RuntimeError(f"actual SVG pixels do not match stage {stage}: {counts}")
 
@@ -131,13 +142,10 @@ def main():
     # saved original PNG too; never infer paint from extension callbacks.
     for previous in range(stage):
         path = args.output / f"stage-{previous:02}.png"
-        counts = pixels(path, previous)
-        if min(counts) < 50000:
+        _, accepted = inspect_capture(path, previous)
+        if accepted is None:
             raise RuntimeError(f"saved initial stage {previous} was not painted")
-        receipt["captures"].append({"stage": previous, "empty": False,
-                                    "pixel_counts": counts, "expected_colors": colors(previous),
-                                    "screenshot": path.name,
-                                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        receipt["captures"].append(accepted)
     for current in range(stage, corpus.STAGES):
         if current != stage:
             (args.output / "control" / f"next-{current:02}").touch(exist_ok=False)

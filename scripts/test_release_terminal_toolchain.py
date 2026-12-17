@@ -184,6 +184,29 @@ class TerminalToolchainTests(unittest.TestCase):
             "files": {str(zig): tools.fingerprint(zig)},
         }))
 
+    def test_failed_receipt_write_keeps_a_reusable_verified_earlier_context(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(tools, "PACKAGES", []):
+            root = Path(directory).resolve()
+            zig = root / "zig"
+            zig.touch()
+            environment = {"ZIG": str(zig)}
+            report = root / "build/tools/ghostty-toolchain.json"
+            write = Path.write_text
+
+            def interrupted(path, data):
+                write(path, data[:6])
+                raise OSError("receipt interrupted")
+
+            cache = f".global_cache_dir = {json.dumps(str(root / 'cache'))},"
+            responses = [tools.ZIG_VERSION, cache, tools.ZIG_VERSION, cache, tools.ZIG_VERSION]
+            with patch.object(tools, "_zig_stdout", side_effect=responses):
+                tools.prepare(root, environment)
+                old = report.read_bytes()
+                with patch.object(Path, "write_text", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+                    tools.prepare(root, {**environment, "HOME": str(root / "other")})
+                self.assertEqual(report.read_bytes(), old)
+                self.assertEqual(tools.prepare(root, environment), environment)
+
     def test_malformed_receipt_is_rebuilt_then_reused(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(tools, "PACKAGES", []):
             root = Path(directory).resolve()

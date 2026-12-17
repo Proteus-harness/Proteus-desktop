@@ -68,11 +68,11 @@ impl Host {
                 return;
             }
             if workspace
-                .document_titles
+                .space_views.titles
                 .get(&id)
                 .is_none_or(|current| current.as_ref() != title)
             {
-                workspace.document_titles.insert(id, title.into());
+                workspace.space_views.titles.insert(id, title.into());
                 cx.notify();
             }
         });
@@ -99,10 +99,14 @@ impl Host {
         let projection = session_dir
             .as_ref()
             .and_then(|_| self.view(cx))
-            .and_then(|host| Some((host.session()?, host.activity().cloned())));
+            .and_then(|host| Some((host.session()?, host.activity())));
         let (state, rows) = projection.map_or((None, &[][..]), |(session, activity)| {
             (
-                Some(Box::new(session_projection::state(session, activity))),
+                Some(Box::new(session_projection::state(
+                    session,
+                    &session.execution,
+                    activity,
+                ))),
                 if include_entries {
                     session.transcript.entries()
                 } else {
@@ -534,7 +538,7 @@ impl<'a> HostView<'a> {
     }
 
     /// Server-side activity of the active chat's session.
-    pub(in crate::ui) fn activity(&self) -> Option<&AppSessionActivity> {
+    pub(in crate::ui) fn activity(&self) -> Option<&'a AppSessionActivity> {
         let session = self.session()?;
         self.workspace
             .sessions

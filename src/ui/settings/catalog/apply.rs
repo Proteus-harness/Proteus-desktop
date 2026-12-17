@@ -25,6 +25,15 @@ enum Binding<'a> {
     Disconnect,
 }
 
+pub(super) fn remember(receipt: Installed, cx: &mut App) {
+    prefs::update(cx, |prefs| prefs.catalogs.remember(receipt));
+}
+
+fn forget(receipt: &Installed, cx: &mut App) {
+    // An older removal must not drop a newer receipt with the same key.
+    prefs::update(cx, |p| p.catalogs.installed.retain(|old| old != receipt));
+}
+
 impl SettingsView {
     /// Why entries of this kind cannot change now.
     pub(super) fn catalog_blocked(&self, kind: Kind) -> Option<&'static str> {
@@ -169,7 +178,7 @@ impl SettingsView {
                 // settings view has closed during installation.
                 let receipt = installed.clone();
                 let _ = cx.update(|cx| {
-                    prefs::update(cx, |prefs| prefs.catalogs.remember(receipt));
+                    remember(receipt, cx);
                     extensions::packages_changed(cx);
                 });
             }
@@ -187,18 +196,12 @@ impl SettingsView {
                     return this.connect_catalog_component(installed, previous.as_ref(), cx);
                 }
                 if installed.kind.in_profile() {
-                    return this.write_catalog_profile(
-                        installed,
-                        Binding::Connect(previous.as_ref()),
-                        |receipt, cx| prefs::update(cx, |prefs| prefs.catalogs.remember(receipt)),
-                        "Установлено · профиль сохранён",
-                        cx,
-                    );
+                    return this.write_catalog_profile(installed, Binding::Connect(previous.as_ref()), cx);
                 }
                 this.catalogs.operation = None;
                 let kind = installed.kind;
                 if kind != Kind::ClientExtension {
-                    prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
+                    remember(installed, cx);
                 }
                 this.reload_installed(kind, cx);
                 this.refresh_catalog_inventory(cx);
@@ -239,28 +242,14 @@ impl SettingsView {
                 _ => Ok(true),
             };
             if matches!((&result, &applied), (Ok(Some(_)), Ok(true))) {
-                let _ = cx.update(|cx| {
-                    prefs::update(cx, |prefs| {
-                        prefs.catalogs.installed.retain(|old| *old != installed)
-                    });
-                });
+                let _ = cx.update(|cx| forget(&installed, cx));
             }
             this.update(cx, |this, cx| {
                 if let Err(error) = result {
                     return this.catalog_failed(error, cx);
                 }
                 if installed.kind.in_profile() {
-                    return this.write_catalog_profile(
-                        installed,
-                        Binding::Disconnect,
-                        |receipt, cx| {
-                            prefs::update(cx, |prefs| {
-                                prefs.catalogs.installed.retain(|old| *old != receipt)
-                            })
-                        },
-                        "Удалено из профиля",
-                        cx,
-                    );
+                    return this.write_catalog_profile(installed, Binding::Disconnect, cx);
                 }
                 let applied = match applied {
                     Ok(applied) => applied,
@@ -274,7 +263,7 @@ impl SettingsView {
                     return;
                 }
                 if installed.kind != Kind::ClientExtension {
-                    prefs::update(cx, |prefs| { prefs.catalogs.installed.retain(|old| *old != installed); });
+                    forget(&installed, cx);
                 }
                 this.reload_installed(installed.kind, cx);
                 this.refresh_catalog_inventory(cx);
@@ -292,8 +281,6 @@ impl SettingsView {
         &mut self,
         installed: Installed,
         binding: Binding<'_>,
-        saved: impl FnOnce(Installed, &mut App) + 'static,
-        done: &'static str,
         cx: &mut Context<Self>,
     ) {
         if let Some(reason) = self.profile_blocked() {
@@ -303,10 +290,18 @@ impl SettingsView {
             addons: self.baseline.addons.clone(),
             ..Default::default()
         };
-        let change = match binding {
-            Binding::Connect(previous) => install::connect(&mut draft, &installed, previous)
-                .map(|()| replacement(&installed, previous)),
-            Binding::Disconnect => install::disconnect(&mut draft, &installed).map(|()| None),
+        let (change, saved, done): (_, fn(Installed, &mut App), _) = match binding {
+            Binding::Connect(previous) => (
+                install::connect(&mut draft, &installed, previous)
+                    .map(|()| replacement(&installed, previous)),
+                remember,
+                "Установлено · профиль сохранён",
+            ),
+            Binding::Disconnect => (
+                install::disconnect(&mut draft, &installed).map(|()| None),
+                |receipt, cx| forget(&receipt, cx),
+                "Удалено из профиля",
+            ),
         };
         let replacement = match change {
             Ok(replacement) => replacement,

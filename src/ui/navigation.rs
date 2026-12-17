@@ -27,7 +27,7 @@ impl Workspace {
             };
             Destination::Tab(id.into_owned())
         };
-        self.navigation.visit(destination);
+        self.space_views.navigation.visit(destination);
     }
 
     pub(super) fn navigate(
@@ -49,8 +49,8 @@ impl Workspace {
             ),
         };
         let step = match direction {
-            NavigationDirection::Back => self.navigation.back_step(available),
-            NavigationDirection::Forward => self.navigation.forward_step(available),
+            NavigationDirection::Back => self.space_views.navigation.back_step(available),
+            NavigationDirection::Forward => self.space_views.navigation.forward_step(available),
         };
         let Some(step) = step else { return };
         let leaves_settings = match step.target() {

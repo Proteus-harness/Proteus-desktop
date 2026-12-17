@@ -1,6 +1,7 @@
 """Publish individual files and locked package directories."""
 from contextlib import contextmanager
 import errno
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,26 @@ def staged_file(destination, *, prefix=None, name=None, directory=None):
         staged = Path(work) / (name or destination.name)
         yield staged
         staged.replace(destination)
+
+
+def publish_report(path, report):
+    """Readers of the regular report path see either complete receipt, never half of one."""
+    data = json.dumps(report, indent=2) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        info = None
+    # Explicit pipes, device outputs, hard-linked files and write errors retain
+    # the normal write semantics of --report instead of replacing their inode.
+    if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or not os.access(path, os.W_OK)):
+        path.write_text(data)
+        return
+    path = path.resolve()  # publish to the target, without replacing a caller's symlink
+    with staged_file(path, name="report.json") as staged:
+        staged.write_text(data)
+        if info:
+            staged.chmod(info.st_mode & 0o777)
 
 
 @contextmanager

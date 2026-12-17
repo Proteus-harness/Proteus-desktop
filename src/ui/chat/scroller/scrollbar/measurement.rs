@@ -505,7 +505,6 @@ mod readiness_tests {
         geometry.borrow_mut().refresh(
             &ListState::new(range.rows + 1, ListAlignment::Top, px(0.)),
             range,
-            px(100.),
             px(0.),
             px(0.),
             [(0, px(437.))].into_iter(),

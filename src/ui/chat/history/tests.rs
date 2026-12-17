@@ -1,4 +1,4 @@
-use super::{CACHE_ROWS, Direction, History, HistoryRange, ScrollTarget, seek_context};
+use super::{CACHE_ROWS, Direction, History, HistoryRange, HistoryRead, ScrollTarget, seek_context};
 use crate::transcript::{Change, Transcript};
 use proteus_contracts::app_protocol::AppTranscriptBase;
 use proteus_contracts::app_protocol::{
@@ -94,7 +94,7 @@ fn page_arriving_before_render_uses_the_last_drag_position_or_keeps_the_current_
                     chat.finish_history_page(request, Some(&response), cx),
                     matches_page
                 );
-                assert!(!chat.history.loading);
+                assert!(!chat.history.loading());
                 assert_eq!(chat.history.seek, matches_page.then_some(latest));
                 assert_eq!(bar.pending_target(), (!matches_page).then_some(latest));
                 assert_eq!(bar.offset().y, px(-offset));
@@ -315,9 +315,9 @@ fn hidden_live_height_invalidation_uses_global_tail_coordinates_after_paging() {
 fn unchanged_snapshot_cancels_request_and_same_edge_can_retry_without_duplicate_completion() {
     let (mut history, mut live) = fixture();
     let keys: Vec<_> = live.entries().iter().map(|entry| entry.key).collect();
-    let old = history.begin_request().unwrap();
+    let old = history.begin_request(HistoryRead::Live).unwrap();
     assert!(history.request_pending());
-    assert!(history.begin_request().is_none());
+    assert!(history.begin_request(HistoryRead::Live).is_none());
     let (change, display) = history.apply(&mut live, rows(950, 1000), Some(cursor("first", 950)));
     assert_eq!(change, Change::None);
     assert_eq!(display, vec![Change::None]);
@@ -329,17 +329,17 @@ fn unchanged_snapshot_cancels_request_and_same_edge_can_retry_without_duplicate_
             .collect::<Vec<_>>(),
         keys
     );
-    let next = history.begin_request().unwrap();
+    let next = history.begin_request(HistoryRead::Live).unwrap();
     assert_ne!(old, next);
-    assert!(!history.finish_request(old));
+    assert!(history.finish_request(old).is_none());
     assert!(
         history.request_pending(),
         "stale completion must not unlock the replacement"
     );
-    assert!(history.finish_request(next));
-    assert!(!history.finish_request(next));
+    assert_eq!(history.finish_request(next), Some((HistoryRead::Live, true)));
+    assert!(history.finish_request(next).is_none());
     // A network error finishes the request too, so the next explicit gesture can retry.
-    assert!(history.begin_request().is_some());
+    assert!(history.begin_request(HistoryRead::Live).is_some());
 }
 
 #[test]
@@ -349,11 +349,11 @@ fn return_to_tail_invalidates_an_in_flight_page_without_poisoning_next_request()
     history
         .accept_page(&live, Direction::Older, &requested, page(900, 950), 0..2)
         .unwrap();
-    let old = history.begin_request().unwrap();
+    let old = history.begin_request(HistoryRead::Live).unwrap();
     history.latest(&live);
-    let next = history.begin_request().unwrap();
-    assert!(!history.finish_request(old));
-    assert!(history.finish_request(next));
+    let next = history.begin_request(HistoryRead::Live).unwrap();
+    assert!(history.finish_request(old).is_none());
+    assert_eq!(history.finish_request(next), Some((HistoryRead::Live, true)));
 }
 
 #[test]
@@ -730,7 +730,7 @@ fn settled_snapshot_keeps_the_reading_row_and_pixel_offset_in_a_sliding_tail() {
 fn turn_end_can_evict_the_reading_row_before_older_page_arrives() {
     let (mut history, mut live) = fixture();
     let key = live.entries()[1].key;
-    let pending = history.begin_request().unwrap();
+    let pending = history.begin_request(HistoryRead::Live).unwrap();
     live.push_user(None, "pending", vec![]);
     let mut next = cursor("second", 952);
     for revision in ["unrelated", "first"] {
@@ -757,7 +757,7 @@ fn turn_end_can_evict_the_reading_row_before_older_page_arrives() {
     );
     let (_, edits) = history.apply(&mut live, rows(952, 1002), Some(next));
     assert!(edits.is_empty());
-    assert!(!history.finish_request(pending));
+    assert!(history.finish_request(pending).is_none());
     assert_eq!(history.displayed(&live).entries()[1].key, key);
     assert_eq!(history.window_start(), 950);
     assert_eq!(live.entries().len(), 50);
@@ -1070,12 +1070,12 @@ fn returning_to_resident_data_invalidates_an_older_in_flight_seek() {
         row: 500,
         fraction: 0.,
     });
-    history.loading = true;
+    history.begin_request(HistoryRead::Live).unwrap();
     let epoch = history.epoch;
     let requested = history.seek_cursor().unwrap();
     assert!(history.cancel_seek());
     assert_ne!(history.epoch, epoch);
-    assert!(!history.loading);
+    assert!(!history.loading());
     assert!(
         history
             .accept_seek(&live, &requested, page(475, 525))

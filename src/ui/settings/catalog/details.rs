@@ -68,11 +68,7 @@ impl SettingsView {
                 Some(
                     "Готовый модуль из поставки Proteus. Компилятор не нужен. Активные задачи завершатся на текущей версии.",
                 )
-            } else if entry
-                .source
-                .as_ref()
-                .is_some_and(|source| source.artifact.is_some())
-            {
+            } else if entry.has_build_artifact() {
                 Some(match entry.kind {
                     Kind::ProcessModule => {
                         "После установки выберите инструменты или реализацию слота в профиле."
@@ -172,10 +168,7 @@ impl SettingsView {
                             .children(
                                 (!item.bundled
                                     && item.status == Status::Installed
-                                    && entry
-                                        .source
-                                        .as_ref()
-                                        .is_some_and(|source| source.artifact.is_some()))
+                                    && entry.has_build_artifact())
                                 .then(|| {
                                     let source = item.source.clone();
                                     let entry = entry.clone();

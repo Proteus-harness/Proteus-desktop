@@ -4,36 +4,78 @@ use proteus_contracts::{app_protocol::AppServerEvent, domain::SessionId};
 use super::stream_revision::StreamRevision;
 
 #[derive(Debug, Default)]
+enum Phase {
+    #[default]
+    Opening,
+    Live,
+    Lagged,
+}
+
+/// How an accepted snapshot relates to the last admitted one, even across a reconnect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviousSnapshot {
+    pub same_session: bool,
+    pub same_stream: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct SessionCursor {
     revision: Option<StreamRevision<SessionId>>,
-    awaiting_snapshot: bool,
+    phase: Phase,
 }
 
 impl SessionCursor {
     pub fn begin_connection(&mut self) {
-        self.revision = None;
-        self.awaiting_snapshot = true;
+        self.phase = Phase::Opening;
+    }
+
+    /// The last admitted durable identity, also while waiting for a new baseline.
+    pub fn session_id(&self) -> Option<SessionId> {
+        self.revision.as_ref().map(|revision| revision.session)
     }
 
     /// A connection or lag must establish a complete baseline before deltas.
     /// Pending has its own revision; activity may address background sessions.
     pub fn accept(&mut self, event: &AppServerEvent) -> bool {
-        match event {
+        self.accept_with_previous(event).is_some()
+    }
+
+    /// Also returns the prior relation for an accepted snapshot.
+    /// Other admitted events do not carry a prior snapshot relation.
+    pub fn accept_with_previous(&mut self, event: &AppServerEvent) -> Option<PreviousSnapshot> {
+        let accepted = match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
+                let previous =
+                    self.revision
+                        .as_ref()
+                        .map_or(PreviousSnapshot::default(), |revision| {
+                            let same_session = revision.session == snapshot.session_id;
+                            PreviousSnapshot {
+                                same_session,
+                                same_stream: same_session && revision.stream == snapshot.stream_id,
+                            }
+                        });
+                if matches!(self.phase, Phase::Opening) {
+                    // An explicit connection may establish a different incarnation.
+                    self.revision = None;
+                }
                 if !StreamRevision::accept(
                     &mut self.revision,
                     &snapshot.session_id,
                     &snapshot.stream_id,
                     snapshot.seq,
-                    self.awaiting_snapshot,
+                    matches!(self.phase, Phase::Lagged),
                 ) {
-                    return false;
+                    return None;
                 }
-                self.awaiting_snapshot = false;
-                true
+                self.phase = Phase::Live;
+                return Some(previous);
             }
             AppServerEvent::EventStreamLagged { .. } => {
-                self.awaiting_snapshot = true;
+                // Lag before the first baseline must not pin the previous connection.
+                if matches!(self.phase, Phase::Live) {
+                    self.phase = Phase::Lagged;
+                }
                 true
             }
             AppServerEvent::PendingRequestsUpdated { .. }
@@ -42,14 +84,11 @@ impl SessionCursor {
             | AppServerEvent::Error { .. }
             | AppServerEvent::Shutdown => true,
             AppServerEvent::Runtime { envelope } => {
-                !self.awaiting_snapshot
-                    && self
-                        .revision
-                        .as_ref()
-                        .is_some_and(|revision| revision.session == envelope.session_id)
+                matches!(self.phase, Phase::Live) && self.session_id() == Some(envelope.session_id)
             }
-            _ => !self.awaiting_snapshot && self.revision.is_some(),
-        }
+            _ => matches!(self.phase, Phase::Live),
+        };
+        accepted.then_some(PreviousSnapshot::default())
     }
 }
 

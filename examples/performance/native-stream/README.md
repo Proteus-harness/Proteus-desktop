@@ -150,8 +150,11 @@ python3 examples/performance/native-stream/run.py advance --output OUTPUT --stag
 ```
 
 Stop, SIGTERM/SIGINT и общий timeout завершают только собственную Native
-process group, закрывают сервер и сохраняют trace. После этого main останавливает
-свою background-gui session. Нормальный stop сам по себе не означает PASS:
+process group, закрывают сервер и сохраняют trace. При сбое очистки runner всё
+равно пытается закрыть принадлежащий ему fixture и восстановить оба обработчика
+сигналов. Ошибка сценария остаётся основной: сбой очистки её не заменяет.
+Финальные отчёты не пишутся, если не пройдены необходимые для них шаги закрытия.
+После этого main останавливает свою background-gui session. Нормальный stop сам по себе не означает PASS:
 требуются сохранённые screenshots и успешные Copy receipts. Проверка самого
 транспорта и контроллера без GUI/сборки:
 

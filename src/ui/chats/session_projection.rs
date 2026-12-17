@@ -4,7 +4,6 @@ use crate::declarative::session::{self, Update};
 use crate::transcript::Change;
 use crate::ui::{chat::Session, workspace::Workspace};
 use gpui_kit::*;
-use proteus_contracts::app_protocol::AppSessionActivity;
 use std::path::PathBuf;
 
 pub(in crate::ui) struct SessionChanged {
@@ -15,15 +14,16 @@ pub(in crate::ui) struct SessionChanged {
 
 impl EventEmitter<SessionChanged> for Workspace {}
 
-pub(in crate::ui) fn state(
+pub(in crate::ui) fn state<Execution, Activity>(
     session: &Session,
-    activity: Option<AppSessionActivity>,
-) -> session::State {
+    execution: Execution,
+    activity: Option<Activity>,
+) -> session::State<Execution, Activity> {
     session::State {
         connected: session.connected,
         config: session.config.clone(),
         context: session.context,
-        execution: session.execution.clone(),
+        execution,
         pending: session.pending.clone(),
         activity,
         generation_metrics: session.generation_metrics(),

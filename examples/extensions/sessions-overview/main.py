@@ -2,6 +2,7 @@
 """Example extension for proteus-native: reads the agent server itself and
 answers with widget trees. Protocol: one JSON object per line on stdio."""
 
+from collections import defaultdict
 import json
 import sys
 import urllib.request
@@ -73,22 +74,41 @@ def badge():
     return {"type": "badge", "label": str(clicks), "tone": "accent"}
 
 
+NO_CONTEXT = object()
+
+
+class View:
+    __slots__ = ("surface", "argument", "sequence", "context", "session")
+
+    def __init__(self):
+        self.surface = None
+        self.argument = None
+        self.sequence = 0
+        self.context = NO_CONTEXT
+        self.session = None
+
+
 views = {}
-sequences = {}
-view_sessions = {}
-view_contexts = {}
+# Rehost or action can arrive before render. Do not add those records to
+# the mounted order until the first render.
+pending_views = defaultdict(View)
 contexts = {}
 
 
-def render(view):
-    surface, argument = views[view]
-    if surface == "panel":
+def view_state(view):
+    state = views.get(view)
+    return pending_views[view] if state is None else state
+
+
+def render(view, state):
+    if state.surface == "panel":
         root = panel()
-    elif surface == "badge":
+    elif state.surface == "badge":
         root = badge()
     else:
-        root = document(argument)
-    send({"type": "view", "session_dir":view_sessions.get(view), "view": view, "root": root, "sequence": sequences.get(view, 0)})
+        root = document(state.argument)
+    send({"type": "view", "session_dir": state.session, "view": view,
+          "root": root, "sequence": state.sequence})
 
 
 for line in sys.stdin:
@@ -101,29 +121,42 @@ for line in sys.stdin:
     elif kind == "close_context":
         contexts.pop(message["context"], None)
     elif kind == "rehost":
-        view_contexts[message["view"]] = message["context"]
-        view_sessions[message["view"]] = contexts.get(message["context"])
+        context, view = message["context"], message["view"]
+        state = view_state(view)
+        state.context = context
+        state.session = contexts.get(context)
     elif kind == "render":
-        view_contexts[message["view"]] = message["context"]
-        view_sessions[message["view"]] = message.get("session_dir")
-        views[message["view"]] = (message["surface"], message.get("argument"))
-        render(message["view"])
+        context, view = message["context"], message["view"]
+        state = view_state(view)
+        state.context = context
+        state.session = message.get("session_dir")
+        state.surface = message["surface"]
+        state.argument = message.get("argument")
+        pending_views.pop(view, None)
+        views[view] = state
+        render(view, state)
     elif kind == "close":
-        for mapping in (views, sequences, view_contexts, view_sessions):
-            mapping.pop(message["view"], None)
+        view = message["view"]
+        if views.pop(view, None) is None:
+            pending_views.pop(view, None)
     elif kind == "action":
-        sequences[message["view"]] = message["sequence"]
+        sequence, view = message["sequence"], message["view"]
+        state = view_state(view)
+        state.sequence = sequence
         if message["action"] == "click":
             clicks += 1
         elif message["action"] == "open":
-            send({"type": "open_document", "context": view_contexts[message["view"]],
-                  "view": message["view"], "argument": f"клик-{clicks}"})
-        for view in list(views):
-            render(view)
+            if state.context is NO_CONTEXT:
+                raise KeyError(view)
+            send({"type": "open_document", "context": state.context,
+                  "view": view, "argument": f"клик-{clicks}"})
+        for mounted, state in views.items():
+            render(mounted, state)
     elif kind == "event":
         context = message["context"]
-        contexts[context] = message.get("session_dir")
-        for view in list(views):
-            if view_contexts[view] == context:
-                view_sessions[view] = message.get("session_dir")
-                render(view)
+        session = message.get("session_dir")
+        contexts[context] = session
+        for view, state in views.items():
+            if state.context == context:
+                state.session = session
+                render(view, state)

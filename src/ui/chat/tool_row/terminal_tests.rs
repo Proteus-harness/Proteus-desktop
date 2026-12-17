@@ -149,7 +149,7 @@ fn deferred_terminal_click_cannot_replace_new_navigation_connection_or_source_ch
         workspace.read_with(&cx, |workspace, _| {
             assert_eq!(workspace.layout.active(PaneId(0)), Some(owner.as_str()));
             assert!(
-                workspace.documents.is_empty(),
+                workspace.space_views.documents.is_empty(),
                 "stale {changed} click created a viewer"
             );
             assert_eq!(workspace.layout.panes().len(), 1);

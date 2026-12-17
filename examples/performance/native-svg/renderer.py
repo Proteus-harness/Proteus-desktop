@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Minimal real protocol-v4 content contributor. Never stores session credentials."""
+import hashlib
 import json
 from pathlib import Path
 import sys
 
-from corpus import HEIGHT, LANGUAGE, WIDTH, STAGES, hashes, markdown, stage_from_source, svgs
+from corpus import HEIGHT, LANGUAGE, WIDTH, STAGES, markdown, stage_from_source, svgs
 
 MAX_LINE = 1024 * 1024
 MAX_RECEIPTS = 512
@@ -29,7 +30,8 @@ def response(message):
     return ({"type": "view", "view": message["view"], "session_dir": message.get("session_dir"),
              "sequence": 0, "source_revision": content.get("source_revision"), "root": root},
             {"stage": stage, "language": language, "view": message["view"], "source_revision": content.get("source_revision"),
-             "svg_sha256": hashes(stage)})
+             "svg_sha256": [hashlib.sha256(node["source"].encode()).hexdigest()
+                            for node in root["children"]]})
 
 
 def run(receipts):

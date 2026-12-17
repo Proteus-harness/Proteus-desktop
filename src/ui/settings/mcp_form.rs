@@ -17,20 +17,6 @@ use crate::settings::mcp::{McpProblem, McpText, SAFETY_TITLES, mcp_text, safety_
 use crate::ui::kit::{self, RowFit};
 use crate::ui::kit::Hint as _;
 
-const MAIN: [McpText; 5] = [
-    McpText::Name,
-    McpText::Command,
-    McpText::Args,
-    McpText::Cwd,
-    McpText::Env,
-];
-pub(super) const ADVANCED: [McpText; 4] = [
-    McpText::EnvAllowlist,
-    McpText::TimeoutMs,
-    McpText::MaxResponseBytes,
-    McpText::ProtocolVersion,
-];
-
 /// Title, tooltip and profile key of a text field.
 pub(super) fn describe_field(field: McpText) -> (&'static str, &'static str, &'static str) {
     match field {
@@ -135,27 +121,27 @@ impl SettingsView {
         let row = self.mcp_rows.at(ix);
         let saved = self.draft.mcp_baseline(&self.baseline, ix);
         let text_row = |field: McpText| self.mcp_text_row(ix, field, server, saved, problems, cx);
-        let mut rows: Vec<AnyElement> = MAIN.into_iter().map(&text_row).collect();
+        let mut rows: Vec<AnyElement> = McpText::MAIN.into_iter().map(&text_row).collect();
         rows.push(self.mcp_safety_row(ix, server, saved, cx));
 
         let key = row.advanced();
         let changed = saved.is_some_and(|saved| {
             saved.supports_parallel_tool_calls != server.supports_parallel_tool_calls
-                || ADVANCED
+                || McpText::ADVANCED
                     .into_iter()
                     .any(|field| mcp_text(saved, field) != mcp_text(server, field))
         });
         let header = disclosure(
             hashed_id("mcp-advanced", &row),
             self.is_open(&key),
-            format!("Дополнительно · {}", ADVANCED.len() + 1),
+            format!("Дополнительно · {}", McpText::ADVANCED.len() + 1),
             changed,
             Self::toggler(key.clone(), cx),
             cx,
         );
         let content = self.reveal(&key, cx, || {
             let advanced = std::iter::once(self.mcp_parallel_row(ix, server, saved, cx))
-                .chain(ADVANCED.into_iter().map(&text_row))
+                .chain(McpText::ADVANCED.into_iter().map(&text_row))
                 .collect();
             nested(stacked(advanced, cx)).into_any_element()
         });

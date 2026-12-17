@@ -118,7 +118,7 @@ fn failed_finished_child_retries_in_place_only_on_request() {
     chat.read_with(cx, |chat, _| {
         let binding = chat.readonly.as_ref().unwrap();
         assert!(binding.error.as_ref().unwrap().contains("503"));
-        assert!(!binding.loaded && !binding.refresh_pending && binding.inflight.is_none());
+        assert!(!binding.loaded && !binding.refresh_pending && !chat.history.read_in_flight());
     });
     let retry = cx
         .update(|_, cx| cx.global::<RetryBounds>().0.get())
@@ -168,10 +168,10 @@ fn failed_finished_child_retry_cannot_apply_after_close_or_revision_change() {
                     // A lifecycle read can start before the old error button is repainted.
                     chat.readonly_source_changed(Some("failed".into()), false, true, cx);
                 }
-                let admitted = chat.readonly.as_ref().unwrap().inflight.unwrap();
+                let admitted = chat.history.saved_tail_read().unwrap();
                 chat.retry_failed_readonly_history(cx);
                 chat.ensure_readonly_history(cx);
-                assert_eq!(chat.readonly.as_ref().unwrap().inflight, Some(admitted));
+                assert_eq!(chat.history.saved_tail_read(), Some(admitted));
                 assert!(!chat.readonly.as_ref().unwrap().dirty, "no trailing retry");
                 if !close {
                     chat.show_latest(cx);
@@ -185,7 +185,7 @@ fn failed_finished_child_retry_cannot_apply_after_close_or_revision_change() {
         let entity = chat.entity_id();
         chat.read_with(cx, |chat, cx| {
             let binding = chat.readonly.as_ref().unwrap();
-            assert!(!binding.loaded && binding.inflight.is_none());
+            assert!(!binding.loaded && !chat.history.read_in_flight());
             assert!(chat.display_transcript().entries().is_empty());
             assert_eq!(ws.read(cx).document_current(&id, entity), !close);
         });

@@ -3,7 +3,7 @@ use super::{Change, Entry, Role, Transcript};
 use crate::agents::codex::{Item, ItemKind};
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
-use std::{collections::HashSet, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 const MAX_DELTA_TEXT: usize = 128 * 1024;
 
@@ -14,7 +14,7 @@ impl Transcript {
 
     fn upsert_item(&mut self, item: Item, older: Option<(usize, usize)>) -> Change {
         let identity = (item.turn_id, item.id);
-        let existing = self.external_index(&identity);
+        let existing = self.external_index(&identity.0, &identity.1);
         if let Some((start, remaining)) = older {
             if existing.is_some_and(|index| index < start) {
                 return Change::None;
@@ -89,7 +89,8 @@ impl Transcript {
             return Change::Updated(index);
         }
         let key = self.allocate_key();
-        self.external_ids.insert(identity, key);
+        self.external_ids
+            .insert((identity.0.into(), identity.1.into()), key);
         self.entries.push(Entry {
             key,
             message_id: None,
@@ -114,7 +115,7 @@ impl Transcript {
         tool: bool,
     ) -> Change {
         let identity = (turn.into(), id.into());
-        let Some(index) = self.external_index(&identity) else {
+        let Some(index) = self.external_index(&identity.0, &identity.1) else {
             let (turn_id, id) = identity;
             return self.external_upsert(Item {
                 id,
@@ -181,7 +182,7 @@ impl Transcript {
         id: &str,
         tool: bool,
     ) -> Option<usize> {
-        let index = self.external_index(&(turn.into(), id.into()))?;
+        let index = self.external_index(turn, id)?;
         let entry = &self.entries[index];
         if !entry.streaming {
             return None;
@@ -201,37 +202,39 @@ impl Transcript {
         turn: &str,
         id: &str,
     ) {
-        if let Some(key) = self.external_ids.remove(&(old_turn.into(), old_id.into())) {
-            self.external_ids.insert((turn.into(), id.into()), key);
+        let old = (
+            Cow::Owned(old_turn.to_owned()),
+            Cow::Owned(old_id.to_owned()),
+        );
+        if let Some(key) = self.external_ids.remove(&old) {
+            self.external_ids
+                .insert((turn.to_owned().into(), id.to_owned().into()), key);
         }
     }
 
     pub(crate) fn external_remove(&mut self, turn: &str, id: &str) -> Change {
-        let identity = (turn.into(), id.into());
-        let Some(index) = self.external_index(&identity) else {
+        let Some(index) = self.external_index(turn, id) else {
             return Change::None;
         };
+        let identity = (Cow::Owned(turn.to_owned()), Cow::Owned(id.to_owned()));
         self.external_ids.remove(&identity);
         self.remove(index..index + 1)
     }
 
     pub(crate) fn external_contains(&self, turn: &str, id: &str) -> bool {
-        self.external_index(&(turn.into(), id.into())).is_some()
+        self.external_index(turn, id).is_some()
     }
 
     pub(crate) fn external_first_identity(&self) -> Option<(String, String)> {
-        let first = self.entries.first()?.key;
-        self.external_ids
-            .iter()
-            .find(|(_, key)| **key == first)
-            .map(|(identity, _)| identity.clone())
+        self.external_identity(self.entries.first()?.key)
+            .map(|(turn, item)| (turn.to_owned(), item.to_owned()))
     }
 
     pub(crate) fn external_identity(&self, key: u64) -> Option<(&str, &str)> {
         self.external_ids
             .iter()
             .find(|(_, entry)| **entry == key)
-            .map(|((turn, item), _)| (turn.as_str(), item.as_str()))
+            .map(|((turn, item), _)| (turn.as_ref(), item.as_ref()))
     }
 
     /// Items already represented through this row, excluding newer resident rows.
@@ -250,7 +253,7 @@ impl Transcript {
         let mut ids = HashSet::new();
         for ((_, item), key) in &self.external_ids {
             if wanted.remove(key) {
-                ids.insert(item.clone());
+                ids.insert(item.as_ref().to_owned());
                 if wanted.is_empty() {
                     break;
                 }
@@ -314,8 +317,11 @@ impl Transcript {
         self.external_ids.retain(|_, key| keys.contains(key));
     }
 
-    fn external_index(&self, identity: &(String, String)) -> Option<usize> {
-        let key = self.external_ids.get(identity)?;
+    fn external_index(&self, turn: &str, item: &str) -> Option<usize> {
+        // The map owns its keys. Immutable lookup can borrow the event IDs.
+        let key = self
+            .external_ids
+            .get(&(Cow::Borrowed(turn), Cow::Borrowed(item)))?;
         self.entries.iter().position(|row| row.key == *key)
     }
 
@@ -503,10 +509,7 @@ mod tests {
         assert_eq!(rows[2].key, anchor);
         assert_eq!(rows[2].text.as_ref(), "anchor");
         assert!(rows[2].streaming);
-        assert_eq!(
-            transcript.external_index(&("t".into(), "a".into())),
-            Some(0)
-        );
+        assert_eq!(transcript.external_index("t", "a"), Some(0));
     }
 
     #[::core::prelude::v1::test]

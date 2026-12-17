@@ -30,10 +30,10 @@ fn official_sources_are_added_once_without_replacing_user_choices() {
     preferences.ensure_official_sources();
     assert_eq!(preferences.sources.len(), 3);
     assert!(preferences.sources.contains(&custom));
-    assert!(open::OFFICIAL[0].matches(&preferences.sources[1]));
+    assert!(open::MODULES.matches(&preferences.sources[1]));
     preferences
         .sources
-        .retain(|item| item.url != open::OFFICIAL[1].url);
+        .retain(|item| item.url != open::EXTENSIONS.url);
     let mut reopened: Preferences =
         serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
     reopened.ensure_official_sources();

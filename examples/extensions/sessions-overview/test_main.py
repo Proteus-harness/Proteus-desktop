@@ -31,6 +31,37 @@ class ContextTests(unittest.TestCase):
         sessions = {item["view"]: item["session_dir"] for item in result[-2:]}
         self.assertEqual(sessions, {"a": "session-b", "b": "session-c"})
 
+    def test_late_mount_and_close_preserve_view_lifetimes(self):
+        messages = [
+            {"type": "context", "context": "destination", "session_dir": "ctx"},
+            {"type": "rehost", "view": "late", "context": "destination"},
+            {"type": "action", "view": "late", "action": "open", "sequence": 5},
+            {"type": "render", "view": "first", "context": "root", "surface": "badge"},
+            {"type": "action", "view": "late", "action": "click", "sequence": 7},
+            {"type": "render", "view": "late", "context": "root", "surface": "document",
+             "session_dir": "mounted"},
+            {"type": "close", "view": "late"},
+            {"type": "action", "view": "late", "action": "click", "sequence": 8},
+            {"type": "close", "view": "late"},
+            {"type": "render", "view": "late", "context": None, "surface": "document"},
+            {"type": "close", "view": "first"},
+            {"type": "event", "context": None, "session_dir": "new", "event": "session_opened"},
+            {"type": "render", "view": "first", "context": "root", "surface": "badge"},
+            {"type": "action", "view": "late", "action": "open", "sequence": 9},
+        ]
+        result = self.run_messages(messages)
+        self.assertEqual([item for item in result if item["type"] == "open_document"], [
+            {"type": "open_document", "context": "destination", "view": "late", "argument": "клик-0"},
+            {"type": "open_document", "context": None, "view": "late", "argument": "клик-2"},
+        ])
+        self.assertEqual(
+            [(item["view"], item["session_dir"], item["sequence"])
+             for item in result if item["type"] == "view"],
+            [("first", None, 0), ("first", None, 0), ("late", "mounted", 7),
+             ("first", None, 0), ("late", None, 0), ("late", "new", 0),
+             ("first", None, 0), ("late", "new", 9), ("first", None, 0)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

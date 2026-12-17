@@ -2,7 +2,10 @@
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
+
+import native_memory
 
 
 PHASES = ('startup', 'settle', 'idle')
@@ -27,12 +30,11 @@ def delta(before, after):
             for key in FIELDS}
 
 
-def sample_stream(stream, case, report):
+def sample_stream(stream, case, counters):
     # Recorder.close() persists Tree.totals() in JSONL; run_case saves the
     # same counters in report.json. Do not trust the global peak alone:
     # dropping a lower sample can change a phase peak without changing it.
-    counters = report.get('counters', {})
-    tracked = 'samples' in counters
+    tracked = counters is not None
     seen = 0
     after_idle = False
     final_census = False
@@ -62,21 +64,44 @@ def sample_stream(stream, case, report):
         raise ValueError(f'{case}: incomplete sampler stream')
 
 
-def inspect(case):
+def verify_idle_median(case, recorded, idle):
+    if not idle:
+        raise ValueError(f'{case}: no samples for recorded idle median')
+    # A reduced receipt may contain only total PSS. Never infer unreported fields.
+    keys = ['pss_kib'] + [key for key in ('private_kib', 'swap_pss_kib') if key in recorded]
+    for row in idle:
+        for key, value in row.items():
+            if value is None and key not in keys:
+                continue
+            if type(value) is not int or value < 0:
+                raise ValueError(f'{case}: invalid idle sample: {key}')
+    for key, value in native_memory.idle_medians(idle, keys).items():
+        if key in keys or key in recorded:
+            if type(recorded.get(key)) is bool or recorded.get(key) != value:
+                raise ValueError(f'{case}: recorded idle median does not match samples: {key}')
+
+
+def inspect(case, *, diagnostics=None):
     report = json.loads((case / 'report.json').read_text())
     if report['status'] != 'passed':
         raise ValueError(f'{case}: expected a completed standalone case')
+    counters = report.get('counters', {})
+    if 'samples' not in counters:
+        counters = None
+    idle = []
     peak = None
     peaks = dict.fromkeys(PHASES)
     counts = dict.fromkeys(PHASES, 0)
     with (case / 'samples.jsonl').open() as stream:
-        for row in sample_stream(stream, case, report):
+        for row in sample_stream(stream, case, counters):
             if row['phase'] not in peaks:
                 continue
             if row['memory_incomplete_pids']:
                 raise ValueError(f'{case}: incomplete process memory at sample {row["sequence"]}')
             phase = row['phase']
             counts[phase] += 1
+            if counters is not None and phase == 'idle':
+                idle.append(memory(row))
             # A new whole-tree peak must also be a new peak within this phase.
             if peaks[phase] is None or row['pss_kib'] > peaks[phase]['peak']['pss_kib']:
                 peaks[phase] = attribution(row)
@@ -95,6 +120,10 @@ def inspect(case):
         total = sum(group['pss_kib'] for group in sample['groups_at_peak'].values())
         if total != sample['peak']['pss_kib']:
             raise ValueError(f'{case}: group PSS does not account for the {phase} peak')
+    if counters is not None:
+        verify_idle_median(case, report['median'], idle)
+    elif diagnostics is not None:
+        diagnostics.append(f'{case}: idle median not verified (no counters.samples)')
     return {
         'messages': report['messages'], 'cache': report['cache'],
         'model_history_rows': report.get('model_history_rows'), 'repeat': report['repeat'],
@@ -115,12 +144,19 @@ def harness_hashes(manifest):
         raise ValueError('incomplete harness_sources')
     by_name = {Path(path).name: checked_hash(digest) for path, digest in raw.items()}
     required = {'run.py', 'proc_sampler.py', 'verify.py', 'journal.py'}
+    if 'idle_memory_version' in manifest:
+        version = manifest['idle_memory_version']
+        if type(version) is not int or version != native_memory.IDLE_MEMORY_VERSION:
+            raise ValueError('unsupported idle_memory_version in harness_sources')
+        required.add('native_memory.py')
+    elif 'native_memory.py' in by_name:
+        raise ValueError('missing idle_memory_version in harness_sources')
     if len(by_name) != len(raw) or not required <= by_name.keys():
         raise ValueError('incomplete or ambiguous harness_sources')
     return by_name
 
 
-def compare_manifests(before, after, *, allow_extension_change=False):
+def compare_manifests(before, after, *, allow_extension_change=False, unverified_idle=False):
     manifests = [json.loads((case.resolve().parent.parent / 'manifest.json').read_text())
                  for case in (before, after)]
     left, right = manifests
@@ -140,6 +176,8 @@ def compare_manifests(before, after, *, allow_extension_change=False):
         mismatches.append('extension_tree_sha256')
     if mismatches:
         raise ValueError('different benchmark workload: ' + ', '.join(mismatches))
+    if unverified_idle and 'idle_memory_version' in left:
+        raise ValueError('versioned idle comparison requires counters.samples on both sides')
     binaries = {side: {name: checked_hash(manifest['binaries'][name]['sha256'])
                        for name in ('native', 'core', 'module', 'storage', 'seeder')}
                 for side, manifest in sides.items()}
@@ -154,14 +192,16 @@ def main():
                         help='compare two fingerprinted bundles with intentionally different extensions')
     args = parser.parse_args()
     try:
-        before = inspect(args.case)
+        diagnostics = []
+        before = inspect(args.case, diagnostics=diagnostics)
         result = {'case': before}
         if args.after is not None:
-            after = inspect(args.after)
+            after = inspect(args.after, diagnostics=diagnostics)
             if any(before[k] != after[k] for k in ('messages', 'cache', 'model_history_rows')):
                 raise ValueError('different history size, active history or cache mode')
             result['binary_sha256'], result['extension_tree_sha256'] = compare_manifests(
-                args.case, args.after, allow_extension_change=args.allow_extension_change)
+                args.case, args.after, allow_extension_change=args.allow_extension_change,
+                unverified_idle=bool(diagnostics))
             result['after'] = after
             for scope in ('peak', 'idle_median'):
                 result[scope + '_delta_kib'] = delta(before[scope], after[scope])
@@ -172,6 +212,8 @@ def main():
                     delta(left['peak'], right['peak']) if left and right else None)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
+    for warning in diagnostics:
+        print(warning, file=sys.stderr)
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

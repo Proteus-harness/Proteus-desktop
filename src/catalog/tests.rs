@@ -653,7 +653,7 @@ fn official_catalog_can_repair_unreceipted_extension_in_its_user_folder() {
     let original = "{broken legacy manifest";
     fs::write(destination.join(manifest::MANIFEST), original).unwrap();
 
-    let source = open::OFFICIAL[1].source();
+    let source = open::EXTENSIONS.source();
     let inventory = inventory::Inventory::read(
         None,
         &locations.bundled_extensions,

@@ -192,6 +192,10 @@ fn single_chunk(value: Option<&mut Value>) -> Option<&mut Value> {
     }
 }
 
+pub(super) fn item_header(value: &Value) -> Option<(&str, &str)> {
+    Some((value.get("id")?.as_str()?, value.get("type")?.as_str()?))
+}
+
 fn item_with_primary_text(
     value: &Value,
     turn_id: impl Into<String>,
@@ -199,8 +203,8 @@ fn item_with_primary_text(
     timestamp_ms: Option<i64>,
     primary_text: Option<String>,
 ) -> Option<Item> {
-    let id = value.get("id")?.as_str()?.to_owned();
-    let name = value.get("type")?.as_str()?;
+    let (id, name) = item_header(value)?;
+    let id = id.to_owned();
     let status = value
         .get("status")
         .and_then(Value::as_str)

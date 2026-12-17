@@ -106,7 +106,7 @@ struct SavedTurns {
 impl IndexRequest {
     fn matches(&self, chat: &Chat, api: &Api, revision: &str) -> bool {
         self.connection == api.connection_id()
-            && self.session == chat.session.dir
+            && self.session == chat.session.dir()
             && self.revision == revision
     }
 }
@@ -252,7 +252,7 @@ impl Timeline {
         let revision = &chat.history.turn_cursor()?.revision;
         if chat.codex.is_some()
             || self.index.as_ref().is_some_and(|index| {
-                index.session == chat.session.dir && index.turns.revision == *revision
+                index.session == chat.session.dir() && index.turns.revision == *revision
             })
             || self
                 .attempt
@@ -268,7 +268,7 @@ impl Timeline {
         let (api, revision) = self.index_source(chat)?;
         let request = IndexRequest {
             connection: api.connection_id(),
-            session: chat.session.dir.clone(),
+            session: chat.session.dir().to_path_buf(),
             revision: revision.to_owned(),
         };
         self.attempt = Some(IndexAttempt::Loading {
@@ -377,7 +377,7 @@ impl Timeline {
         let saved = self.index.as_ref().and_then(|index| {
             let range = range?;
             let cursor = chat.history.turn_cursor()?;
-            if index.session != chat.session.dir {
+            if index.session != chat.session.dir() {
                 return None;
             }
             let end = if index.turns.revision == cursor.revision {

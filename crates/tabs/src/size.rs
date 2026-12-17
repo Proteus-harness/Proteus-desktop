@@ -98,21 +98,31 @@ pub(super) fn balance(children: &mut [Child]) {
 }
 
 /// Gives the share of each dropped weighted child (`None`) to its nearest
-/// weighted sibling, the one before it first, so that closing a pane
-/// widens its neighbour and leaves the other panes where they are.
-pub(super) fn hand_over<T>(entries: &mut [(Size, Option<T>)]) {
+/// weighted sibling, preferring any earlier one to a later one. The keep
+/// predicate only observes which entries survive, not their changing weights.
+pub(super) fn hand_over<T>(
+    entries: &mut [T],
+    keep: impl Fn(usize, &T) -> bool,
+    size: impl Fn(&mut T) -> &mut Size,
+) {
+    // Until reaching the first survivor, every dropped share goes forward.
+    // After that, use the previous survivor even if the next one is closer.
+    let Some(mut heir) = entries
+        .iter_mut()
+        .enumerate()
+        .position(|(ix, entry)| keep(ix, entry) && !size(entry).is_fixed())
+    else {
+        return;
+    };
     for ix in 0..entries.len() {
-        let (Size::Weight(freed), None) = &entries[ix] else {
+        let entry = &mut entries[ix];
+        let Size::Weight(share) = *size(entry) else {
             continue;
         };
-        let freed = *freed;
-        let takes = |entry: &(Size, Option<T>)| entry.1.is_some() && !entry.0.is_fixed();
-        let before = (0..ix).rev().find(|&at| takes(&entries[at]));
-        let after = || (ix + 1..entries.len()).find(|&at| takes(&entries[at]));
-        if let Some(heir) = before.or_else(after)
-            && let Size::Weight(weight) = &mut entries[heir].0
-        {
-            *weight += freed;
+        if keep(ix, entry) {
+            heir = ix;
+        } else if let Size::Weight(weight) = size(&mut entries[heir]) {
+            *weight += share;
         }
     }
 }

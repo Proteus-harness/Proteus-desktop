@@ -109,7 +109,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SurfaceView {
-        if let Some(surface) = self.documents.get(TAB) {
+        if let Some(surface) = self.space_views.documents.get(TAB) {
             return surface.clone();
         }
         let state = self.windows.operations(cx);
@@ -132,7 +132,7 @@ impl Workspace {
                     .ok();
             }),
         };
-        self.documents.insert(TAB.into(), surface.clone());
+        self.space_views.documents.insert(TAB.into(), surface.clone());
         surface
     }
 }

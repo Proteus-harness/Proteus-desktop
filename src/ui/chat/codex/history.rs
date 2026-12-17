@@ -131,12 +131,11 @@ impl Chat {
                     let mut cursor = cursor;
                     if fresh {
                         cursor = None;
+                        let marker = anchor.as_ref().map(|(turn, id)| (turn.as_str(), id.as_str()));
                         loop {
                             if cancel.load(std::sync::atomic::Ordering::Acquire) { return Err(crate::agents::codex::Error::Protocol("History request canceled".into())); }
-                            let mut page = handle.history(cursor.as_deref())?;
-                            let boundary = anchor.as_ref().and_then(|(turn, id)| page.data.iter().position(|item| &item.turn_id == turn && &item.id == id));
-                            if let Some(boundary) = boundary {
-                                page.data.truncate(boundary);
+                            let (matched, page) = handle.history_before_anchor(cursor.as_deref(), marker)?;
+                            if matched {
                                 if !page.data.is_empty() { return Ok((Some(page), cursor)); }
                                 cursor = page.next_cursor;
                                 break;

@@ -40,6 +40,12 @@ fn seek_context(range: HistoryRange, target: ScrollTarget) -> Option<Direction> 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HistoryRead {
+    Live,
+    Saved { tail: bool },
+}
+
 #[derive(Default)]
 pub(super) struct History {
     cursor: Option<AppTranscriptCursor>,
@@ -51,7 +57,9 @@ pub(super) struct History {
     /// the same. It still invalidates sizes retained from an earlier visit.
     height_tail: Option<usize>,
     epoch: u64,
-    loading: bool,
+    /// Saved reads keep their slot until physical completion even after
+    /// their snapshot generation no longer allows the result to be used.
+    pending_read: Option<(u64, HistoryRead)>,
     seek: Option<ScrollTarget>,
     context_seek: Option<ContextSeek>,
 }
@@ -217,25 +225,42 @@ impl History {
     pub(super) fn seeking(&self) -> bool {
         self.seek.is_some()
     }
-    pub(super) fn request_pending(&self) -> bool {
-        self.loading || self.seek.is_some() || self.context_seek.is_some()
+    fn loading(&self) -> bool {
+        self.pending_read.is_some_and(|(id, _)| id == self.epoch)
     }
 
-    pub(super) fn begin_request(&mut self) -> Option<u64> {
-        if self.loading {
+    pub(super) fn request_pending(&self) -> bool {
+        self.loading() || self.seek.is_some() || self.context_seek.is_some()
+    }
+
+    pub(super) fn read_in_flight(&self) -> bool {
+        self.pending_read.is_some()
+    }
+
+    pub(super) fn saved_tail_read(&self) -> Option<u64> {
+        let (id, read) = self.pending_read?;
+        matches!(read, HistoryRead::Saved { tail: true }).then_some(id)
+    }
+
+    pub(super) fn begin_request(&mut self, read: HistoryRead) -> Option<u64> {
+        if self.read_in_flight() {
             return None;
         }
         self.epoch += 1;
-        self.loading = true;
+        self.pending_read = Some((self.epoch, read));
         Some(self.epoch)
     }
 
-    pub(super) fn finish_request(&mut self, request: u64) -> bool {
-        if !self.loading || self.epoch != request {
-            return false;
+    pub(super) fn finish_request(&mut self, request: u64) -> Option<(HistoryRead, bool)> {
+        let (_, read) = self.pending_read.take_if(|(id, _)| *id == request)?;
+        Some((read, self.epoch == request))
+    }
+
+    fn invalidate_request(&mut self) {
+        self.epoch += 1;
+        if matches!(self.pending_read, Some((_, HistoryRead::Live))) {
+            self.pending_read = None;
         }
-        self.loading = false;
-        true
     }
 
     pub(super) fn displayed<'a>(&'a self, live: &'a Transcript) -> &'a Transcript {
@@ -381,16 +406,14 @@ impl History {
             self.note_live_change(change);
         }
         self.cursor = next;
-        self.epoch += 1;
-        self.loading = false;
+        self.invalidate_request();
         self.seek = None;
         self.context_seek = None;
         (change, display)
     }
 
     fn latest(&mut self, live: &Transcript) -> Vec<Change> {
-        self.epoch += 1;
-        self.loading = false;
+        self.invalidate_request();
         self.seek = None;
         self.context_seek = None;
         self.archive.take().map_or_else(Vec::new, |window| {
@@ -625,8 +648,7 @@ impl History {
         if seek.is_none() && context.is_none() {
             return false;
         }
-        self.epoch += 1;
-        self.loading = false;
+        self.invalidate_request();
         true
     }
 
@@ -903,7 +925,7 @@ impl Chat {
     }
 
     pub(super) fn load_history_seek(&mut self, cx: &mut Context<Self>) {
-        if self.history.loading {
+        if self.history.loading() {
             return;
         }
         let Some(cursor) = self.history.seek_cursor() else {
@@ -918,7 +940,7 @@ impl Chat {
             self.stop_history_context(cx);
             return;
         };
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         cx.spawn(async move |this, cx| {
             let (cursor, page) =
                 read_history_page(cx.background_executor(), api, dir, cursor).await;
@@ -977,7 +999,7 @@ impl Chat {
             self.codex_history(direction, cx);
             return;
         }
-        if self.history.loading || self.history.seek.is_some() {
+        if self.history.loading() || self.history.seek.is_some() {
             return;
         }
         let Some(cursor) = self.history.request(direction, &self.session.transcript) else {
@@ -1028,7 +1050,7 @@ impl Chat {
         let api = self.api.clone()?;
         let connection = api.connection_id();
         let request = self.begin_history_request(false)?;
-        let dir = self.session.dir.clone();
+        let dir = self.session.dir().to_path_buf();
         let browsing = !startup && self.history.context_seek.is_none();
         let newer = (browsing && direction == Direction::Newer)
             .then(|| self.history.archive.as_ref().map(HistoryWindow::end))

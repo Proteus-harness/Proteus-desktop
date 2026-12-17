@@ -7,6 +7,19 @@ use proteus_contracts::contracts::ProcessToolOwner;
 use proteus_contracts::domain::{BehaviorModeDefinition, ModuleConfigSchema};
 
 #[::core::prelude::v1::test]
+fn search_builds_only_admitted_destinations() {
+    let mut finder = Finder::new("parameter");
+    for _ in 0..LIMIT {
+        assert!(finder.add_lazy("parameter", "page", &[], || {
+            Hit::new("parameter", "page", PageId::Chat)
+        }).is_some());
+    }
+    assert!(finder.add_lazy("parameter", "page", &[], || panic!("rank is full")).is_none());
+    assert!(finder.add_lazy("miss", "page", &[], || panic!("not a match")).is_none());
+    assert_eq!(finder.finish().len(), LIMIT);
+}
+
+#[::core::prelude::v1::test]
 fn assistant_turn_footer_settings_are_searchable_by_section_and_row() {
     let mut finder = Finder::new(TURN_INFO_SECTION);
     search_client_rows(&mut finder);
@@ -273,7 +286,7 @@ fn mcp_search_indexes_rendered_controls_and_reveals_only_the_matching_server() {
             server.command = "private-command".into();
         });
     }
-    let addons = AppAddonsSnapshot {
+    let addons = LiveAddons::from(proteus_contracts::app_protocol::addons::AppAddonsSnapshot {
         settings: draft.addons.clone(),
         writable: true,
         catalogs: Vec::new(),
@@ -285,7 +298,7 @@ fn mcp_search_indexes_rendered_controls_and_reveals_only_the_matching_server() {
             tools: Vec::new(),
             error: None,
         }],
-    };
+    });
     let mut rows = super::super::mcp_rows::Rows::default();
     let atlas = rows.push();
     let local = rows.push();

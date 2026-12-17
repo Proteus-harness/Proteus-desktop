@@ -2,7 +2,7 @@
 //! configuration and transient per-chat model choices.
 use super::super::{
     Draft,
-    models::{ModelText, edit_model_text, model_problems},
+    models::{ModelText, edit_model_text, model_problems, model_text},
 };
 use crate::settings::catalog::{PageId, changed_pages};
 use proteus_contracts::app_protocol::config_builder::{
@@ -136,6 +136,36 @@ fn removing_referenced_models_and_invalid_budget_are_not_silently_accepted() {
             .iter()
             .any(|problem| problem.contains("другому файлу"))
     );
+}
+
+#[test]
+fn undo_of_lossy_model_fields_preserves_saved_values() {
+    let mut saved = preset("opaque");
+    saved.reasoning.effort = Some(String::new());
+    saved.reasoning_efforts = vec!["one,two".into(), " three ".into(), String::new()];
+    let mut model = saved.clone();
+    for (field, input) in [
+        (ModelText::Effort, "high"),
+        (ModelText::Efforts, "low, high"),
+    ] {
+        edit_model_text(&mut model, Some(&saved), field, input).unwrap();
+        assert_ne!(model, saved);
+        let original = model_text(&saved, field);
+        edit_model_text(&mut model, Some(&saved), field, &original).unwrap();
+        assert_eq!(model, saved);
+    }
+
+    // The same input without a matching baseline is still an ordinary edit.
+    edit_model_text(&mut model, None, ModelText::Effort, "").unwrap();
+    edit_model_text(
+        &mut model,
+        None,
+        ModelText::Efforts,
+        model_text(&saved, ModelText::Efforts).as_str(),
+    )
+    .unwrap();
+    assert_eq!(model.reasoning.effort, None);
+    assert_eq!(model.reasoning_efforts, ["one", "two", "three"]);
 }
 
 #[test]

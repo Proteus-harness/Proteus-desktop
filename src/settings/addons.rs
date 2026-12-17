@@ -4,12 +4,44 @@
 use std::path::{Path, PathBuf};
 
 use proteus_contracts::app_protocol::addons::{
-    AppAddonsSnapshot, AppAgentPluginState, AppMcpServerState,
+    AppAddonsSnapshot, AppAgentPluginState, AppMcpServerState, AppSkillCatalog,
 };
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderTool;
 use proteus_contracts::domain::{AgentPluginConfig, ConfiguredMcpServerConfig, SkillDescriptor};
 
 use super::draft::Draft;
+
+/// Read-only state of the last assembly, not the editable profile.
+pub struct LiveAddons {
+    pub catalogs: Vec<AppSkillCatalog>,
+    pub mcp_servers: Vec<AppMcpServerState>,
+    pub plugins: Vec<AppAgentPluginState>,
+    profile_servers: Vec<String>,
+    authored_packages: Vec<PathBuf>,
+}
+
+impl From<AppAddonsSnapshot> for LiveAddons {
+    fn from(wire: AppAddonsSnapshot) -> Self {
+        Self {
+            catalogs: wire.catalogs,
+            mcp_servers: wire.mcp_servers,
+            plugins: wire.plugins,
+            profile_servers: wire
+                .settings
+                .mcp_servers
+                .into_iter()
+                .map(|server| server.name)
+                .collect(),
+            authored_packages: wire
+                .settings
+                .addons
+                .plugins
+                .into_iter()
+                .map(|plugin| plugin.path)
+                .collect(),
+        }
+    }
+}
 
 pub(super) fn set_listed(list: &mut Vec<String>, item: &str, listed: bool) {
     match (
@@ -121,7 +153,7 @@ impl<'a> McpServer<'a> {
         }
     }
 
-    pub fn state(self, addons: Option<&'a AppAddonsSnapshot>) -> Option<&'a AppMcpServerState> {
+    pub fn state(self, addons: Option<&'a LiveAddons>) -> Option<&'a AppMcpServerState> {
         match self {
             Self::Package(state, _) => Some(state),
             Self::Profile(_, entry) => {
@@ -138,7 +170,7 @@ impl<'a> McpServer<'a> {
 /// Profile servers of the draft first, then packages in saved assembly order.
 pub fn mcp_servers<'a>(
     draft: &'a Draft,
-    addons: Option<&'a AppAddonsSnapshot>,
+    addons: Option<&'a LiveAddons>,
 ) -> impl Iterator<Item = McpServer<'a>> {
     let profile = draft
         .addons
@@ -152,16 +184,12 @@ pub fn mcp_servers<'a>(
     }))
 }
 
-fn listed_server(addons: &AppAddonsSnapshot, name: &str) -> bool {
-    addons
-        .settings
-        .mcp_servers
-        .iter()
-        .any(|server| server.name == name)
+fn listed_server(addons: &LiveAddons, name: &str) -> bool {
+    addons.profile_servers.iter().any(|server| server == name)
 }
 
 /// Servers of the last assembly that the saved profile does not list.
-pub fn package_servers(addons: &AppAddonsSnapshot) -> impl Iterator<Item = &AppMcpServerState> {
+pub fn package_servers(addons: &LiveAddons) -> impl Iterator<Item = &AppMcpServerState> {
     addons
         .mcp_servers
         .iter()
@@ -169,7 +197,7 @@ pub fn package_servers(addons: &AppAddonsSnapshot) -> impl Iterator<Item = &AppM
 }
 
 /// Name of the loaded package whose `package:item` prefix `name` carries.
-pub fn package_of<'a>(addons: &'a AppAddonsSnapshot, name: &str) -> Option<&'a str> {
+pub fn package_of<'a>(addons: &'a LiveAddons, name: &str) -> Option<&'a str> {
     let (prefix, _) = name.split_once(':')?;
     addons
         .plugins
@@ -179,7 +207,7 @@ pub fn package_of<'a>(addons: &'a AppAddonsSnapshot, name: &str) -> Option<&'a s
 }
 
 /// MCP server that registered a tool in the last assembly.
-pub fn tool_server<'a>(addons: &'a AppAddonsSnapshot, tool: &str) -> Option<&'a str> {
+pub fn tool_server<'a>(addons: &'a LiveAddons, tool: &str) -> Option<&'a str> {
     addons
         .mcp_servers
         .iter()
@@ -204,7 +232,7 @@ pub enum ToolOrigin<'a> {
 
 pub fn tool_origin<'a>(
     tool: &'a ConfigBuilderTool,
-    addons: Option<&'a AppAddonsSnapshot>,
+    addons: Option<&'a LiveAddons>,
 ) -> ToolOrigin<'a> {
     if let Some(owner) = &tool.owner {
         return ToolOrigin::Module {
@@ -232,7 +260,7 @@ mod tool_origin_tests {
     use proteus_contracts::app_protocol::addons::AppAddonsUpdate;
     use proteus_contracts::contracts::ProcessToolOwner;
 
-    fn snapshot() -> AppAddonsSnapshot {
+    fn snapshot() -> LiveAddons {
         AppAddonsSnapshot {
             reload_error: None,
             writable: true,
@@ -254,6 +282,7 @@ mod tool_origin_tests {
                 error: None,
             }],
         }
+        .into()
     }
 
     #[test]
@@ -313,7 +342,7 @@ mod tool_origin_tests {
 
 /// An empty result is only conclusive once at least one provider reported
 /// a catalog and none of the reported providers failed or omitted theirs.
-pub fn skill_catalogs_reported(addons: &AppAddonsSnapshot) -> bool {
+pub fn skill_catalogs_reported(addons: &LiveAddons) -> bool {
     !addons.catalogs.is_empty()
         && addons
             .catalogs
@@ -322,7 +351,7 @@ pub fn skill_catalogs_reported(addons: &AppAddonsSnapshot) -> bool {
 }
 
 /// Every skill of the providers' catalogs with the provider that found it.
-pub fn skills(addons: &AppAddonsSnapshot) -> impl Iterator<Item = (&str, &SkillDescriptor)> {
+pub fn skills(addons: &LiveAddons) -> impl Iterator<Item = (&str, &SkillDescriptor)> {
     addons
         .catalogs
         .iter()
@@ -332,20 +361,18 @@ pub fn skills(addons: &AppAddonsSnapshot) -> impl Iterator<Item = (&str, &SkillD
 
 /// Load state of a package of the saved profile, matched by its entry.
 pub fn package_state<'a>(
-    addons: &'a AppAddonsSnapshot,
+    addons: &'a LiveAddons,
     path: &Path,
 ) -> Option<&'a AppAgentPluginState> {
     let ix = addons
-        .settings
-        .addons
-        .plugins
+        .authored_packages
         .iter()
-        .position(|plugin| plugin.path == path)?;
+        .position(|plugin| plugin == path)?;
     addons.plugins.get(ix)
 }
 
 /// Skills and MCP servers a loaded package contributes.
-pub fn package_contents(addons: &AppAddonsSnapshot, package: &str) -> (usize, usize) {
+pub fn package_contents(addons: &LiveAddons, package: &str) -> (usize, usize) {
     let owned = |name: &str| {
         name.split_once(':')
             .is_some_and(|(prefix, _)| prefix == package)

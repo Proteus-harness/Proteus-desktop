@@ -17,7 +17,6 @@ const MAX_METADATA_TOTAL: usize = 8 * 1024 * 1024;
 pub(super) struct ConfigFile {
     pub path: PathBuf,
     pub relative: String,
-    pub name: String,
     pub current: bool,
     pub title: Option<String>,
     pub entrypoint: bool,
@@ -25,8 +24,16 @@ pub(super) struct ConfigFile {
 }
 
 impl ConfigFile {
+    pub(super) fn name(&self) -> &str {
+        // Discovery admits only UTF-8 file names, regardless of parent paths.
+        self.path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+    }
+
     pub fn display_name(&self) -> &str {
-        self.title.as_deref().unwrap_or(&self.name)
+        self.title.as_deref().unwrap_or_else(|| self.name())
     }
 }
 
@@ -209,7 +216,7 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
             }
         } else if profiles
             && kind.is_file()
-            && let Some(name) = config_file_name(&path)
+            && let Some(format) = config_format(&path)
         {
             let Ok(physical) = path.canonicalize() else {
                 continue;
@@ -218,15 +225,18 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
             if !walk.files.insert(physical) {
                 continue;
             }
-            let metadata =
-                profile_metadata(&path, &mut walk.metadata_bytes, &mut walk.catalog.problem);
+            let metadata = profile_metadata(
+                &path,
+                format,
+                &mut walk.metadata_bytes,
+                &mut walk.catalog.problem,
+            );
             walk.catalog.files.push(ConfigFile {
                 relative: path
                     .strip_prefix(walk.root)
                     .unwrap_or(&path)
                     .display()
                     .to_string(),
-                name: name.to_owned(),
                 current: is_current,
                 title: metadata.title,
                 entrypoint: metadata.entrypoint,
@@ -249,6 +259,7 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
 /// discovery tried to validate an agent configuration.
 fn profile_metadata(
     path: &Path,
+    format: ConfigFormat,
     bytes: &mut usize,
     problem: &mut Option<String>,
 ) -> ProfileMetadata {
@@ -277,13 +288,9 @@ fn profile_metadata(
     let Ok(source) = std::str::from_utf8(&data) else {
         return ProfileMetadata::default();
     };
-    let parsed = if path
-        .extension()
-        .is_some_and(|extension| extension == "json")
-    {
-        serde_json::from_str::<Metadata>(source).ok()
-    } else {
-        toml::from_str::<Metadata>(source).ok()
+    let parsed = match format {
+        ConfigFormat::Json => serde_json::from_str::<Metadata>(source).ok(),
+        ConfigFormat::Toml => toml::from_str::<Metadata>(source).ok(),
     };
     drop(data);
     let mut profile = parsed.unwrap_or_default().profile;
@@ -301,12 +308,21 @@ fn profile_metadata(
     profile
 }
 
-fn config_file_name(path: &Path) -> Option<&str> {
-    if !matches!(path.extension()?.to_str()?, "toml" | "json") {
+enum ConfigFormat {
+    Json,
+    Toml,
+}
+
+fn config_format(path: &Path) -> Option<ConfigFormat> {
+    let name = path.file_name()?.to_str()?;
+    if name.contains(".example.") || name.starts_with("example.") {
         return None;
     }
-    let name = path.file_name()?.to_str()?;
-    (!name.contains(".example.") && !name.starts_with("example.")).then_some(name)
+    match path.extension()?.to_str()? {
+        "json" => Some(ConfigFormat::Json),
+        "toml" => Some(ConfigFormat::Toml),
+        _ => None,
+    }
 }
 
 fn ignored(name: &str) -> bool {

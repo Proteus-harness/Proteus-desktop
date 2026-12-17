@@ -69,7 +69,7 @@ pub struct SettingReset {
     #[serde(default)]
     pub hint: Option<String>,
     #[serde(default)]
-    pub value: Option<Value>,
+    pub value: Option<Arc<Value>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -239,7 +239,7 @@ pub enum Node {
         checked: bool,
         action: String,
         #[serde(default)]
-        value: Option<Value>,
+        value: Option<Arc<Value>>,
     },
     /// A button that opens a menu.
     Menu {
@@ -545,8 +545,18 @@ pub struct SortableItem {
     pub id: String,
     /// Accessible drag preview; arbitrary native children render the row.
     pub label: String,
-    #[serde(default)]
-    pub children: Vec<Node>,
+    #[serde(default, deserialize_with = "sortable_children")]
+    pub children: Arc<[Node]>,
+}
+
+fn sortable_children<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Arc<[Node]>, D::Error> {
+    let children = Vec::<Node>::deserialize(input)?;
+    // Arc::from(Vec::new()) allocates; the shared empty slice does not.
+    Ok(if children.is_empty() {
+        Arc::default()
+    } else {
+        children.into()
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

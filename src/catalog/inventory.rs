@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::{
     Source, bundled_modules, local_backend, module_root,
-    open::OFFICIAL,
+    open::{EXTENSIONS, MODULES},
     schema::{self, Kind},
 };
 
@@ -85,8 +85,8 @@ impl Inventory {
     /// Receipted third-party packages are matched by the caller before this.
     pub fn find(&self, source: &Source, kind: Kind, id: &str) -> Option<&Package> {
         match kind {
-            Kind::ProcessModule if OFFICIAL[0].matches(source) => self.modules.get(id),
-            Kind::ClientExtension if OFFICIAL[1].matches(source) => self.extensions.get(id),
+            Kind::ProcessModule if MODULES.matches(source) => self.modules.get(id),
+            Kind::ClientExtension if EXTENSIONS.matches(source) => self.extensions.get(id),
             _ => None,
         }
     }

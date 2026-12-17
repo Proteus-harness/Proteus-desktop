@@ -273,9 +273,34 @@ fn context_with_languages<'a>(
             .collect(),
     );
     let contributors = serde_json::Value::Object(contributors);
-    let mut context = value.as_object().cloned().unwrap_or_default();
-    context.insert("languages".into(), languages);
-    context.insert("contributors".into(), contributors);
+    let (mut languages, mut contributors) = (Some(languages), Some(contributors));
+    let mut context: serde_json::Map<_, _> = match value.as_object() {
+        Some(current)
+            if current.contains_key("languages") || current.contains_key("contributors") =>
+        {
+            // Keep each key in its original position, but never copy a value
+            // that this projection will replace.
+            current
+                .iter()
+                .map(|(key, field)| {
+                    let next = match key.as_str() {
+                        "languages" => languages.take(),
+                        "contributors" => contributors.take(),
+                        _ => None,
+                    }
+                    .unwrap_or_else(|| field.clone());
+                    (key.clone(), next)
+                })
+                .collect()
+        }
+        Some(current) => current.clone(),
+        None => serde_json::Map::new(),
+    };
+    for (key, replacement) in [("languages", languages), ("contributors", contributors)] {
+        if let Some(replacement) = replacement {
+            context.insert(key.into(), replacement);
+        }
+    }
     Cow::Owned(context.into())
 }
 

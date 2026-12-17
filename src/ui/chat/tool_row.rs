@@ -624,7 +624,7 @@ impl Chat {
             return;
         };
         let connection = api.connection_id();
-        let session = self.session.dir.clone();
+        let session = self.session.dir().to_path_buf();
         let tab = crate::tabs::chat(&session);
         let (navigation, owner) = {
             let workspace = workspace.read(cx);

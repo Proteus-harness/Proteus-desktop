@@ -82,8 +82,7 @@ impl Chat {
             metadata,
             history,
         } = opened;
-        let mut session = Session::new(Default::default());
-        session.key = proteus_tabs::ChatKey::Codex(metadata.id.clone());
+        let mut session = Session::from_key(proteus_tabs::ChatKey::Codex(metadata.id.clone()));
         session.connected = handle.is_connected();
         let state = RunState::resumed(handle.current_turn());
         session.external = Some(state);

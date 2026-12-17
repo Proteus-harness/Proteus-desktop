@@ -25,7 +25,6 @@ pub enum Kind {
     Context,
     Added,
     Removed,
-    Hunk,
     Note,
 }
 
@@ -44,9 +43,10 @@ pub struct File {
     pub path: String,
     pub old_path: Option<String>,
     pub status: String,
+    /// The unified rows, in paint and selection order.
     pub lines: Vec<Line>,
-    /// Visible unified rows. Hunk markers remain parser metadata only.
-    pub unified: Vec<usize>,
+    /// Gaps from hunk boundaries, indexed by preceding visible rows.
+    hunks: Vec<usize>,
     pub added: usize,
     pub removed: usize,
     /// Exactly the input block, including Git metadata and newline markers.
@@ -84,11 +84,37 @@ impl Line {
 }
 
 impl File {
+    /// Stable identity of a visible row in the original parsed row order.
+    pub fn parsed_index(&self, visible: usize) -> usize {
+        visible + self.hunks.partition_point(|&gap| gap <= visible)
+    }
+
+    /// Source layout: each hidden hunk contributes one syntax separator.
+    /// Visible rows retain their index into `lines`; consecutive and
+    /// trailing hunk boundaries remain distinct.
+    pub fn syntax_rows(&self) -> impl Iterator<Item = Option<(usize, &Line)>> {
+        let mut visible = self.lines.iter().enumerate().peekable();
+        let mut hunks = self.hunks.iter().copied().peekable();
+        std::iter::from_fn(move || {
+            let index = visible.peek().map_or(self.lines.len(), |(at, _)| *at);
+            if hunks.peek() == Some(&index) {
+                hunks.next();
+                Some(None)
+            } else {
+                visible.next().map(Some)
+            }
+        })
+    }
+
+    fn has_source_rows(&self) -> bool {
+        !self.lines.is_empty() || !self.hunks.is_empty()
+    }
+
     fn finish(&mut self) {
         if self.path.is_empty() {
             self.path = "Changes".into();
         }
-        if self.lines.is_empty() {
+        if !self.has_source_rows() {
             let note = match self.status.as_str() {
                 "deleted" => "Файл удалён",
                 // FileInfo alone says nothing about the contents of the file.
@@ -99,17 +125,14 @@ impl File {
             };
             self.lines = vec![Line::new(Kind::Note, note)];
         }
-        // Project the final rows once, after any metadata-only card was filled.
-        for (index, line) in self.lines.iter().enumerate() {
+        for line in &self.lines {
             match line.kind {
-                Kind::Hunk => continue,
                 Kind::Removed => self.removed += 1,
                 Kind::Added => self.added += 1,
                 Kind::Context | Kind::Note => {}
             }
-            self.unified.push(index);
         }
-        self.unified.shrink_to_fit();
+        self.hunks.shrink_to_fit();
     }
 }
 
@@ -152,7 +175,7 @@ fn merge_metadata(files: &mut Vec<File>, info: &[FileInfo]) {
             file.status.clone_from(&meta.status);
         }
         if let Some(message) = &meta.message
-            && file.lines.is_empty()
+            && !file.has_source_rows()
         {
             file.lines = vec![Line::new(Kind::Note, message)];
         }

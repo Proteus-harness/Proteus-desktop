@@ -89,7 +89,6 @@ fn paged_density_learning_never_compresses_wheel_motion_into_a_short_prefix() {
     for step in 0..2000 {
         let before_pixel = physical(&bar, range);
         let before_thumb = -bar.offset().y;
-        let before_unit = bar.unit();
         let before_max = bar.max_offset();
         let before_facts: Vec<_> = (range.start..range.start + range.rows)
             .map(|row| bar.geometry.borrow().measured_height(row))
@@ -105,10 +104,7 @@ fn paged_density_learning_never_compresses_wheel_motion_into_a_short_prefix() {
         let after_facts: Vec<_> = (range.start..range.start + range.rows)
             .map(|row| bar.geometry.borrow().measured_height(row))
             .collect();
-        if before_facts == after_facts
-            && before_unit == bar.unit()
-            && before_max == bar.max_offset()
-            && physical_step > px(0.1)
+        if before_facts == after_facts && before_max == bar.max_offset() && physical_step > px(0.1)
         {
             let thumb_step = before_thumb + bar.offset().y;
             assert!(
@@ -173,7 +169,6 @@ fn folded_rows_replace_their_own_prior_without_rescaling_unknown_rows() {
     bar.set_range(Some(range), false);
     bar.list.scroll_to_end();
     paint(cx, &bar, range, true);
-    assert_eq!(bar.unit(), UNKNOWN_ROW_HEIGHT);
     assert_eq!(bar.content_size().height, px(2034.));
     for row in 2..9 {
         assert_eq!(bar.geometry.borrow().measured_height(row), Some(px(0.)));

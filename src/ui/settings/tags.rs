@@ -79,6 +79,19 @@ pub(super) enum Edit {
 }
 
 pub(super) fn edited(values: &[Value], edit: Edit) -> Option<Vec<Value>> {
+    edited_items(values, edit, Value::as_str, Value::String)
+}
+
+pub(super) fn edited_strings(values: &[String], edit: Edit) -> Option<Vec<String>> {
+    edited_items(values, edit, |value| Some(value.as_str()), |value| value)
+}
+
+fn edited_items<T: Clone + PartialEq>(
+    values: &[T],
+    edit: Edit,
+    as_str: impl Fn(&T) -> Option<&str>,
+    string: impl Fn(String) -> T,
+) -> Option<Vec<T>> {
     let append = |value| {
         values
             .iter()
@@ -87,13 +100,13 @@ pub(super) fn edited(values: &[Value], edit: Edit) -> Option<Vec<Value>> {
             .collect()
     };
     match edit {
-        Edit::Add(value) if value.is_string() => Some(append(value)),
+        Edit::Add(Value::String(value)) => Some(append(string(value))),
         Edit::AddSuggestion(value)
             if !values
                 .iter()
-                .any(|item| item.as_str() == Some(value.as_str())) =>
+                .any(|item| as_str(item) == Some(value.as_str())) =>
         {
-            Some(append(Value::String(value)))
+            Some(append(string(value)))
         }
         Edit::Remove(index) if index < values.len() => {
             Some([&values[..index], &values[index + 1..]].concat())

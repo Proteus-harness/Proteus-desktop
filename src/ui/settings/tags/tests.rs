@@ -110,7 +110,7 @@ fn apply(view: &mut SettingsView, field: &ConfigField, edit: Edit, cx: &mut Cont
     assert!(view.apply_tag_edit(&path(), field, Some(&expected), edit, cx));
 }
 fn clean(view: &SettingsView) {
-    assert_eq!(view.draft, view.baseline);
+    assert_eq!(&view.draft, view.baseline.as_ref());
     assert!(!view.dirty());
     assert!(view.draft.changes(&view.baseline).module_config.is_empty());
 }

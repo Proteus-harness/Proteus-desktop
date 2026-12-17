@@ -16,6 +16,8 @@ import time
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
+import native_memory
+
 
 # Snapshot validation addresses this process's authenticated loopback backend.
 DIRECT = build_opener(ProxyHandler({}))
@@ -326,14 +328,6 @@ def idle_cpu(samples, clock_ticks, *, prior_interval_flags=False):
     return median, weighted, len(intervals)
 
 
-def idle_medians(rows, keys):
-    result = {key: statistics.median(row[key] for row in rows) for key in keys}
-    for key in ('pss_anon_kib', 'pss_file_kib', 'pss_shmem_kib'):
-        values = [row.get(key) for row in rows]
-        result[key] = statistics.median(values) if all(v is not None for v in values) else None
-    return result
-
-
 def run_case(args, case, workspace, config, restart, expected, journal):
     from proc_sampler import Tree, Recorder
     target = case / ('restart' if restart else 'first')
@@ -432,14 +426,16 @@ def run_case(args, case, workspace, config, restart, expected, journal):
         raise RuntimeError('insufficient steady samples')
     median_cpu, weighted_cpu, cpu_intervals = idle_cpu(
         idle, tree.clock_ticks, prior_interval_flags=prior_interval_flags)
-    median = idle_medians(idle, ('rss_kib', 'pss_kib', 'swap_pss_kib', 'pss_swap_kib', 'private_kib'))
+    median = native_memory.idle_medians(
+        idle, ('rss_kib', 'pss_kib', 'swap_pss_kib', 'pss_swap_kib', 'private_kib'))
     median['interval_cpu_percent_one_core'] = median_cpu
     stages, history = traces(log)
     result = dict(status='passed', cache='restart' if restart else 'first-app-cache',
                   stages=stages, external_readiness_observed_s=ready_at-started,
                   median=median,
-                  groups={group: idle_medians([row['groups'][group] for row in idle],
-                                              ('rss_kib', 'pss_kib', 'pss_swap_kib', 'process_count'))
+                  groups={group: native_memory.idle_medians(
+                      [row['groups'][group] for row in idle],
+                      ('rss_kib', 'pss_kib', 'pss_swap_kib', 'process_count'))
                           for group in idle[-1]['groups']},
                   counters=tree.totals(), journal=dict(bytes=journal.stat().st_size, sha256=before, unchanged=True),
                   measured_peak_kib=measured_peak,
@@ -497,13 +493,15 @@ def main():
     sys.path.insert(0, str(args.core_source / 'examples/performance/common'))
     args.output.mkdir(parents=True, exist_ok=False)
     binaries = {name: getattr(args, name) for name in ('native', 'core', 'module', 'storage', 'seeder')}
-    sources = (Path(__file__).resolve(), args.core_source/'examples/performance/common/proc_sampler.py',
+    sources = (Path(__file__).resolve(), Path(native_memory.__file__).resolve(),
+               args.core_source/'examples/performance/common/proc_sampler.py',
                args.core_source/'examples/performance/history-scale/verify.py',
                args.core_source/'examples/performance/history-scale/journal.py')
     generations = {path: generation(path) for path in (*binaries.values(), *sources)}
     digests = {path: sha(path) for path in generations}
     extensions_sha = extension_tree_sha256(args.extensions, generations)
     save(args.output / 'manifest.json', dict(
+        idle_memory_version=native_memory.IDLE_MEMORY_VERSION,
         extension_tree_sha256=extensions_sha,
         binaries={name: dict(path=str(path), sha256=digests[path]) for name, path in binaries.items()},
         harness_sources={str(path): digests[path] for path in sources},

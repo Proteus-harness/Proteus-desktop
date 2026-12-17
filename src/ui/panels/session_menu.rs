@@ -281,7 +281,7 @@ mod tests {
             prefs::update(cx, |prefs| prefs.sessions.set_archived(&key, true));
             open(&ClickEvent::default(), window, cx);
             let view = workspace.read(cx);
-            assert!(view.notice.is_some());
+            assert!(view.space_views.notice.is_some());
             assert!(view.active_chat.is_none());
             assert!(view.opening.is_empty());
             assert!(view.creating_chat.is_none());

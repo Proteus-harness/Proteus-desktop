@@ -23,17 +23,19 @@ pub struct GenerationMetrics {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct State {
+pub struct State<Execution = AppExecutionState, Activity = AppSessionActivity> {
     pub connected: bool,
     // Session configuration is immutable after acceptance by a chat.
     pub config: Option<Arc<ConfigSummary>>,
     pub context: Option<ContextUsage>,
-    pub execution: AppExecutionState,
+    pub execution: Execution,
     pub pending: Option<Arc<AppPendingRequests>>,
-    pub activity: Option<AppSessionActivity>,
+    pub activity: Option<Activity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_metrics: Option<GenerationMetrics>,
 }
+
+pub type SnapshotState<'a> = State<&'a AppExecutionState, &'a AppSessionActivity>;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry<Tool = Arc<AppTranscriptTool>, Subagent = Arc<AppTranscriptSubagent>> {

@@ -182,7 +182,7 @@ impl Chat {
                             .api
                             .clone()
                             .ok_or_else(|| anyhow!("Сервер истории недоступен"))?,
-                        session: self.session.dir.clone(),
+                        session: self.session.dir().to_path_buf(),
                         cursor,
                     })
                 })

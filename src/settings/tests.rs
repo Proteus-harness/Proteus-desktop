@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
+use crate::settings::addons::LiveAddons;
 use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderModule, ConfigBuilderPlugin, ConfigBuilderSlot, ConfigBuilderSnapshot,
     ConfigBuilderTool, ConfigBuilderToolPack,
@@ -12,7 +12,7 @@ use super::addons::{mcp_servers, package_contents, package_state, skills, tool_s
 use super::catalog::{
     CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PackState, PageId, TOOL_SLOT,
     builtin_page_groups, changed_pages, missing_tools, module_info, ordered_page_slots,
-    pack_summary, page_labels, page_title, slot_page, slot_title, tool_pack,
+    pack_summary, page_labels, page_title, slot_page, slot_title, ToolPlacement,
 };
 use super::{Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text};
 
@@ -399,7 +399,7 @@ fn pack_switch_leaves_runtime_tools_alone() {
     assert_eq!(summary.switchable, ["removed_tool", "grep", "removed_tool"]);
 }
 
-fn addons_snapshot() -> AppAddonsSnapshot {
+fn addons_snapshot() -> LiveAddons {
     let skill = |id: &str| {
         json!({
             "id": id, "name": id, "description": "", "path": format!("/skills/{id}"),
@@ -407,7 +407,7 @@ fn addons_snapshot() -> AppAddonsSnapshot {
         })
     };
     let server = |name: &str, tool: &str| json!({ "name": name, "enabled": true, "tools": [tool], "error": null });
-    serde_json::from_value(json!({
+    serde_json::from_value::<proteus_contracts::app_protocol::addons::AppAddonsSnapshot>(json!({
         "reload_error": null,
         "writable": true,
         "settings": {
@@ -430,6 +430,7 @@ fn addons_snapshot() -> AppAddonsSnapshot {
         }],
     }))
     .expect("addons snapshot")
+    .into()
 }
 
 #[test]
@@ -635,17 +636,18 @@ fn canonical_pack_uses_the_owner_and_keeps_unplaced_and_missing_tools() {
         tools: vec![tool("ordinary", false), owned, stale, tool("loose", false)],
         ..ConfigBuilderSnapshot::default()
     };
+    let placements = ToolPlacement::new(&snapshot);
     assert_eq!(
-        tool_pack(&snapshot, "ordinary").map(|(plugin, _)| plugin.id.as_str()),
+        placements.pack("ordinary").map(|(plugin, _)| plugin.id.as_str()),
         Some("first")
     );
     assert_eq!(
-        tool_pack(&snapshot, "owned").map(|(plugin, _)| plugin.id.as_str()),
+        placements.pack("owned").map(|(plugin, _)| plugin.id.as_str()),
         Some("second")
     );
-    assert!(tool_pack(&snapshot, "stale_owner").is_none());
-    assert!(tool_pack(&snapshot, "loose").is_none());
-    assert!(tool_pack(&snapshot, "missing").is_none());
+    assert!(placements.pack("stale_owner").is_none());
+    assert!(placements.pack("loose").is_none());
+    assert!(placements.pack("missing").is_none());
     let mut draft = Draft::default();
     draft.set_tool("missing", true);
     assert_eq!(

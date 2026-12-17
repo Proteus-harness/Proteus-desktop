@@ -346,6 +346,7 @@ impl CodexService {
             cursor,
             proteus_contracts::app_protocol::HISTORY_PAGE_ROWS,
         )
+        .map(|page| project_history(page, 0))
     }
 
     /// Restore only definitively rejected deletions, using the existing route.
@@ -436,6 +437,36 @@ impl ThreadHandle {
         self.0.client.respond(id, result)
     }
     pub fn history(&self, cursor: Option<&str>) -> Result<Page<Item>, Error> {
+        self.history_rows(cursor)
+            .map(|page| project_history(page, 0))
+    }
+
+    /// Return whether the anchor was found, the rows before it, and the unmodified continuation.
+    pub(crate) fn history_before_anchor(
+        &self,
+        cursor: Option<&str>,
+        anchor: Option<(&str, &str)>,
+    ) -> Result<(bool, Page<Item>), Error> {
+        let page = self.history_rows(cursor)?;
+        let boundary = anchor.and_then(|anchor| {
+            // Responses are newest first; match the first accepted row in chronological order.
+            page.data.iter().rposition(|row| {
+                let Some(row) = row.as_object() else {
+                    return false;
+                };
+                let Some(item) = row.get("item") else {
+                    return false;
+                };
+                item.get("id").and_then(Value::as_str) == Some(anchor.1)
+                    && history_turn_id(row) == anchor.0
+                    && projection::item_header(item).is_some()
+            })
+        });
+        let start = boundary.map_or(page.data.len(), |index| index + 1);
+        Ok((boundary.is_some(), project_history(page, start)))
+    }
+
+    fn history_rows(&self, cursor: Option<&str>) -> Result<Page<Value>, Error> {
         // Reload the same 50-item tail when looking for the live anchor.
         // Only subsequent opaque cursors describe archived history.
         let limit = if cursor.is_some() {
@@ -460,7 +491,7 @@ impl ThreadHandle {
         thread_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<Page<Item>, Error> {
+    ) -> Result<Page<Value>, Error> {
         let response = client.request(
             "thread/items/list",
             json!({"threadId":thread_id,"cursor":cursor,"limit":limit,"sortDirection":"desc"}),
@@ -475,29 +506,40 @@ impl ThreadHandle {
             Some(Value::String(cursor)) => Some(cursor),
             _ => None,
         };
-        // Project owned rows one at a time rather than holding an entire raw
-        // reply alongside the reconstructed page.
-        drop(response);
-        let mut data: Vec<_> = rows
-            .into_iter()
-            .filter_map(|entry| {
-                let Value::Object(mut entry) = entry else {
-                    return None;
-                };
-                let item = entry.remove("item")?;
-                projection::history_item(
-                    item,
-                    entry
-                        .get("turnId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    entry.get("startedAtMs").and_then(Value::as_i64),
-                )
-            })
-            .collect();
-        data.reverse();
-        Ok(Page { data, next_cursor })
+        Ok(Page {
+            data: rows,
+            next_cursor,
+        })
     }
+}
+
+fn history_turn_id(entry: &serde_json::Map<String, Value>) -> &str {
+    entry
+        .get("turnId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn project_history(Page { data, next_cursor }: Page<Value>, start: usize) -> Page<Item> {
+    // Project owned rows one at a time rather than holding an entire raw
+    // reply alongside the reconstructed page.
+    let mut data: Vec<_> = data
+        .into_iter()
+        .skip(start)
+        .filter_map(|entry| {
+            let Value::Object(mut entry) = entry else {
+                return None;
+            };
+            let item = entry.remove("item")?;
+            projection::history_item(
+                item,
+                history_turn_id(&entry),
+                entry.get("startedAtMs").and_then(Value::as_i64),
+            )
+        })
+        .collect();
+    data.reverse();
+    Page { data, next_cursor }
 }
 
 fn unsupported_request() -> RpcError {

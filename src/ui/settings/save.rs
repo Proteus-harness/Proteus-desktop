@@ -48,15 +48,15 @@ impl SettingsView {
         }
         self.profile_conflict = None;
         self.accept_baseline(snapshot);
-        if matches!(origin, ProfileChange::Save(sent) if sent == &self.baseline) {
+        if matches!(origin, ProfileChange::Save(sent) if sent == self.baseline.as_ref()) {
             // The acknowledged values already match the sent values. Keep
             // the newer draft and editors without a second reconciliation.
             return;
         }
         let manual = matches!(origin, ProfileChange::Save(_));
         let mut conflicts = Vec::new();
-        let change = match origin {
-            ProfileChange::Catalog(change) => change,
+        let (previous_addons, replacement) = match origin {
+            ProfileChange::Catalog(change) => (&change.before, change.replacement.as_ref()),
             ProfileChange::Connection(previous) | ProfileChange::Save(previous) => {
                 if manual {
                     let raw = self
@@ -84,10 +84,7 @@ impl SettingsView {
                 if model_conflict && !conflicts.iter().any(|area| area == "модели") {
                     conflicts.push("модели".into());
                 }
-                &CatalogChange {
-                    before: previous.addons.clone(),
-                    replacement: None,
-                }
+                (&previous.addons, None)
             }
         };
         let before = self.draft.addons.mcp_servers.clone();
@@ -107,14 +104,20 @@ impl SettingsView {
         if manual {
             let addons = &mut self.draft.addons;
             let accepted = &self.baseline.addons;
-            if addons.mcp_servers == change.before.mcp_servers && edited.is_empty() {
+            if addons.mcp_servers == previous_addons.mcp_servers && edited.is_empty() {
                 addons.mcp_servers.clone_from(&accepted.mcp_servers);
             }
-            if addons.addons.plugins == change.before.addons.plugins {
+            if addons.addons.plugins == previous_addons.addons.plugins {
                 addons.addons.plugins.clone_from(&accepted.addons.plugins);
             }
         }
-        conflicts.extend(change.rebase(&mut self.draft.addons, &self.baseline.addons, &edited));
+        conflicts.extend(CatalogChange::rebase_addons(
+            previous_addons,
+            replacement,
+            &mut self.draft.addons,
+            &self.baseline.addons,
+            &edited,
+        ));
         self.remap_mcp_editors(&before);
         if !conflicts.is_empty() {
             let saved = if manual {

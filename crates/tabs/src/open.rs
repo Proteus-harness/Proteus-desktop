@@ -59,7 +59,7 @@ impl TabLayout {
                 pane
             } else if can_split(base) && !self.is_locked(base) {
                 let new = self.new_pane(id, pinned);
-                self.root.insert_beside(base, Edge::Right, new);
+                self.root_mut().insert_beside(base, Edge::Right, new);
                 return;
             } else {
                 base
@@ -82,7 +82,7 @@ impl TabLayout {
             .and_then(|old| Some((self.pane_of(&old)?, old)));
         match replaced {
             Some((pane, old)) => {
-                let target = self.root.pane_mut(pane).expect("pane exists");
+                let target = self.root_mut().pane_mut(pane).expect("pane exists");
                 let ix = target.position(&old).expect("tab is open");
                 target.tabs[ix] = id.to_string();
                 target.history.retain(|tab| tab != &old);

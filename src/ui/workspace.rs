@@ -142,20 +142,16 @@ pub struct Workspace {
     pub(super) creating_chat: Option<super::chats::CreationTicket>,
     /// Tab id of the chat that commands and extensions address.
     pub(super) active_chat: Option<String>,
-    /// Error of a workspace call while no chat is open.
-    pub(super) notice: Option<SharedString>,
     pub(super) window_title: String,
     pub(super) settings: Option<Entity<SettingsView>>,
     pub(super) settings_subscription: Option<Subscription>,
-    pub(super) navigation: crate::navigation::History<super::navigation::Destination>,
     /// Latest explicit destination; async project discovery may only apply
     /// navigation while this generation is still current.
     pub(super) navigation_generation: u64,
     /// Extension panels, document tabs and icons built so far; the tab
     /// layout and the side panel themselves are client preferences.
     pub(super) panels: HashMap<&'static str, SurfaceView>,
-    pub(super) documents: HashMap<String, SurfaceView>,
-    pub(super) document_titles: HashMap<String, SharedString>,
+    pub(super) space_views: spaces::SpaceViews,
     pub(super) extension_processes: HashMap<&'static str, AnyEntity>,
     pub(super) badges: HashMap<&'static str, AnyView>,
     pub(super) badge_strips: Rc<super::badges::BadgeStrips>,
@@ -174,9 +170,6 @@ pub struct Workspace {
     pub(super) tab_arrangement: super::tabs::TabArrangement,
     /// Where the dragged tab would land when dropped onto a pane.
     pub(super) tab_drop: Option<TabDrop>,
-    /// Scroll of each pane's tab strip and the active tab it last showed,
-    /// so a newly active tab is scrolled into view.
-    pub(super) tab_strips: HashMap<PaneId, (ScrollHandle, Option<ShownTab>)>,
     /// Tabs opening and closing, panes moving to new places.
     pub(super) tab_motion: TabMotion,
     /// Size of the tab area at the last paint.
@@ -373,15 +366,12 @@ impl Workspace {
             opening_views: HashMap::new(),
             creating_chat: None,
             active_chat: None,
-            notice: None,
             window_title: String::new(),
             settings: None,
             settings_subscription: None,
-            navigation: crate::navigation::History::default(),
             navigation_generation: 0,
             panels: HashMap::new(),
-            documents: HashMap::new(),
-            document_titles: HashMap::new(),
+            space_views: Default::default(),
             extension_processes: HashMap::new(),
             badges: HashMap::new(),
             badge_strips: Default::default(),
@@ -394,7 +384,6 @@ impl Workspace {
             tab_drag: false,
             tab_arrangement: Default::default(),
             tab_drop: None,
-            tab_strips: HashMap::new(),
             sessions_arrived: None,
             tab_motion: TabMotion::default(),
             tab_area: Rc::default(),

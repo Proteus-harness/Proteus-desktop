@@ -38,7 +38,9 @@ fn output(at: u64, offset: usize, text: &str) -> Box<AppServerEvent> {
 }
 
 fn wire_state(session: &Session) -> Value {
-    serde_json::to_value(session_projection::state(session, None)).unwrap()
+    let state: crate::declarative::session::SnapshotState<'_> =
+        session_projection::state(session, &session.execution, None);
+    serde_json::to_value(state).unwrap()
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! Adding a provider uses module-authored templates and the same authoritative
 //! package registrar as the catalog. No provider ids or credentials live here.
 
+use std::rc::Rc;
+
 use super::{
     SettingsView,
     catalog::Operation,
@@ -369,7 +371,7 @@ impl SettingsView {
             return;
         };
         let submitted_revision = self.edit_revision;
-        let previous = self.baseline.clone();
+        let previous = Rc::clone(&self.baseline);
         self.catalogs.operation = Some(Operation::Global);
         profile.submit(request, cx, move |this, result, cx| {
             let activate =
@@ -448,7 +450,7 @@ impl SettingsView {
             remove_model_connections: vec![id.to_owned()],
             ..Default::default()
         };
-        let previous = self.baseline.clone();
+        let previous = Rc::clone(&self.baseline);
         let submitted_revision = self.edit_revision;
         let id = id.to_owned();
         self.catalogs.operation = Some(Operation::Global);

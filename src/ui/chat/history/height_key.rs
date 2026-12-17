@@ -71,7 +71,7 @@ mod identity_tests {
 mod tests {
     use super::*;
     use crate::ui::chat::history::History;
-    use proteus_contracts::app_protocol::AppSessionSnapshot;
+    use proteus_contracts::app_protocol::{AppServerEvent, AppSessionSnapshot};
     use uuid::Uuid;
 
     #[test]
@@ -96,9 +96,26 @@ mod tests {
             history: Some(cursor.clone()),
             execution: Default::default(),
         };
+        let deliver = |session: &mut Session, history: &mut History, snapshot| {
+            let event = AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(snapshot),
+            };
+            let previous = session
+                .cursor
+                .accept_with_previous(&event)
+                .expect("accepted baseline");
+            let AppServerEvent::SessionSnapshot { snapshot } = event else {
+                unreachable!()
+            };
+            session.apply_snapshot(*snapshot, previous, history);
+        };
         let id = Uuid::from_u128(1);
         // Actual Core idle restore: the progress projector has no root yet.
-        session.apply_snapshot(snapshot(id, "first-process", None), &mut history);
+        deliver(
+            &mut session,
+            &mut history,
+            snapshot(id, "first-process", None),
+        );
         for before in [0, 1, 2] {
             let cursor = AppTranscriptCursor {
                 before,
@@ -111,30 +128,43 @@ mod tests {
         }
         let saved = key(&session, history.cursor.as_ref().unwrap())
             .expect("idle restored chat must connect its persisted geometry");
-        session.apply_snapshot(snapshot(id, "second-process", None), &mut history);
-        assert_eq!(
-            key(&session, history.cursor.as_ref().unwrap()),
-            Some(saved.clone())
-        );
-        session.apply_snapshot(
-            snapshot(id, "second-process", Some(Uuid::from_u128(10))),
+        session.cursor.begin_connection();
+        deliver(
+            &mut session,
             &mut history,
+            snapshot(id, "second-process", None),
         );
         assert_eq!(
             key(&session, history.cursor.as_ref().unwrap()),
             Some(saved.clone())
         );
-        session.apply_snapshot(
+        deliver(
+            &mut session,
+            &mut history,
+            AppSessionSnapshot {
+                seq: 1,
+                ..snapshot(id, "second-process", Some(Uuid::from_u128(10)))
+            },
+        );
+        assert_eq!(
+            key(&session, history.cursor.as_ref().unwrap()),
+            Some(saved.clone())
+        );
+        session.cursor.begin_connection();
+        deliver(
+            &mut session,
+            &mut history,
             snapshot(id, "third-process", Some(Uuid::from_u128(20))),
-            &mut history,
         );
         assert_eq!(
             key(&session, history.cursor.as_ref().unwrap()),
             Some(saved.clone())
         );
-        session.apply_snapshot(
-            snapshot(Uuid::from_u128(2), "third-process", None),
+        session.cursor.begin_connection();
+        deliver(
+            &mut session,
             &mut history,
+            snapshot(Uuid::from_u128(2), "third-process", None),
         );
         assert_ne!(
             key(&session, history.cursor.as_ref().unwrap())

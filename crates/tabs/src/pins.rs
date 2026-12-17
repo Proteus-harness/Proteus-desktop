@@ -34,7 +34,7 @@ impl TabLayout {
         if pinned {
             self.keep(id);
         }
-        let pane = self.root.pane_mut(owner).expect("pane exists");
+        let pane = self.root_mut().pane_mut(owner).expect("pane exists");
         // A malformed saved tree may repeat a pane ID. Never reorder another tab.
         if (at < pane.pinned) == pinned || pane.tabs.get(at).is_none_or(|tab| tab != id) {
             return;

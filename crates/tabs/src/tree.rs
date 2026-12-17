@@ -236,31 +236,39 @@ impl Node {
     pub(super) fn normalize(&mut self, keep: Option<PaneId>) {
         let first = self.first_pane_id();
         let tree = std::mem::replace(self, Node::Pane(Pane::new(first)));
-        if let Some(tree) = tree.normalized(keep) {
+        if let (_, Some(tree)) = tree.normalized(keep) {
             *self = tree;
         }
     }
 
-    fn normalized(self, keep: Option<PaneId>) -> Option<Node> {
+    // Carry the original first pane even when this subtree disappears.
+    fn normalized(self, keep: Option<PaneId>) -> (PaneId, Option<Node>) {
         let split = match self {
             Node::Pane(pane) => {
-                return (!pane.tabs.is_empty() || Some(pane.id) == keep)
-                    .then_some(Node::Pane(pane));
+                let id = pane.id;
+                let node = (!pane.tabs.is_empty() || Some(id) == keep).then_some(Node::Pane(pane));
+                return (id, node);
             }
             Node::Split(split) => split,
         };
         let axis = split.axis;
+        let mut first = None;
         let mut vacated = None;
         let mut entries: Vec<(Size, Option<Node>)> = Vec::with_capacity(split.children.len());
         for (ix, child) in split.children.into_iter().enumerate() {
-            let first = child.node.first_pane_id();
-            let node = child.node.normalized(keep);
+            let (id, node) = child.node.normalized(keep);
+            first.get_or_insert(id);
             if node.is_none() && !child.size.is_fixed() && vacated.is_none() {
-                vacated = Some((ix, child.size, first));
+                vacated = Some((ix, child.size, id));
             }
             entries.push((child.size, node));
         }
-        size::hand_over(&mut entries);
+        let first = first.expect("subtree has a pane");
+        size::hand_over(
+            &mut entries,
+            |_, entry| entry.1.is_some(),
+            |entry| &mut entry.0,
+        );
         let mut children = Vec::with_capacity(entries.len());
         let mut slot = 0;
         for (ix, (size, node)) in entries.into_iter().enumerate() {
@@ -282,14 +290,15 @@ impl Node {
             children.insert(slot, Child { size, node });
         }
         let mut children = reconcile_empty(children, keep);
-        match children.len() {
+        let normalized = match children.len() {
             0 => None,
             1 => children.pop().map(|child| child.node),
             _ => {
                 size::balance(&mut children);
                 Some(Node::Split(Split { axis, children }))
             }
-        }
+        };
+        (first, normalized)
     }
 
     /// Checks the shape of a split: enough children, usable sizes with at
@@ -322,7 +331,7 @@ impl Node {
 /// A child holder may have acquired new siblings when its wrapper collapsed
 /// and merged above. Decide every removal against these final siblings before
 /// handing shares over, so a removed holder cannot receive another's share.
-fn reconcile_empty(children: Vec<Child>, keep: Option<PaneId>) -> Vec<Child> {
+fn reconcile_empty(mut children: Vec<Child>, keep: Option<PaneId>) -> Vec<Child> {
     let empty = |child: &Child| matches!(&child.node, Node::Pane(pane) if pane.tabs.is_empty() && Some(pane.id) != keep);
     let room = if needs_room(children.iter().filter(|child| !empty(child))) {
         children
@@ -331,24 +340,19 @@ fn reconcile_empty(children: Vec<Child>, keep: Option<PaneId>) -> Vec<Child> {
     } else {
         None
     };
-    if children
+    let survives = |ix, child: &Child| !empty(child) || Some(ix) == room;
+    if !children
         .iter()
         .enumerate()
-        .all(|(ix, child)| !empty(child) || Some(ix) == room)
+        .all(|(ix, child)| survives(ix, child))
     {
-        return children;
+        size::hand_over(&mut children, survives, |child| &mut child.size);
+        let mut ix = 0;
+        children.retain(|child| {
+            let keep = survives(ix, child);
+            ix += 1;
+            keep
+        });
     }
-    let mut entries: Vec<_> = children
-        .into_iter()
-        .enumerate()
-        .map(|(ix, child)| {
-            let retain = !empty(&child) || Some(ix) == room;
-            (child.size, retain.then_some(child.node))
-        })
-        .collect();
-    size::hand_over(&mut entries);
-    entries
-        .into_iter()
-        .filter_map(|(size, node)| node.map(|node| Child { size, node }))
-        .collect()
+    children
 }

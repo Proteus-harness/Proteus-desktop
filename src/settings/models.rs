@@ -1,6 +1,7 @@
 //! Edit provider/model pairs per agent while preserving source references.
 
 use super::Draft;
+use proteus_contracts::domain::ReasoningConfig;
 use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderModelPreset, ConfigBuilderModelRole, ConfigBuilderSnapshot,
 };
@@ -219,13 +220,12 @@ impl ModelTarget {
                     preset.provider == current.provider && preset.model == id
                 });
                 // New IDs start without limits specific to the previous model.
-                let model = alias.is_none().then(|| {
-                    let mut preset = current.clone();
-                    preset.model = id.to_owned();
-                    preset.reasoning_efforts.clear();
-                    preset.reasoning.effort = None;
-                    preset.reasoning.budget_tokens = None;
-                    preset
+                let model = alias.is_none().then(|| ConfigBuilderModelPreset {
+                    provider: current.provider.clone(),
+                    model: id.to_owned(),
+                    stream: current.stream,
+                    reasoning: ReasoningConfig::new(None, current.reasoning.summary),
+                    reasoning_efforts: Vec::new(),
                 });
                 (alias, model)
             }
@@ -350,27 +350,25 @@ pub fn edit_model_text(
     field: ModelText,
     text: &str,
 ) -> Result<(), String> {
-    let restored = || baseline.filter(|saved| model_text(saved, field) == text);
     match field {
         ModelText::Model => model.model = text.to_owned(),
         ModelText::Effort => {
-            model.reasoning.effort = match restored() {
-                Some(saved) => saved.reasoning.effort.clone(),
-                None => (!text.is_empty()).then(|| text.to_owned()),
-            };
+            model.reasoning.effort = (!text.is_empty()
+                || baseline.is_some_and(|saved| saved.reasoning.effort.as_deref() == Some("")))
+            .then(|| text.to_owned());
         }
         ModelText::Budget => {
-            model.reasoning.budget_tokens = match restored() {
-                Some(saved) => saved.reasoning.budget_tokens,
-                None if text.is_empty() => None,
-                None => Some(
+            model.reasoning.budget_tokens = if text.is_empty() {
+                None
+            } else {
+                Some(
                     text.parse::<u32>()
                         .map_err(|_| "Укажите целое число от 0 до 4294967295".to_owned())?,
-                ),
+                )
             };
         }
         ModelText::Efforts => {
-            model.reasoning_efforts = match restored() {
+            model.reasoning_efforts = match baseline.filter(|saved| model_text(saved, field) == text) {
                 Some(saved) => saved.reasoning_efforts.clone(),
                 None => text
                     .split(',')

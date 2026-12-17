@@ -37,7 +37,8 @@ pub enum Outgoing<'a> {
     SessionSnapshot {
         context: String,
         session_dir: Option<PathBuf>,
-        state: Option<Box<super::session::State>>,
+        // Bound to this send; only the encoded frame crosses the queue.
+        state: Option<Box<super::session::SnapshotState<'a>>>,
         entries: super::session::Entries<'a>,
     },
     // The writer encodes this before returning; only the frame bytes are queued.

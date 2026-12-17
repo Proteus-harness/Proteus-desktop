@@ -79,6 +79,16 @@ class CorpusTests(unittest.TestCase):
                 file.write('{"partial":')
             self.assertEqual(read_receipts(Path(directory), expected_stages), rows)
 
+    def test_receipt_follows_returned_svgs_not_a_second_corpus_render(self):
+        expected = hashes(0)
+        swapped = svgs(0)[::-1]
+        with patch("renderer.svgs", return_value=swapped) as render:
+            reply, receipt = response({"surface": "content", "view": "chat-reply", "content": {
+                "language": LANGUAGE, "source": source(0)}})
+        render.assert_called_once_with(0)
+        self.assertEqual([node["source"] for node in reply["root"]["children"]], swapped)
+        self.assertEqual(receipt["svg_sha256"], expected[::-1])
+
     def test_receipt_polls_reuse_prepared_corpus_and_still_validate_every_row(self):
         with (TemporaryDirectory() as directory,
               patch("run.SvgFixture"),

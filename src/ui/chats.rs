@@ -633,6 +633,7 @@ impl Workspace {
                     _ => Some(crate::declarative::session::Update::State {
                         state: Box::new(session_projection::state(
                             session,
+                            session.execution.clone(),
                             self.sessions
                                 .iter()
                                 .find(|summary| summary.key == session.key)
@@ -643,7 +644,7 @@ impl Workspace {
                 if let Some(update) = update {
                     cx.emit(session_projection::SessionChanged {
                         event_id: *event_id,
-                        session_dir: session.dir.clone(),
+                        session_dir: session.dir().to_path_buf(),
                         update,
                     });
                 }
@@ -706,15 +707,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         forget_catalogued_projects(&mut self.session_projects, &sessions);
-        self.sessions
-            .retain(|summary| matches!(summary.key, ChatKey::Codex(_)));
-        let rows = crate::conversations::from_proteus(sessions);
-        if self.sessions.is_empty() {
-            // The complete native projection already owns its row buffer.
-            self.sessions = rows;
-        } else {
-            self.sessions.extend(rows);
-        }
+        crate::conversations::refresh_proteus(&mut self.sessions, sessions);
         cx.emit(HostEvent::ContextChanged);
     }
 
@@ -788,7 +781,7 @@ impl Workspace {
             // Activity updates are taken from the active chat's stream; a
             // reload covers what arrived elsewhere meanwhile.
             if active.is_some() {
-                self.notice = None;
+                self.space_views.notice = None;
                 self.refresh_sessions(cx);
             }
             // Chats draw from their own cache; the composer icons move to
@@ -817,7 +810,7 @@ impl Workspace {
     pub(super) fn report(&mut self, message: String, cx: &mut Context<Self>) {
         match self.active_chat_view() {
             Some(chat) => chat.update(cx, |chat, cx| chat.show_notice(message, cx)),
-            None => self.notice = Some(message.into()),
+            None => self.space_views.notice = Some(message.into()),
         }
         cx.notify();
     }

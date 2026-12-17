@@ -8,8 +8,9 @@ use proteus_contracts::app_protocol::http::{
 };
 
 use super::super::SettingsView;
+use super::apply::remember;
 use crate::{
-    catalog::{Installed, Target, connections::model_templates_only, open::OFFICIAL},
+    catalog::{Installed, Target, connections::model_templates_only, open},
     ui::prefs,
 };
 
@@ -48,7 +49,7 @@ impl SettingsView {
                 return self.catalog_failed(anyhow::anyhow!(MODEL_TEMPLATE_UPGRADE_HOLD), cx);
             }
             self.catalogs.operation = None;
-            prefs::update(cx, |prefs| prefs.catalogs.remember(installed));
+            remember(installed, cx);
             self.refresh_catalog_inventory(cx);
             self.catalog_message(Ok("Шаблоны установлены. Текущие подключения не изменены."));
             cx.notify();
@@ -75,7 +76,7 @@ impl SettingsView {
             .flat_map(|snapshot| &snapshot.plugins)
             .filter(|plugin| {
                 previous_command.is_some_and(|old| plugin.command == *old)
-                    || (OFFICIAL[0].matches(&installed.source)
+                    || (open::MODULES.matches(&installed.source)
                         && bundled.is_some()
                         && (Some(Path::new(&plugin.command)) == bundled_executable.as_deref()
                             || (Path::new(&plugin.command).components().count() == 1
@@ -106,7 +107,7 @@ impl SettingsView {
         self.submit_catalog_profile(
             request,
             None,
-            move |cx| prefs::update(cx, |prefs| prefs.catalogs.remember(installed)),
+            move |cx| remember(installed, cx),
             "Установлено · модуль доступен в профиле",
             cx,
         );

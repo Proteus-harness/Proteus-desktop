@@ -266,7 +266,7 @@ impl Chat {
                 self.sent_images.missing(
                     &entry.images,
                     api.connection_id(),
-                    &self.session.dir,
+                    self.session.dir(),
                     image_edge,
                 )
             })

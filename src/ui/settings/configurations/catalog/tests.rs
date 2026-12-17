@@ -84,7 +84,7 @@ fn catalog_reads_only_optional_profile_presentation_without_resolving_sources() 
     let helper = catalog
         .files
         .iter()
-        .find(|file| file.name == "arbitrary-worker.toml")
+        .find(|file| file.name() == "arbitrary-worker.toml")
         .unwrap();
     assert_eq!(helper.display_name(), "Worker");
     assert!(!helper.entrypoint);
@@ -96,7 +96,7 @@ fn catalog_reads_only_optional_profile_presentation_without_resolving_sources() 
         catalog
             .files
             .iter()
-            .find(|file| file.name == "unknown.toml")
+            .find(|file| file.name() == "unknown.toml")
             .unwrap()
             .entrypoint
     );

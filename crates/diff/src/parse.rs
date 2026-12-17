@@ -88,7 +88,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             (old, new) = positions.map_or((None, None), |p| (Some(p.old), Some(p.new)));
             remaining = positions.map(|p| (p.old_count, p.new_count));
             hunk = true;
-            file.lines.push(Line::new(Kind::Hunk, line));
+            file.hunks.push(file.lines.len());
         } else if !hunk && line.starts_with("--- ") {
             let path = path(&line[4..]);
             if path != "/dev/null" {
@@ -120,10 +120,11 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             }
             file.lines.push(Line::new(Kind::Note, "Двоичный файл"));
         } else if line.starts_with("\\ No newline at end of file") {
-            if let Some(line) = file
-                .lines
-                .last_mut()
-                .filter(|line| matches!(line.kind, Kind::Context | Kind::Added | Kind::Removed))
+            if file.hunks.last() != Some(&file.lines.len())
+                && let Some(line) = file
+                    .lines
+                    .last_mut()
+                    .filter(|line| matches!(line.kind, Kind::Context | Kind::Added | Kind::Removed))
             {
                 line.no_newline = true;
             } else {

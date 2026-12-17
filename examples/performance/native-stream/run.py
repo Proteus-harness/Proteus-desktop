@@ -143,7 +143,7 @@ def launched_executable(pid):
 
 
 class StopSignals:
-    """Request a stop per run; let each runner keep its own teardown order."""
+    """Request a stop per run and expose both handlers to ordered cleanup."""
 
     def __init__(self):
         self.requested = False
@@ -154,13 +154,8 @@ class StopSignals:
         self._previous = {sig: signal.signal(sig, request) for sig in (signal.SIGINT, signal.SIGTERM)}
 
     def restore_steps(self):
-        # Sampled runs record both errors independently and still publish receipts.
         return [(f"restore_signal_{sig}", lambda sig=sig, handler=handler: signal.signal(sig, handler))
                 for sig, handler in self._previous.items()]
-
-    def restore(self):
-        for _, restore in self.restore_steps():
-            restore()
 
 
 def stop_native(process):
@@ -217,6 +212,7 @@ def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructi
                                (script, "fixture_server.py", "run.py")}}
 
     signals = StopSignals()
+    primary = None
     try:
         if argv:
             with (args.output / "native.log").open("w") as log:
@@ -242,20 +238,18 @@ def hold_demo(args, fixture, tick, *, script, checks, deadline, ready, instructi
             time.sleep(.25)
         state["status"] = "stopped"
     except BaseException as exc:
+        primary = exc
         state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
         raise
     finally:
-        fixture.stopping.set()
-        try:
-            if process:
-                stop_native(process)
-        finally:
-            fixture.close()
+        def receipt():
             # Failed requests remain reviewable even when the audit rejects them.
             save(args.output / "trace.json", fixture.trace)
             state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
             save(args.output / "state.json", state)
-            signals.restore()
+
+        finish_fixture(fixture, process, signals, state, receipt, primary,
+                       receipt_requires=("fixture_stopping", "fixture_close"))
 
 
 def close_fixture(fixture):
@@ -292,36 +286,72 @@ def reap_adopted(owner, *, parse_all):
         time.sleep(.02)
 
 
-def teardown(state, steps):
-    """Attempt every owned cleanup/report step, even when instrumentation fails."""
+def teardown(state, steps, *, preserve_failure=False, primary=None, receipt_requires=()):
+    """Attempt each owned cleanup; do not write a receipt without its required inputs."""
+    first_failure = None
+    failed = set()
     errors = []
     for name, operation in steps:
+        if name == "state_receipt" and not failed.isdisjoint(receipt_requires):
+            continue
         try:
             operation()
         except BaseException as exc:
+            if preserve_failure and first_failure is None:
+                first_failure = exc
+            if receipt_requires:
+                failed.add(name)
             errors.append(f"{name}: {type(exc).__name__}: {exc}")
             state.update(status="failed", teardown_error="; ".join(errors), teardown_errors=list(errors))
-    if errors:
-        raise RuntimeError("Fixture teardown failed: " + "; ".join(errors))
+    if not errors:
+        return
+    detail = "Fixture teardown failed: " + "; ".join(errors)
+    if not preserve_failure:
+        raise RuntimeError(detail)
+    original = primary if primary is not None else first_failure
+    if hasattr(original, "add_note"):
+        original.add_note(detail)
+    if primary is None:
+        raise original
 
 
-def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_receipts=None, reaper=None):
-    """Own the sampled child from launch to final report, even on partial startup."""
+def finish_fixture(fixture, process, signals, state, receipt, primary, *,
+                   receipt_requires=("fixture_close",)):
+    """Finish an already started demo without losing its primary error."""
+    teardown(state, [
+        ("fixture_stopping", fixture.stopping.set),
+        ("stop_native", lambda: stop_native(process) if process is not None else None),
+        ("fixture_close", fixture.close),
+        ("state_receipt", receipt),
+        *signals.restore_steps(),
+    ], preserve_failure=True, primary=primary, receipt_requires=receipt_requires)
+
+
+def run_observed(args, fixture, env, state, started, *, tick, sampler=None,
+                 append_only_trace=False, update_receipts=None, reaper=None):
+    """Own the child from launch through reports, with optional memory sampling."""
     process = tree = recorder = None
 
-    def record(*, strict=True):
+    trace_size = None
+
+    def record(*, final=False):
+        nonlocal trace_size
         with fixture.lock:
             state.update(fixture.metrics(), fixture_errors=list(fixture.errors))
-            save(args.output / "trace.json", fixture.trace)
+            size = len(fixture.trace) if append_only_trace else None
+            if not append_only_trace or final or size != trace_size:
+                save(args.output / "trace.json", fixture.trace)
+                trace_size = size
         if update_receipts is not None:
-            update_receipts(strict)
+            update_receipts(not final)
         save(args.output / "state.json", state)
 
     signals = StopSignals()
     try:
         if reaper is not None:
             enable, reap = reaper
-            enable()
+            if enable is not None:
+                enable()
         fixture.start()
         argv = [str(args.native), fixture.workspace, "--origin", fixture.origin, "--token", fixture.token]
         save(args.output / "launch.json", {"argv": argv[:-1] + ["<redacted>"], "env": env})
@@ -329,18 +359,20 @@ def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_rec
             process = subprocess.Popen(argv, env={**os.environ, **env}, cwd=fixture.workspace,
                                        stdout=log, stderr=log, start_new_session=True)
         state["pid"] = process.pid
-        Tree, Recorder = sampler()
-        tree = Tree(process.pid, root_group="gui")
-        state["root_start_ticks"] = tree.root_start
-        recorder = Recorder(tree, args.output / "samples.jsonl")
-        recorder.mark("startup")
+        if sampler is not None:
+            Tree, Recorder = sampler()
+            tree = Tree(process.pid, root_group="gui")
+            state["root_start_ticks"] = tree.root_start
+            recorder = Recorder(tree, args.output / "samples.jsonl")
+            recorder.mark("startup")
         record()
         print("STARTED " + json.dumps({"pid": process.pid, "output": str(args.output)}), flush=True)
         while not signals.requested and not (args.output / "control/stop").exists():
             if fixture.errors:
                 raise RuntimeError("; ".join(fixture.errors))
             tick(process, recorder)
-            sample_controls(args.output / "control", recorder, state["marked_samples"])
+            if sampler is not None:
+                sample_controls(args.output / "control", recorder, state["marked_samples"])
             record()
             time.sleep(.1)
         state["status"] = "stopped"
@@ -360,7 +392,7 @@ def run_sampled(args, fixture, env, state, started, *, sampler, tick, update_rec
             ("fixture_close", lambda: close_fixture(fixture)),
             *signals.restore_steps(),
             ("elapsed", lambda: state.update(elapsed_s=time.monotonic() - started)),
-            ("state_receipt", lambda: record(strict=False)),
+            ("state_receipt", lambda: record(final=True)),
             ("report_receipt", lambda: save(args.output / "report.json", state)),
         ])
 
@@ -450,6 +482,7 @@ def run(args):
     started = time.monotonic()
 
     signals = StopSignals()
+    primary = None
     try:
         env = os.environ.copy()
         env.update(private)
@@ -490,21 +523,18 @@ def run(args):
                 time.sleep(.05)
         state["status"] = "stopped"
     except BaseException as exc:
+        primary = exc
         state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
         raise
     finally:
-        try:
-            fixture.stopping.set()
-            if process is not None:
-                stop_native(process)
-        finally:
-            fixture.close()
+        def receipt():
             state["fixture_errors"] = fixture.errors
             state["elapsed_s"] = time.monotonic() - started
             with fixture.lock:
                 save(args.output / "trace.json", fixture.trace)
             save(args.output / "state.json", state)
-            signals.restore()
+
+        finish_fixture(fixture, process, signals, state, receipt, primary)
 
 
 def main():

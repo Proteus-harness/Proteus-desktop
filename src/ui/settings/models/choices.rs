@@ -475,7 +475,7 @@ mod tests {
                         );
                     }
                     if id == "first" {
-                        assert_eq!(view.draft, view.baseline);
+                        assert_eq!(&view.draft, view.baseline.as_ref());
                     }
                 });
             });

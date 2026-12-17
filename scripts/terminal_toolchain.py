@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import tarfile
 
+from package_publication import publish_report
 from package_record import file_sha256
 
 if __package__:
@@ -219,10 +220,11 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
         for path in (archive, cache / (expected + ".tar.gz")):
             files[str(path)] = fingerprint(path)
 
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(json.dumps({"zig": zig, "version": ZIG_VERSION,
+    publish_report(report, {
+        "zig": zig, "version": ZIG_VERSION,
         "official_zig_sha256": ZIG_SHA256, "packages": packages,
-        "specification": specification, "files": files}, indent=2) + "\n")
+        "specification": specification, "files": files,
+    })
     return environment
 
 

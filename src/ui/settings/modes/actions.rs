@@ -133,17 +133,10 @@ impl SettingsView {
         {
             return false;
         }
-        let Some(next) = tags::edited(expected, edit) else {
+        let Some(next) = tags::edited_strings(current, edit) else {
             return false;
         };
-        let mut values = Vec::with_capacity(next.len());
-        for value in next {
-            let Value::String(text) = value else {
-                return false;
-            };
-            values.push(text);
-        }
-        *current = values;
+        *current = next;
         self.draft_changed(cx);
         true
     }

@@ -12,8 +12,8 @@ from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fixture_server import Fixture, MESSAGE_ID, SESSION_ID, THREAD_ID, TURN_ID, message
-from run import (StopSignals, digest, launched_executable, prepare_output, private_environment,
-                 delivered, record_delivery as record, run_cli, stop_native)
+from run import (StopSignals, digest, finish_fixture, launched_executable, prepare_output,
+                 private_environment, delivered, record_delivery as record, run_cli)
 
 ANSWER = "\n\n".join(
     f"FINISH DEMO · абзац {index + 1}.\n"
@@ -142,6 +142,7 @@ def run_stages(args, fixture, state, started, *, initial_stage, advance, deadlin
     process = None
 
     signals = StopSignals()
+    primary = None
     try:
         env = os.environ.copy()
         env.update(private_environment(args.output))
@@ -181,20 +182,15 @@ def run_stages(args, fixture, state, started, *, initial_stage, advance, deadlin
                 time.sleep(.05)
         state["status"] = "stopped"
     except BaseException as exc:
+        primary = exc
         state.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
         raise
     finally:
-        try:
-            fixture.stopping.set()
-            if process is not None:
-                stop_native(process)
-        finally:
-            try:
-                fixture.close()
-            finally:
-                state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
-                record(args.output, fixture, state)
-                signals.restore()
+        def receipt():
+            state.update(fixture_errors=fixture.errors, elapsed_s=time.monotonic() - started)
+            record(args.output, fixture, state)
+
+        finish_fixture(fixture, process, signals, state, receipt, primary, receipt_requires=())
 
 
 def run(args):

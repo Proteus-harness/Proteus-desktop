@@ -57,10 +57,10 @@ fn uses_declared_width(root: &Node) -> bool {
     }
 }
 
-fn needs_caption_slack(node: &Node) -> bool {
+fn leaf_needs_caption_slack(node: &Node) -> bool {
     match node {
-        Node::Stack { children, .. } => children.iter().any(needs_caption_slack),
-        Node::Text { .. }
+        Node::Stack { .. }
+        | Node::Text { .. }
         | Node::Cells { legend: false, .. }
         | Node::Progress { label: None, .. } => false,
         Node::Button {
@@ -105,8 +105,9 @@ impl Width {
             return *width;
         }
         let measure = Measure { window, key: &key };
-        let width = measure.node(root).map_or(limit, |content| {
-            let slack = if needs_caption_slack(root) {
+        let mut caption_slack = false;
+        let width = measure.node(root, &mut caption_slack).map_or(limit, |content| {
+            let slack = if caption_slack {
                 measure.normal("0000")
             } else {
                 px(0.)
@@ -173,7 +174,7 @@ impl Measure<'_> {
         self.label(label, TextSize::Normal, false, false)
     }
 
-    fn node(&self, node: &Node) -> Option<Pixels> {
+    fn node(&self, node: &Node, caption_slack: &mut bool) -> Option<Pixels> {
         let width = match node {
             Node::Stack {
                 direction,
@@ -192,7 +193,7 @@ impl Measure<'_> {
                     *direction,
                     self.window.pixel_snap(gap),
                     self.key.limit,
-                    children.iter().map(|child| self.node(child)),
+                    children.iter().map(|child| self.node(child, caption_slack)),
                 )?
             }
             Node::Picker {
@@ -272,6 +273,7 @@ impl Measure<'_> {
             Node::Divider {} => px(0.),
             _ => return None,
         };
+        *caption_slack = *caption_slack || leaf_needs_caption_slack(node);
         Some(width.min(self.key.limit))
     }
 }
@@ -298,15 +300,14 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn text_and_legendless_grids_fit_without_control_slack() {
-        let mut wire = json!({"type":"stack", "children":[
-            {"type":"text", "text":"Caption"},
-            {"type":"cells", "columns":16, "legend":false, "segments":[]}
-        ]});
-        assert!(!needs_caption_slack(
-            &serde_json::from_value(wire.clone()).unwrap()
-        ));
-        wire["children"][1] = json!({"type":"button", "label":"Refresh", "action":"refresh"});
-        assert!(needs_caption_slack(&serde_json::from_value(wire).unwrap()));
+        for leaf in [
+            json!({"type":"text", "text":"Caption"}),
+            json!({"type":"cells", "columns":16, "legend":false, "segments":[]}),
+        ] {
+            assert!(!leaf_needs_caption_slack(&serde_json::from_value(leaf).unwrap()));
+        }
+        let button = json!({"type":"button", "label":"Refresh", "action":"refresh"});
+        assert!(leaf_needs_caption_slack(&serde_json::from_value(button).unwrap()));
     }
 
     #[::core::prelude::v1::test]
@@ -319,12 +320,13 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn an_unlabelled_meter_and_refresh_icon_need_no_extra_caption_space() {
-        let wire = json!({"type":"stack", "children":[
-            {"type":"button","label":"","icon":"refresh-cw","action":"refresh"},
-            {"type":"text","text":"7 дн. · осталось 11% · сброс через 124 ч 10 мин"},
-            {"type":"progress","value":11,"max":100}
-        ]});
-        assert!(!needs_caption_slack(&serde_json::from_value(wire).unwrap()));
+        for leaf in [
+            json!({"type":"button","label":"","icon":"refresh-cw","action":"refresh"}),
+            json!({"type":"text","text":"7 дн. · осталось 11% · сброс через 124 ч 10 мин"}),
+            json!({"type":"progress","value":11,"max":100}),
+        ] {
+            assert!(!leaf_needs_caption_slack(&serde_json::from_value(leaf).unwrap()));
+        }
     }
 
     #[::core::prelude::v1::test]

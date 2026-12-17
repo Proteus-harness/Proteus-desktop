@@ -297,7 +297,7 @@ impl WindowGroup {
                     let _ = window.update(cx, |workspace, cx| {
                         if let Some(dir) = &change {
                             for open in workspace.chats.values() {
-                                if open.view.read(cx).session.dir == *dir
+                                if open.view.read(cx).session.dir() == dir.as_path()
                                     && open.view.read(cx).core_connection() == Some(connection)
                                 {
                                     open.view.update(cx, |chat, cx| chat.load_config(cx));

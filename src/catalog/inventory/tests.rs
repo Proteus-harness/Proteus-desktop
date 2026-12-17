@@ -58,21 +58,13 @@ fn bundled_modules_use_package_identity_and_require_real_binary() {
     let backend = fixture.module(true);
     let inventory = Inventory::read(Some(&backend), &fixture.0.join("none"), None);
     let package = inventory
-        .find(
-            &OFFICIAL[0].source(),
-            Kind::ProcessModule,
-            "coding-workflow",
-        )
+        .find(&MODULES.source(), Kind::ProcessModule, "coding-workflow")
         .unwrap();
     assert_eq!(package.version.as_deref(), Some("0.1.0-alpha.3"));
     assert!(package.problem.is_none());
     assert!(
         inventory
-            .find(
-                &OFFICIAL[0].source(),
-                Kind::ProcessModule,
-                "reference-workflow"
-            )
+            .find(&MODULES.source(), Kind::ProcessModule, "reference-workflow")
             .is_none()
     );
     fs::remove_file(
@@ -85,11 +77,7 @@ fn bundled_modules_use_package_identity_and_require_real_binary() {
     let missing = Inventory::read(Some(&backend), &fixture.0.join("none"), None);
     assert!(
         missing
-            .find(
-                &OFFICIAL[0].source(),
-                Kind::ProcessModule,
-                "coding-workflow"
-            )
+            .find(&MODULES.source(), Kind::ProcessModule, "coding-workflow")
             .unwrap()
             .problem
             .is_some()
@@ -104,7 +92,7 @@ fn bundled_extensions_are_present_independently_of_enable_preferences() {
     // packages remain installed and preserve their state through catalog use.
     let inventory = Inventory::read(None, &fixture.0.join("bundled"), None);
     let package = inventory
-        .find(&OFFICIAL[1].source(), Kind::ClientExtension, "terminal")
+        .find(&EXTENSIONS.source(), Kind::ClientExtension, "terminal")
         .unwrap();
     assert_eq!(package.path, path);
     assert_eq!(package.version, None);
@@ -127,7 +115,7 @@ fn unrelated_source_cannot_adopt_an_installed_id() {
     );
     assert!(
         inventory
-            .find(&OFFICIAL[0].source(), Kind::ClientExtension, "terminal")
+            .find(&MODULES.source(), Kind::ClientExtension, "terminal")
             .is_none()
     );
     let normalized = Source {
@@ -152,7 +140,7 @@ fn healthy_bundle_ignores_broken_user_copy() {
         Some(&fixture.0.join("user")),
     );
     let package = inventory
-        .find(&OFFICIAL[1].source(), Kind::ClientExtension, "terminal")
+        .find(&EXTENSIONS.source(), Kind::ClientExtension, "terminal")
         .unwrap();
     assert_eq!(package.path, bundled);
     assert!(package.problem.is_none());
@@ -170,7 +158,7 @@ fn broken_bundle_reports_its_own_error() {
         Some(&fixture.0.join("user")),
     );
     let package = inventory
-        .find(&OFFICIAL[1].source(), Kind::ClientExtension, "terminal")
+        .find(&EXTENSIONS.source(), Kind::ClientExtension, "terminal")
         .unwrap();
     assert_eq!(package.path, bundled);
     assert!(package.problem.is_some());
@@ -187,7 +175,7 @@ fn absent_roots_do_not_invent_installations() {
     );
     assert!(
         inventory
-            .find(&OFFICIAL[1].source(), Kind::ClientExtension, "terminal")
+            .find(&EXTENSIONS.source(), Kind::ClientExtension, "terminal")
             .is_none()
     );
 }

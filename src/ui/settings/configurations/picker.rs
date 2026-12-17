@@ -181,7 +181,7 @@ fn choices(mut files: Vec<catalog::ConfigFile>) -> Vec<Choice<ConfigRow>> {
     rows
 }
 
-fn config_choice(file: catalog::ConfigFile) -> Choice<ConfigRow> {
+fn config_choice(mut file: catalog::ConfigFile) -> Choice<ConfigRow> {
     let detail = if !file.duplicate_name {
         None
     } else if file.title.is_some() {
@@ -191,16 +191,21 @@ fn config_choice(file: catalog::ConfigFile) -> Choice<ConfigRow> {
             .parent()
             .and_then(|parent| parent.to_str())
     };
+    // Search also finds the source filename/path under a friendly title.
+    let label = [file.display_name(), file.name(), &file.relative]
+        .join(" ")
+        .into();
+    let detail = detail.filter(|s| !s.is_empty()).map(Into::into);
+    let title = file
+        .title
+        .take()
+        .map_or_else(|| file.display_name().into(), Into::into);
     Choice {
-        // Search still finds the source filename/path when the row has a
-        // friendly title. No path is painted into its primary caption.
-        label: [file.display_name(), &file.name, &file.relative]
-            .join(" ")
-            .into(),
+        label,
         selected: file.current,
         value: ConfigRow {
-            detail: detail.filter(|s| !s.is_empty()).map(Into::into),
-            title: file.title.unwrap_or(file.name).into(),
+            detail,
+            title,
             path: file.path,
         },
         group: None,
@@ -215,7 +220,6 @@ mod tests {
     fn helper_configs_follow_main_choices() {
         let file = |name: &str, entrypoint, current| catalog::ConfigFile {
             path: PathBuf::from(name),
-            name: name.into(),
             relative: name.into(),
             current,
             title: None,

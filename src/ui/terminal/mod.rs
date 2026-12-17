@@ -123,13 +123,13 @@ impl Workspace {
             return;
         }
         // Opening a freshly bound tool may replace an obsolete connection's viewer.
-        if let Some(surface) = self.documents.get(&id)
+        if let Some(surface) = self.space_views.documents.get(&id)
             && let Ok(view) = surface.view.clone().downcast::<Remote>()
             && self
                 .api()
                 .is_none_or(|api| api.connection_id() != view.read(cx).api.connection_id())
         {
-            self.documents.remove(&id);
+            self.space_views.documents.remove(&id);
         }
         if Address::parse(&id)
             .and_then(|address| self.ensure_agent_terminal(address, cx))
@@ -162,7 +162,7 @@ impl Workspace {
         if self.spaces.active_root() != Some(target.owner.as_str()) {
             return None;
         }
-        if let Some(surface) = self.documents.get(id) {
+        if let Some(surface) = self.space_views.documents.get(id) {
             return Some(surface.clone());
         }
         let api = self.api()?;
@@ -182,7 +182,7 @@ impl Workspace {
                     .ok();
             }),
         };
-        self.documents.insert(id.to_owned(), surface.clone());
+        self.space_views.documents.insert(id.to_owned(), surface.clone());
         Some(surface)
     }
 }

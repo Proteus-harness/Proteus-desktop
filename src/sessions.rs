@@ -283,14 +283,28 @@ impl SessionMarks {
                 }
             }
         }
-        let mut children = vec![Vec::new(); parents.len()];
+        // Search ancestry is settled. Reuse the parent slots as sibling
+        // links, writing only indices whose parent was already consumed.
+        let mut next_sibling = parents;
+        let mut children = vec![(0, 0, 0); next_sibling.len()];
         let mut roots = Vec::new();
         for i in 0..sessions.len() {
             if included[i] == Inclusion::Hidden {
                 continue;
             }
-            match parent_at(i).filter(|parent| included[*parent] != Inclusion::Hidden) {
-                Some(parent) => children[parent].push(i),
+            let parent = next_sibling.get(i).copied().flatten();
+            match parent.filter(|parent| included[*parent] != Inclusion::Hidden) {
+                Some(parent) => {
+                    let (first, last, len) = &mut children[parent];
+                    if *len == 0 {
+                        *first = i;
+                    } else {
+                        next_sibling[*last] = Some(i);
+                    }
+                    *last = i;
+                    *len += 1;
+                    next_sibling[i] = None;
+                }
                 None => roots.push(i),
             }
         }
@@ -300,7 +314,7 @@ impl SessionMarks {
             mark: marks[index],
             direct_match: included[index] == Inclusion::Direct,
             on_active_path: view.active == Some(&sessions[index].key),
-            children: Vec::with_capacity(children.get(index).map_or(0, Vec::len)),
+            children: Vec::with_capacity(children.get(index).map_or(0, |&(_, _, len)| len)),
         };
         let mut listing = Listing {
             archived_count,
@@ -315,10 +329,13 @@ impl SessionMarks {
             let mut row = make_row(root);
             let mut latest = 0;
             loop {
-                if let Some(&child) = children
-                    .get(row.index)
-                    .and_then(|ids| ids.get(row.children.len()))
-                {
+                let child = children.get(row.index).and_then(|&(first, _, len)| {
+                    match row.children.last() {
+                        Some(previous) => next_sibling[previous.index],
+                        None => (len != 0).then_some(first),
+                    }
+                });
+                if let Some(child) = child {
                     pending.push(row);
                     row = make_row(child);
                     continue;

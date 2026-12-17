@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::{SettingsView, widgets::hashed_id};
-use crate::catalog::open::{OFFICIAL, OPEN};
+use crate::catalog::open;
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
@@ -181,9 +181,8 @@ fn sources(view: &Entity<SettingsView>, cx: &App) -> AnyElement {
 fn open_sources(view: &Entity<SettingsView>, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     let added = &prefs::current(cx).catalogs.sources;
-    let rows = OFFICIAL
-        .iter()
-        .chain(OPEN.iter())
+    let rows = open::official()
+        .chain(open::OPEN.iter())
         .filter(|open| !added.iter().any(|source| open.matches(source)))
         .map(|open| {
             let view = view.downgrade();

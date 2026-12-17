@@ -32,7 +32,7 @@ impl Workspace {
         {
             let editor_focused = layout
                 .active(files)
-                .and_then(|id| self.documents.get(id))
+                .and_then(|id| self.space_views.documents.get(id))
                 .is_some_and(|editor| editor.focus.contains_focused(window, cx));
             layout.focus(chat);
             self.layout.focus(chat);
@@ -116,7 +116,7 @@ impl Workspace {
             (None, Some(frames)) => {
                 self.render_moving_panes(&frames, &layout, transition_width.is_some(), window, cx)
             }
-            (None, None) => self.render_node(&layout.root, Vec::new(), &layout, window, cx),
+            (None, None) => self.render_node(layout.root(), Vec::new(), &layout, window, cx),
         };
         div()
             .relative()
@@ -173,14 +173,14 @@ impl Workspace {
 
     /// Scrolls a newly active tab into view in its strip.
     fn sync_tab_strips(&mut self, panes: Vec<&Pane>) {
-        self.tab_strips
+        self.space_views.strips
             .retain(|id, _| panes.iter().any(|pane| pane.id == *id));
         let now = Instant::now();
         for pane in panes {
             if self.tab_drag {
                 continue;
             }
-            let (strip, shown) = self.tab_strips.entry(pane.id).or_default();
+            let (strip, shown) = self.space_views.strips.entry(pane.id).or_default();
             let active = pane.active.as_ref().and_then(|active| {
                 pane.tabs
                     .iter()
@@ -380,7 +380,7 @@ impl Workspace {
                          «Сессии» и «Файлы».",
                     ),
             )
-            .children(self.notice.clone().map(|notice| {
+            .children(self.space_views.notice.clone().map(|notice| {
                 div()
                     .text_xs()
                     .text_center()
@@ -406,7 +406,7 @@ impl Workspace {
 /// show one full-width pane. Keep both panes and their shares in the tab tree
 /// so reopening a file and growing the window can use the same editor.
 fn compact_chat_and_files(layout: &TabLayout, width: f32) -> Option<(PaneId, PaneId)> {
-    let Node::Split(root) = &layout.root else {
+    let Node::Split(root) = layout.root() else {
         return None;
     };
     let [first, second] = root.children.as_slice() else {

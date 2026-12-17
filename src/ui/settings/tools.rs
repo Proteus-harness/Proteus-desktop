@@ -18,7 +18,7 @@ use super::widgets::{
 };
 use crate::settings::Draft;
 use crate::settings::addons::{ToolOrigin, package_state, tool_origin};
-use crate::settings::catalog::{PageId, TOOL_SLOT, find_tool, missing_tools, tool_pack};
+use crate::settings::catalog::{PageId, TOOL_SLOT, ToolPlacement, missing_tools};
 use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::prefs;
@@ -55,13 +55,14 @@ impl SettingsView {
             .iter()
             .filter(|tool| tool.runtime_managed || self.draft.tools.contains(&tool.name))
             .count();
+        let placements = ToolPlacement::new(snapshot);
         let mut bodies = Vec::new();
         for plugin in &snapshot.plugins {
             for pack in &plugin.tool_packs {
-                bodies.extend(self.tool_pack_group(plugin, pack, cx));
+                bodies.extend(self.tool_pack_group(plugin, pack, &placements, cx));
             }
         }
-        bodies.extend(self.tool_groups(cx));
+        bodies.extend(self.tool_groups(&placements, cx));
         if bodies.is_empty() {
             bodies.push(note("Ничего не найдено.", cx).into_any_element());
         }
@@ -89,17 +90,14 @@ impl SettingsView {
         &self,
         plugin: &ConfigBuilderPlugin,
         pack: &ConfigBuilderToolPack,
+        placements: &ToolPlacement<'_>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let snapshot = self.snapshot().expect("tools page needs a snapshot");
-        let pick = |name| {
-            let tool = find_tool(snapshot, name);
-            let visible = tool.map_or(self.tool_query.is_empty(), |tool| {
-                self.tool_query.matches_tool(tool)
-                    && tool_pack(snapshot, name)
-                        .is_some_and(|(owner, group)| owner.id == plugin.id && group.id == pack.id)
-            });
-            visible.then_some((name, tool))
+        let pick = |name| match placements.get(name) {
+            Some((tool, placed)) => (self.tool_query.matches_tool(tool)
+                && placed.is_some_and(|(owner, group)| owner.id == plugin.id && group.id == pack.id))
+            .then_some((name, Some(tool))),
+            None => self.tool_query.is_empty().then_some((name, None)),
         };
         let mut names = pack.tools.iter().map(String::as_str);
         // A search consumes the first match. Keep it and continue with the remaining names.
@@ -160,13 +158,13 @@ impl SettingsView {
     }
 
     /// Tools not actually placed in a process pack keep their reported origin.
-    fn tool_groups(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn tool_groups(&self, placements: &ToolPlacement<'_>, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(snapshot) = self.snapshot() else {
             return Vec::new();
         };
         let mut groups = BTreeMap::<ToolOrigin<'_>, Vec<&ConfigBuilderTool>>::new();
         for tool in snapshot.tools.iter().filter(|tool| {
-            tool_pack(snapshot, &tool.name).is_none() && self.tool_query.matches_tool(tool)
+            placements.pack(&tool.name).is_none() && self.tool_query.matches_tool(tool)
         }) {
             groups
                 .entry(tool_origin(tool, self.addons()))

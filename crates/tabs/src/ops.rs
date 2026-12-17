@@ -6,7 +6,7 @@
 use super::geometry::Rect;
 use super::layout::TabLayout;
 use super::pane::Pane;
-use super::tree::{Edge, PaneId};
+use super::tree::{Edge, Node, PaneId};
 
 impl TabLayout {
     pub fn focus(&mut self, pane: PaneId) {
@@ -17,7 +17,7 @@ impl TabLayout {
     }
 
     pub fn activate(&mut self, pane: PaneId, id: &str) {
-        let Some(target) = self.root.pane_mut(pane) else {
+        let Some(target) = self.root_mut().pane_mut(pane) else {
             return;
         };
         if target.has(id) {
@@ -65,7 +65,7 @@ impl TabLayout {
         let ids = self.pane_ids();
         let pinned = self.detach(id).is_some_and(|tab| tab.pinned);
         let new = self.new_pane(id, pinned);
-        self.root.insert_beside(pane, edge, new);
+        self.root_mut().insert_beside(pane, edge, new);
         self.settle(&ids);
     }
 
@@ -91,11 +91,12 @@ impl TabLayout {
         let Some(target) = before.or_else(|| ids.get(ix + 1).copied()) else {
             return;
         };
-        let closed = self.root.pane_mut(pane).expect("pane exists");
+        let closed = self.root_mut().pane_mut(pane).expect("pane exists");
         let tabs = std::mem::take(&mut closed.tabs);
         let pinned = std::mem::take(&mut closed.pinned);
         let active = closed.active.take();
-        let merged = self.root.pane_mut(target).expect("pane exists");
+        let restore_focus = self.focused == pane;
+        let merged = self.root_mut().pane_mut(target).expect("pane exists");
         let start = merged.tabs.len();
         let incoming_pins = pinned.min(tabs.len());
         merged.tabs.extend(tabs);
@@ -103,7 +104,7 @@ impl TabLayout {
         // order within both groups without copying IDs or shifting once per pin.
         merged.tabs[merged.pinned..start + incoming_pins].rotate_right(incoming_pins);
         merged.pinned += incoming_pins;
-        if self.focused == pane
+        if restore_focus
             && let Some(active) = active
         {
             merged.show(&active);
@@ -111,7 +112,7 @@ impl TabLayout {
         if merged.active.is_none() {
             merged.active = merged.tabs.first().cloned();
         }
-        if self.focused == pane {
+        if restore_focus {
             self.focused = target;
         }
         self.settle(&ids);
@@ -152,7 +153,7 @@ impl TabLayout {
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         let mut ids = Vec::new();
         let mut gone = Vec::new();
-        self.root.for_each_pane_mut(&mut |pane| {
+        self.root.for_each_pane(&mut |pane| {
             let index = ids.len();
             ids.push(pane.id);
             // Removing in reading order preserves activation history. Only
@@ -169,10 +170,11 @@ impl TabLayout {
         if !gone.is_empty() {
             let mut gone = gone.into_iter().peekable();
             let mut index = 0;
-            self.root.for_each_pane_mut(&mut |pane| {
+            let preview = &mut self.preview;
+            std::sync::Arc::make_mut(&mut self.root).for_each_pane_mut(&mut |pane| {
                 while let Some((_, ix)) = gone.next_if(|&(owner, _)| owner == index) {
-                    if self.preview.as_ref() == Some(&pane.tabs[ix]) {
-                        self.preview = None;
+                    if preview.as_ref() == Some(&pane.tabs[ix]) {
+                        *preview = None;
                     }
                     pane.remove_at(ix);
                 }
@@ -230,7 +232,7 @@ impl TabLayout {
 
     /// Puts a tab that is not open into `pane` and shows it there.
     pub(super) fn put(&mut self, id: &str, pane: PaneId, before: Option<&str>, pinned: bool) {
-        let target = self.root.pane_mut(pane).expect("pane exists");
+        let target = self.root_mut().pane_mut(pane).expect("pane exists");
         target.insert(id, before, pinned);
         target.show(id);
         self.focused = pane;
@@ -240,9 +242,14 @@ impl TabLayout {
     /// Normalizes the tree; when the focused pane is gone, the focus goes
     /// to the nearest surviving pane of the order `before` the change.
     pub(super) fn settle(&mut self, before: &[PaneId]) {
-        let keep = self.placeholder();
-        self.root.normalize(keep);
-        self.forget_stale_locks();
+        // A single unlocked pane keeps all its fields in normalization,
+        // including the empty placeholder. Avoid detaching a shared tree
+        // just to reconcile the focus below.
+        if !matches!(self.root(), Node::Pane(pane) if !pane.locked) {
+            let keep = self.placeholder();
+            self.root_mut().normalize(keep);
+            self.forget_stale_locks();
+        }
         if self.pane(self.focused).is_some() {
             self.sync_chat_context();
             return;

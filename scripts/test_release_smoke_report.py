@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
+from release_archive import open_archive
 import smoke_portable
 
 
@@ -30,6 +32,47 @@ class SmokeReadinessDeadlineTests(unittest.TestCase):
             finally:
                 stop.cancel()
                 stop.join()
+
+
+class ReleaseArchiveDigestTests(unittest.TestCase):
+    def test_ordinary_archive_sha_uses_complete_reader_capture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / "portable.tar.gz"
+            body = b"ordinary portable data"
+            with open_archive(archive) as tar:
+                member = tarfile.TarInfo("Proteus/share/example.txt")
+                member.size = len(body)
+                tar.addfile(member, io.BytesIO(body))
+            expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with archive.open("rb") as stream:
+                captured = smoke_portable._ArchiveDigest(stream)
+                with tarfile.open(archive, fileobj=captured) as tar:
+                    tar.extractall(root / "relocated", filter="data")
+                with patch.object(hashlib, "file_digest", wraps=hashlib.file_digest) as reread:
+                    self.assertEqual(captured.sha256(), expected)
+                reread.assert_not_called()
+            self.assertEqual((root / "relocated/Proteus/share/example.txt").read_bytes(), body)
+
+    def test_unread_rewound_or_changed_archive_keeps_raw_descriptor_fallback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "portable.tar.gz"
+            for change in ("unread", "rewound", "changed"):
+                with self.subTest(change=change):
+                    data = b"original archive bytes"
+                    archive.write_bytes(data)
+                    with archive.open("rb") as stream:
+                        captured = smoke_portable._ArchiveDigest(stream)
+                        captured.read(1 if change == "unread" else -1)
+                        if change == "rewound":
+                            captured.seek(0)
+                            captured.read(1)
+                        if change == "changed":
+                            data = b"replacement archive bytes"
+                            archive.write_bytes(data)
+                        with patch.object(hashlib, "file_digest", wraps=hashlib.file_digest) as reread:
+                            self.assertEqual(captured.sha256(), hashlib.sha256(data).hexdigest())
+                        reread.assert_called_once_with(stream, "sha256")
 
 
 class ReleaseSmokeReportTests(unittest.TestCase):

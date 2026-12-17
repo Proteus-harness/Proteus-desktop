@@ -67,7 +67,7 @@ def run(args):
             recorder.mark("replaced")
             print("STAGE replaced · empty transcript snapshot enqueued", flush=True)
 
-    helpers.run_sampled(args, fixture, env, state, started, sampler=sampler, tick=tick)
+    helpers.run_observed(args, fixture, env, state, started, sampler=sampler, tick=tick)
 
 
 def main():

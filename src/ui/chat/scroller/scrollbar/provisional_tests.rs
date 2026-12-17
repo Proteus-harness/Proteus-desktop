@@ -53,7 +53,6 @@ fn temporary_page_head_keeps_pixel_motion_and_cannot_become_a_global_height_fact
             bar.geometry.borrow_mut().refresh(
                 &bar.list,
                 range,
-                px(100.),
                 px(14700.),
                 px(0.),
                 [(0, height)].into_iter(),

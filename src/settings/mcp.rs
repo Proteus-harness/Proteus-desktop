@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
+use crate::settings::addons::LiveAddons;
 use proteus_contracts::domain::{ConfiguredMcpServerConfig, ToolSafety, mcp_protocol_version};
 use serde_json::json;
 
@@ -26,17 +26,27 @@ pub enum McpText {
 }
 
 impl McpText {
-    pub const ALL: [McpText; 9] = [
+    pub const MAIN: [Self; 5] = [
         Self::Name,
         Self::Command,
         Self::Args,
         Self::Cwd,
         Self::Env,
+    ];
+    pub const ADVANCED: [Self; 4] = [
         Self::EnvAllowlist,
         Self::TimeoutMs,
         Self::MaxResponseBytes,
         Self::ProtocolVersion,
     ];
+
+    /// Search and editor preparation visit the displayed fields in this order.
+    pub fn grouped() -> impl Iterator<Item = (Self, bool)> {
+        Self::MAIN
+            .into_iter()
+            .map(|field| (field, false))
+            .chain(Self::ADVANCED.into_iter().map(|field| (field, true)))
+    }
 
     /// JSON collections and the one-name-per-line environment allowlist.
     pub fn is_multiline(self) -> bool {
@@ -220,7 +230,7 @@ pub fn mcp_text(server: &ConfiguredMcpServerConfig, field: McpText) -> String {
 
 /// Profile servers without a name or command, or with a name another
 /// server already has, including the servers of loaded packages.
-pub fn mcp_problems(draft: &Draft, addons: Option<&AppAddonsSnapshot>) -> Vec<McpProblem> {
+pub fn mcp_problems(draft: &Draft, addons: Option<&LiveAddons>) -> Vec<McpProblem> {
     let servers = &draft.addons.mcp_servers;
     let packaged: Vec<&str> = addons
         .into_iter()

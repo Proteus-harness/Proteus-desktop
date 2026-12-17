@@ -66,6 +66,17 @@ pub struct Entry {
     pub source: Option<SourcePackage>,
 }
 
+impl Entry {
+    /// A declared build output, not an assertion that its path or bytes are valid.
+    pub(crate) fn has_build_artifact(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.artifact.is_some())
+    }
+
+    pub(crate) fn manual_build_only(&self) -> bool {
+        self.source.is_some() && !self.has_build_artifact()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourcePackage {
@@ -75,7 +86,7 @@ pub struct SourcePackage {
     /// ZIP produced by `build`, relative to the source workspace. Missing for
     /// source-only entries which can still be downloaded for a manual build.
     #[serde(default)]
-    pub artifact: Option<PathBuf>,
+    pub(super) artifact: Option<PathBuf>,
     #[serde(default)]
     pub requirements: Vec<String>,
 }
@@ -109,7 +120,6 @@ struct Index {
     pub entries: Vec<serde_json::Value>,
 }
 
-#[derive(Clone)]
 pub struct Catalog {
     pub root: PathBuf,
     /// Frozen Git snapshot selected by the user, assigned by the Git loader.

@@ -200,7 +200,15 @@ fn remember(binding: bool, window: &mut Window, cx: &mut App) {
         .as_ref()
         .filter(|_| binding)
         .map(|agent| (agent.clone(), AgentBindingIntents::begin(agent, cx)));
-    let mut registry = prefs::current(cx).visual_configs.clone();
+    let mut registry = crate::preferences::VisualConfigRegistry::default();
+    // The receipt looks up the original spelling, even when bind resolves
+    // it to a different path. Preserve just that entry from dispatch.
+    if binding
+        && let Some(agent) = &agent
+        && let Some(previous) = prefs::current(cx).visual_configs.bindings.get(agent)
+    {
+        registry.bindings.insert(agent.clone(), previous.clone());
+    }
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let checked = cx

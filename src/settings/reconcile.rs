@@ -23,10 +23,27 @@ pub struct CatalogChange {
 }
 
 impl CatalogChange {
+    #[cfg(test)]
+    pub(crate) fn rebase(
+        &self,
+        current: &mut AppAddonsUpdate,
+        accepted: &AppAddonsUpdate,
+        edited_mcp: &BTreeSet<String>,
+    ) -> Vec<String> {
+        Self::rebase_addons(
+            &self.before,
+            self.replacement.as_ref(),
+            current,
+            accepted,
+            edited_mcp,
+        )
+    }
+
     /// Keep overlapping local edits dirty and return their names for an
     /// explicit warning. An accepted remote write is still the new baseline.
-    pub fn rebase(
-        &self,
+    pub fn rebase_addons(
+        before: &AppAddonsUpdate,
+        replacement: Option<&Replacement>,
         current: &mut AppAddonsUpdate,
         accepted: &AppAddonsUpdate,
         edited_mcp: &BTreeSet<String>,
@@ -38,7 +55,7 @@ impl CatalogChange {
         let disabled_mcp = &mut current.addons.disabled_mcp_servers;
         disabled_mcp.sort_unstable();
         disabled_mcp.dedup();
-        let previous = &self.before.addons.disabled_mcp_servers;
+        let previous = &before.addons.disabled_mcp_servers;
         let sorted = previous.is_sorted();
         let switch_edit = |names: &[String], key: &String| {
             let old = if sorted {
@@ -49,10 +66,9 @@ impl CatalogChange {
             let disabled = names.binary_search(key).is_ok();
             (disabled != old).then_some(disabled)
         };
-        match &self.replacement {
+        match replacement {
             Some(Replacement::Plugin { old, new }) => {
-                let before = self
-                    .before
+                let before = before
                     .addons
                     .plugins
                     .iter()
@@ -98,11 +114,7 @@ impl CatalogChange {
                 }
             }
             Some(Replacement::Mcp { old, new }) if old != new => {
-                let before = self
-                    .before
-                    .mcp_servers
-                    .iter()
-                    .find(|entry| entry.name == *old);
+                let before = before.mcp_servers.iter().find(|entry| entry.name == *old);
                 let after = accepted.mcp_servers.iter().find(|entry| entry.name == *new);
                 if let (Some(before), Some(after)) = (before, after) {
                     skip_mcp = Some([old, new]);
@@ -137,7 +149,7 @@ impl CatalogChange {
         conflicts.extend(
             merge_entries(
                 &mut current.addons.plugins,
-                &self.before.addons.plugins,
+                &before.addons.plugins,
                 &accepted.addons.plugins,
                 |entry| entry.path.as_path(),
                 skip_plugins,
@@ -150,7 +162,7 @@ impl CatalogChange {
         // A rename was handled above: neither endpoint gets a second warning.
         let conflicted_mcp = merge_entries(
             &mut current.mcp_servers,
-            &self.before.mcp_servers,
+            &before.mcp_servers,
             &accepted.mcp_servers,
             |entry| &entry.name,
             skip_mcp,
@@ -159,13 +171,13 @@ impl CatalogChange {
         conflicts.extend(conflicted_mcp.iter().map(|key| format!("MCP {key}")));
         merge_switches(
             &mut current.addons.disabled_skills,
-            &self.before.addons.disabled_skills,
+            &before.addons.disabled_skills,
             &accepted.addons.disabled_skills,
             |_| false,
         );
         merge_switches(
             disabled_mcp,
-            &self.before.addons.disabled_mcp_servers,
+            &before.addons.disabled_mcp_servers,
             &accepted.addons.disabled_mcp_servers,
             |key| {
                 preserved_rename.is_some_and(|pair| pair.contains(&key))

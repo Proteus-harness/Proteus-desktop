@@ -1,6 +1,8 @@
 //! Entries of every loaded catalog with their install state, filtered by the
 //! search and the toolbar.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
 
@@ -25,7 +27,7 @@ pub(super) enum Status {
 #[derive(Clone, Copy)]
 pub(super) struct Item<'a> {
     pub source: &'a Source,
-    pub catalog: &'a Catalog,
+    pub catalog: &'a Arc<Catalog>,
     pub entry: &'a Entry,
     pub installed: Option<&'a Installed>,
     pub present: Option<&'a crate::catalog::inventory::Package>,
@@ -244,7 +246,7 @@ fn installed_elsewhere(
         && receipts.iter().any(|receipt| {
             receipt.kind == entry.kind
                 && receipt.entry == entry.id
-                && !crate::catalog::open::OFFICIAL[1].matches(&receipt.source)
+                && !crate::catalog::open::EXTENSIONS.matches(&receipt.source)
                 && matches!(&receipt.target, crate::catalog::Target::Folder { path } if *path == package.path)
         })
 }
@@ -314,14 +316,14 @@ mod tests {
             "path": "packages/mermaid"
         }))
         .unwrap();
-        let catalog = Catalog {
+        let catalog = Arc::new(Catalog {
             root: "/extensions".into(),
             revision: None,
             title: "Extensions".into(),
             categories: Vec::new(),
             entries: vec![entry],
             problems: Vec::new(),
-        };
+        });
         let items = [Item {
             source: &source,
             catalog: &catalog,
@@ -381,7 +383,7 @@ mod tests {
             },
         };
         assert!(installed_elsewhere(&[receipt.clone()], &entry, &package));
-        receipt.source = crate::catalog::open::OFFICIAL[1].source();
+        receipt.source = crate::catalog::open::EXTENSIONS.source();
         assert!(!installed_elsewhere(&[receipt], &entry, &package));
     }
 }

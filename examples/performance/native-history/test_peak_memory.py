@@ -50,6 +50,36 @@ class PeakMemoryTests(unittest.TestCase):
                 self.write_rows(*broken)
                 inspect(self.case)
 
+    def test_idle_receipt_checks_displayed_medians_even_with_the_same_peaks_and_counts(self):
+        report = self.case / 'report.json'
+        saved = json.loads(report.read_text())
+        saved['counters'] = dict(samples=3)
+        first = dict(self.sample(1, 'idle', 19, 40), phase_interval_eligible=False,
+                     private_kib=50, swap_pss_kib=2, pss_anon_kib=53, pss_shmem_kib=0)
+        last = dict(self.sample(2, 'idle', 22, 40), phase_interval_eligible=True,
+                    private_kib=53, swap_pss_kib=0, pss_anon_kib=55, pss_file_kib=7, pss_shmem_kib=0)
+        self.write_rows(self.sample(0, 'startup', 100, 20), first, last, dict(type='summary', samples=3))
+        median = dict(pss_kib=60.5, private_kib=51.5, swap_pss_kib=1, pss_anon_kib=54,
+                      pss_file_kib=None, pss_shmem_kib=0)
+        report.write_text(json.dumps(dict(saved, median=median)))
+        self.assertEqual(inspect(self.case)['idle_median'], median)
+        for key, value in median.items():
+            wrong = {**median, key: 0 if value is None else value + 1}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'idle median.*' + key):
+                report.write_text(json.dumps(dict(saved, median=wrong)))
+                inspect(self.case)
+
+    def test_tracked_case_needs_idle_samples_and_the_recorded_fields(self):
+        report = self.case / 'report.json'
+        saved = json.loads(report.read_text())
+        for row, median in ((self.sample(0, 'startup', 100, 20), {'pss_kib': 120}),
+                            (self.sample(0, 'idle', 100, 20), {}),
+                            (self.sample(0, 'idle', 100, 20), {'pss_kib': 120, 'private_kib': 42})):
+            with self.subTest(row=row, median=median), self.assertRaisesRegex(ValueError, 'idle'):
+                report.write_text(json.dumps(dict(saved, counters=dict(samples=1), median=median)))
+                self.write_rows(row, dict(type='summary', samples=1))
+                inspect(self.case)
+
     def test_native_termination_census_is_counted_but_not_measured(self):
         report = self.case / 'report.json'
         saved = json.loads(report.read_text())
@@ -165,6 +195,61 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result['peak_delta_kib']['pss_kib'], 1)
         self.assertEqual([result['binary_sha256'][side]['native'] for side in ('before', 'after')],
                          [digest('native-0'), digest('native-1')])
+
+    def test_legacy_warning_preserves_stdout_but_a_stale_tracked_median_has_no_delta(self):
+        run = self.run_cli(*self.cases)
+        self.assertEqual(json.loads(run.stdout)['idle_median_delta_kib']['pss_kib'], 0)
+        self.assertIn('idle median not verified', run.stderr)
+        case = self.cases[1]
+        report = case / 'report.json'
+        saved = json.loads(report.read_text())
+        saved['counters'] = dict(samples=1)
+        report.write_text(json.dumps(saved))
+        stream = case / 'samples.jsonl'
+        row = dict(json.loads(stream.read_text()), sequence=0, phase='idle')
+        stream.write_text(json.dumps(row) + '\n' + json.dumps(dict(type='summary', samples=1)))
+        for args in ([case], self.cases):
+            run = self.run_cli(*args)
+            self.assertEqual((run.returncode, run.stdout), (2, ''))
+            self.assertIn('idle median', run.stderr)
+
+    def test_idle_helper_requires_matching_version_and_hash_on_both_sides(self):
+        paths = [root / 'manifest.json' for root in self.roots]
+        for i, path in enumerate(paths):
+            data = json.loads(path.read_text())
+            data['idle_memory_version'] = 1
+            key = str(self.roots[i] / 'native_memory.py')
+            data['harness_sources'][key] = digest('native_memory.py')
+            path.write_text(json.dumps(data))
+            run = self.run_cli(*self.cases)
+            self.assertEqual((run.returncode, run.stdout), (2, ''))
+            self.assertIn('counters.samples' if i else 'harness_sources', run.stderr)
+        for case in self.cases:
+            report = case / 'report.json'
+            row = json.loads((case / 'samples.jsonl').read_text())
+            saved = json.loads(report.read_text())
+            saved['counters'] = dict(samples=1)
+            saved['median'] = {'pss_kib': row['pss_kib']}
+            report.write_text(json.dumps(saved))
+            (case / 'samples.jsonl').write_text(
+                json.dumps(dict(row, sequence=0, phase='idle')) + '\n' +
+                json.dumps(dict(type='summary', samples=1)))
+        verified = self.run_cli(*self.cases)
+        self.assertEqual((verified.returncode, verified.stderr), (0, ''))
+        self.assertEqual(json.loads(verified.stdout)['idle_median_delta_kib']['pss_kib'], 1)
+        for version, sha in ((1, None), (1, digest('changed')), (True, digest('native_memory.py')),
+                             (2, digest('native_memory.py')), (None, digest('native_memory.py'))):
+            bad = dict(data, idle_memory_version=version, harness_sources=dict(data['harness_sources']))
+            if version is None:
+                del bad['idle_memory_version']
+            if sha is not None:
+                bad['harness_sources'][key] = sha
+            else:
+                del bad['harness_sources'][key]
+            path.write_text(json.dumps(bad))
+            run = self.run_cli(*self.cases)
+            self.assertEqual((run.returncode, run.stdout), (2, ''))
+            self.assertIn('harness_sources', run.stderr)
 
     def test_global_delta_can_hide_a_shift_from_startup_to_settle(self):
         for case, startup, settle in zip(self.cases, (120, 80), (81, 121)):

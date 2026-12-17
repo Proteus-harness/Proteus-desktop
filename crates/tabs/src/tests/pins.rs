@@ -92,13 +92,13 @@ fn closing_an_unfocused_pane_merges_each_pin_group_in_order() {
 #[test]
 fn validation_checks_pins() {
     let mut layout = five();
-    layout.root.pane_mut(PaneId(0)).unwrap().pinned = 6;
+    layout.root_mut().pane_mut(PaneId(0)).unwrap().pinned = 6;
     assert!(layout.validate().is_err());
 
     let mut layout = five();
     layout.open_preview("p", |_| false);
-    layout.root.pane_mut(PaneId(0)).unwrap().pinned = 6;
+    layout.root_mut().pane_mut(PaneId(0)).unwrap().pinned = 6;
     assert!(layout.validate().is_err());
-    layout.root.pane_mut(PaneId(0)).unwrap().pinned = 5;
+    layout.root_mut().pane_mut(PaneId(0)).unwrap().pinned = 5;
     assert!(layout.validate().is_ok());
 }

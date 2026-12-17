@@ -59,7 +59,7 @@ impl DeclarativeView {
                             move |window, cx| {
                                 let _ = this.update(cx, |this, cx| {
                                     this.focus_reset_root(window, cx);
-                                    this.act(action.clone(), value.clone(), cx);
+                                    this.act(action.clone(), value.as_deref().cloned(), cx);
                                 });
                             },
                             cx,
@@ -217,9 +217,9 @@ impl DeclarativeView {
                         .px_1p5(),
                     true,
                     move |menu: PopupMenu, _, _| {
-                        options.iter().fold(menu, |menu, option| {
-                            let (value, action, this) =
-                                (option.value.clone(), action.clone(), this.clone());
+                        options.iter().enumerate().fold(menu, |menu, (index, option)| {
+                            let (options, action, this) =
+                                (Arc::clone(&options), action.clone(), this.clone());
                             menu.item(
                                 crate::ui::selection::menu_option(
                                     option.label.clone(),
@@ -227,7 +227,7 @@ impl DeclarativeView {
                                 )
                                 .on_click(move |_, _, cx| {
                                     let _ = this.update(cx, |this, cx| {
-                                        this.act(action.clone(), Some(value.clone()), cx)
+                                        this.act(action.clone(), Some(options[index].value.clone()), cx)
                                     });
                                 }),
                             )
@@ -253,7 +253,7 @@ impl DeclarativeView {
                     .checked(checked)
                     .small()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let value = serde_json::json!({"checked": !checked, "value": value});
+                        let value = serde_json::json!({"checked": !checked, "value": value.as_deref()});
                         this.act(action.clone(), Some(value), cx)
                     }))
                     .into_any_element()
@@ -546,7 +546,9 @@ impl DeclarativeView {
                         let child_path = format!("{path}.sort({}:{id})", id.len());
                         let child = self.fill(&item.children, &child_path, cx).w_full();
                         let row = crate::ui::reorder::Row::new(id, label, child);
-                        let (view, children) = (cx.weak_entity(), item.children.clone());
+                        // A late drag preview keeps this accepted row, even
+                        // if the extension replaces its tree before the lift.
+                        let (view, children) = (cx.weak_entity(), std::sync::Arc::clone(&item.children));
                         row.preview(move |cx| {
                             view.update(cx, |this, cx| {
                                 this.fill(&children, &child_path, cx)

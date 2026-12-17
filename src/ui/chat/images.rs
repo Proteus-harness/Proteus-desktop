@@ -199,7 +199,7 @@ impl Chat {
         for id in ids {
             let key = Key {
                 connection: api.connection_id(),
-                dir: self.session.dir.clone(),
+                dir: self.session.dir().to_path_buf(),
                 id: id.clone(),
                 edge,
             };

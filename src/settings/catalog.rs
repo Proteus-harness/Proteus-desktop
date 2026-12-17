@@ -471,23 +471,47 @@ pub fn pack_description<'a>(
         .and_then(|export| export.description.as_deref())
 }
 
-/// The single pack that actually displays a known tool. Explicit ownership
-/// wins over declarations; a stale owner remains visible in the residual groups.
-/// Snapshot order breaks ties for tools declared in more than one pack.
-pub fn tool_pack<'a>(
-    snapshot: &'a ConfigBuilderSnapshot,
-    name: &str,
-) -> Option<(&'a ConfigBuilderPlugin, &'a ConfigBuilderToolPack)> {
-    let tool = find_tool(snapshot, name)?;
-    snapshot.plugins.iter().find_map(|plugin| {
-        plugin.tool_packs.iter().find_map(|pack| {
-            let owner_matches = tool
-                .owner
-                .as_ref()
-                .is_none_or(|owner| owner.component_id == plugin.id && owner.module_id == pack.id);
-            (owner_matches && pack.tools.iter().any(|tool| tool == name)).then_some((plugin, pack))
-        })
-    })
+type ToolPack<'a> = (&'a ConfigBuilderPlugin, &'a ConfigBuilderToolPack);
+
+/// A borrowed index for one Tools page render. Explicit ownership wins over
+/// declarations. Snapshot order breaks ties; stale owners stay in the residual list.
+pub struct ToolPlacement<'a>(
+    std::collections::HashMap<&'a str, (&'a ConfigBuilderTool, Option<ToolPack<'a>>)>,
+);
+
+impl<'a> ToolPlacement<'a> {
+    pub fn new(snapshot: &'a ConfigBuilderSnapshot) -> Self {
+        let mut entries = std::collections::HashMap::new();
+        if snapshot.plugins.iter().all(|plugin| plugin.tool_packs.is_empty()) {
+            return Self(entries);
+        }
+        entries.reserve(snapshot.tools.len());
+        for tool in &snapshot.tools {
+            entries.entry(tool.name.as_str()).or_insert((tool, None));
+        }
+        for plugin in &snapshot.plugins {
+            for pack in &plugin.tool_packs {
+                for name in &pack.tools {
+                    if let Some((tool, placed @ None)) = entries.get_mut(name.as_str())
+                        && tool.owner.as_ref().is_none_or(|owner| {
+                            owner.component_id == plugin.id && owner.module_id == pack.id
+                        })
+                    {
+                        *placed = Some((plugin, pack));
+                    }
+                }
+            }
+        }
+        Self(entries)
+    }
+
+    pub fn get(&self, name: &str) -> Option<(&'a ConfigBuilderTool, Option<ToolPack<'a>>)> {
+        self.0.get(name).copied()
+    }
+
+    pub fn pack(&self, name: &str) -> Option<ToolPack<'a>> {
+        self.get(name).and_then(|(_, pack)| pack)
+    }
 }
 
 /// Every term in a normalized query must occur in some visible field.

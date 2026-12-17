@@ -251,11 +251,11 @@ mod tests {
                 fraction: 0.
             }))
         );
-        history.loading = true;
+        history.begin_request(super::super::HistoryRead::Live).unwrap();
         assert!(history.request_pending());
         assert!(history.cancel_seek());
         assert!(history.context_seek.is_none());
-        assert!(!history.loading);
+        assert!(!history.loading());
         assert!(!history.cancel_seek());
         history.context_seek = Some(ContextSeek::new(ScrollTarget {
             row: 351,
@@ -340,7 +340,7 @@ mod tests {
         );
         chat.read_with(&app, |chat, _| {
             assert!(chat.history.context_seek.is_none());
-            assert!(!chat.history.loading);
+            assert!(!chat.history.loading());
         });
     }
 }

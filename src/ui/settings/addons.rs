@@ -4,7 +4,7 @@
 use crate::ui::kit::ButtonLabel as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use proteus_contracts::app_protocol::addons::AppAddonsSnapshot;
+use crate::settings::addons::LiveAddons;
 
 use super::SettingsView;
 use super::widgets::card;
@@ -15,11 +15,11 @@ pub(super) enum AddonsState {
     /// Holds the pending request, so a newer one drops it, and the snapshot
     /// it replaces, so the pages stay in place while it runs.
     Loading {
-        previous: Option<Box<AppAddonsSnapshot>>,
+        previous: Option<Box<LiveAddons>>,
         _request: Task<()>,
     },
     Failed(SharedString),
-    Ready(Box<AppAddonsSnapshot>),
+    Ready(Box<LiveAddons>),
 }
 
 impl SettingsView {
@@ -36,7 +36,7 @@ impl SettingsView {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.addons(&dir) })
+                .spawn(async move { api.addons(&dir).map(LiveAddons::from) })
                 .await;
             this.update(cx, |this, cx| {
                 this.addons = match result {
@@ -53,7 +53,7 @@ impl SettingsView {
         };
     }
 
-    pub(super) fn addons(&self) -> Option<&AppAddonsSnapshot> {
+    pub(super) fn addons(&self) -> Option<&LiveAddons> {
         match &self.addons {
             AddonsState::Ready(snapshot)
             | AddonsState::Loading {

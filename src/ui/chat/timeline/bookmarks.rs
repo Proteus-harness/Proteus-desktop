@@ -103,7 +103,7 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
     // before moving the viewport if the server can no longer certify that
     // position from its known prefix.
     let key = chat.session.key.clone();
-    let dir = chat.session.dir.clone();
+    let dir = chat.session.dir().to_path_buf();
     let revision = cursor.revision.clone();
     let connection = api.connection_id();
     let requested = AppTranscriptCursor {

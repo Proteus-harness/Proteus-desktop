@@ -372,6 +372,27 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Restored 0', result.stdout)
 
+    def test_relocate_only_rechecks_toml_when_spelling_or_semantics_can_change(self):
+        relocate = migration_helpers()['relocate']
+        roots = [('/old', '/new')]
+        plain = b'schema_version = 1\n[profiles.code]\noptions = ["local", "/older/file"]\n'
+        with patch.object(tomllib, 'loads', wraps=tomllib.loads) as parse:
+            self.assertIs(relocate(plain, '.toml', roots), plain)
+        self.assertEqual([call.args[0] for call in parse.call_args_list], [plain.decode()])
+
+        old = b'label = ["/old/path", "/outside"]\n'
+        moved = old.replace(b'/old/path', b'/new/path')
+        with patch.object(tomllib, 'loads', wraps=tomllib.loads) as parse:
+            self.assertEqual(relocate(old, '.toml', roots), moved)
+        self.assertEqual([call.args[0] for call in parse.call_args_list],
+                         [old.decode(), moved.decode()])
+
+        with self.assertRaisesRegex(ValueError, 'Cannot safely relocate this TOML representation'):
+            relocate(b'values = [{check = nan}]\n', '.toml', roots)
+        with self.assertRaises(tomllib.TOMLDecodeError):
+            # Rewriting the TOML literals is already invalid before semantic comparison.
+            relocate(b'"/old/key" = 1\n"/new/key" = 2\n', '.toml', roots)
+
     def test_conflicting_relocated_json_keys_abort_before_writing_any_settings(self):
         old = str(self.source / 'project')
         new = str(self.target / 'project')
@@ -519,7 +540,8 @@ class SettingsMigrationTests(unittest.TestCase):
 
     def test_export_preferences_removes_window_state_and_preserves_portable_json(self):
         self.preference.write_text(
-            '{"label":"старое","tabs":{"session":"inert"},"label":"Кириллица 🦋","pin":true}',
+            '{"label":"старое","tabs":{"session":"inert"},"pinned_projects":["/sample/project"],'
+            '"label":"Кириллица 🦋","pin":true}',
             encoding='utf-8',
         )
         result = self.run_script('export')
@@ -569,6 +591,7 @@ class SettingsMigrationTests(unittest.TestCase):
             'tabs': {'active': 'codex:local', 'roots': {'codex:local': {}}},
             'tabs_workspace': {'workspace': workspace, 'profile': None},
             'sessions': {'codex:local': {'title': 'Мой чат', 'pinned': True}},
+            'pinned_projects': [workspace],
             'recent': [workspace],
         }
         original = json.dumps({'visual_configs': {}, **state}).encode()
@@ -585,6 +608,17 @@ class SettingsMigrationTests(unittest.TestCase):
         repeat = self.run_script('restore', home=self.target)
         self.assertEqual(repeat.returncode, 0, repeat.stderr)
         self.assertIn('Restored 0', repeat.stdout)
+
+    def test_old_archive_cannot_supply_local_project_pins(self):
+        relocate = migration_helpers()['relocate']
+        destination = self.root / 'preferences.json'
+        data = b'{"pinned_projects":["/old/project"],"show_frame_meter":true}'
+        for local in (None, {}, {'pinned_projects': []}, {'pinned_projects': ['/old/local']}):
+            with self.subTest(local=local):
+                if local is not None:
+                    destination.write_text(json.dumps(local))
+                restored = relocate(data, '.json', [('/old', '/new')], preferences_at=destination)
+                self.assertEqual(json.loads(restored), {'show_frame_meter': True, **(local or {})})
 
     def test_invalid_local_preferences_abort_before_any_restore(self):
         self.assertEqual(self.run_script('export').returncode, 0)
@@ -785,6 +819,52 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             with tarfile.open(explicit) as archive:
                 self.assertEqual(archive.extractfile('files/agent/configs/config.toml').read(), b'model = "external"\n')
+
+    def test_restore_reads_tar_members_in_order_without_requiring_an_index(self):
+        import hashlib
+
+        read = migration_helpers()['read_archive']
+        long_path = 'files/agent/configs/' + 'portable-ü' * 14 + '.txt'
+        files = {long_path: b'portable settings', 'files/desktop/desktop/empty': b''}
+        manifest = {'schema': 1, 'roots': {'agent': '/source/agent', 'desktop': '/source/desktop'},
+                    'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+        with tarfile.open(self.archive, 'w:gz', format=tarfile.PAX_FORMAT) as archive:
+            for name, data in [*files.items(), ('manifest.json', json.dumps(manifest).encode())]:
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        with patch.object(tarfile, 'open', wraps=tarfile.open) as open_tar:
+            actual, restored = read(self.archive)
+        self.assertEqual(actual, manifest)
+        self.assertEqual(list(restored.items()), list(files.items()))
+        capability = {'stream': True} if sys.version_info >= (3, 13) else {}
+        open_tar.assert_called_once_with(self.archive, 'r:gz', **capability)
+
+    def test_restore_rejects_distinct_members_with_one_destination(self):
+        source_agent = self.root / 'source-agent'
+        source_desktop = self.root / 'source-desktop'
+        for path, label in ((source_agent / 'configs/appearance.json', 'agent'),
+                            (source_desktop / 'desktop/configs/appearance.json', 'desktop')):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'value': label}))
+        exported = self.run_script('export', self.archive, self.source,
+                                   '--agent-config', str(source_agent),
+                                   '--desktop-config', str(source_desktop))
+        self.assertEqual(exported.returncode, 0, exported.stderr)
+        shared = self.target / 'shared'
+        (shared / 'branch').mkdir(parents=True)
+        installed = shared / 'desktop/configs/appearance.json'
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(b'{"value": "preserved local settings"}')
+        for agent in (shared / 'desktop', shared / 'branch/../desktop'):
+            for mode in ((), ('--dry-run',)):
+                restored = self.run_script('restore', self.archive, self.target,
+                                           '--agent-config', str(agent),
+                                           '--desktop-config', str(shared), *mode)
+                self.assertNotEqual(restored.returncode, 0)
+                self.assertIn('Multiple settings files resolve to the same destination', restored.stderr)
+                self.assertEqual(installed.read_bytes(), b'{"value": "preserved local settings"}')
+                self.assertFalse((self.target / '.local/state').exists())
 
     def test_archive_paths_and_links_are_rejected_before_writing(self):
         for name, link in [('../outside', False), ('/tmp/outside', False), ('files/agent/configs/link', True)]:

@@ -1,11 +1,15 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui_kit::SharedString;
 use proteus_client_common::pending::PendingCursor;
-use proteus_client_common::sync::SessionCursor;
+use proteus_client_common::sync::{PreviousSnapshot, SessionCursor};
 use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::{
-    AppExecutionState, AppPendingRequests, AppRun, AppRunStatus, AppServerEvent, AppSessionSnapshot,
+    AppExecutionState, AppPendingRequests, AppRun, AppRunStatus, AppServerEvent,
+    AppSessionSnapshot, AppTranscriptCursor, AppTranscriptMessage,
 };
 use proteus_contracts::contracts::UserInputRequest;
 use proteus_contracts::domain::{Event, EventEnvelope, SessionId, ThreadId};
@@ -16,7 +20,6 @@ use crate::transcript::{Change, TextRun, TextRunOutcome, Transcript};
 
 /// What the client knows about one open session.
 pub(in crate::ui) struct Session {
-    pub dir: PathBuf,
     pub key: proteus_tabs::ChatKey,
     pub(super) external: Option<super::codex::RunState>,
     pub(super) cursor: SessionCursor,
@@ -33,7 +36,6 @@ pub(in crate::ui) struct Session {
     pub context: Option<ContextUsage>,
     pub(super) generation: super::generation_metrics::Meter,
     pub(super) root_thread: Option<ThreadId>,
-    snapshot_identity: Option<(SessionId, String)>,
     pub(super) feedback: super::feedback::Feedback,
 }
 
@@ -65,13 +67,22 @@ impl Session {
 
     /// Durable session identity, independent of stream/reconnect generations.
     pub(super) fn durable_id(&self) -> Option<SessionId> {
-        self.snapshot_identity.as_ref().map(|(id, _)| *id)
+        self.cursor.session_id()
+    }
+
+    /// A Codex session uses no Core path. Keep the old empty-path projection
+    /// for shared display comparisons; driver routing is still explicit.
+    pub(in crate::ui) fn dir(&self) -> &Path {
+        self.key.proteus_dir().unwrap_or_else(|| Path::new(""))
     }
 
     pub(super) fn new(dir: PathBuf) -> Self {
+        Self::from_key(proteus_tabs::ChatKey::Proteus(dir))
+    }
+
+    pub(super) fn from_key(key: proteus_tabs::ChatKey) -> Self {
         Self {
-            key: proteus_tabs::ChatKey::Proteus(dir.clone()),
-            dir,
+            key,
             external: None,
             cursor: SessionCursor::default(),
             pending_cursor: PendingCursor::default(),
@@ -85,7 +96,6 @@ impl Session {
             context: None,
             generation: Default::default(),
             root_thread: None,
-            snapshot_identity: None,
             feedback: super::feedback::Feedback::default(),
         }
     }
@@ -171,9 +181,9 @@ impl Session {
     pub(super) fn snapshot_settled_run<'a>(
         &self,
         snapshot: &'a AppSessionSnapshot,
+        previous: PreviousSnapshot,
     ) -> Option<&'a AppRun> {
-        let (session_id, stream_id) = self.snapshot_identity.as_ref()?;
-        if *session_id != snapshot.session_id || stream_id != &snapshot.stream_id {
+        if !previous.same_stream {
             return None;
         }
         self.settled_run(&snapshot.execution)
@@ -197,8 +207,30 @@ impl Session {
     pub(super) fn apply_snapshot(
         &mut self,
         snapshot: AppSessionSnapshot,
+        previous: PreviousSnapshot,
         history: &mut History,
     ) -> (Change, Vec<Change>) {
+        let (messages, cursor) = self.restore_snapshot(snapshot, previous);
+        history.apply(&mut self.transcript, messages, cursor)
+    }
+
+    /// A phone receives replacement states and never operates the native page window.
+    /// Keep only whether the restored tail has an earlier prefix.
+    pub(super) fn apply_tail_snapshot(
+        &mut self,
+        snapshot: AppSessionSnapshot,
+        previous: PreviousSnapshot,
+    ) -> bool {
+        let (messages, cursor) = self.restore_snapshot(snapshot, previous);
+        self.transcript.replace_snapshot(messages);
+        cursor.is_some_and(|cursor| cursor.before > 0)
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        snapshot: AppSessionSnapshot,
+        previous: PreviousSnapshot,
+    ) -> (Vec<AppTranscriptMessage>, Option<AppTranscriptCursor>) {
         self.feedback.snapshot(
             &snapshot.execution,
             || {
@@ -216,22 +248,18 @@ impl Session {
                     .any(|entry| entry.message_id == Some(id))
             },
         );
-        if self.durable_id() != Some(snapshot.session_id) {
+        if !previous.same_session {
             self.generation.reset_session();
         } else if self.root_thread != snapshot.root_thread_id
             || snapshot.execution.active.is_none()
-            || self
-                .snapshot_identity
-                .as_ref()
-                .is_some_and(|(_, stream)| *stream != snapshot.stream_id)
+            || !previous.same_stream
         {
             self.generation.finish();
         }
-        self.snapshot_identity = Some((snapshot.session_id, snapshot.stream_id));
         self.execution = snapshot.execution;
         self.root_thread = snapshot.root_thread_id;
         self.transcript.set_root_thread(snapshot.root_thread_id);
-        history.apply(&mut self.transcript, snapshot.transcript, snapshot.history)
+        (snapshot.transcript, snapshot.history)
     }
 
     /// Every original event retains its cursor gate and feedback transition.

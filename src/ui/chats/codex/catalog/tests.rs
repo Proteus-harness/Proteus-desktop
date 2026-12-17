@@ -109,7 +109,7 @@ fn a_delete_or_newer_refresh_rejects_both_rows_and_failures_from_the_old_request
                     );
                     assert!(ws.sessions.is_empty());
                     assert!(ws.codex_catalogs[&project].failure.is_none());
-                    assert!(ws.notice.is_none());
+                    assert!(ws.space_views.notice.is_none());
                 });
             });
         }

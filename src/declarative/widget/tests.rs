@@ -185,7 +185,7 @@ fn setting_reset_has_a_closed_bounded_action_descriptor() {
         panic!("missing reset")
     };
     assert_eq!(reset.action, "reset-radius");
-    assert_eq!(reset.value, Some(json!({"radius":8})));
+    assert_eq!(reset.value.as_deref(), Some(&json!({"radius":8})));
     for invalid in [
         json!({"action":""}),
         json!({"action":" \n"}),
@@ -673,12 +673,50 @@ fn sortable_owns_stable_ids_and_validates_all_nested_controls() {
 }
 
 #[test]
+fn sortable_preview_keeps_the_accepted_children_after_replacement() {
+    let tree = |label: &str| {
+        parse(json!({
+            "type":"sortable", "id":"order", "action":"move",
+            "items":[{"id":"first", "label":"First", "children":[
+                {"type":"stack", "children":[{"type":"text", "text":label}]}
+            ]}],
+        }))
+        .unwrap()
+    };
+    let Node::Sortable { items, .. } = tree("old") else {
+        panic!("sortable fixture");
+    };
+    let old = Arc::downgrade(&items[0].children);
+    let snapshot = Arc::clone(&items[0].children);
+    assert!(Arc::ptr_eq(&snapshot, &items[0].children));
+    let preview = move || {
+        let mut visible = String::new();
+        snapshot[0].visit(&mut |node| {
+            if let Node::Text { text, .. } = node {
+                visible.push_str(text);
+            }
+        });
+        visible
+    };
+    drop(items);
+    let Node::Sortable { items, .. } = tree("new") else {
+        panic!("replacement sortable fixture");
+    };
+    assert_eq!(items[0].id, "first");
+    assert!(!Arc::ptr_eq(&old.upgrade().unwrap(), &items[0].children));
+    assert_eq!(preview(), "old");
+    assert_eq!(preview(), "old");
+    drop(preview);
+    assert!(old.upgrade().is_none());
+}
+
+#[test]
 fn sortable_cannot_bypass_tree_size_or_depth_limits() {
     let items = (0..MAX_NODES)
         .map(|id| SortableItem {
             id: id.to_string(),
             label: "x".into(),
-            children: vec![],
+            children: Arc::default(),
         })
         .collect();
     assert!(
@@ -704,7 +742,7 @@ fn sortable_cannot_bypass_tree_size_or_depth_limits() {
             items: vec![SortableItem {
                 id: "item".into(),
                 label: "Item".into(),
-                children: vec![node],
+                children: vec![node].into(),
             }],
         };
     }

@@ -39,56 +39,50 @@ impl ActivityId {
 
 #[derive(Default)]
 pub(super) struct DockState {
-    live: Vec<ActivityId>,
+    // The last rendered pending requests decide which arrivals open automatically.
+    pending: Vec<ActivityId>,
     selected: Option<ActivityId>,
 }
 
 impl DockState {
-    fn sync_rendered<'a>(&mut self, rendered: impl Iterator<Item = &'a ActivityId> + Clone) {
-        // A stale selection still needs the normal fallback, even when the
-        // rendered list has not changed.
-        if self.live.iter().eq(rendered.clone())
-            && self
-                .selected
-                .as_ref()
-                .is_none_or(|id| self.live.contains(id))
-        {
-            return;
-        }
-        self.sync(rendered.cloned().collect());
-    }
-
     /// An arriving request opens without replacing the answer being edited.
-    /// Explicitly collapsing an existing request remains retained.
-    fn sync(&mut self, live: Vec<ActivityId>) {
-        let selected_live = self.selected.as_ref().filter(|id| live.contains(id));
-        // Nothing can displace a still-open request.
+    /// Extensions only need current visibility, not a retained second list of their contributions.
+    fn sync_rendered<'a>(
+        &mut self,
+        rendered: impl Iterator<Item = &'a ActivityId> + Clone,
+    ) -> bool {
+        let present = rendered.clone().next().is_some();
+        let pending = rendered.clone().filter(|id| id.pending());
+        let changed = !self.pending.iter().eq(pending.clone());
+        let selected_live = self
+            .selected
+            .as_ref()
+            .filter(|id| rendered.clone().any(|rendered| rendered == *id));
         if !selected_live.is_some_and(ActivityId::pending) {
-            let fresh = live
-                .iter()
-                .find(|id| id.pending() && !self.live.contains(id));
+            let fresh = changed
+                .then(|| pending.clone().find(|id| !self.pending.contains(id)))
+                .flatten();
             if let Some(fresh) = fresh {
                 self.selected = Some(fresh.clone());
             } else if selected_live.is_none() && self.selected.is_some() {
-                self.selected = live.iter().find(|id| id.pending()).cloned();
+                self.selected = pending.clone().next().cloned();
             }
         }
-        self.live = live;
+        if changed {
+            self.pending = pending.cloned().collect();
+        }
+        present
     }
 
     pub fn selected(&self) -> Option<&ActivityId> {
         self.selected.as_ref()
     }
 
-    fn present(&self, extras_start: bool, extras_end: bool) -> bool {
-        !self.live.is_empty() || extras_start || extras_end
-    }
-
     pub fn pending_target(&self) -> Option<ActivityId> {
         self.selected
             .as_ref()
             .filter(|id| id.pending())
-            .or_else(|| self.live.iter().find(|id| id.pending()))
+            .or_else(|| self.pending.first())
             .cloned()
     }
 
@@ -99,6 +93,10 @@ impl DockState {
         }
         previous
     }
+}
+
+fn dock_present(has_activity: bool, extras_start: bool, extras_end: bool) -> bool {
+    has_activity || extras_start || extras_end
 }
 
 struct Activity {
@@ -201,7 +199,8 @@ impl Chat {
                 contribution.clear_details();
             }
         }
-        self.activity_dock
+        let has_activity = self
+            .activity_dock
             .sync_rendered(activities.iter().map(|item| &item.id));
         self.animate_dock_change(old, cx);
         // Auto-open is decided after Chat's normal animation driver.
@@ -296,7 +295,7 @@ impl Chat {
         }
         let start = self.composer_extra(ComposerSlot::Start, cx);
         let end = self.composer_extra(ComposerSlot::End, cx);
-        if !self.activity_dock.present(start.is_some(), end.is_some()) {
+        if !dock_present(has_activity, start.is_some(), end.is_some()) {
             return None;
         }
         // Keep the strip's own geometry independent of selection. The
@@ -374,7 +373,11 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActivityId, DockState};
+    use super::{ActivityId, DockState, dock_present};
+    fn sync(state: &mut DockState, ids: Vec<ActivityId>) -> bool {
+        state.sync_rendered(ids.iter())
+    }
+
     fn approval(id: &str) -> ActivityId {
         ActivityId::Approval(id.into())
     }
@@ -388,90 +391,121 @@ mod tests {
     #[::core::prelude::v1::test]
     fn pending_arrival_selection_and_completion_preserve_the_answer_being_edited() {
         let mut state = DockState::default();
-        state.sync(vec![extension("contribution")]);
+        sync(&mut state, vec![extension("contribution")]);
         assert_eq!(state.selected(), None);
         state.toggle(&extension("contribution"));
-        state.sync(vec![
-            approval("a"),
-            question("q"),
-            extension("contribution"),
-        ]);
+        sync(
+            &mut state,
+            vec![approval("a"), question("q"), extension("contribution")],
+        );
         assert_eq!(state.selected(), Some(&approval("a")));
         state.toggle(&question("q"));
-        state.sync(vec![
-            approval("a"),
-            approval("b"),
-            question("q"),
-            extension("contribution"),
-        ]);
+        sync(
+            &mut state,
+            vec![
+                approval("a"),
+                approval("b"),
+                question("q"),
+                extension("contribution"),
+            ],
+        );
         assert_eq!(state.selected(), Some(&question("q")));
-        state.sync(vec![approval("b"), extension("contribution")]);
+        sync(&mut state, vec![approval("b"), extension("contribution")]);
         assert_eq!(state.selected(), Some(&approval("b")));
-        state.sync(vec![extension("contribution")]);
+        sync(&mut state, vec![extension("contribution")]);
         assert_eq!(state.selected(), None);
     }
 
     #[::core::prelude::v1::test]
     fn folded_requests_stay_folded_but_keyboard_target_keeps_stable_identity() {
         let mut state = DockState::default();
-        state.sync(vec![approval("a"), approval("b")]);
+        sync(&mut state, vec![approval("a"), approval("b")]);
         state.toggle(&approval("b"));
         assert_eq!(state.pending_target(), Some(approval("b")));
         state.toggle(&approval("b"));
-        state.sync(vec![approval("a"), approval("b")]);
+        sync(&mut state, vec![approval("a"), approval("b")]);
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), Some(approval("a")));
-        state.sync(vec![approval("b"), approval("c")]);
+        sync(&mut state, vec![approval("b"), approval("c")]);
         assert_eq!(state.selected(), Some(&approval("c")));
     }
 
     #[::core::prelude::v1::test]
     fn extension_arrival_and_disable_never_replace_a_pending_answer() {
         let mut state = DockState::default();
-        state.sync(vec![question("editing")]);
-        state.sync(vec![
-            question("editing"),
-            extension("one"),
-            extension("two"),
-        ]);
+        sync(&mut state, vec![question("editing")]);
+        sync(
+            &mut state,
+            vec![question("editing"), extension("one"), extension("two")],
+        );
         assert_eq!(state.selected(), Some(&question("editing")));
         assert_eq!(state.pending_target(), Some(question("editing")));
-        state.sync(vec![question("editing"), extension("two")]);
+        sync(&mut state, vec![question("editing"), extension("two")]);
         assert_eq!(state.selected(), Some(&question("editing")));
         state.toggle(&extension("two"));
         assert_eq!(state.pending_target(), Some(question("editing")));
-        state.sync(vec![question("editing")]);
+        sync(&mut state, vec![question("editing")]);
         assert_eq!(state.selected(), Some(&question("editing")));
     }
 
     #[::core::prelude::v1::test]
     fn disappearing_extension_does_not_open_another_extension_or_become_a_keyboard_target() {
         let mut state = DockState::default();
-        state.sync(vec![extension("one"), extension("two")]);
+        sync(&mut state, vec![extension("one"), extension("two")]);
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), None);
         state.toggle(&extension("one"));
-        state.sync(vec![extension("two")]);
+        sync(&mut state, vec![extension("two")]);
         assert_eq!(state.selected(), None);
         assert_eq!(state.pending_target(), None);
-        state.sync(vec![extension("two"), approval("new")]);
+        sync(&mut state, vec![extension("two"), approval("new")]);
         assert_eq!(state.selected(), Some(&approval("new")));
     }
 
     #[::core::prelude::v1::test]
     fn hiding_the_last_contribution_removes_an_empty_dock_but_keeps_host_widgets() {
         let mut state = DockState::default();
-        assert!(!state.present(false, false));
-        state.sync(vec![extension("contribution")]);
-        assert!(state.present(false, false));
+        let empty = sync(&mut state, Vec::new());
+        assert!(!dock_present(empty, false, false));
+        let extension_only = sync(&mut state, vec![extension("contribution")]);
+        assert!(dock_present(extension_only, false, false));
+        assert!(state.pending.is_empty());
         state.toggle(&extension("contribution"));
-        state.sync(Vec::new());
+        let empty = sync(&mut state, Vec::new());
         assert_eq!(state.selected(), None);
-        assert!(!state.present(false, false));
-        assert!(state.present(true, false));
-        assert!(state.present(false, true));
-        state.sync(vec![approval("pending")]);
-        assert!(state.present(false, false));
+        assert!(!dock_present(empty, false, false));
+        assert!(dock_present(empty, true, false));
+        assert!(dock_present(empty, false, true));
+        let pending_only = sync(&mut state, vec![approval("pending")]);
+        assert!(dock_present(pending_only, false, false));
+    }
+
+    #[::core::prelude::v1::test]
+    fn extension_only_churn_preserves_pending_order_without_rebuilding_its_snapshot() {
+        let mut state = DockState::default();
+        sync(
+            &mut state,
+            vec![extension("older"), question("q"), approval("a")],
+        );
+        state.toggle(&question("q"));
+        let storage = state.pending.as_ptr();
+        sync(
+            &mut state,
+            vec![question("q"), extension("newer"), approval("a")],
+        );
+        assert!(state.selected().is_none());
+        assert_eq!(state.pending_target(), Some(question("q")));
+        assert_eq!(storage, state.pending.as_ptr());
+        sync(
+            &mut state,
+            vec![
+                extension("newer"),
+                question("q"),
+                approval("a"),
+                question("b"),
+            ],
+        );
+        assert_eq!(state.selected(), Some(&question("b")));
     }
 
     #[::core::prelude::v1::test]

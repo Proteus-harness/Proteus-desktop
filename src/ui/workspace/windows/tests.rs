@@ -181,7 +181,7 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
                     workspace
                         .spaces
                         .set_active(Some(&owner), original_layout.clone());
-                    workspace.documents.insert(
+                    workspace.space_views.documents.insert(
                         id.clone(),
                         SurfaceView {
                             view: subject.into(),
@@ -193,7 +193,7 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
                             }),
                         },
                     );
-                    workspace.documents.insert(
+                    workspace.space_views.documents.insert(
                         sibling.clone(),
                         SurfaceView {
                             view: sibling_view.into(),
@@ -202,7 +202,7 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
                         },
                     );
                     workspace
-                        .document_titles
+                        .space_views.titles
                         .insert(id.clone(), caption.clone());
                     workspace
                         .windows
@@ -232,12 +232,12 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         {
             let source = source.read(cx);
             assert_eq!(source.layout, original_layout);
-            assert_eq!(source.documents[&id].view.entity_id(), identity);
+            assert_eq!(source.space_views.documents[&id].view.entity_id(), identity);
             assert_eq!(
-                source.documents[&sibling].view.entity_id(),
+                source.space_views.documents[&sibling].view.entity_id(),
                 sibling_identity
             );
-            assert_eq!(source.document_titles[&id], caption);
+            assert_eq!(source.space_views.titles[&id], caption);
             assert!(Rc::ptr_eq(&source.windows.0, &group.0));
         }
         assert_eq!(cx.windows().len(), windows_before);
@@ -251,7 +251,7 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
             source.update(cx, |workspace, cx| {
                 workspace.detach_tab(&id, window, cx);
                 workspace.detach_tab(&id, window, cx);
-                assert_eq!(workspace.documents[&id].view.entity_id(), identity);
+                assert_eq!(workspace.space_views.documents[&id].view.entity_id(), identity);
             });
         })
         .unwrap();
@@ -267,10 +267,10 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         let destination_id = destination.entity_id();
         let destination = destination.read(cx);
         assert!(!source.layout.contains(&id));
-        assert!(!source.documents.contains_key(&id));
-        assert!(!source.document_titles.contains_key(&id));
+        assert!(!source.space_views.documents.contains_key(&id));
+        assert!(!source.space_views.titles.contains_key(&id));
         assert_eq!(
-            source.documents[&sibling].view.entity_id(),
+            source.space_views.documents[&sibling].view.entity_id(),
             sibling_identity
         );
         assert!(source.layout.contains(&sibling));
@@ -281,8 +281,8 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
 
         assert!(Rc::ptr_eq(&destination.windows.0, &group.0));
         assert_eq!(destination.spaces.active_root(), Some(owner.as_str()));
-        assert_eq!(destination.documents[&id].view.entity_id(), identity);
-        assert_eq!(destination.document_titles[&id], caption);
+        assert_eq!(destination.space_views.documents[&id].view.entity_id(), identity);
+        assert_eq!(destination.space_views.titles[&id], caption);
         assert_eq!(
             destination.test_tab_title(&id, cx).as_ref(),
             "Чат субагента"

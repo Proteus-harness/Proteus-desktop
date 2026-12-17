@@ -23,7 +23,7 @@ fn sized(sizes: [Size; 2]) -> TabLayout {
     layout.open(A, |_| true);
     layout.open(B, |_| true);
     layout.split(B, PaneId(0), Edge::Right);
-    let Node::Split(split) = &mut layout.root else {
+    let Node::Split(split) = layout.root_mut() else {
         unreachable!()
     };
     for (child, size) in split.children.iter_mut().zip(sizes) {
@@ -105,7 +105,7 @@ fn normalizing_keeps_splits_resizable() {
     let mut layout = sized([Size::Fixed(264.), Size::Weight(1.)]);
     layout.open("files:x", |_| true);
     layout.split("files:x", PaneId(1), Edge::Right);
-    let Node::Split(split) = &mut layout.root else {
+    let Node::Split(split) = layout.root_mut() else {
         unreachable!()
     };
     split.children[2].size = Size::Fixed(300.);
@@ -123,7 +123,7 @@ fn normalizing_keeps_splits_resizable() {
     layout.split(c, PaneId(0), Edge::Bottom);
     layout.open(d, |_| false);
     layout.split(d, PaneId(2), Edge::Right);
-    let Node::Split(split) = &mut layout.root else {
+    let Node::Split(split) = layout.root_mut() else {
         unreachable!()
     };
     split.children[0].size = Size::Fixed(264.);
@@ -139,7 +139,7 @@ fn normalizing_keeps_splits_resizable() {
 fn validation_checks_sizes() {
     let broken = |size: [Size; 2]| {
         let mut layout = with_fixed();
-        let Node::Split(split) = &mut layout.root else {
+        let Node::Split(split) = layout.root_mut() else {
             unreachable!()
         };
         split.children[0].size = size[0];

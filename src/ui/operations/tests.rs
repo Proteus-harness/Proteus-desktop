@@ -81,7 +81,7 @@ fn closing_the_document_keeps_the_request_and_reopening_can_read_the_result() {
         let view = workspace.update(cx, |workspace, cx| {
             workspace.test_set_core(Api::new(&origin, "standalone-fixture"));
             workspace.open_operations(window, cx);
-            workspace.documents[TAB]
+            workspace.space_views.documents[TAB]
                 .view
                 .clone()
                 .downcast::<Operations>()
@@ -96,7 +96,7 @@ fn closing_the_document_keeps_the_request_and_reopening_can_read_the_result() {
         });
         workspace.update(cx, |workspace, cx| {
             workspace.close_tab(TAB, window, cx);
-            assert!(!workspace.documents.contains_key(TAB));
+            assert!(!workspace.space_views.documents.contains_key(TAB));
             assert!(!workspace.layout.contains(TAB));
             assert!(workspace.chats.is_empty());
         });
@@ -118,7 +118,7 @@ fn closing_the_document_keeps_the_request_and_reopening_can_read_the_result() {
     window.update(|window, cx| {
         let view = workspace.update(cx, |workspace, cx| {
             workspace.open_operations(window, cx);
-            workspace.documents[TAB]
+            workspace.space_views.documents[TAB]
                 .view
                 .clone()
                 .downcast::<Operations>()

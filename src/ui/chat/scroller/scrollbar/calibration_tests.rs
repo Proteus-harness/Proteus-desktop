@@ -89,11 +89,7 @@ fn an_ordinary_clipped_row_keeps_wheel_and_drag_uniform_after_the_first_window_r
         let before = bar.list.logical_scroll_top();
         let pixel = physical();
         let phi = track_fraction(&bar);
-        let model = (
-            bar.geometry.borrow().facts_revision(),
-            bar.unit(),
-            bar.max_offset(),
-        );
+        let model = (bar.geometry.borrow().facts_revision(), bar.max_offset());
         bar.list.scroll_by(px(8.));
         paint(cx, px(856.));
         assert!((physical() - pixel - px(8.)).abs() < px(0.1));
@@ -104,7 +100,7 @@ fn an_ordinary_clipped_row_keeps_wheel_and_drag_uniform_after_the_first_window_r
             (motion - px(8.)).abs() < px(0.25),
             "current height facts must map wheel pixels uniformly: {motion:?}"
         );
-        if model == (geometry.facts_revision(), bar.unit(), bar.max_offset()) {
+        if model == (geometry.facts_revision(), bar.max_offset()) {
             assert!(
                 track_fraction(&bar) > phi,
                 "unchanged facts cannot reverse downward thumb movement"
@@ -290,10 +286,13 @@ fn a_lone_clipped_reply_keeps_its_real_height_without_biasing_unknown_rows() {
         extent >= px(50_000.),
         "the known long reply must remain fully scrollable"
     );
-    assert!(
-        bar.unit() <= bar.list.viewport_bounds().size.height,
+    let geometry = bar.geometry.borrow();
+    assert_eq!(
+        geometry.estimated_position(2, px(0.)) - geometry.estimated_position(1, px(0.)),
+        UNKNOWN_ROW_HEIGHT,
         "a censored lone reply must not become the unknown-row mean"
     );
+    drop(geometry);
     bar.begin_browsing();
     let mut previous = -bar.offset().y;
     for _ in 0..3 {
@@ -325,11 +324,6 @@ fn a_censored_viewport_preserves_known_rows_without_recalibrating_the_prior() {
     bar.list.scroll_to_end();
     paint();
     assert_eq!(bar.list.logical_scroll_top().item_ix, 6);
-    assert_eq!(
-        bar.unit(),
-        UNKNOWN_ROW_HEIGHT,
-        "ordinary measurements replace their own rows without changing the unknown-row prior"
-    );
     assert_eq!(
         bar.content_size().height,
         px(50_420.),

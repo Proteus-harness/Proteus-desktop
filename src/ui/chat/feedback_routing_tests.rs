@@ -1,6 +1,6 @@
 use super::*;
 use proteus_contracts::app_protocol::{
-    AppRun, AppRunStatus, AppTranscriptMessage, AppTranscriptTool,
+    AppRun, AppRunStatus, AppServerEvent, AppTranscriptMessage, AppTranscriptTool,
 };
 use proteus_contracts::domain::{EventContext, ModelRef, ToolResult};
 use uuid::Uuid;
@@ -90,8 +90,8 @@ fn reconnect_and_parallel_completion_yield_to_an_approved_running_tool() {
         }),
         last: None,
     };
-    session.apply_snapshot(
-        AppSessionSnapshot {
+    let event = AppServerEvent::SessionSnapshot {
+        snapshot: Box::new(AppSessionSnapshot {
             session_id: Uuid::from_u128(1),
             stream_id: "synthetic".into(),
             seq: 1,
@@ -120,9 +120,16 @@ fn reconnect_and_parallel_completion_yield_to_an_approved_running_tool() {
                     metadata: serde_json::Value::Null,
                 }),
             }],
-        },
-        &mut History::default(),
-    );
+        }),
+    };
+    let previous = session
+        .cursor
+        .accept_with_previous(&event)
+        .expect("accepted baseline");
+    let AppServerEvent::SessionSnapshot { snapshot } = event else {
+        unreachable!()
+    };
+    session.apply_snapshot(*snapshot, previous, &mut History::default());
     assert!(
         !session.thinking(),
         "approved tool is executing after reconnect"

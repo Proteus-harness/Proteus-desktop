@@ -97,11 +97,11 @@ fn append_expanded(source: &mut String, line: &str) {
 fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
     let mut source = String::new();
     let mut ranges = vec![None; file.lines.len()];
-    for (index, line) in file.lines.iter().enumerate() {
-        if line.kind == Kind::Hunk {
+    for row in file.syntax_rows() {
+        let Some((index, line)) = row else {
             source.push('\n');
             continue;
-        }
+        };
         if line.kind == Kind::Note
             || (old && line.kind == Kind::Added)
             || (!old && line.kind == Kind::Removed)
@@ -222,11 +222,11 @@ mod tests {
             let file = &crate::diff::parse(&patch, &[])[0];
             let syntax = Syntax::new(file, &theme);
             assert_eq!((syntax.before.is_some(), syntax.after.is_some()), expected);
-            for &index in &file.unified {
-                if file.lines[index].kind == Kind::Note {
+            for (index, line) in file.lines.iter().enumerate() {
+                if line.kind == Kind::Note {
                     continue;
                 }
-                let old = file.lines[index].kind == Kind::Removed;
+                let old = line.kind == Kind::Removed;
                 assert_eq!(syntax.line(index, old), side(file, old, &theme).line(index));
             }
         }
@@ -239,7 +239,7 @@ mod tests {
             &[],
         );
         let syntax = Syntax::new(&files[0], &HighlightTheme::default_dark());
-        for (index, old) in [(1, true), (2, false)] {
+        for (index, old) in [(0, true), (1, false)] {
             let line = &files[0].lines[index].text;
             let highlights = syntax.line(index, old);
             assert!(highlights.iter().any(|(_, s)| s.color.is_some()));

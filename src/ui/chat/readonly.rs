@@ -11,7 +11,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::AppSubagentSession;
 use serde::{Deserialize, Serialize};
 
-use super::{Chat, Session};
+use super::{Chat, Session, history::HistoryRead};
 use crate::api::Api;
 use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
 use crate::ui::workspace::Workspace;
@@ -62,9 +62,6 @@ pub(super) struct Binding {
     // Only a learned identity different from the immutable document target.
     child_override: Option<String>,
     error: Option<SharedString>,
-    /// Physical HTTP read, independent of the history revision fence. Returning
-    /// to the tail can invalidate a page before that network read has ended.
-    inflight: Option<(u64, bool)>,
     refresh_pending: bool,
 }
 
@@ -95,7 +92,6 @@ impl Chat {
             source,
             child_override: None,
             error: None,
-            inflight: None,
             refresh_pending: false,
         });
         chat._subscriptions.push(cx.subscribe(
@@ -154,7 +150,7 @@ impl Chat {
 
     pub(in crate::ui) fn retry_failed_readonly_history(&mut self, cx: &mut Context<Self>) {
         if let Some(binding) = &mut self.readonly
-            && !matches!(binding.inflight, Some((_, true)))
+            && self.history.saved_tail_read().is_none()
             && binding.error.take().is_some()
         {
             binding.dirty = true;
@@ -205,7 +201,7 @@ impl Chat {
         let Some(binding) = &self.readonly else {
             return;
         };
-        if binding.inflight.is_some() {
+        if self.history.read_in_flight() {
             return;
         }
         // A seek queued after cancellation waits for the physical read to
@@ -284,7 +280,7 @@ impl Chat {
         let Some(binding) = &mut self.readonly else {
             return;
         };
-        if binding.refresh_pending || binding.inflight.is_some() || !binding.refreshing() {
+        if binding.refresh_pending || self.history.read_in_flight() || !binding.refreshing() {
             return;
         }
         binding.refresh_pending = true;
@@ -308,36 +304,19 @@ impl Chat {
     }
 
     pub(super) fn begin_history_request(&mut self, tail: bool) -> Option<u64> {
-        if self
-            .readonly
-            .as_ref()
-            .is_some_and(|binding| binding.inflight.is_some())
-        {
-            return None;
-        }
-        let request = self.history.begin_request()?;
-        if let Some(binding) = &mut self.readonly {
-            binding.inflight = Some((request, tail));
-        }
-        Some(request)
+        self.history.begin_request(match self.readonly {
+            Some(_) => HistoryRead::Saved { tail },
+            None => HistoryRead::Live,
+        })
     }
 
     pub(super) fn finish_history_request(&mut self, request: u64, cx: &mut Context<Self>) -> bool {
-        let tail = if let Some(binding) = &mut self.readonly {
-            let Some((current, tail)) = binding.inflight else {
-                return false;
-            };
-            if current != request {
-                return false;
-            }
-            binding.inflight = None;
-            tail
-        } else {
-            false
+        let Some((read, accepted)) = self.history.finish_request(request) else {
+            return false;
         };
-        let accepted = self.history.finish_request(request);
         if let Some(binding) = &mut self.readonly {
-            binding.dirty |= tail && !accepted;
+            binding.dirty |= matches!(read, HistoryRead::Saved { tail: true })
+                && !accepted;
             // Only a visible renderer may start the next pending read.
             cx.notify();
         }
@@ -349,13 +328,13 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let binding = self.readonly.as_ref()?;
-        let reading = self.history.request_pending() || binding.inflight.is_some();
+        let reading = self.history.request_pending() || self.history.read_in_flight();
         // A fresh tail read supersedes the previous attempt's failure in the
         // header. Keep that error available if this read is canceled.
         let error = binding
             .error
             .as_ref()
-            .filter(|_| !matches!(binding.inflight, Some((_, true))));
+            .filter(|_| self.history.saved_tail_read().is_none());
         let status = error.cloned().unwrap_or_else(|| {
             if reading {
                 "Чтение сохранённой истории…"
@@ -535,7 +514,7 @@ mod tests {
             let binding = chat.readonly.as_ref().unwrap();
             assert!(!binding.refresh_pending);
             assert!(!binding.dirty, "hidden timer cannot initiate history work");
-            assert!(binding.inflight.is_none());
+            assert!(!chat.history.read_in_flight());
             chat.readonly_source_changed(Some("completed".into()), false, false, cx);
             chat.schedule_readonly_refresh(cx);
             assert!(
@@ -612,7 +591,7 @@ mod tests {
                 assert!(chat.begin_history_request(false).is_none());
                 assert!(!chat.finish_history_request(request, cx));
                 assert!(chat.readonly.as_ref().unwrap().dirty);
-                assert!(chat.readonly.as_ref().unwrap().inflight.is_none());
+                assert!(!chat.history.read_in_flight());
                 // A hidden lifecycle update only marks the existing view dirty.
                 chat.readonly.as_mut().unwrap().dirty = false;
                 chat.readonly_source_changed(Some("completed".into()), false, false, cx);

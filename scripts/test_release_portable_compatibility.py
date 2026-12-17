@@ -948,6 +948,23 @@ class PortableCompatibilityTests(unittest.TestCase):
             self.run_main(["--components", "modules"])
         self.assertIn("bin/module", copied)
 
+    def test_partial_update_rejects_external_base_replaced_after_preflight(self):
+        from package_publication import publish
+
+        base, replacement = self.root / "ready", self.root / "next"
+        seed(base, self.state)
+        seed(replacement, self.state)
+        (replacement / "bin/proteus").write_bytes(b"second Core")
+        record = self.state.read_record(replacement)
+        record["sources"][self.state.SOURCE_NAMES["core"]]["commit"] = "second"
+        (replacement / "share/release-sources.json").write_text(json.dumps(record))
+        self.portable.limit.side_effect = lambda: publish(replacement, base)
+        self.assert_rejected_unchanged(
+            ["--components", "desktop", "--debug", "--base", str(base)], "Ready base changed",
+        )
+        self.portable.install_desktop.assert_not_called()
+        self.assertEqual(self.state.read_record(base), record)
+
     def test_modules_only_keeps_legacy_copy_for_a_separate_base(self):
         base = self.root / "ready-base"
         seed(base, self.state)

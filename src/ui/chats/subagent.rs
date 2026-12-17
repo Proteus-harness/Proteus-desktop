@@ -172,7 +172,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn retry_subagent_document(&self, id: &str, cx: &mut Context<Self>) {
-        if let Some(surface) = self.documents.get(id)
+        if let Some(surface) = self.space_views.documents.get(id)
             && let Ok(chat) = surface.view.clone().downcast::<Chat>()
         {
             chat.update(cx, |chat, cx| chat.retry_failed_readonly_history(cx));
@@ -189,7 +189,7 @@ impl Workspace {
         if self.spaces.active_root() != Some(target.owner.as_str()) {
             return None;
         }
-        if let Some(surface) = self.documents.get(id) {
+        if let Some(surface) = self.space_views.documents.get(id) {
             if let Ok(chat) = surface.view.clone().downcast::<Chat>() {
                 let (source, child) = self.subagent_document_state(
                     &target,
@@ -220,14 +220,14 @@ impl Workspace {
                 rehost.update(cx, |chat, cx| chat.rehost_window(workspace, window, cx));
             }),
         };
-        self.documents.insert(id.to_owned(), surface.clone());
+        self.space_views.documents.insert(id.to_owned(), surface.clone());
         Some(surface)
     }
 
     pub(in crate::ui) fn document_visible(&self, id: &str, entity: EntityId) -> bool {
         self.settings.is_none()
             && self
-                .documents
+                .space_views.documents
                 .get(id)
                 .is_some_and(|surface| surface.view.entity_id() == entity)
             && self.layout.is_visible(id)

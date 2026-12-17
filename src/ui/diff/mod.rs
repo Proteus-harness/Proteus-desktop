@@ -481,11 +481,9 @@ impl Render for DiffView {
                     underline: None,
                     strikethrough: None,
                 };
-                // Hunk headers are metadata in both display modes.
-                file.unified
+                file.lines
                     .iter()
-                    .map(|&index| {
-                        let line = &file.lines[index];
+                    .map(|line| {
                         let mut text = syntax::expand_tabs(&line.text);
                         if line.no_newline {
                             text.to_mut().push_str("  Нет перевода строки");

@@ -5,7 +5,7 @@
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
-use super::{Effects, ThemePreference};
+use super::{ThemePreference, WindowVisualPreferences};
 
 #[derive(Clone)]
 struct SystemAppearance(WindowAppearance);
@@ -30,8 +30,8 @@ pub(in crate::ui) fn observe(window: &mut Window, cx: &mut App) -> Subscription 
 
 fn synchronize(appearance: WindowAppearance, cx: &mut App) {
     cx.set_global(SystemAppearance(appearance));
-    let preferences = super::settings(cx);
-    if preferences.theme != ThemePreference::System
+    let value = cx.global::<WindowVisualPreferences>().value.clone();
+    if value.theme != ThemePreference::System
         || Theme::global(cx).mode == ThemeMode::from(appearance)
     {
         return;
@@ -40,15 +40,14 @@ fn synchronize(appearance: WindowAppearance, cx: &mut App) {
     // Theme::change reloads the selected palette, so reapply the same scale,
     // font and radius policy as an explicit theme selection. Other effects
     // (renderer epochs, bindings and persistence) remain untouched.
-    super::apply(
-        &preferences,
-        Effects {
-            theme: true,
-            refresh: true,
-            ..Effects::default()
-        },
+    super::apply_theme(
+        value.theme,
+        &value.themes,
+        value.fonts.interface.as_deref(),
+        value.view,
         cx,
     );
+    cx.refresh_windows();
 }
 
 #[cfg(test)]
