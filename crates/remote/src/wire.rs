@@ -1,0 +1,180 @@
+//! Public data the Desktop exposes to authorized phones. Also consumed by
+//! the standalone GPUI phone client. Keep new fields optional on the wire.
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Folders {
+    pub current: Option<Folder>,
+    pub folders: Vec<Folder>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Setting {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub options: Vec<SettingChoice>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SettingChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub workspace: String,
+    /// An opaque, service-local ID distinguishes folders with the same name.
+    pub project: Uuid,
+    pub running: bool,
+    pub pending: usize,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct State {
+    pub chat: String,
+    pub title: String,
+    pub run_id: Option<String>,
+    pub messages: Vec<Message>,
+    pub requests: Vec<Prompt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older: Option<HistoryCursor>,
+    pub truncated: bool,
+}
+
+/// Only addresses a currently open watch. Session paths and archive revision
+/// names stay on the desktop, just like tool detail handles.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryCursor {
+    pub watch: Uuid,
+    pub epoch: Uuid,
+    pub before: usize,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older: Option<HistoryCursor>,
+    pub clipped: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub role: Role,
+    pub text: String,
+    pub streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_layout: Option<ToolLayout>,
+    /// Only on the final visible row of a completed turn. Older peers ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnInfo>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TurnInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tps: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+}
+
+/// Bounded display text, fetched on disclosure of one visible tool.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ToolDetail {
+    pub subject: String,
+    pub output: String,
+    pub truncated: bool,
+}
+
+/// Local transcript row IDs, never the provider's call IDs or raw tool payloads.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ToolLayout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calls: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<(usize, usize)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<usize>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+    System,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Prompt {
+    Desktop {
+        id: String,
+        title: String,
+    },
+    Approval {
+        id: String,
+        title: String,
+        detail: String,
+    },
+    Input {
+        id: String,
+        title: String,
+        questions: Vec<Question>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    pub multi_select: bool,
+    pub is_other: bool,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}

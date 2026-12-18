@@ -6,6 +6,7 @@ mod protocol;
 mod remember;
 mod transport;
 mod upload;
+mod wire;
 
 use std::{
     future::Future,

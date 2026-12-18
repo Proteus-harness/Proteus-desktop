@@ -79,11 +79,7 @@ fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
             }
             TurnField::Tps if view.turn_tps => {
                 if let Some(rate) = end.tps() {
-                    if rate > 0. && rate < 0.05 {
-                        add("<0,1 TPS");
-                    } else {
-                        add(&format!("{rate:.1} TPS").replace('.', ","));
-                    }
+                    add(&super::shared::speed(rate));
                     rate_shown = true;
                 }
             }
@@ -100,17 +96,9 @@ fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
             TurnField::Cache if view.turn_cache => {
                 if let (Some(hit), Some(input)) =
                     (metrics.cached_input_tokens, metrics.input_tokens)
-                    && input > 0
-                    && hit <= input
+                    && let Some(label) = super::shared::cache_hit(hit, input)
                 {
-                    let tenths =
-                        (u128::from(hit) * 1000 + u128::from(input) / 2) / u128::from(input);
-                    match tenths {
-                        0 if hit != 0 => add("Cache hit <0,1 %"),
-                        1000 if hit < input => add("Cache hit >99,9 %"),
-                        n if n % 10 == 0 => add(&format!("Cache hit {} %", n / 10)),
-                        n => add(&format!("Cache hit {},{} %", n / 10, n % 10)),
-                    }
+                    add(&label);
                 }
             }
             _ => {}

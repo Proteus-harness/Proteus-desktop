@@ -10,11 +10,7 @@ pub(super) struct Summary {
 
 impl Summary {
     pub fn label(&self) -> String {
-        if self.reasoning == 0 {
-            format!("Tools · {}", self.count)
-        } else {
-            format!("Tools · {}   Reasoning · {}", self.count, self.reasoning)
-        }
+        super::super::shared::tool_count(self.count, self.reasoning)
     }
 }
 

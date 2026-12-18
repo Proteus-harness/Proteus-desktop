@@ -28,6 +28,7 @@ mod requests;
 mod row_layout;
 mod scroller;
 mod session;
+mod shared;
 #[cfg(test)]
 mod snapshot_tests;
 mod stamp;

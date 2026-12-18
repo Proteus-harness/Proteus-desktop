@@ -588,22 +588,19 @@ fn render_user(
 
 pub(super) fn user_bubble(id: ElementId, content: impl IntoElement, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    v_flex()
-        .id(id)
-        .px_3()
-        .py_2()
-        .gap_1()
-        .rounded(theme.radius_lg)
-        .bg(theme.secondary)
-        .text_color(theme.secondary_foreground)
-        .child(
-            div()
-                .font_family(prefs::user_chat_font(cx))
-                .text_size(prefs::chat_text(cx))
-                .child(content),
-        )
-        .max_w(relative(0.85))
-        .into_any_element()
+    super::shared::user_surface(
+        id,
+        theme.secondary,
+        theme.secondary_foreground,
+        theme.radius_lg,
+    )
+    .child(
+        div()
+            .font_family(prefs::user_chat_font(cx))
+            .text_size(prefs::chat_text(cx))
+            .child(content),
+    )
+    .into_any_element()
 }
 
 fn render_assistant(entry: &Entry, reply: super::replies::Part, cx: &App) -> AnyElement {

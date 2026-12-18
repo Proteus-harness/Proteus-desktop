@@ -431,6 +431,9 @@ fn turn_info(end: &TurnEnd) -> proteus_remote::TurnInfo {
         }
     }
     proteus_remote::TurnInfo {
+        input_tokens: end.metrics.as_ref().and_then(|m| m.input_tokens),
+        cached_input_tokens: end.metrics.as_ref().and_then(|m| m.cached_input_tokens),
+        output_tokens: end.metrics.as_ref().and_then(|m| m.output_tokens),
         tps: end.tps(),
         model,
     }
@@ -925,8 +928,8 @@ mod tests {
         };
         let mut last = row("assistant");
         last.turn_metrics = Some(Box::new(proteus_contracts::app_protocol::AppTurnMetrics {
-            input_tokens: None,
-            cached_input_tokens: None,
+            input_tokens: Some(200),
+            cached_input_tokens: Some(189),
             models: vec![proteus_contracts::domain::ModelRef::new("custom", "Orion")],
             output_tokens: Some(124),
             elapsed_ms: Some(5000),
@@ -947,6 +950,14 @@ mod tests {
         assert_eq!(state.messages.len(), 5);
         assert!(state.messages[0].turn.is_none() && state.messages[1].turn.is_none());
         let info = state.messages[2].turn.as_ref().unwrap();
+        assert_eq!(
+            (
+                info.input_tokens,
+                info.cached_input_tokens,
+                info.output_tokens
+            ),
+            (Some(200), Some(189), Some(124))
+        );
         assert_eq!(info.tps, Some(24.8));
         assert_eq!(info.model, "Orion");
         let tail = state.messages[4].turn.as_ref().unwrap();

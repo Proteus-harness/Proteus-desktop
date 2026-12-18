@@ -16,7 +16,6 @@ use super::{Chat, ComposerSlot};
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
-use crate::ui::kit::Frame as _;
 use crate::ui::kit::Hint as _;
 use crate::ui::motion::Spinner;
 use crate::ui::{format, prefs};
@@ -47,6 +46,7 @@ impl Chat {
         let caption_color = theme.muted_foreground;
         let input_background = kit::composer_background(theme);
         let dock_background = kit::composer_dock_background(theme);
+        let radius = theme.radius_lg;
         let dock = self.render_activity_dock(window, cx);
         let start = self.composer_extra(ComposerSlot::ControlsStart, cx);
         let end = self.composer_extra(ComposerSlot::ControlsEnd, cx);
@@ -64,21 +64,9 @@ impl Chat {
                         .child("Показана сохранённая история")
                 }))
                 .children(banner)
-                .children(dock.map(|dock| {
-                    div()
-                        .mx_3()
-                        .pb_2()
-                        .mb_neg_2()
-                        .surface_frame(cx)
-                        .rounded_b(px(0.))
-                        .bg(dock_background)
-                        .child(dock)
-                }))
+                .children(dock.map(|dock| super::shared::dock(dock_background, radius).child(dock)))
                 .child(
-                    div()
-                        .relative()
-                        .surface_frame(cx)
-                        .bg(input_background)
+                    super::shared::writing_surface(input_background, radius)
                         .child(self.render_input_box(start, end, cx)),
                 ),
         )

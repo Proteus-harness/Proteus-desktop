@@ -93,6 +93,9 @@ impl Turn {
                 tool_status: None,
                 tool_layout: None,
                 turn: (!active).then(|| TurnInfo {
+                    input_tokens: Some(200),
+                    cached_input_tokens: Some(189),
+                    output_tokens: Some(124),
                     tps: Some(24.8),
                     model: "Orion".into(),
                 }),
