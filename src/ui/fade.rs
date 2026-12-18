@@ -272,7 +272,9 @@ impl Element for Faded {
         let system = window.text_system();
         let line = system.shape_line(text.clone(), font_size, &[style.to_run(text.len())], None);
         let room = bounds.size.width;
-        let clipped = line.width() > room + px(0.5);
+        // The two edges of an intrinsic flex item snap independently. A
+        // subpixel discrepancy is not a reason to fade the last few letters.
+        let clipped = line.width() > room + px(1. / window.scale_factor());
         if let Some(report) = &self.clipped {
             report.set(clipped);
         }

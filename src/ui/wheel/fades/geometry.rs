@@ -1,6 +1,8 @@
 //! All values are logical pixels. Record only the sides covered on this frame.
 
-const TOLERANCE: f32 = 0.75;
+// Adjacent layout edges can round in opposite directions. A single
+// pixel of residual scroll must not produce a 22px gradient.
+const TOLERANCE: f32 = 1.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edges {
@@ -66,6 +68,7 @@ mod tests {
             (0., 700., -40.),
             (100., 50., 0.),
             (100., 100.4, -0.2),
+            (100., 101., 0.),
             (400., 300., -150.),
             (200., f32::NAN, -120.),
         ] {

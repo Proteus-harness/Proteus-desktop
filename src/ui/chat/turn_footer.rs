@@ -45,43 +45,75 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
 }
 
 fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
-    let mut text = if view.turn_time {
-        stamp::time_text(end.time, false).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let Some(metrics) = end.metrics.as_deref() else {
-        return (text, false);
-    };
-    let mut add = |part: &str| {
-        if !text.is_empty() {
-            text.push_str("  ·  ");
-        }
-        text.push_str(part);
-    };
+    use crate::preferences::TurnField;
+    let mut text = String::new();
     let mut rate_shown = false;
-    if view.turn_tps
-        && let Some(rate) = end.tps()
-    {
-        if rate > 0. && rate < 0.05 {
-            add("<0,1 TPS");
-        } else {
-            add(&format!("{rate:.1} TPS").replace('.', ","));
+    let mut add = |part: &str| {
+        if !part.is_empty() {
+            if !text.is_empty() {
+                text.push_str("  ·  ");
+            }
+            text.push_str(part);
         }
-        rate_shown = true;
-    }
-    // Keep the potentially long model identifier last. On narrow panes
-    // only this label fades, the copy control retains its hit target.
-    if view.turn_model {
-        for model in &metrics.models {
-            let name = model.model.trim();
-            if !name.is_empty() {
-                if metrics.models.len() > 1 && !model.provider.is_empty() {
-                    add(&format!("{}/{name}", model.provider));
-                } else {
-                    add(name);
+    };
+    for field in view.turn_order {
+        if field == TurnField::Time
+            && view.turn_time
+            && let Some(time) = stamp::time_text(end.time, false)
+        {
+            add(&time);
+        }
+        let Some(metrics) = end.metrics.as_deref() else {
+            continue;
+        };
+        match field {
+            TurnField::Model if view.turn_model => {
+                for model in &metrics.models {
+                    let name = model.model.trim();
+                    if !name.is_empty() && metrics.models.len() > 1 && !model.provider.is_empty() {
+                        add(&format!("{}/{name}", model.provider));
+                    } else {
+                        add(name);
+                    }
                 }
             }
+            TurnField::Tps if view.turn_tps => {
+                if let Some(rate) = end.tps() {
+                    if rate > 0. && rate < 0.05 {
+                        add("<0,1 TPS");
+                    } else {
+                        add(&format!("{rate:.1} TPS").replace('.', ","));
+                    }
+                    rate_shown = true;
+                }
+            }
+            TurnField::Input if view.turn_input => {
+                if let Some(n) = metrics.input_tokens {
+                    add(&format!("Вход {n}"));
+                }
+            }
+            TurnField::Output if view.turn_output => {
+                if let Some(n) = metrics.output_tokens {
+                    add(&format!("Выход {n}"));
+                }
+            }
+            TurnField::Cache if view.turn_cache => {
+                if let (Some(hit), Some(input)) =
+                    (metrics.cached_input_tokens, metrics.input_tokens)
+                    && input > 0
+                    && hit <= input
+                {
+                    let tenths =
+                        (u128::from(hit) * 1000 + u128::from(input) / 2) / u128::from(input);
+                    match tenths {
+                        0 if hit != 0 => add("Cache hit <0,1 %"),
+                        1000 if hit < input => add("Cache hit >99,9 %"),
+                        n if n % 10 == 0 => add(&format!("Cache hit {} %", n / 10)),
+                        n => add(&format!("Cache hit {},{} %", n / 10, n % 10)),
+                    }
+                }
+            }
+            _ => {}
         }
     }
     (text, rate_shown)
@@ -221,6 +253,8 @@ mod tests {
             copyable: true,
             time: None,
             metrics: Some(Arc::new(AppTurnMetrics {
+                input_tokens: None,
+                cached_input_tokens: None,
                 models: vec![ModelRef::new("provider", "alpha")],
                 output_tokens: tokens,
                 elapsed_ms: ms,
@@ -228,6 +262,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reported_tokens_obey_custom_order_and_never_fill_missing_cache() {
+        let mut end = end(Some(12), None);
+        let mut view = ViewPreferences {
+            turn_input: true,
+            turn_output: true,
+            turn_cache: true,
+            ..Default::default()
+        };
+        view.turn_order.rotate_left(3);
+        for (input, hit, expected) in [
+            (0, Some(0), ""),
+            (100, None, ""),
+            (100, Some(101), ""),
+            (200, Some(189), "Cache hit 94,5 %  ·  "),
+            (10000, Some(9999), "Cache hit >99,9 %  ·  "),
+        ] {
+            let metrics = Arc::make_mut(end.metrics.as_mut().unwrap());
+            metrics.input_tokens = Some(input);
+            metrics.cached_input_tokens = hit;
+            assert_eq!(
+                turn_label(&end, view).0,
+                format!("{expected}Вход {input}  ·  Выход 12  ·  alpha")
+            );
+        }
+    }
     #[test]
     fn footer_fields_are_independent_and_do_not_expose_disabled_values() {
         let mut end = end(Some(42), Some(2_000));

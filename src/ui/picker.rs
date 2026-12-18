@@ -447,6 +447,9 @@ fn visible_matches(
 impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = row_count(&self.matches);
+        // UniformList measures one snapped row and repeats it. Rounding the
+        // whole column instead can invent a scroll range at fractional scales.
+        let row_height = window.pixel_snap(prefs::scaled(ROW).to_pixels(window.rem_size()));
         let has_header = self.searchable || self.title.is_some() || self.back.is_some();
         let focused = self.contains_focused(window, cx);
         let rows = uniform_list(
@@ -463,7 +466,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                                 .aria_label(title.clone())
                                 .w_full()
                                 .min_w_0()
-                                .h(prefs::scaled(ROW))
+                                .h(row_height)
                                 .px_2()
                                 .items_center()
                                 .text_xs()
@@ -491,7 +494,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                             .w_full()
                             .min_w_0()
                             .group("picker-selection")
-                            .h(prefs::scaled(ROW))
+                            .h(row_height)
                             .px_2()
                             .gap_2()
                             .items_center()
@@ -525,7 +528,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
         )
         .track_scroll(&self.scroll)
         .w_full()
-        .h(prefs::scaled(ROW * count.min(VISIBLE) as f32));
+        .h(row_height * count.min(VISIBLE));
         v_flex()
             .id("picker")
             .track_focus(&self.list_focus)

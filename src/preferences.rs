@@ -322,6 +322,9 @@ device_settings! {
     TurnTime => view.turn_time = ViewPreferences::default().turn_time,
     TurnModel => view.turn_model = ViewPreferences::default().turn_model,
     TurnTps => view.turn_tps = ViewPreferences::default().turn_tps,
+    TurnCache => view.turn_cache = false,
+    TurnInput => view.turn_input = false,
+    TurnOutput => view.turn_output = false,
     TurnInfoAlways => view.turn_info_always = ViewPreferences::default().turn_info_always,
     Notifications => notifications = Notifications::default(),
 }
@@ -370,6 +373,29 @@ pub const SETTINGS_WIDTH: RangeInclusive<u16> = 420..=1600;
 /// Radius of large surfaces, px at 100%.
 pub const SURFACE_RADIUS: RangeInclusive<u16> = 0..=32;
 
+/// Stable serialized identifiers; the switch and its position are independent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnField {
+    Time,
+    Tps,
+    Model,
+    Cache,
+    Input,
+    Output,
+}
+
+impl TurnField {
+    pub const DEFAULT: [Self; 6] = [
+        Self::Time,
+        Self::Tps,
+        Self::Model,
+        Self::Cache,
+        Self::Input,
+        Self::Output,
+    ];
+}
+
 /// Window layout and conversation presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -392,6 +418,10 @@ pub struct ViewPreferences {
     pub turn_model: bool,
     /// Show the reported average generation rate in tokens per second.
     pub turn_tps: bool,
+    pub turn_input: bool,
+    pub turn_output: bool,
+    pub turn_cache: bool,
+    pub turn_order: [TurnField; 6],
     /// Show enabled assistant turn metadata without hovering.
     pub turn_info_always: bool,
 }
@@ -410,6 +440,10 @@ impl Default for ViewPreferences {
             turn_time: true,
             turn_model: true,
             turn_tps: true,
+            turn_input: false,
+            turn_output: false,
+            turn_cache: false,
+            turn_order: TurnField::DEFAULT,
             turn_info_always: false,
         }
     }
@@ -435,6 +469,12 @@ impl ViewPreferences {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        if !TurnField::DEFAULT
+            .iter()
+            .all(|field| self.turn_order.contains(field))
+        {
+            return Err(anyhow!("duplicate fields in turn_order"));
+        }
         if !SCALES.contains(&self.scale) {
             return Err(anyhow!("scale {} is not one of {SCALES:?}", self.scale));
         }
@@ -1020,6 +1060,9 @@ mod tests {
             (TurnTime, "/view/turn_time", json!(false)),
             (TurnModel, "/view/turn_model", json!(false)),
             (TurnTps, "/view/turn_tps", json!(false)),
+            (TurnCache, "/view/turn_cache", json!(true)),
+            (TurnInput, "/view/turn_input", json!(true)),
+            (TurnOutput, "/view/turn_output", json!(true)),
             (TurnInfoAlways, "/view/turn_info_always", json!(true)),
             (Notifications, "/notifications", json!("off")),
         ];
@@ -1050,6 +1093,19 @@ mod tests {
             let restored: Preferences = serde_json::from_value(expected).unwrap();
             assert_eq!(restored, prefs);
         }
+    }
+
+    #[test]
+    fn footer_order_round_trips_and_rejects_duplicate_fields() {
+        let mut view = super::ViewPreferences::default();
+        view.turn_order.rotate_left(2);
+        assert_eq!(
+            view,
+            serde_json::from_str(&serde_json::to_string(&view).unwrap()).unwrap()
+        );
+        assert!(view.validate().is_ok());
+        view.turn_order[0] = view.turn_order[1];
+        assert!(view.validate().is_err());
     }
 
     #[test]

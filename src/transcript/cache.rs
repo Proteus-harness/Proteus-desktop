@@ -213,7 +213,9 @@ pub(super) fn window_changes_after_prefix(
     // A provisional user row can gain its server ID between the shared
     // history and the assistant reply. Keep the reply anchored as well.
     let (remaining, suffix) =
-        crate::order::shared_ends_by(&old[a + prefix..], &new[b + prefix..], |a, b| a.key == b.key);
+        crate::order::shared_ends_by(&old[a + prefix..], &new[b + prefix..], |a, b| {
+            a.key == b.key
+        });
     let common = prefix + remaining;
     let old_end = old.len() - suffix;
     let new_end = new.len() - suffix;
@@ -292,6 +294,8 @@ mod tests {
         plain.prepend(vec![row.clone()]);
         let plain_bytes = plain.entries()[0].retained_bytes();
         let metrics = AppTurnMetrics {
+            input_tokens: None,
+            cached_input_tokens: None,
             models: vec![ModelRef::new("provider", "m".repeat(2_048))],
             output_tokens: None,
             elapsed_ms: Some(20),

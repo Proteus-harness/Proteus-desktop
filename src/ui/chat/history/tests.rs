@@ -1,4 +1,6 @@
-use super::{CACHE_ROWS, Direction, History, HistoryRange, HistoryRead, ScrollTarget, seek_context};
+use super::{
+    CACHE_ROWS, Direction, History, HistoryRange, HistoryRead, ScrollTarget, seek_context,
+};
 use crate::transcript::{Change, Transcript};
 use proteus_contracts::app_protocol::AppTranscriptBase;
 use proteus_contracts::app_protocol::{
@@ -336,7 +338,10 @@ fn unchanged_snapshot_cancels_request_and_same_edge_can_retry_without_duplicate_
         history.request_pending(),
         "stale completion must not unlock the replacement"
     );
-    assert_eq!(history.finish_request(next), Some((HistoryRead::Live, true)));
+    assert_eq!(
+        history.finish_request(next),
+        Some((HistoryRead::Live, true))
+    );
     assert!(history.finish_request(next).is_none());
     // A network error finishes the request too, so the next explicit gesture can retry.
     assert!(history.begin_request(HistoryRead::Live).is_some());
@@ -353,7 +358,10 @@ fn return_to_tail_invalidates_an_in_flight_page_without_poisoning_next_request()
     history.latest(&live);
     let next = history.begin_request(HistoryRead::Live).unwrap();
     assert!(history.finish_request(old).is_none());
-    assert_eq!(history.finish_request(next), Some((HistoryRead::Live, true)));
+    assert_eq!(
+        history.finish_request(next),
+        Some((HistoryRead::Live, true))
+    );
 }
 
 #[test]
@@ -553,6 +561,8 @@ fn turn_metrics_survive_paging_and_remeasure_the_anchor_when_returning_to_live()
     let mut messages = rows(950, 1000);
     messages[0].role = "assistant".into();
     let metrics = AppTurnMetrics {
+        input_tokens: None,
+        cached_input_tokens: None,
         models: vec![ModelRef::new("provider", "model")],
         output_tokens: Some(123),
         elapsed_ms: Some(7_500),

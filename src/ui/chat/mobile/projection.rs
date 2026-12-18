@@ -925,6 +925,8 @@ mod tests {
         };
         let mut last = row("assistant");
         last.turn_metrics = Some(Box::new(proteus_contracts::app_protocol::AppTurnMetrics {
+            input_tokens: None,
+            cached_input_tokens: None,
             models: vec![proteus_contracts::domain::ModelRef::new("custom", "Orion")],
             output_tokens: Some(124),
             elapsed_ms: Some(5000),

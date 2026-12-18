@@ -584,6 +584,10 @@ impl Chat {
         let footer_changed = self.view.turn_time != view.turn_time
             || self.view.turn_model != view.turn_model
             || self.view.turn_tps != view.turn_tps
+            || self.view.turn_input != view.turn_input
+            || self.view.turn_output != view.turn_output
+            || self.view.turn_cache != view.turn_cache
+            || self.view.turn_order != view.turn_order
             || self.view.turn_info_always != view.turn_info_always;
         self.view = view;
         self.row_fonts = fonts;

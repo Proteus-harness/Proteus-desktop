@@ -93,11 +93,16 @@ pub(super) fn turn_end(
         if row.role == Role::User {
             return Some(footer);
         }
+        // A trailing tool or system row can follow the recorded response.
+        // Never borrow metrics across a user boundary.
+        if footer.metrics.is_none() {
+            footer.metrics = row.turn_metrics.clone();
+        }
         footer.time = footer.time.or(row.time);
         if !footer.copyable && row.role == Role::Assistant {
             footer.copyable = !row.text.trim().is_empty();
         }
-        if footer.copyable && footer.time.is_some() {
+        if footer.copyable && footer.time.is_some() && footer.metrics.is_some() {
             return Some(footer);
         }
     }
@@ -249,6 +254,8 @@ mod tests {
             .entries()
             .to_vec();
         rows[2].turn_metrics = Some(Arc::new(AppTurnMetrics {
+            input_tokens: None,
+            cached_input_tokens: None,
             models: vec![],
             output_tokens: Some(25),
             elapsed_ms: Some(500),
@@ -265,6 +272,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_late_status_does_not_strip_the_answer_metrics_or_transfer_them_to_the_next_turn() {
+        let mut rows = transcript(&["user", "assistant", "system", "user", "assistant"])
+            .entries()
+            .to_vec();
+        rows[1].turn_metrics = Some(std::sync::Arc::new(
+            proteus_contracts::app_protocol::AppTurnMetrics {
+                models: vec![],
+                input_tokens: Some(50),
+                cached_input_tokens: Some(20),
+                output_tokens: Some(10),
+                elapsed_ms: Some(1000),
+            },
+        ));
+        assert_eq!(turn_end(&rows, 3, true).unwrap().tps(), Some(10.));
+        assert!(turn_end(&rows, 5, true).unwrap().metrics.is_none());
+    }
     #[test]
     fn tool_only_turn_and_folded_run_share_one_ending() {
         let transcript = transcript(&["user", "system", "system", "system"]);

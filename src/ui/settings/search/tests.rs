@@ -25,12 +25,20 @@ fn assistant_turn_footer_settings_are_searchable_by_section_and_row() {
     search_client_rows(&mut finder);
     let hits = finder.finish();
     assert_eq!(hits.len(), TURN_INFO_ROWS.len());
-    for (hit, row) in hits.iter().zip(TURN_INFO_ROWS) {
+    // Search ranks title matches before section-only matches. It does not
+    // follow the user's drag order in the view.
+    for row in TURN_INFO_ROWS {
+        let hit = hits.iter().find(|h|h.title==row.title).expect("missing footer field");
         assert_eq!(hit.title, row.title);
         assert_eq!(hit.target.page, PageId::Chat);
         assert_eq!(hit.target.spot, Some(spot::row(row.title)));
     }
 
+    for (query,title) in [("cache hit","Cache hit"),("input tokens","Входные токены"),("output tokens","Выходные токены")] {
+        let mut finder=Finder::new(query);
+        search_client_rows(&mut finder);
+        assert_eq!(finder.finish()[0].target.spot,Some(spot::row(title)));
+    }
     let mut finder = Finder::new("TPS");
     search_client_rows(&mut finder);
     let hits = finder.finish();

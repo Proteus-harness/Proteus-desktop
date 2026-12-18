@@ -156,6 +156,9 @@ pub(super) fn preference(field: Preference) -> &'static [&'static str] {
             "токенов в секунду",
             "скорость генерации",
         ],
+        Preference::TurnCache => &["view.turn_cache", "кэш", "кеш", "cache hit"],
+        Preference::TurnInput => &["view.turn_input", "input tokens"],
+        Preference::TurnOutput => &["view.turn_output", "output tokens"],
         Preference::TurnInfoAlways => &["view.turn_info_always", "всегда показывать"],
     }
 }

@@ -608,6 +608,8 @@ fn repeated_snapshots_reuse_metrics_and_remeasure_only_changed_footers() {
     let before = transcript.entries().to_vec();
     for index in [0, 2] {
         rows[index].turn_metrics = Some(Box::new(AppTurnMetrics {
+            input_tokens: None,
+            cached_input_tokens: None,
             models: vec![ModelRef::new("provider", "model")],
             output_tokens: Some(300),
             elapsed_ms: Some(700),
@@ -642,6 +644,8 @@ fn known_prefix_footers_are_updated_after_visible_splices() {
     transcript.reset(rows.clone());
     let previous = transcript.entries().to_vec();
     rows[0].turn_metrics = Some(Box::new(AppTurnMetrics {
+        input_tokens: None,
+        cached_input_tokens: None,
         models: Vec::new(),
         output_tokens: Some(12),
         elapsed_ms: None,

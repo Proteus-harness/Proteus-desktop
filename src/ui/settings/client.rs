@@ -11,7 +11,7 @@ use super::widgets::{
 };
 use crate::preferences::{
     LabelTruncation, MotionPreference, Notifications, Preference, Preferences, SendMode,
-    ThemePreference, TitleHint,
+    ThemePreference, TitleHint, TurnField,
 };
 use crate::shortcuts::{Command, Shortcuts, label};
 use crate::ui::kit;
@@ -210,6 +210,21 @@ const TURN_TPS: RowText = text(
     "Средняя скорость (TPS)",
     Some("Выходные токены за секунду работы модели. Паузы между запросами не учитываются."),
 );
+const TURN_CACHE: RowText = text(
+    Preference::TurnCache,
+    "Cache hit",
+    Some("Доля закэшированных входных токенов за весь ответ. Только при полных данных от модели."),
+);
+const TURN_INPUT: RowText = text(
+    Preference::TurnInput,
+    "Входные токены",
+    Some("Сумма по запросам модели за ответ, включая кэш."),
+);
+const TURN_OUTPUT: RowText = text(
+    Preference::TurnOutput,
+    "Выходные токены",
+    Some("Сумма по запросам модели за ответ."),
+);
 const TURN_INFO_ALWAYS: RowText = text(
     Preference::TurnInfoAlways,
     "Показывать сведения постоянно",
@@ -217,8 +232,32 @@ const TURN_INFO_ALWAYS: RowText = text(
 );
 
 pub(super) const TURN_INFO_SECTION: &str = "Подпись ответа";
-pub(super) const TURN_INFO_ROWS: [&RowText; 4] =
-    [&TURN_TIME, &TURN_MODEL, &TURN_TPS, &TURN_INFO_ALWAYS];
+pub(super) const TURN_INFO_ROWS: [&RowText; 7] = [
+    &TURN_TIME,
+    &TURN_TPS,
+    &TURN_MODEL,
+    &TURN_CACHE,
+    &TURN_INPUT,
+    &TURN_OUTPUT,
+    &TURN_INFO_ALWAYS,
+];
+
+fn turn_row(
+    field: TurnField,
+) -> (
+    &'static RowText,
+    &'static str,
+    fn(&mut crate::preferences::ViewPreferences) -> &mut bool,
+) {
+    match field {
+        TurnField::Time => (&TURN_TIME, "pref-turn-time", |v| &mut v.turn_time),
+        TurnField::Tps => (&TURN_TPS, "pref-turn-tps", |v| &mut v.turn_tps),
+        TurnField::Model => (&TURN_MODEL, "pref-turn-model", |v| &mut v.turn_model),
+        TurnField::Cache => (&TURN_CACHE, "pref-turn-cache", |v| &mut v.turn_cache),
+        TurnField::Input => (&TURN_INPUT, "pref-turn-input", |v| &mut v.turn_input),
+        TurnField::Output => (&TURN_OUTPUT, "pref-turn-output", |v| &mut v.turn_output),
+    }
+}
 
 pub(super) const APPEARANCE_ROWS: [&RowText; 15] = [
     &THEME,
@@ -484,29 +523,51 @@ impl SettingsView {
                 ),
             ),
         ];
+        use crate::ui::reorder;
+        let mut view = current.view;
+        let fields = view
+            .turn_order
+            .into_iter()
+            .map(|field| {
+                let (text, id, flag) = turn_row(field);
+                let checked = *flag(&mut view);
+                let toggle = setting_switch(id, checked, move |prefs, value| {
+                    *flag(&mut prefs.view) = value
+                });
+                reorder::Row::new(
+                    id,
+                    text.title,
+                    row(text, reorder::controls(toggle).into_any_element()),
+                )
+            })
+            .collect();
+        let ordered = reorder::List::new("turn-info-order", fields, |from, before, _, cx| {
+            let lookup = |id: &SharedString| {
+                TurnField::DEFAULT
+                    .into_iter()
+                    .find(|f| turn_row(*f).1 == id.as_ref())
+            };
+            let Some(field) = lookup(&from) else {
+                return;
+            };
+            let target = before.as_ref().and_then(lookup);
+            prefs::update_settings(cx, |prefs| {
+                crate::order::move_before(&mut prefs.view.turn_order, &field, target.as_ref());
+            });
+        })
+        .revision(prefs::visual_revision(cx));
+        let reset = (current.view.turn_order != TurnField::DEFAULT).then(|| {
+            reset_mark(
+                "turn-order-reset".into(),
+                "Вернуть порядок по умолчанию",
+                |_, cx| {
+                    prefs::update_settings(cx, |prefs| prefs.view.turn_order = TurnField::DEFAULT)
+                },
+                cx,
+            )
+        });
         let turn_info = [
-            row(
-                &TURN_TIME,
-                setting_switch(
-                    "pref-turn-time",
-                    current.view.turn_time,
-                    |prefs, checked| prefs.view.turn_time = checked,
-                ),
-            ),
-            row(
-                &TURN_MODEL,
-                setting_switch(
-                    "pref-turn-model",
-                    current.view.turn_model,
-                    |prefs, checked| prefs.view.turn_model = checked,
-                ),
-            ),
-            row(
-                &TURN_TPS,
-                setting_switch("pref-turn-tps", current.view.turn_tps, |prefs, checked| {
-                    prefs.view.turn_tps = checked
-                }),
-            ),
+            ordered.into_any_element(),
             row(
                 &TURN_INFO_ALWAYS,
                 setting_switch(
@@ -519,7 +580,14 @@ impl SettingsView {
         let mut parts = preferences_problems(cx);
         parts.push(section("Диалог", None, None, card(sizes, cx), cx).into_any_element());
         parts.push(
-            section(TURN_INFO_SECTION, None, None, card(turn_info, cx), cx).into_any_element(),
+            section(
+                TURN_INFO_SECTION,
+                Some("Удерживайте строку и перетащите её, чтобы изменить порядок.".into()),
+                reset,
+                card(turn_info, cx),
+                cx,
+            )
+            .into_any_element(),
         );
         parts.push(section("Поле ввода", None, None, card(rows, cx), cx).into_any_element());
         parts
