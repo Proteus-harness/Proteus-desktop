@@ -11,9 +11,8 @@ use crate::ui::kit::{self, ButtonLabel as _, Hint as _, Pressable as _};
 use crate::ui::prefs;
 use crate::ui::tip::{Tip as _, TooltipAnchor};
 
-pub(in crate::ui) const BAR_HEIGHT: f32 = 38.;
-const SURFACE_INSET_Y: f32 = 4.;
-const SURFACE_INSET_X: f32 = 2.;
+pub(in crate::ui) use crate::ui::shared::BAR_HEIGHT;
+use crate::ui::shared::{self, SURFACE_INSET_Y};
 pub(super) const SURFACE_HEIGHT: f32 = BAR_HEIGHT - SURFACE_INSET_Y * 2.;
 pub(super) const MAX_WIDTH: f32 = 240.;
 
@@ -168,13 +167,7 @@ impl RenderOnce for StripTab {
             .cursor_pointer()
             .text_color(theme.tab_foreground)
             .child(
-                div()
-                    .absolute()
-                    .top(prefs::scaled(SURFACE_INSET_Y))
-                    .bottom(prefs::scaled(SURFACE_INSET_Y))
-                    .left(prefs::scaled(SURFACE_INSET_X))
-                    .right(prefs::scaled(SURFACE_INSET_X))
-                    .rounded(theme.radius)
+                shared::tab_surface(theme.radius)
                     .when(state.active, |surface| surface.bg(theme.tab_active))
                     .when(!state.active, |surface| {
                         surface.group_hover(group.clone(), move |surface| surface.bg(hover))

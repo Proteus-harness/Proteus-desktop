@@ -306,17 +306,11 @@ impl Chat {
                 .children(details)
                 .children(approval_actions)
                 .child(
-                    h_flex()
+                    super::shared::activity_strip()
                         .id("composer-activity-strip")
-                        .w_full()
-                        .min_w_0()
-                        .flex_wrap()
                         .max_h(prefs::scaled(96.))
                         .overflow_y_scroll()
                         .restrict_scroll_to_axis()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
                         .children(start)
                         .children(triggers)
                         .children(summary.map(|summary| {

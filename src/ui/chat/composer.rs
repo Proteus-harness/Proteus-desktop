@@ -174,10 +174,7 @@ impl Chat {
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         });
 
-        v_flex()
-            .w_full()
-            .gap_1()
-            .p_2()
+        super::shared::input_body()
             .children((!self.saved_drafts.is_empty()).then(|| {
                 v_flex()
                     .id("unsent-messages")

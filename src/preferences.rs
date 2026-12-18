@@ -373,28 +373,7 @@ pub const SETTINGS_WIDTH: RangeInclusive<u16> = 420..=1600;
 /// Radius of large surfaces, px at 100%.
 pub const SURFACE_RADIUS: RangeInclusive<u16> = 0..=32;
 
-/// Stable serialized identifiers; the switch and its position are independent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnField {
-    Time,
-    Tps,
-    Model,
-    Cache,
-    Input,
-    Output,
-}
-
-impl TurnField {
-    pub const DEFAULT: [Self; 6] = [
-        Self::Time,
-        Self::Tps,
-        Self::Model,
-        Self::Cache,
-        Self::Input,
-        Self::Output,
-    ];
-}
+pub use crate::turn_caption::TurnField;
 
 /// Window layout and conversation presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

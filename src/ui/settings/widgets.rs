@@ -107,8 +107,7 @@ pub(super) fn section(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    v_flex()
-        .gap_1p5()
+    crate::ui::shared::section()
         .child(
             h_flex()
                 .flex_wrap()
@@ -155,7 +154,7 @@ pub(super) fn card_cell(row: AnyElement, divider: bool, cx: &App) -> Div {
 
 /// One surface for cards and every depth of foldable parameter groups.
 fn group_box(cx: &App) -> Div {
-    v_flex().surface_frame(cx).overflow_hidden()
+    crate::ui::shared::card(cx.theme().radius_lg)
 }
 
 /// The whole disclosure owns its surface, including its persistent header.

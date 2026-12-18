@@ -75,7 +75,7 @@ impl RenderOnce for SettingsRow {
             .text_sm()
             .line_height(super::compact_row_line_height())
             .child(self.title);
-        let row = div().flex().min_w_0().px_4();
+        let row = crate::ui::shared::setting_row();
         let mut row = if matches!(self.fit, RowFit::Below) {
             row.flex_col()
                 .py_1p5()

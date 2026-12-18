@@ -197,32 +197,32 @@ const NOTIFICATIONS_ROW: RowText = text(
 );
 const TURN_TIME: RowText = text(
     Preference::TurnTime,
-    "Дата и время ответа",
+    TurnField::Time.title(),
     Some("Для ответов за прошлые дни видна также дата."),
 );
 const TURN_MODEL: RowText = text(
     Preference::TurnModel,
-    "Модель ответа",
+    TurnField::Model.title(),
     Some("Показывается, если сервер передал имя модели для этого хода."),
 );
 const TURN_TPS: RowText = text(
     Preference::TurnTps,
-    "Средняя скорость (TPS)",
+    TurnField::Tps.title(),
     Some("Выходные токены за секунду работы модели. Паузы между запросами не учитываются."),
 );
 const TURN_CACHE: RowText = text(
     Preference::TurnCache,
-    "Cache hit",
+    TurnField::Cache.title(),
     Some("Доля закэшированных входных токенов за весь ответ. Только при полных данных от модели."),
 );
 const TURN_INPUT: RowText = text(
     Preference::TurnInput,
-    "Входные токены",
+    TurnField::Input.title(),
     Some("Сумма по запросам модели за ответ, включая кэш."),
 );
 const TURN_OUTPUT: RowText = text(
     Preference::TurnOutput,
-    "Выходные токены",
+    TurnField::Output.title(),
     Some("Сумма по запросам модели за ответ."),
 );
 const TURN_INFO_ALWAYS: RowText = text(

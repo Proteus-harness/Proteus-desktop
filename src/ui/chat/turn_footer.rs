@@ -46,28 +46,29 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
 
 fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
     use crate::preferences::TurnField;
-    let mut text = String::new();
-    let mut rate_shown = false;
-    let mut add = |part: &str| {
-        if !part.is_empty() {
-            if !text.is_empty() {
-                text.push_str("  ·  ");
-            }
-            text.push_str(part);
-        }
-    };
-    for field in view.turn_order {
-        if field == TurnField::Time
-            && view.turn_time
-            && let Some(time) = stamp::time_text(end.time, false)
-        {
-            add(&time);
-        }
-        let Some(metrics) = end.metrics.as_deref() else {
-            continue;
-        };
-        match field {
-            TurnField::Model if view.turn_model => {
+    let metrics = end.metrics.as_deref();
+    crate::turn_caption::Caption {
+        time: view
+            .turn_time
+            .then(|| stamp::time_text(end.time, false))
+            .flatten(),
+        tps: end.tps(),
+        input: metrics.and_then(|m| m.input_tokens),
+        cached: metrics.and_then(|m| m.cached_input_tokens),
+        output: metrics.and_then(|m| m.output_tokens),
+    }
+    .render(
+        view.turn_order,
+        |field| match field {
+            TurnField::Time => view.turn_time,
+            TurnField::Model => view.turn_model,
+            TurnField::Tps => view.turn_tps,
+            TurnField::Input => view.turn_input,
+            TurnField::Output => view.turn_output,
+            TurnField::Cache => view.turn_cache,
+        },
+        |add| {
+            if let Some(metrics) = metrics {
                 for model in &metrics.models {
                     let name = model.model.trim();
                     if !name.is_empty() && metrics.models.len() > 1 && !model.provider.is_empty() {
@@ -77,34 +78,8 @@ fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
                     }
                 }
             }
-            TurnField::Tps if view.turn_tps => {
-                if let Some(rate) = end.tps() {
-                    add(&super::shared::speed(rate));
-                    rate_shown = true;
-                }
-            }
-            TurnField::Input if view.turn_input => {
-                if let Some(n) = metrics.input_tokens {
-                    add(&format!("Вход {n}"));
-                }
-            }
-            TurnField::Output if view.turn_output => {
-                if let Some(n) = metrics.output_tokens {
-                    add(&format!("Выход {n}"));
-                }
-            }
-            TurnField::Cache if view.turn_cache => {
-                if let (Some(hit), Some(input)) =
-                    (metrics.cached_input_tokens, metrics.input_tokens)
-                    && let Some(label) = super::shared::cache_hit(hit, input)
-                {
-                    add(&label);
-                }
-            }
-            _ => {}
-        }
-    }
-    (text, rate_shown)
+        },
+    )
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]

@@ -26,6 +26,7 @@ mod startup_trace;
 mod terminal;
 mod tool_display;
 mod transcript;
+mod turn_caption;
 mod ui;
 mod version;
 mod visual_config;

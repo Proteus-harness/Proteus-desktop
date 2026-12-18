@@ -51,23 +51,57 @@ pub(crate) fn tool_count(count: usize, reasoning: usize) -> String {
     }
 }
 
-pub(crate) fn speed(rate: f64) -> String {
-    if rate > 0. && rate < 0.05 {
-        "<0,1 TPS".into()
-    } else {
-        format!("{rate:.1} TPS").replace('.', ",")
-    }
+// Geometry uses GPUI's rem scale (16 logical pixels at 100%). Touch targets
+// may be taller than the surface painted inside them.
+pub(crate) const BAR_HEIGHT: f32 = 38.;
+pub(crate) const SURFACE_INSET_Y: f32 = 4.;
+
+pub(crate) fn tab_surface(radius: gpui_kit::Pixels) -> Div {
+    let inset = gpui_kit::rems(SURFACE_INSET_Y / 16.);
+    div()
+        .absolute()
+        .top(inset)
+        .bottom(inset)
+        .left(gpui_kit::rems(2. / 16.))
+        .right(gpui_kit::rems(2. / 16.))
+        .rounded(radius)
 }
 
-pub(crate) fn cache_hit(hit: u64, input: u64) -> Option<String> {
-    if input == 0 || hit > input {
-        return None;
-    }
-    let tenths = (u128::from(hit) * 1000 + u128::from(input) / 2) / u128::from(input);
-    Some(match tenths {
-        0 if hit != 0 => "Cache hit <0,1 %".into(),
-        1000 if hit < input => "Cache hit >99,9 %".into(),
-        n if n % 10 == 0 => format!("Cache hit {} %", n / 10),
-        n => format!("Cache hit {},{} %", n / 10, n % 10),
-    })
+pub(crate) fn section() -> Div {
+    div().flex().flex_col().gap_1p5()
+}
+
+pub(crate) fn card(radius: gpui_kit::Pixels) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .rounded(radius)
+        .overflow_hidden()
+}
+
+pub(crate) fn setting_row() -> Div {
+    div().flex().min_w_0().px_4()
+}
+
+pub(crate) fn activity_strip() -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .gap_1()
+        .px_2()
+        .py_1()
+}
+
+pub(crate) fn input_body() -> Div {
+    div().flex().flex_col().w_full().gap_1().p_2()
+}
+
+pub(crate) fn dock_color(background: Hsla, field: Hsla) -> Hsla {
+    background.blend(field.opacity(1. / 3.))
 }

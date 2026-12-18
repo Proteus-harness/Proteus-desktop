@@ -50,7 +50,7 @@ pub(crate) fn composer_background(theme: &ThemeColor) -> Hsla {
 /// The attached controls form an intermediate layer between chat and input.
 /// Share the same theme colors across palettes without adding another token.
 pub(crate) fn composer_dock_background(theme: &ThemeColor) -> Hsla {
-    theme.background.blend(theme.secondary.opacity(1. / 3.))
+    crate::ui::shared::dock_color(theme.background, theme.secondary)
 }
 
 /// Preserve the existing hairline of layout space between settings rows,
