@@ -6895,6 +6895,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "flate2",
+ "futures-lite",
  "gpui-fast",
  "gpui-kit",
  "gpui-pre-sum-tree",

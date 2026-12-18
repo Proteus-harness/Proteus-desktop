@@ -17,24 +17,52 @@ pub(super) struct Registry(Mutex<HashMap<Uuid, Window>>);
 struct Window {
     chat: String,
     rows: HashMap<String, Weak<AppTranscriptTool>>,
+    history: async_channel::Sender<super::projection::Read>,
 }
 
 pub(super) struct Watch<'a> {
     registry: &'a Registry,
-    id: Uuid,
+    pub(super) id: Uuid,
+    pub(super) requests: async_channel::Receiver<super::projection::Read>,
 }
 
 impl Registry {
     pub(super) fn watch(&self, chat: &str) -> Watch<'_> {
         let id = Uuid::new_v4();
+        let (history, requests) = async_channel::bounded(1);
         self.0.lock().unwrap().insert(
             id,
             Window {
                 chat: chat.to_owned(),
                 rows: HashMap::new(),
+                history,
             },
         );
-        Watch { registry: self, id }
+        Watch {
+            registry: self,
+            id,
+            requests,
+        }
+    }
+
+    pub(super) fn history(
+        &self,
+        chat: &str,
+        cursor: proteus_remote::HistoryCursor,
+    ) -> Result<super::projection::Source, Error> {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        // Never hold the registry lock across the read or a Core round trip.
+        self.0
+            .lock()
+            .unwrap()
+            .get(&cursor.watch)
+            .filter(|w| w.chat == chat)
+            .ok_or(Error::Stale)?
+            .history
+            .try_send(super::projection::Read { cursor, reply })
+            .map_err(|_| Error::Busy)?;
+        rx.recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|_| Error::Unavailable)?
     }
 
     pub(super) fn read(&self, chat: &str, watch: Uuid, row: &str) -> Result<ToolDetail, Error> {

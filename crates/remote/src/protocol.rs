@@ -25,6 +25,10 @@ pub(crate) enum Request {
         watch: Uuid,
         row: String,
     },
+    History {
+        chat: String,
+        cursor: HistoryCursor,
+    },
     Options {
         chat: String,
     },
@@ -282,7 +286,27 @@ pub struct State {
     pub run_id: Option<String>,
     pub messages: Vec<Message>,
     pub requests: Vec<Prompt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older: Option<HistoryCursor>,
     pub truncated: bool,
+}
+
+/// Only addresses a currently open watch. Session paths and archive revision
+/// names stay on the desktop, just like tool detail handles.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryCursor {
+    pub watch: Uuid,
+    pub epoch: Uuid,
+    pub before: usize,
+}
+
+#[derive(Serialize)]
+pub struct HistoryPage {
+    pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older: Option<HistoryCursor>,
+    pub clipped: bool,
 }
 
 #[derive(Serialize)]
@@ -457,6 +481,11 @@ pub(crate) enum Reply<'a> {
         watch: Uuid,
         row: String,
         detail: ToolDetail,
+    },
+    History {
+        chat: String,
+        cursor: HistoryCursor,
+        page: HistoryPage,
     },
     State(&'a State),
     Ping,

@@ -22,7 +22,9 @@ pub use protocol::{
     Ack, Action, Chat, Choice, Error, Folder, Folders, MAX_TEXT, Message, Prompt, Question, Role,
     State, valid_folder_name,
 };
-pub use protocol::{Setting, SettingChoice, ToolDetail, ToolLayout, TurnInfo};
+pub use protocol::{
+    HistoryCursor, HistoryPage, Setting, SettingChoice, ToolDetail, ToolLayout, TurnInfo,
+};
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;
@@ -40,6 +42,9 @@ pub trait Backend: Send + Sync + 'static {
         false
     }
     fn folders(&self, _parent: Option<Uuid>) -> Result<Folders, Error> {
+        Err(Error::Unsupported)
+    }
+    fn history(&self, _chat: &str, _cursor: HistoryCursor) -> Result<HistoryPage, Error> {
         Err(Error::Unsupported)
     }
     fn tool_detail(&self, _chat: &str, _watch: Uuid, _row: &str) -> Result<ToolDetail, Error> {

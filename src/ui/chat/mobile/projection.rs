@@ -17,6 +17,9 @@ use crate::{
     connection::{self, PumpItem},
     transcript::{Change, Entry, Role as LocalRole},
 };
+use proteus_contracts::app_protocol::{AppTranscriptCursor, AppTranscriptPage};
+use proteus_remote::{HistoryCursor, HistoryPage};
+use uuid::Uuid;
 
 // Full replacement states allow a phone to recover after missing any number of
 // intermediate frames. Bound the visible tail and the update cadence on mobile.
@@ -83,7 +86,8 @@ pub(super) fn input(request: &UserInputRequest) -> Option<Prompt> {
 struct View {
     address: Address,
     session: Session,
-    history_has_earlier: bool,
+    history: Option<AppTranscriptCursor>,
+    epoch: Uuid,
     baseline: bool,
     tool_stats: Option<ToolCountsCache>,
 }
@@ -105,7 +109,11 @@ impl View {
         };
         match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
-                self.history_has_earlier = session.apply_tail_snapshot(*snapshot, previous);
+                if self.history != snapshot.history || !previous.same_stream {
+                    self.epoch = Uuid::new_v4();
+                }
+                self.history = snapshot.history.clone();
+                session.apply_tail_snapshot(*snapshot, previous);
                 self.baseline = true;
             }
             AppServerEvent::EventStreamLagged { .. } => {
@@ -148,6 +156,27 @@ impl View {
         Ok(true)
     }
 
+    fn start(&self) -> usize {
+        self.history.as_ref().map_or(0, |h| h.before)
+    }
+
+    fn previous(&self, cursor: HistoryCursor) -> Result<Source, Error> {
+        if !self.baseline || cursor.epoch != self.epoch || cursor.before == 0 {
+            return Err(Error::Stale);
+        }
+        if cursor.before <= self.start() {
+            let mut at = self.history.clone().ok_or(Error::Stale)?;
+            at.before = cursor.before;
+            return Ok(Source::Archive(at));
+        }
+        let entries = self.session.transcript.entries();
+        let end = cursor.before - self.start();
+        if end > entries.len() {
+            return Err(Error::Stale);
+        }
+        Ok(Source::Loaded(older_page(entries, end, cursor, false)))
+    }
+
     #[cfg(test)]
     fn state(&mut self) -> State {
         self.snapshot(None)
@@ -163,7 +192,7 @@ impl View {
                 .active
                 .as_ref()
                 .map(|run| run.run_id.clone()),
-            truncated: self.history_has_earlier,
+            truncated: self.history.as_ref().is_some_and(|h| h.before > 0),
             ..Default::default()
         };
         let mut remaining = TEXT_BUDGET;
@@ -217,12 +246,23 @@ impl View {
             }
         }
         let entries = session.transcript.entries();
+        let mut first = entries.len();
         let mut indices = Vec::new();
         for (index, row) in entries.iter().enumerate().rev() {
             if state.messages.len() >= ROWS || remaining == 0 {
                 state.truncated = true;
                 break;
             }
+            if !indices.is_empty()
+                && row.tool.is_none()
+                && row.subagent.is_none()
+                && row.role != LocalRole::Reasoning
+                && row.display_text().len() > remaining
+            {
+                state.truncated = true;
+                break;
+            }
+            first = index;
             let Some(msg) = message(row, &mut remaining, &mut state.truncated) else {
                 continue;
             };
@@ -253,8 +293,107 @@ impl View {
         self.tool_stats.get_or_insert_with(ToolCountsCache::default);
         if let Some(tools) = tools {
             tools.update(entries, &indices, &mut state.messages);
+            let before = self.start() + first;
+            state.older = (before > 0).then_some(HistoryCursor {
+                watch: tools.id,
+                epoch: self.epoch,
+                before,
+            });
         }
         state
+    }
+}
+
+pub(super) struct Read {
+    pub cursor: HistoryCursor,
+    pub reply: std::sync::mpsc::SyncSender<Result<Source, Error>>,
+}
+pub(super) enum Source {
+    Loaded(HistoryPage),
+    Archive(AppTranscriptCursor),
+}
+
+pub(super) fn archived(
+    page: AppTranscriptPage,
+    at: &AppTranscriptCursor,
+    cursor: HistoryCursor,
+) -> Result<HistoryPage, Error> {
+    if !super::super::history::page_matches(at, &page)
+        || at.before != cursor.before
+        || page.total < at.before
+    {
+        return Err(Error::Stale);
+    }
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.replace_snapshot(page.messages);
+    let entries = transcript.entries();
+    Ok(older_page(entries, entries.len(), cursor, true))
+}
+
+fn older_page(entries: &[Entry], end: usize, cursor: HistoryCursor, archive: bool) -> HistoryPage {
+    let mut remaining = TEXT_BUDGET;
+    let mut clipped = false;
+    let mut messages = Vec::new();
+    let mut indices = Vec::new();
+    let mut first = end;
+    for index in (end.saturating_sub(ROWS)..end).rev() {
+        let row = &entries[index];
+        let mut bytes = remaining;
+        let mut short = false;
+        let Some(msg) = message(row, &mut bytes, &mut short) else {
+            first = index;
+            continue;
+        };
+        if short && !messages.is_empty() {
+            break;
+        }
+        first = index;
+        remaining = bytes;
+        clipped |= short;
+        messages.push(msg);
+        indices.push(index);
+        if remaining == 0 {
+            break;
+        }
+    }
+    messages.reverse();
+    indices.reverse();
+    project_tools(entries, &indices, &mut messages, None);
+    for (&index, msg) in indices.iter().zip(&mut messages) {
+        let row = &entries[index];
+        if let Some(boundary) =
+            turn_end(entries, index + 1, row.turn_metrics.is_some(), |_, row| {
+                row.role == LocalRole::Reasoning
+            })
+        {
+            msg.timestamp_ms = boundary.time;
+            msg.turn = Some(turn_info(&boundary));
+        }
+        if archive {
+            let base = cursor.before - end;
+            msg.id = format!("saved-{}", base + index);
+            if let Some(layout) = &mut msg.tool_layout {
+                // The scratch transcript starts at key 1 on each page.
+                for id in [&mut layout.chain, &mut layout.parent]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(i) = id
+                        .strip_prefix("row-")
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .and_then(|n| n.checked_sub(1))
+                    {
+                        *id = format!("saved-{}", base + i);
+                    }
+                }
+            }
+        }
+    }
+    let before = cursor.before - (end - first);
+    HistoryPage {
+        messages,
+        older: (before > 0).then_some(HistoryCursor { before, ..cursor }),
+        clipped,
     }
 }
 
@@ -455,11 +594,28 @@ pub(super) fn follow(
     let mut view = View {
         address,
         session: Session::new(dir),
-        history_has_earlier: false,
+        history: None,
+        epoch: Uuid::new_v4(),
         baseline: false,
         tool_stats: None,
     };
-    while let Some(first) = updates.wait(events.recv()) {
+    // A history query borrows the exact live projection, not a second copy of
+    // the transcript. The RPC worker, not this event loop, reads disk pages.
+    loop {
+        let Some(next) = updates.wait(futures_lite::future::or(
+            async { Ok(events.recv().await) },
+            async { Err(tools.requests.recv().await) },
+        )) else {
+            break;
+        };
+        let first = match next {
+            Ok(first) => first,
+            Err(Ok(read)) => {
+                let _ = read.reply.send(view.previous(read.cursor));
+                continue;
+            }
+            Err(Err(_)) => break,
+        };
         let mut changed = false;
         let mut result = Ok(());
         stream_batch::ready_batch(first.map_err(|_| Error::Unavailable)?, &events).for_each(
@@ -524,10 +680,86 @@ mod tests {
                 draft: false,
             },
             session,
-            history_has_earlier: false,
+            history: None,
+            epoch: Uuid::new_v4(),
             baseline: false,
             tool_stats: None,
         }
+    }
+
+    #[test]
+    fn history_pages_bridge_the_live_tool_run_and_the_saved_revision() {
+        use proteus_contracts::domain::{Event, ToolCall};
+        let mut v = view();
+        v.baseline = true;
+        v.history = Some(AppTranscriptCursor {
+            revision: "verified".into(),
+            before: 3,
+            base: None,
+        });
+        let tools = super::super::details::Registry::default();
+        let watch = tools.watch("test");
+        v.session.transcript.push_user(None, "Start", vec![]);
+        for i in 0..225 {
+            v.session.transcript.apply_runtime_owned(
+                Uuid::nil(),
+                Event::ToolCallRequested {
+                    call: ToolCall::new(
+                        format!("t{i}"),
+                        "shell",
+                        serde_json::json!({"cmd":"secret"}),
+                    ),
+                    parent_call_id: None,
+                },
+            );
+        }
+        let tail = v.snapshot(Some(&watch));
+        assert_eq!(tail.messages.len(), 100);
+        let mut cursor = tail.older.unwrap();
+        let mut rows = tail.messages;
+        for n in [100, 26] {
+            let Source::Loaded(mut page) = v.previous(cursor).unwrap() else {
+                panic!()
+            };
+            assert_eq!(page.messages.len(), n);
+            cursor = page.older.unwrap();
+            page.messages.append(&mut rows);
+            rows = page.messages;
+        }
+        assert_eq!(rows[0].text, "Start");
+        assert_eq!(
+            rows.iter()
+                .map(|m| &m.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            226
+        );
+        assert!(!serde_json::to_string(&rows).unwrap().contains("secret"));
+        let Source::Archive(at) = v.previous(cursor).unwrap() else {
+            panic!()
+        };
+        assert_eq!(at.before, 3);
+        let msg = |role: &str| {
+            serde_json::from_value(
+                serde_json::json!({"role":role,"text":"older","images":[],"streaming":false}),
+            )
+            .unwrap()
+        };
+        let page = AppTranscriptPage {
+            revision: "verified".into(),
+            start: 0,
+            total: 3,
+            base: None,
+            messages: vec![msg("user"), msg("reasoning"), msg("assistant")],
+        };
+        let older = archived(page.clone(), &at, cursor).unwrap();
+        assert_eq!(older.messages.len(), 2);
+        assert!(older.older.is_none());
+        let mut stale = page;
+        stale.revision = "changed".into();
+        assert!(archived(stale, &at, cursor).is_err());
+        v.epoch = Uuid::new_v4();
+        assert!(v.previous(cursor).is_err());
     }
 
     #[test]

@@ -223,6 +223,18 @@ impl Host {
                 })
                 .await
             }
+            Request::History { chat, cursor }
+                if valid_id(&chat)
+                    && !cursor.watch.is_nil()
+                    && !cursor.epoch.is_nil()
+                    && cursor.before > 0 =>
+            {
+                self.query(send, &permit, move |backend| {
+                    let page = backend.history(&chat, cursor)?;
+                    Ok(Reply::History { chat, cursor, page })
+                })
+                .await
+            }
             Request::ToolDetail { chat, watch, row }
                 if valid_id(&chat) && valid_id(&row) && !watch.is_nil() =>
             {

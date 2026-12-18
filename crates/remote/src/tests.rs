@@ -129,12 +129,52 @@ impl Turn {
             run_id: active.then(|| "turn".into()),
             messages,
             requests,
-            truncated: false,
+            older: Some(HistoryCursor {
+                watch: Uuid::from_u128(15),
+                epoch: Uuid::from_u128(16),
+                before: 101,
+            }),
+            truncated: true,
         }
     }
 }
 
 impl Backend for Fixture {
+    fn history(&self, chat: &str, cursor: HistoryCursor) -> Result<HistoryPage, Error> {
+        if chat != CHAT
+            || cursor.watch != Uuid::from_u128(15)
+            || cursor.epoch != Uuid::from_u128(16)
+            || !matches!(cursor.before, 101 | 1)
+        {
+            return Err(Error::Stale);
+        }
+        let start = cursor.before.saturating_sub(100);
+        let messages = (start..cursor.before)
+            .map(|i| Message {
+                id: format!("saved-{i}"),
+                role: if i == 0 { Role::User } else { Role::Tool },
+                text: if i == 0 {
+                    "Начало чата".into()
+                } else {
+                    "shell · done".into()
+                },
+                streaming: false,
+                timestamp_ms: None,
+                tool_name: None,
+                tool_status: None,
+                tool_layout: None,
+                turn: None,
+            })
+            .collect();
+        Ok(HistoryPage {
+            messages,
+            older: (start > 0).then_some(HistoryCursor {
+                before: start,
+                ..cursor
+            }),
+            clipped: false,
+        })
+    }
     fn tool_detail(&self, chat: &str, watch: Uuid, row: &str) -> Result<ToolDetail, Error> {
         if chat != CHAT || watch != Uuid::from_u128(15) || row != "row-5" {
             return Err(Error::NotFound);

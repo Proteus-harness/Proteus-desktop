@@ -186,6 +186,27 @@ fn folder(dir: &Path) -> String {
 }
 
 impl Backend for Chats {
+    fn history(
+        &self,
+        chat: &str,
+        cursor: proteus_remote::HistoryCursor,
+    ) -> Result<proteus_remote::HistoryPage, Error> {
+        let (dir, _) = self.resolve(chat)?;
+        match self.tools.history(chat, cursor)? {
+            projection::Source::Loaded(page) => Ok(page),
+            projection::Source::Archive(at) => {
+                let page = self
+                    .api
+                    .history_page_with_limit(
+                        &dir,
+                        &at,
+                        proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS,
+                    )
+                    .map_err(|_| Error::Unavailable)?;
+                projection::archived(page, &at, cursor)
+            }
+        }
+    }
     fn tool_detail(
         &self,
         chat: &str,
