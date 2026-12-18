@@ -306,6 +306,16 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
                     .into_any_element()
             })
         }
+        Face::Count { value } => {
+            let text: SharedString = metric::count(*value).into();
+            Rc::new(move || {
+                div()
+                    .compact_metric()
+                    .whitespace_nowrap()
+                    .child(text.clone())
+                    .into_any_element()
+            })
+        }
         Face::Ring {
             percent,
             tone,

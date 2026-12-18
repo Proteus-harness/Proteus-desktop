@@ -162,6 +162,7 @@ fn input_admission_counts_bytes_before_queueing() {
                 rows: vec![vec![]],
                 cursor: None,
                 scrolled: 0,
+                history: 0,
             }),
             base: Base::DEFAULT,
             grid: Grid::new(2, 1),

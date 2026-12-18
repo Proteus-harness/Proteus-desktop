@@ -145,12 +145,6 @@ impl Chat {
             });
         }
         let running = session.running();
-        let queued = session
-            .pending
-            .as_ref()
-            .map(|pending| pending.queued_user_messages.as_slice())
-            .unwrap_or_default();
-
         let attach = self.supports_core().then(|| {
             kit::button("attach")
                 .when(!self.attachments_loading, |button| {
@@ -193,23 +187,18 @@ impl Chat {
             .w_full()
             .gap_1()
             .p_2()
-            .children(
-                (!self.saved_drafts.is_empty() || !queued.is_empty()).then(|| {
-                    v_flex()
-                        .id("unsent-messages")
-                        .max_h(prefs::scaled(160.))
-                        .overflow_y_scrollbar()
-                        .gap_1()
-                        .children(
-                            self.saved_drafts
-                                .iter()
-                                .map(|draft| render_saved(draft, self.attachments_loading, cx)),
-                        )
-                        .children(queued.iter().map(|message| {
-                            render_queued(message, session.connected && !running, cx)
-                        }))
-                }),
-            )
+            .children((!self.saved_drafts.is_empty()).then(|| {
+                v_flex()
+                    .id("unsent-messages")
+                    .max_h(prefs::scaled(160.))
+                    .overflow_y_scrollbar()
+                    .gap_1()
+                    .children(
+                        self.saved_drafts
+                            .iter()
+                            .map(|draft| render_saved(draft, self.attachments_loading, cx)),
+                    )
+            }))
             .children(self.render_attachments(cx))
             .child(self.composer_input.clone())
             .child(
@@ -226,8 +215,10 @@ impl Chat {
                             .max_w_full()
                             .gap_2()
                             .children(end)
-                            .children(stop.map(|button| button.flex_none()))
-                            .child(div().flex_none().child(self.send_button.clone())),
+                            .child(div().flex_none().child(match stop {
+                                Some(button) => button.into_any_element(),
+                                None => self.send_button.clone().into_any_element(),
+                            })),
                     ),
             )
     }
@@ -272,7 +263,6 @@ impl Render for ComposerInput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SendButtonState {
     enabled: bool,
-    queues: bool,
     enter_sends: bool,
 }
 
@@ -294,7 +284,6 @@ impl Chat {
             enabled: can_submit
                 && (!self.composer_blank || !self.attachments.is_empty())
                 && !self.attachments_loading,
-            queues: can_submit && self.session.running() && self.supports_core(),
             enter_sends: self.enter_sends,
         };
         if self.send_button.read(cx).state != Some(state) {
@@ -311,11 +300,6 @@ impl Render for SendButton {
         let state = self
             .state
             .expect("composer sets send state before rendering");
-        let (icon, text) = if state.queues {
-            (Lucide::ListPlus, "Добавить в очередь")
-        } else {
-            (Lucide::ArrowUp, "Отправить")
-        };
         let keys = if state.enter_sends {
             "Enter"
         } else {
@@ -323,8 +307,8 @@ impl Render for SendButton {
         };
         let chat = self.chat.clone();
         kit::icon_button("send")
-            .icon(icon)
-            .hint_keys(text, Some(keys), cx)
+            .icon(Lucide::ArrowUp)
+            .hint_keys("Отправить", Some(keys), cx)
             .primary()
             .small()
             .disabled(!state.enabled)
@@ -334,8 +318,7 @@ impl Render for SendButton {
     }
 }
 
-/// Local drafts and retained queue entries use the same row. Their
-/// actions stay separate because their text and lifetime have different owners.
+/// Only locally saved drafts belong inside the composer.
 fn unsent_row(caption: impl IntoElement, image_count: usize, retained: bool, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
@@ -390,52 +373,68 @@ fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl I
         )
 }
 
-/// Plain text only. Bound the work before looking for line breaks or
-/// trimming whitespace, even when a pasted document is one very long line.
-fn queued_caption(text: &str) -> (&str, Option<SharedString>) {
-    let prefix = &text[..text.floor_char_boundary(2048)];
-    let visible = prefix.trim_start();
-    if visible.is_empty() && prefix.len() < text.len() {
-        return ("…", None);
-    }
-    let title = format::clip_slice(visible, 200);
-    let rest = visible[title.len()..].trim();
-    let mut detail = format::peek_block(rest, 5, 600);
-    if prefix.len() < text.len() || !detail.lines().eq(rest.lines()) {
-        detail.push('…');
-    }
-    (title, (!detail.is_empty()).then(|| detail.into()))
-}
-
-fn render_queued(
+pub(super) fn queued_bubble(
     message: &AppQueuedUserMessage,
-    can_resend: bool,
+    chat: &Chat,
     cx: &Context<Chat>,
-) -> impl IntoElement {
-    let message_id = message.message_id;
-    let (title, detail) = queued_caption(&message.text);
-    let caption = crate::ui::fade::caption(
-        SharedString::from(format!("queued-caption-{message_id}")),
-        title,
-    )
-    .description(detail);
-    unsent_row(caption, message.image_count, message.retained, cx)
+) -> AnyElement {
+    use super::actions::QueueCommand;
+    let id = message.message_id;
+    let disabled = !chat.session.connected || chat.queue_busy;
+    let local = chat.session.feedback.queued_images.get(&id);
+    let editable = message.image_count == local.map_or(0, |images| images.len());
+    let label = if message.retained {
+        "Черновик"
+    } else {
+        "В очереди"
+    };
+    let actions = h_flex()
+        .gap_1()
+        .items_center()
+        .text_xs()
+        .text_color(cx.theme().chat_secondary_foreground)
+        .child(label)
+        .when(!editable, |row| {
+            row.child(format!("· Изображений: {}", message.image_count))
+        })
         .when(message.retained, |row| {
             row.child(
-                kit::button(SharedString::from(format!("resend-queued-{message_id}")))
+                kit::button("resend")
                     .icon(IconName::ArrowUp)
-                    .hint("Отправить черновик", cx)
                     .quiet(cx)
                     .xsmall()
-                    .disabled(!can_resend)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.resend_queued(message_id, cx)),
-                    ),
+                    .hint("Отправить черновик", cx)
+                    .disabled(disabled || chat.session.running())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.queue_command(id, QueueCommand::Resend, cx)
+                    })),
             )
         })
         .child(
-            kit::button(SharedString::from(format!("unqueue-{message_id}")))
+            kit::button("edit")
+                .icon(Lucide::Pencil)
+                .quiet(cx)
+                .xsmall()
+                .disabled(disabled || !editable)
+                .hint(
+                    if editable {
+                        "Вернуть в поле для редактирования"
+                    } else {
+                        "Вложения недоступны на этом устройстве"
+                    },
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus(window, cx);
+                    this.queue_command(id, QueueCommand::Edit, cx);
+                })),
+        )
+        .child(
+            kit::button("discard")
                 .icon(IconName::Close)
+                .quiet(cx)
+                .xsmall()
+                .disabled(disabled)
                 .hint(
                     if message.retained {
                         "Удалить черновик"
@@ -444,35 +443,24 @@ fn render_queued(
                     },
                     cx,
                 )
-                .quiet(cx)
-                .xsmall()
-                .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(message_id, cx))),
-        )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::queued_caption;
-
-    #[test]
-    fn queued_caption_reveals_only_a_bounded_plain_text_continuation() {
-        assert_eq!(queued_caption("  Заголовок  \n  "), ("Заголовок", None));
-        for text in ["Вариант А", "**Вариант Б**"] {
-            let message = format!("Заголовок\n{text}");
-            let (title, detail) = queued_caption(&message);
-            assert_eq!(title, "Заголовок");
-            assert_eq!(detail.as_deref(), Some(text));
-        }
-        let (_, detail) = queued_caption("title\r\na\r\nb");
-        assert_eq!(detail.as_deref(), Some("a\nb"));
-        assert_eq!(queued_caption(&" ".repeat(4096)), ("…", None));
-        let long = "🦀".repeat(500_000);
-        let (title, detail) = queued_caption(&long);
-        assert_eq!(title.chars().count(), 200);
-        let detail = detail.unwrap();
-        assert!(detail.len() <= 600 + '…'.len_utf8());
-        assert!(detail.ends_with('…'));
-        let (_, detail) = queued_caption("start\n1\n2\n3\n4\n5\n6");
-        assert_eq!(detail.as_deref(), Some("1\n2\n3\n4\n5…"));
-    }
+                .on_click(cx.listener(move |this, _, _, cx| this.delete_queued(id, cx))),
+        );
+    v_flex()
+        .id(SharedString::from(format!("queue-{id}")))
+        .w_full()
+        .items_end()
+        .gap_0p5()
+        .children(local.and_then(|images| images.render_pending(cx)))
+        .when(!message.text.is_empty(), |row| {
+            row.child(super::thread::user_bubble(
+                "queued-bubble".into(),
+                gpui_kit::base::SelectableText::new(
+                    "queued-text",
+                    format::peek_block(&message.text, 8, 1024),
+                ),
+                cx,
+            ))
+        })
+        .child(actions)
+        .into_any_element()
 }

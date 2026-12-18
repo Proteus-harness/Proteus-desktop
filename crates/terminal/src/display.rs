@@ -34,6 +34,7 @@ struct View {
     base: Base,
     grid: Grid,
     scroll: i32,
+    seek: Option<i32>,
 }
 struct Shared {
     view: Mutex<View>,
@@ -113,10 +114,12 @@ impl Display {
                     rows: vec![vec![]; grid.rows],
                     cursor: None,
                     scrolled: 0,
+                    history: 0,
                 }),
                 base,
                 grid,
                 scroll: 0,
+                seek: None,
             }),
             output_bytes: AtomicUsize::new(0),
             input_bytes: AtomicUsize::new(0),
@@ -254,8 +257,18 @@ impl Display {
     fn wake(&self) {
         let _ = self.commands.try_send(Command::Wake);
     }
-    pub fn resize(&mut self, grid: Grid) {
+    pub fn resize(&self, grid: Grid) {
         self.shared.view.lock().unwrap().grid = Grid::new(grid.columns, grid.rows);
+        self.wake();
+    }
+    /// Thumb events are absolute. Keep just the last request; the painted
+    /// snapshot may lag several input events behind the VT worker.
+    pub fn scroll_to(&self, from_bottom: usize) {
+        let mut view = self.shared.view.lock().unwrap();
+        view.seek = Some(from_bottom.min(i32::MAX as usize) as i32);
+        view.scroll = 0;
+        drop(view);
+        self.shared.frame_credit.store(true, Ordering::Release);
         self.wake();
     }
     pub fn scroll(&self, lines: i32) {
@@ -311,9 +324,14 @@ fn run(
         if shared.shutdown.load(Ordering::Acquire) {
             break;
         }
-        let (wanted_grid, wanted_base, scroll) = {
+        let (wanted_grid, wanted_base, seek, scroll) = {
             let mut view = shared.view.lock().unwrap();
-            (view.grid, view.base, std::mem::take(&mut view.scroll))
+            (
+                view.grid,
+                view.base,
+                view.seek.take(),
+                std::mem::take(&mut view.scroll),
+            )
         };
         if grid != wanted_grid {
             grid = wanted_grid;
@@ -323,6 +341,13 @@ fn run(
         if base != wanted_base {
             base = wanted_base;
             engine.set_base(base)?;
+            dirty = true;
+        }
+        if let Some(position) = seek {
+            engine.scroll(None);
+            if position > 0 {
+                engine.scroll(Some(position));
+            }
             dirty = true;
         }
         if scroll != 0 {

@@ -5,7 +5,7 @@ use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
 pub(in crate::ui) const PADDING: f32 = 8.;
 const LINE_HEIGHT: f32 = 1.3;
-fn color([r, g, b]: [u8; 3]) -> Hsla {
+pub(super) fn color([r, g, b]: [u8; 3]) -> Hsla {
     rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
@@ -90,7 +90,20 @@ pub(in crate::ui) fn screen(
             .h(cell.height)
             .children(runs.iter().map(|run| render_run(run, cell)))
     });
-    let cursor = cursor.map(|(row, column)| {
+    div()
+        .absolute()
+        .size_full()
+        .children(rows)
+        .children(self::cursor(cursor, cell, foreground, focused))
+}
+
+pub(super) fn cursor(
+    cursor: Option<(usize, usize)>,
+    cell: Size<Pixels>,
+    foreground: Hsla,
+    focused: bool,
+) -> Option<Div> {
+    cursor.map(|(row, column)| {
         div()
             .absolute()
             .top(px(PADDING) + cell.height * row as f32)
@@ -104,6 +117,5 @@ pub(in crate::ui) fn screen(
                     this.border_1().border_color(foreground.opacity(0.6))
                 }
             })
-    });
-    div().absolute().size_full().children(rows).children(cursor)
+    })
 }

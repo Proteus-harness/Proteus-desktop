@@ -9,12 +9,49 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 struct Picker {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    label: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     hidden: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     hidden_efforts: BTreeMap<String, BTreeSet<String>>,
+}
+
+// Reorder versions within each family, keeping the first-seen order of families and
+// unrelated unversioned models. No integer parsing or overflow.
+fn sort_versions<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
+    fn parts(id: &str) -> (&str, &str) {
+        let i = id.find(|c: char| c.is_ascii_digit()).unwrap_or(id.len());
+        let (family, rest) = id.split_at(i);
+        (
+            family,
+            rest.split(|c: char| c != '.' && !c.is_ascii_digit())
+                .next()
+                .unwrap(),
+        )
+    }
+    fn numbers(version: &str) -> impl Iterator<Item = (usize, &str)> {
+        version.split('.').filter(|n| !n.is_empty()).map(|n| {
+            let n = n.trim_start_matches('0');
+            (n.len(), n)
+        })
+    }
+    let mut families = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        let (family, _) = parts(name(item));
+        if !families.contains_key(family) {
+            families.insert(family.to_owned(), i);
+        }
+    }
+    items.sort_by(|a, b| {
+        let (a, av) = parts(name(a));
+        let (b, bv) = parts(name(b));
+        families[a]
+            .cmp(&families[b])
+            .then_with(|| numbers(bv).cmp(numbers(av)))
+    });
 }
 
 impl Picker {
@@ -56,6 +93,7 @@ impl Picker {
     }
 
     fn sort(&self, models: &mut [(&str, Vec<&str>)]) {
+        sort_versions(models, |(id, _)| id);
         if self.order.is_empty() {
             return;
         }
@@ -82,6 +120,38 @@ impl Picker {
 }
 
 impl SettingsView {
+    pub(in crate::ui::settings) fn provider_label<'a>(id: &str, cx: &'a App) -> Option<&'a str> {
+        prefs::visual(cx)
+            .package_visual_settings
+            .get("model")?
+            .get("picker")?
+            .get(id)?
+            .get("label")?
+            .as_str()
+            .filter(|name| !name.is_empty())
+    }
+
+    pub(in crate::ui::settings) fn rename_provider(id: &str, window: &mut Window, cx: &mut App) {
+        let id = id.to_owned();
+        let prompt = crate::declarative::control::Prompt {
+            title: "Имя подключения в этом окне".into(),
+            value: Some(Self::provider_label(&id, cx).unwrap_or(&id).to_owned()),
+            placeholder: Some(id.clone()),
+            ok: Some("Сохранить".into()),
+            stem: false,
+        };
+        kit::prompt(prompt, window, cx, move |value, cx| {
+            let name = value.trim();
+            Picker::update(&id, cx, |picker| {
+                picker.label = if name == id {
+                    String::new()
+                } else {
+                    name.chars().filter(|c| !c.is_control()).take(80).collect()
+                }
+            });
+        });
+    }
+
     pub(super) fn provider_model_list(&self, provider: &str, cx: &Context<Self>) -> AnyElement {
         let picker = Picker::read(provider, cx);
         let mut models = self.provider_picker_models(provider);
@@ -255,6 +325,26 @@ fn effort_item(provider: String, model: String, level: String) -> PopupMenuItem 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn numeric_versions_keep_overrides_and_compare_minor_components() {
+        let mut models = [
+            ("gpt-6-astra", vec![]),
+            ("gpt-6.3-astra", vec![]),
+            ("gpt-6.10", vec![]),
+            ("gpt-6.2-sol", vec![]),
+        ];
+        Picker::default().sort(&mut models);
+        assert_eq!(
+            models.each_ref().map(|(n, _)| *n),
+            ["gpt-6.10", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-astra"]
+        );
+        Picker {
+            order: vec!["gpt-6-astra".into()],
+            ..Default::default()
+        }
+        .sort(&mut models);
+        assert_eq!(models[0].0, "gpt-6-astra");
+    }
     #[::core::prelude::v1::test]
     fn picker_round_trip_scopes_repeated_names_and_appends_new_models() {
         let app = ::gpui::TestAppContext::single();

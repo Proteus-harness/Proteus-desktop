@@ -21,7 +21,7 @@ use crate::ui::kit::{self, Frame as _, Hint as _, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
 
 mod elapsed;
-pub(super) use elapsed::CommandElapsed;
+pub(super) use elapsed::{CommandElapsed, ElapsedView};
 
 /// Lines of a long block shown until the user asks for all of them.
 const PEEK_LINES: usize = 12;
@@ -122,6 +122,22 @@ pub(super) fn is_running(status: &str) -> bool {
     matches!(status, "running" | "approved")
 }
 
+pub(super) fn terminal_button(
+    key: u64,
+    terminal: ToolTerminalRef,
+    cx: &Context<Chat>,
+) -> impl IntoElement + use<> {
+    kit::button(row_id("tool-terminal", key))
+        .quiet(cx)
+        .xsmall()
+        .icon(Lucide::Terminal)
+        .hint("Открыть терминал", cx)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_tool_terminal(terminal.clone(), window, cx);
+        }))
+}
+
 pub(super) fn render_tool(
     chat: &Chat,
     entry: &crate::transcript::Entry,
@@ -135,6 +151,7 @@ pub(super) fn render_tool(
     let muted = cx.theme().chat_secondary_foreground;
     let reveal_id = reveal_key(cx.entity_id(), key);
     let fold = Fold {
+        shell: matches!(tool.name.as_str(), "shell" | "exec_command"),
         key,
         full: chat.full_blocks.get(&key),
         clip: external_clip || crate::ui::motion::moving(&reveal_id, expanded, cx),
@@ -202,19 +219,7 @@ pub(super) fn render_tool(
             chat.supports_core()
                 .then(|| tool.terminal.clone())
                 .flatten(),
-            |header, terminal| {
-                header.child(
-                    kit::button(row_id("tool-terminal", key))
-                        .quiet(cx)
-                        .xsmall()
-                        .icon(Lucide::Terminal)
-                        .hint("Открыть терминал", cx)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_tool_terminal(terminal.clone(), window, cx);
-                        })),
-                )
-            },
+            |header, terminal| header.child(terminal_button(key, terminal, cx)),
         )
         .child(chevron(row_id("tool-chevron", key), expanded, muted, cx))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_expanded(key, cx)));
@@ -224,6 +229,7 @@ pub(super) fn render_tool(
 /// Long blocks of one row are shown cut, with a fade, until the user asks
 /// for all of them.
 struct Fold<'a> {
+    shell: bool,
     key: u64,
     full: Option<&'a HashSet<BlockPart>>,
     clip: bool,
@@ -248,8 +254,26 @@ impl Fold<'_> {
                 cx,
             )
         };
+        let command = self.shell && part == BlockPart::Subject;
+        let selectable = |text: String| {
+            let text: SharedString = text.into();
+            let element = SelectableText::new(id.clone(), text.clone());
+            if !command {
+                return element;
+            }
+            use gpui_kit::component::highlighter::SyntaxHighlighter;
+            let mut parser = SyntaxHighlighter::new("bash");
+            parser.update(None, &gpui_kit::base::input::Rope::from_str(&text), None);
+            let styles = parser.styles(&(0..text.len()), cx.theme().highlight_theme.as_ref());
+            element.with_highlights(styles)
+        };
         if !long {
-            return frame(code_block(id, text.trim_end().to_owned(), cx));
+            return frame(
+                kit::code_surface(cx)
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(selectable(text.trim_end().to_owned())),
+            );
         }
         let build = |text: String| {
             div()
@@ -259,7 +283,7 @@ impl Fold<'_> {
                 .pt_2()
                 .pb_1()
                 .whitespace_normal()
-                .child(SelectableText::new(id.clone(), text))
+                .child(selectable(text))
         };
         let peek = || format::peek_block(text, PEEK_LINES, PEEK_CHARS);
         let preview = (!full).then(peek);

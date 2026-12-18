@@ -4,20 +4,37 @@ use crate::transcript::Entry;
 
 pub(super) struct Summary {
     pub count: usize,
+    reasoning: usize,
     pub status: ToolStatus,
+}
+
+impl Summary {
+    pub fn label(&self) -> String {
+        if self.reasoning == 0 {
+            format!("Tools · {}", self.count)
+        } else {
+            format!("Tools · {}   Reasoning · {}", self.count, self.reasoning)
+        }
+    }
 }
 
 pub(super) fn summarize(entries: &[Entry]) -> Summary {
     let mut count = 0;
+    let mut reasoning = 0;
     let mut status = ToolStatus::Done;
     for entry in entries {
         let Some(tool) = entry.tool.as_deref() else {
+            reasoning += usize::from(entry.role == crate::transcript::Role::Reasoning);
             continue;
         };
         count += 1;
         status = status.max(ToolStatus::from_wire(&tool.status));
     }
-    Summary { count, status }
+    Summary {
+        count,
+        status,
+        reasoning,
+    }
 }
 
 #[cfg(test)]
@@ -66,6 +83,12 @@ mod tests {
         calls.push(tool("search", "done"));
         let running = summarize(&calls);
         assert_eq!(running.count, 305);
+        assert_eq!(running.label(), "Tools · 305");
+        let mut reason = tool("think", "done");
+        reason.tool = None;
+        reason.role = Role::Reasoning;
+        calls.push(reason);
+        assert_eq!(summarize(&calls).label(), "Tools · 305   Reasoning · 1");
         assert_eq!(running.status, ToolStatus::Running);
     }
 }

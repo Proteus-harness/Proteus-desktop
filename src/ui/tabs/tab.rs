@@ -10,26 +10,16 @@ use gpui_kit::*;
 
 use super::document::Target as DocumentTarget;
 use super::menu::TabMenu;
+use super::strip_tab::{MAX_WIDTH, SURFACE_HEIGHT, StripTab, TabState};
 use crate::shortcuts::Command;
 use crate::tabs;
 use crate::ui::chat::ChatState;
 use crate::ui::drag;
 use crate::ui::fade::faded;
 use crate::ui::kit;
-use crate::ui::kit::ButtonLabel as _;
-use crate::ui::kit::Hint as _;
 use crate::ui::motion::Spinner;
 use crate::ui::prefs;
-use crate::ui::tip::{Tip as _, TooltipAnchor};
 use crate::ui::workspace::Workspace;
-
-pub(in crate::ui) const BAR_HEIGHT: f32 = 38.;
-/// Inset the painted surface, keeping the full strip height as the hit target.
-const SURFACE_INSET_Y: f32 = 4.;
-const SURFACE_INSET_X: f32 = 2.;
-const SURFACE_HEIGHT: f32 = BAR_HEIGHT - SURFACE_INSET_Y * 2.;
-/// Widest a tab gets, in px at 100% scale.
-pub(super) const MAX_WIDTH: f32 = 240.;
 
 /// How narrow a tab gets in a crowded strip before the strip scrolls.
 pub(super) fn min_width(pinned: bool) -> Rems {
@@ -94,15 +84,6 @@ struct TabLabel {
     icon: Icon,
     title: SharedString,
     tooltip: Option<SharedString>,
-}
-
-/// How a tab sits in its strip.
-#[derive(Clone, Copy)]
-pub(super) struct TabState {
-    pub active: bool,
-    pub focused: bool,
-    pub preview: bool,
-    pub pinned: bool,
 }
 
 impl Workspace {
@@ -189,12 +170,8 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let pane = menu.pane;
         let id = menu.id.as_str();
-        let theme = cx.theme();
         let chat_state = self.chat_state(id, cx);
         let label = self.tab_label(id, chat_state, cx);
-        let tab_group = SharedString::from(format!("tab-{id}"));
-        let hover = theme.list_hover;
-        let foreground = theme.tab_foreground;
         let lifted = drag::is_source(&format!("tab:{id}"), cx);
         let icon = match chat_state {
             Some(ChatState::Busy(_)) => Spinner::new().xsmall().into_any_element(),
@@ -206,87 +183,30 @@ impl Workspace {
         };
         let dragged = DraggedTab {
             id: menu.id.clone(),
-            icon: label.icon.clone(),
+            icon: label.icon,
             title: label.title.clone(),
             preview: state.preview,
         };
-        let tooltip = label.tooltip.clone();
-        let anchor = TooltipAnchor::default();
-        let (click_id, close_id, middle_id) = (menu.id.clone(), menu.id.clone(), menu.id.clone());
+        let click_id = menu.id.clone();
         let workspace = cx.weak_entity();
-        let close_keys = state
-            .active
-            .then(|| kit::command_keys(Command::CloseTab, cx))
-            .flatten();
-        h_flex()
-            .id(ElementId::Name(format!("tab-{id}").into()))
-            .group(tab_group.clone())
-            .relative()
-            .tip_anchor(anchor.clone())
-            .h_full()
-            .flex_none()
-            .map(|tab| match state.pinned {
-                true => tab.max_w(prefs::scaled(140.)).px_3().gap_2(),
-                false => tab
-                    .max_w(prefs::scaled(MAX_WIDTH))
-                    .pl_3()
-                    .pr(prefs::scaled(4.))
-                    .gap_2(),
-            })
-            .text_sm()
-            .cursor_pointer()
-            .text_color(foreground)
+        StripTab::new(format!("tab-{id}"), label.title, state)
+            .icon(icon)
+            .description(label.tooltip)
             .when(lifted, |tab| tab.opacity(drag::SOURCE_OPACITY))
-            .child(
-                div()
-                    .absolute()
-                    .top(prefs::scaled(SURFACE_INSET_Y))
-                    .bottom(prefs::scaled(SURFACE_INSET_Y))
-                    .left(prefs::scaled(SURFACE_INSET_X))
-                    .right(prefs::scaled(SURFACE_INSET_X))
-                    .rounded(theme.radius)
-                    .when(state.active, |surface| surface.bg(theme.tab_active))
-                    .when(!state.active, |surface| {
-                        surface.group_hover(tab_group.clone(), move |surface| surface.bg(hover))
-                    }),
-            )
-            .child(icon)
-            .child(
-                div()
-                    .min_w_0()
-                    .when(state.active && state.focused, |title| title.font_medium())
-                    .when(state.preview, |title| title.italic())
-                    .child(crate::ui::fade::caption("tab-caption", label.title).anchor(anchor)),
-            )
             .when(!state.pinned, |tab| {
-                tab.child(
-                    div()
-                        // Closing a background tab must not activate its pane
-                        // or take focus from an editor in another pane.
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .when(!state.active, |close| {
-                            close
-                                .invisible()
-                                .group_hover(tab_group, |style| style.visible())
-                        })
-                        .child(
-                            kit::button(ElementId::Name(format!("tab-close-{id}").into()))
-                                .quiet(cx)
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .hint_keys("Закрыть", close_keys.as_deref(), cx)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_tab(&close_id, window, cx);
-                                })),
-                        ),
-                )
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close_tab(&middle_id, window, cx)),
+                let close_id = menu.id.clone();
+                let keys = state
+                    .active
+                    .then(|| kit::command_keys(Command::CloseTab, cx))
+                    .flatten();
+                tab.on_close(
+                    format!("tab-close-{id}"),
+                    false,
+                    keys.as_deref(),
+                    cx,
+                    move |this, window, cx| this.close_tab(&close_id, window, cx),
                 )
             })
-            .when_some(tooltip, |tab, text| tab.tip_text(text))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {
                     this.keep_tab(&click_id, cx);

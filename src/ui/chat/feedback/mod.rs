@@ -16,6 +16,9 @@ pub(super) struct Feedback {
     // Only sends not yet echoed by the server. Their unique run IDs also
     // let late HTTP failures distinguish already-delivered drafts by absence.
     sends: Vec<PendingSend>,
+    // The pending protocol only echoes counts. Share local image buffers
+    // while their queue entries exist; never reconstruct a partial draft.
+    pub queued_images: std::collections::HashMap<MessageId, Attachments>,
     run: Option<String>,
     phase: Phase,
 }
@@ -128,6 +131,8 @@ impl Feedback {
     }
 
     pub fn queued(&mut self, messages: &[AppQueuedUserMessage]) {
+        self.queued_images
+            .retain(|id, _| messages.iter().any(|m| m.message_id == *id));
         for message in messages {
             let mut matched = false;
             let mut waiting_for_echo = false;
@@ -140,9 +145,14 @@ impl Feedback {
                 let fresh = baseline.insert(message.message_id);
                 if !matched
                     && fresh
+                    && send.message_id.is_none_or(|id| id == message.message_id)
                     && send.text.as_str() == message.text
                     && send.images.len() == message.image_count
                 {
+                    if !send.attachments.is_empty() {
+                        self.queued_images
+                            .insert(message.message_id, send.attachments.clone());
+                    }
                     send.queue_baseline = None;
                     matched = true;
                 } else {

@@ -13,7 +13,8 @@ fn subject_key<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
 fn known_tools_name_the_action_and_its_subject() {
     let args = json!({"cmd": "ls -la", "max_output_tokens": 400});
     let key = subject_key("exec_command", &args);
-    assert_eq!(display_name("exec_command"), "exec_command");
+    assert_eq!(display_name("exec_command"), "shell");
+    assert_eq!(subject_key("shell", &args), Some("cmd"));
     assert_eq!(key, Some("cmd"));
     assert_eq!(args[key.unwrap()], "ls -la");
     assert_eq!(

@@ -14,6 +14,12 @@ use super::draft::SavedDraft;
 use super::{Chat, ChatEvent};
 use crate::context_usage::ContextUsage;
 
+pub(super) enum QueueCommand {
+    Edit,
+    Discard,
+    Resend,
+}
+
 pub(super) enum AnswerAction<'a> {
     Send,
     Skip(&'a str),
@@ -153,7 +159,7 @@ impl Chat {
                 .background_executor()
                 .spawn(async move {
                     api.context_usage(&dir)
-                        .map(|usage| usage.as_ref().and_then(ContextUsage::from_snapshot))
+                        .map(|usage| usage.as_ref().map(ContextUsage::from_snapshot))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -475,25 +481,75 @@ impl Chat {
     }
 
     pub(super) fn delete_queued(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
-        let dir = self.session.dir().to_path_buf();
-        self.call(
-            cx,
-            move |api| api.delete_queued(&dir, message_id),
-            |_, _, _| {},
-        );
+        self.queue_command(message_id, QueueCommand::Discard, cx);
     }
 
-    pub(super) fn resend_queued(&mut self, message_id: MessageId, cx: &mut Context<Self>) {
-        if self.session.running() || !self.session.connected {
+    pub(super) fn queue_command(
+        &mut self,
+        id: MessageId,
+        command: QueueCommand,
+        cx: &mut Context<Self>,
+    ) {
+        if self.queue_busy || !self.session.connected || !self.supports_core() {
             return;
         }
-        let dir = self.session.dir().to_path_buf();
-        self.call(
+        let Some(row) = self
+            .session
+            .pending
+            .as_ref()
+            .and_then(|p| p.queued_user_messages.iter().find(|q| q.message_id == id))
+        else {
+            return;
+        };
+        let resend = matches!(command, QueueCommand::Resend);
+        if resend && (!row.retained || self.session.running()) {
+            return;
+        }
+        let draft = if matches!(command, QueueCommand::Edit) {
+            let images = self
+                .session
+                .feedback
+                .queued_images
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
+            if images.len() != row.image_count {
+                return;
+            }
+            Some(SavedDraft::new(row.text.clone(), images))
+        } else {
+            None
+        };
+        let dir = self.session.dir().to_owned();
+        self.queue_busy = true;
+        cx.notify();
+        self.call_in_window(
             cx,
-            move |api| api.resend_queued(&dir, message_id),
-            |this, _, cx| {
-                this.show_latest(cx);
-                cx.emit(ChatEvent::Sent);
+            move |api| {
+                if resend {
+                    api.resend_queued(&dir, id)
+                } else {
+                    api.delete_queued(&dir, id)
+                }
+            },
+            move |this, result, window, cx| {
+                this.queue_busy = false;
+                if let Err(error) = result {
+                    this.show_notice(format!("{error:#}"), cx);
+                    return;
+                }
+                if let Some(draft) = draft {
+                    // The run can consume this row before the DELETE reaches Core.
+                    // Only an acknowledged removal can be restored for editing.
+                    let key = draft.id.clone();
+                    this.saved_drafts.push(draft);
+                    if this.composer.focus_handle(cx).is_focused(window) {
+                        this.restore_draft(&key, window, cx);
+                    }
+                } else if resend {
+                    this.show_latest(cx);
+                    cx.emit(ChatEvent::Sent);
+                }
             },
         );
     }

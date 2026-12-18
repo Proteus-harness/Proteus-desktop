@@ -107,6 +107,7 @@ impl Terminal {
                     rows: vec![Vec::new(); grid.rows],
                     cursor: None,
                     scrolled: 0,
+                    history: 0,
                 }),
                 base,
                 grid,

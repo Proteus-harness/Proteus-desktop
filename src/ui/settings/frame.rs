@@ -439,7 +439,7 @@ fn profile_label(target: Option<&str>, writable: bool) -> String {
 
 /// All settings pages share the same responsive content width, including
 /// extension-owned pages that provide their own title and scroll container.
-fn page_column(cx: &App) -> Div {
+pub(super) fn page_column(cx: &App) -> Div {
     v_flex()
         .w_full()
         .min_w_0()
@@ -447,7 +447,7 @@ fn page_column(cx: &App) -> Div {
 }
 
 /// Reserve a smaller gutter when the settings pane itself is narrow.
-fn page_gutter() -> DefiniteLength {
+pub(super) fn page_gutter() -> DefiniteLength {
     relative(0.03)
 }
 

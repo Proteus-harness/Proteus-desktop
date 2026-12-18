@@ -219,12 +219,14 @@ pub(super) struct Chat {
     transcript_entered_at: Option<std::time::Instant>,
     /// A separate view owns animation ticks so they never repaint the thread.
     thinking_caption: Entity<super::motion::Shimmer>,
+    thinking_elapsed: Option<Entity<tool_row::ElapsedView>>,
     attachments: Attachments,
     attachments_loading: bool,
     /// A delayed picker/read must not land in a newer composer draft.
     attachment_generation: u64,
     /// Failed sends stay available even if a newer draft occupies the input.
     saved_drafts: Vec<SavedDraft>,
+    queue_busy: bool,
     sent_images: SentImages,
     replies: Replies,
     row_positions: HashMap<u64, usize>,
@@ -507,10 +509,12 @@ impl Chat {
             send_button,
             transcript_entered_at: None,
             thinking_caption: cx.new(|_| super::motion::Shimmer::new("Думаю")),
+            thinking_elapsed: None,
             attachments: Attachments::default(),
             attachments_loading: false,
             attachment_generation: 0,
             saved_drafts: Vec::new(),
+            queue_busy: false,
             sent_images: SentImages::default(),
             replies: Replies::default(),
             row_positions,
@@ -714,6 +718,7 @@ impl Chat {
 
     pub(super) fn has_unfinished_work(&self, cx: &App) -> bool {
         self.has_draft(cx)
+            || self.queue_busy
             || !self.saved_drafts.is_empty()
             || self.session.feedback.visible_sends().next().is_some()
             || self.session.running()
@@ -753,6 +758,15 @@ impl Chat {
         job: impl FnOnce(&Api) -> anyhow::Result<R> + Send + 'static,
         done: impl FnOnce(&mut Self, anyhow::Result<R>, &mut Context<Self>) + 'static,
     ) {
+        self.call_in_window(cx, job, move |this, result, _, cx| done(this, result, cx));
+    }
+
+    fn call_in_window<R: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&Api) -> anyhow::Result<R> + Send + 'static,
+        done: impl FnOnce(&mut Self, anyhow::Result<R>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         // Read-only documents deliberately cannot run session commands. Their
         // history/images use explicit read APIs outside this command helper.
         if self.readonly.is_some() {
@@ -770,9 +784,9 @@ impl Chat {
                 return;
             };
             handle
-                .update(cx, |_, _, cx| {
+                .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        done(this, result, cx);
+                        done(this, result, window, cx);
                         cx.notify();
                     })
                     .ok();

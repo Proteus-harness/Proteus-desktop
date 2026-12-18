@@ -59,6 +59,7 @@ where
         rows,
         cursor,
         scrolled: content.display_offset,
+        history: term.history_size(),
     }
 }
 

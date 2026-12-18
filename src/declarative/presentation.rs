@@ -32,6 +32,9 @@ pub enum Face {
         #[serde(default)]
         tone: Tone,
     },
+    Count {
+        value: u32,
+    },
     Ring {
         percent: f32,
         #[serde(default)]

@@ -10,7 +10,8 @@ use gpui_kit::*;
 
 use super::arrange::{self, Frame};
 use super::menu::TabMenu;
-use super::tab::{BAR_HEIGHT, DraggedTab, MAX_WIDTH, TabState, min_width};
+use super::strip_tab::{BAR_HEIGHT, MAX_WIDTH, TabState};
+use super::tab::{DraggedTab, min_width};
 use crate::tabs::{Pane, TabLayout};
 use crate::ui::motion::Collapse;
 use crate::ui::reorder::{GapLayout, InsertionGap};

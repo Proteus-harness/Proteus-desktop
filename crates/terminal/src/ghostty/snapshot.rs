@@ -81,6 +81,7 @@ pub(super) fn snapshot(
         columns,
         rows: output,
         cursor,
+        history: scroll.total.saturating_sub(scroll.len) as usize,
         scrolled: scroll
             .total
             .saturating_sub(scroll.offset)

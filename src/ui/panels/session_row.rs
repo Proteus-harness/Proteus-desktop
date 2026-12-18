@@ -341,11 +341,6 @@ fn details(
         .map(|activity| activity.running_runs)
         .filter(|&count| count > 1);
     let message_count = summary.message_count;
-    let project = summary
-        .workspace_path
-        .file_name()
-        .unwrap_or_else(|| summary.workspace_path.as_os_str())
-        .to_os_string();
     let codex = matches!(summary.key, crate::tabs::ChatKey::Codex(_));
     move || {
         let mut lines = Vec::new();
@@ -356,7 +351,6 @@ fn details(
         if let Some(runs) = runs {
             lines.push(format!("Запусков: {runs}"));
         }
-        lines.push(format!("Папка: {}", project.to_string_lossy()));
         lines
     }
 }

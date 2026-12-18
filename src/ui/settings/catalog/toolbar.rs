@@ -20,8 +20,7 @@ impl SettingsView {
         let loading = !self.catalogs.loading.is_empty();
         let (title, description) = page_text(self.snapshot(), &PageId::Catalog);
         h_flex()
-            .px_6()
-            .pt_5()
+            .pt_6()
             .pb_4()
             .gap_4()
             .items_center()
@@ -73,22 +72,55 @@ impl SettingsView {
             )
     }
 
-    pub(super) fn catalog_toolbar(
+    pub(super) fn catalog_tabs(
         &self,
         updates: usize,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let show = |id: &'static str, show: Show, label: String| {
-            kit::button(id)
-                .faded_label(label)
-                .quiet(cx)
-                .small()
-                .selected(self.catalogs.show == show)
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let current = if self.catalogs.show == Show::Overview && self.catalog_browsing() {
+            Show::All
+        } else {
+            self.catalogs.show
+        };
+        let tabs = [
+            ("overview", Show::Overview, "Обзор"),
+            ("all", Show::All, "Все"),
+            ("installed", Show::Installed, "Установленные"),
+            ("updates", Show::Updates, "Обновления"),
+        ];
+        let selected = tabs
+            .iter()
+            .position(|(_, show, _)| *show == current)
+            .unwrap_or_default();
+        let strip = self.tab_strip(cx);
+        if self.catalogs.tab.replace(selected) != selected {
+            self.scroll_to_tab(selected);
+        }
+        strip.children(tabs.into_iter().map(|(id, show, title)| {
+            let label = if show == Show::Updates && updates > 0 {
+                format!("{title} · {updates}")
+            } else {
+                title.to_owned()
+            };
+            crate::ui::tabs::StripTab::local(format!("catalog-show-{id}"), label, current == show)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.deselect_catalog_entry(cx);
                     this.catalogs.show = show;
+                    if show == Show::Overview {
+                        this.catalogs.kind = None;
+                        this.catalogs.scope = None;
+                        this.catalogs.query.clear();
+                        this.catalogs
+                            .search
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    this.catalogs.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }))
-        };
+        }))
+    }
+
+    pub(super) fn catalog_toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let kind = |id: ElementId, kind: Option<_>, label: &'static str| {
             kit::button(id)
                 .faded_label(label)
@@ -102,45 +134,16 @@ impl SettingsView {
                 }))
         };
         v_flex()
-            .px_6()
             .pb_3()
             .gap_2()
             .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        Self::catalog_search_keys(div()).flex_1().min_w_0().child(
-                            crate::ui::search::field(&self.catalogs.search)
-                                .small()
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1()
-                            .child(show(
-                                "catalog-show-overview",
-                                Show::Overview,
-                                "Обзор".into(),
-                            ))
-                            .child(show("catalog-show-all", Show::All, "Все".into()))
-                            .child(show(
-                                "catalog-show-installed",
-                                Show::Installed,
-                                "Установленные".into(),
-                            ))
-                            .child(show(
-                                "catalog-show-updates",
-                                Show::Updates,
-                                if updates == 0 {
-                                    "Обновления".into()
-                                } else {
-                                    format!("Обновления · {updates}")
-                                },
-                            )),
+                h_flex().gap_3().items_center().child(
+                    Self::catalog_search_keys(div()).flex_1().min_w_0().child(
+                        crate::ui::search::field(&self.catalogs.search)
+                            .small()
+                            .cleanable(true),
                     ),
+                ),
             )
             .child(
                 h_flex()

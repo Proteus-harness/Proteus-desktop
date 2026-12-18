@@ -208,7 +208,7 @@ impl SettingsView {
         let page = v_flex()
             .size_full()
             .child(self.catalog_header(sources.len(), cx))
-            .child(self.catalog_toolbar(updates, cx))
+            .child(self.catalog_toolbar(cx))
             .child(
                 self.catalog_list_keys(h_flex())
                     .flex_1()
@@ -260,7 +260,23 @@ impl SettingsView {
                 self.catalogs.operation.is_some() || !loading.is_empty(),
                 cx,
             ));
-        self.catalog_page_keys(page, cx).into_any_element()
+        use super::super::frame::{page_column, page_gutter};
+        self.catalog_page_keys(
+            v_flex()
+                .size_full()
+                .child(self.catalog_tabs(updates, cx))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_center()
+                        .px(page_gutter())
+                        .child(page_column(cx).h_full().min_h_0().child(page)),
+                ),
+            cx,
+        )
+        .into_any_element()
     }
 
     pub(super) fn catalog_row(
@@ -359,7 +375,6 @@ impl SettingsView {
         div()
             .w_full()
             .min_w_0()
-            .px_6()
             .pb_2()
             .child(card)
             .into_any_element()

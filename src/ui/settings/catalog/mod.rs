@@ -49,6 +49,7 @@ pub(super) struct State {
     pub search: Entity<InputState>,
     pub query: String,
     pub show: Show,
+    pub tab: Cell<usize>,
     pub kind: Option<Kind>,
     /// One catalog, or one category of it, picked on the overview.
     pub scope: Option<Scope>,
@@ -199,6 +200,7 @@ impl State {
                 search,
                 query: String::new(),
                 show: Show::Overview,
+                tab: Cell::new(usize::MAX),
                 kind: None,
                 scope: None,
                 loaded: Vec::new(),

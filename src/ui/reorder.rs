@@ -698,7 +698,7 @@ impl RenderOnce for List {
                         },
                     )
                     .when(index > 0 && !self.separated, |row| row.row_rule(cx))
-                    .when(armed || drag_on_move, |row| row.cursor_grab())
+                    .when(armed || active, |row| row.cursor_grab())
                     .when(active, |row| row.opacity(drag::SOURCE_OPACITY))
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         if event.click_count != 1

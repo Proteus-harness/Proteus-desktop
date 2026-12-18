@@ -120,6 +120,8 @@ pub struct Screen {
     pub cursor: Option<(usize, usize)>,
     /// Lines scrolled back from the live screen.
     pub scrolled: usize,
+    /// Number of rows above the live viewport, regardless of current position.
+    pub history: usize,
 }
 
 impl Screen {

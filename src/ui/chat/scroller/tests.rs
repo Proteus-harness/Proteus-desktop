@@ -13,17 +13,6 @@ mod backfill;
 mod motion;
 
 #[test]
-fn jump_uses_the_side_margin_only_when_the_scaled_button_fits() {
-    for scale in [0.75, 1., 1.5, 2.] {
-        let column = px(820. * scale);
-        let rem = px(16. * scale);
-        assert!(super::jump_fits_beside_text(px(942. * scale), column, rem));
-        assert!(!super::jump_fits_beside_text(px(910. * scale), column, rem));
-        assert!(!super::jump_fits_beside_text(px(420. * scale), column, rem));
-    }
-}
-
-#[test]
 fn timeline_counts_only_measured_rows_that_intersect_the_padded_viewport() {
     let bounds =
         |top, height| gpui_kit::Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));
@@ -1338,6 +1327,7 @@ fn feedback_updates_only_the_final_row_and_preserves_browsing_and_disclosure_sta
     state.tail.hold(px(600.));
     let rows = state.row_count();
     let thinking = FooterState {
+        queue: None,
         thinking: true,
         receipt: None,
     };
@@ -1368,6 +1358,7 @@ fn feedback_updates_only_the_final_row_and_preserves_browsing_and_disclosure_sta
 fn receipt_identity_invalidates_the_local_tail_without_transcript_splices() {
     let mut state = folded_tail(true);
     let receipt = |id: &str| FooterState {
+        queue: None,
         thinking: false,
         receipt: Some(id.into()),
     };
@@ -1380,9 +1371,27 @@ fn receipt_identity_invalidates_the_local_tail_without_transcript_splices() {
 }
 
 #[test]
+fn queue_changes_remeasure_the_footer_but_not_the_transcript() {
+    let mut state = folded_tail(true);
+    let rows = state.row_count();
+    let queued = |seq| FooterState {
+        queue: Some(("s".into(), seq, true, false)),
+        ..Default::default()
+    };
+    assert!(state.update_footer(queued(1)));
+    assert!(state.footer.visible());
+    assert!(!state.update_footer(queued(1)));
+    assert!(state.update_footer(queued(2)));
+    assert_eq!(state.row_count(), rows);
+    assert!(state.update_footer(FooterState::default()));
+    assert!(!state.footer.visible());
+}
+
+#[test]
 fn natural_footer_consumes_disclosure_floor() {
     let mut state = folded_tail(true);
     assert!(state.update_footer(FooterState {
+        queue: None,
         thinking: true,
         receipt: None,
     }));
@@ -1408,6 +1417,7 @@ fn footer_state_changes_cannot_consume_the_floor_using_a_stale_measurement() {
     assert!(state.measure_footer(px(64.)));
     state.tail.hold(px(32.));
     assert!(state.update_footer(FooterState {
+        queue: None,
         thinking: true,
         receipt: None,
     }));
@@ -1447,6 +1457,7 @@ fn thinking_footer_drives_jump_status_without_execution_or_assistant_deltas() {
     let mut state = folded_tail(true);
     let rows = state.row_count();
     state.update_footer(FooterState {
+        queue: None,
         thinking: true,
         receipt: None,
     });
@@ -1470,6 +1481,7 @@ fn finishing_while_jump_is_hidden_does_not_revive_old_activity_on_remount() {
     // An ordinary receipt is not a running/thinking signal.
     let mut state = folded_tail(true);
     state.update_footer(FooterState {
+        queue: None,
         thinking: false,
         receipt: Some("send-1".into()),
     });
@@ -1501,6 +1513,7 @@ fn visible_footer_and_reading_space_consume_one_minimum_without_hiding_status() 
     let mut state = folded_tail(true);
     state.set_reading_gap(px(24.));
     state.update_footer(FooterState {
+        queue: None,
         thinking: true,
         receipt: None,
     });
@@ -1558,6 +1571,7 @@ fn disappearing_status_preserves_its_measured_space_only_for_a_paused_reader() {
     let mut state = folded_tail(true);
     state.set_reading_gap(px(24.));
     let thinking = FooterState {
+        queue: None,
         thinking: true,
         receipt: None,
     };

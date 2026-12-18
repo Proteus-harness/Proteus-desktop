@@ -45,7 +45,7 @@ impl Remote {
             stopping: false,
             error: None,
             notice: None,
-            scroll_rest: 0.,
+            viewport: super::viewport::Viewport::new(cx),
             _tasks: vec![],
             _intercept: intercept,
         };
@@ -119,7 +119,7 @@ impl Render for Remote {
         let screen = self
             .display
             .as_ref()
-            .map(|display| display.snapshot(palette));
+            .map(|display| self.viewport.current(display.snapshot(palette), cx));
         let state = self.status_caption();
         let header = h_flex()
             .px_2()
@@ -153,29 +153,25 @@ impl Render for Remote {
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
             )
-            .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-                if let Some(lines) = cells::wheel_lines(&mut view.scroll_rest, event, cell.height) {
-                    if let Some(display) = &view.display {
-                        display.scroll(lines);
-                    }
-                    cx.notify();
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+                if let Some(display) = &view.display {
+                    view.viewport.wheel(event, cell.height, display, window, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .child(probe)
-            .children(screen.as_ref().map(|screen| {
-                let cursor = if self.output != OutputPhase::Running {
-                    None
-                } else {
-                    screen.cursor
-                };
-                cells::screen(
-                    screen,
-                    cell,
-                    foreground,
-                    self.focus.is_focused(window),
-                    cursor,
-                )
-            }));
+            .child(probe);
+        let body = match (&self.display, screen) {
+            (Some(display), Some(screen)) => self.viewport.render(
+                body,
+                display,
+                &screen,
+                cell,
+                foreground,
+                self.output == OutputPhase::Running,
+                self.focus.is_focused(window),
+            ),
+            _ => body.into_any_element(),
+        };
         v_flex()
             .size_full()
             .bg(background)

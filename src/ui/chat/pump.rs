@@ -266,7 +266,7 @@ impl Chat {
                         .is_none_or(|root| root == envelope.thread_id)
                 {
                     self.context_requests.invalidate();
-                    session.context = ContextUsage::from_event(usage);
+                    session.context = Some(ContextUsage::from_event(usage));
                 } else {
                     shown = feedback_changed;
                 }
@@ -473,8 +473,28 @@ impl Chat {
                     .retain(|key| self.row_positions.contains_key(key));
                 self.full_blocks
                     .retain(|key, _| self.row_positions.contains_key(key));
-                self.open_chains
-                    .retain(|key| self.row_positions.contains_key(key));
+                // Page prepends and a late ownership change can move a
+                // header. Rebase once per splice, not on every stream delta.
+                if !self.open_chains.is_empty() {
+                    self.open_chains
+                        .retain(|key| self.row_positions.contains_key(key));
+                    let mut anchors: Vec<_> = self
+                        .open_chains
+                        .iter()
+                        .map(|k| self.row_positions[k])
+                        .collect();
+                    anchors.sort_unstable();
+                    let mut end = 0;
+                    for row in anchors {
+                        if row >= end
+                            && let Some(rows) = crate::transcript::tool_chain(entries, row)
+                        {
+                            end = rows.end;
+                            self.open_chains
+                                .insert(crate::transcript::tool_chain_key(entries, &rows));
+                        }
+                    }
+                }
             }
             self.sent_images.retain(entries);
         }

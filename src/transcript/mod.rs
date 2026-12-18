@@ -751,11 +751,13 @@ fn identity<'a>(
     tool: Option<&'a AppTranscriptTool>,
     subagent: Option<&'a AppTranscriptSubagent>,
 ) -> Option<Identity<'a>> {
+    // A live tool starts with just its call id. A later history snapshot
+    // can supply the enclosing message id (shared by several calls).
+    if let Some(tool) = tool.filter(|t| !t.call_id.is_empty()) {
+        return Some(Identity::Tool(&tool.call_id));
+    }
     if let Some(id) = message_id {
         return Some(Identity::Message(id, role));
-    }
-    if let Some(tool) = tool {
-        return Some(Identity::Tool(&tool.call_id));
     }
     subagent.map(|subagent| Identity::Subagent(&subagent.child_thread_id))
 }

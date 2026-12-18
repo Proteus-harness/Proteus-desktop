@@ -56,7 +56,7 @@ impl SettingsView {
         if sections.is_empty() {
             sections.push(
                 div()
-                    .px_6()
+
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(
@@ -67,8 +67,8 @@ impl SettingsView {
         }
         // The page padding takes its share before the columns.
         let columns = |least: f32, most: u16| {
-            // Two equal 24px gutters and the 12px card gap share this width.
-            ((width - 48. + 12.) / (least + 12.)).clamp(1., most as f32) as u16
+            // The shared page column already excludes the side gutters.
+            ((width + 12.) / (least + 12.)).clamp(1., most as f32) as u16
         };
         sections.extend(self.overview_kinds(page.kinds, columns(200., 4), cx));
         sections.push(
@@ -145,7 +145,6 @@ impl SettingsView {
                 .child(heading("Типы", cx))
                 .child(
                     div()
-                        .px_6()
                         .grid()
                         .grid_cols(columns)
                         .gap_3()
@@ -208,7 +207,6 @@ impl SettingsView {
         });
         v_flex().child(heading("Источники", cx)).child(
             div()
-                .px_6()
                 .grid()
                 .grid_cols(columns)
                 .gap_3()
@@ -315,7 +313,6 @@ fn category_title(catalog: &Catalog, id: &str) -> String {
 
 fn heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
     h_flex()
-        .px_6()
         .h_6()
         .mb_3()
         .items_center()
@@ -330,7 +327,6 @@ fn section(title: &'static str, count: usize, show: Show, cx: &Context<SettingsV
     let theme = cx.theme();
     v_flex().child(
         h_flex()
-            .px_6()
             .h_6()
             .mb_3()
             .gap_2()

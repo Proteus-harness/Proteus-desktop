@@ -12,6 +12,18 @@ const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
 static TABULAR: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
+/// Keep the narrow rail label within four glyphs. The tooltip retains the
+/// exact measurement, including for counts rounded across a magnitude.
+pub(super) fn count(value: u32) -> String {
+    match value {
+        0..=999 => value.to_string(),
+        1_000..=999_499 => format!("{}k", (value + 500) / 1_000),
+        999_500..=9_949_999 => format!("{:.1}M", value as f64 / 1e6),
+        9_950_000..=999_499_999 => format!("{}M", (value + 500_000) / 1_000_000),
+        _ => format!("{:.1}B", value as f64 / 1e9),
+    }
+}
+
 pub(super) fn face(
     id: ElementId,
     label: SharedString,
@@ -97,6 +109,20 @@ fn centered_origin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn narrow_counts_do_not_overflow_the_rail_or_imply_percentages() {
+        for (n, expected) in [
+            (0, "0"),
+            (999, "999"),
+            (126274, "126k"),
+            (999500, "1.0M"),
+            (9950000, "10M"),
+            (u32::MAX, "4.3B"),
+        ] {
+            assert_eq!(count(n), expected);
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn cap_height_center_ignores_extra_space_in_a_fonts_line_box() {

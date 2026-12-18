@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Chat, chain_reveal_key};
@@ -27,21 +28,15 @@ impl Chat {
         else {
             return;
         };
-        let open = !self.open_chains.remove(&head);
+        let open = !self.chain_open(head);
         if open {
             self.open_chains.insert(head);
-        }
-        // Keep descendants intact while the group animates closed.
-        if open && (!self.expanded.is_empty() || !self.full_blocks.is_empty()) {
-            let keys: Vec<_> = self.display_transcript().entries()[rows.clone()]
-                .iter()
-                .map(|entry| entry.key)
-                .filter(|key| self.expanded.contains(key) || self.full_blocks.contains_key(key))
-                .collect();
-            for key in keys {
-                self.expanded.remove(&key);
-                self.full_blocks.remove(&key);
-            }
+        } else {
+            // Forget every previous head after a page merge. Descendant
+            // disclosure is independent of the parent's visibility.
+            let offsets = &self.row_positions;
+            self.open_chains
+                .retain(|key| !offsets.get(key).is_some_and(|row| rows.contains(row)));
         }
         let reveal = chain_reveal_key(cx.entity_id(), head);
         let animated = motion::moves(cx) && !cx.reduce_motion();
@@ -127,12 +122,23 @@ pub(super) fn render_chain_header(
     entries: &[Entry],
     open: bool,
     connected: bool,
-    activity: Option<Entity<motion::Shimmer>>,
+    activity: Option<AnyElement>,
+    terminal: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.chat_secondary_foreground;
-    let summary::Summary { count, status } = summary::summarize(entries);
+    let summary = summary::summarize(entries);
+    let status = summary.status;
+    let shortcut = (terminal && !open)
+        .then(|| {
+            entries
+                .iter()
+                .rev()
+                .filter_map(|row| row.tool.as_deref())
+                .find_map(|tool| tool.terminal.clone())
+        })
+        .flatten();
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
         .font_family(cx.theme().font_family.clone())
@@ -142,23 +148,16 @@ pub(super) fn render_chain_header(
         .chat_disclosure(cx)
         .debug_selector(|| "chat-tool-chain-header".into())
         .child(div().flex_none().child(status.icon(connected)))
-        .child(match activity {
-            Some(caption) => h_flex()
-                .gap_1()
-                .min_w_0()
-                .child(caption)
-                .child(
-                    div()
-                        .debug_selector(|| "chat-tool-chain-count".into())
-                        .flex_none()
-                        .child(format!("· {count}")),
-                )
-                .into_any_element(),
-            None => div()
+        .children(activity)
+        .child(
+            div()
+                .debug_selector(|| "chat-tool-chain-count".into())
                 .min_w_0()
                 .truncate()
-                .child(format!("Инструменты · {count}"))
-                .into_any_element(),
+                .child(summary.label()),
+        )
+        .when_some(shortcut, |row, terminal| {
+            row.child(super::tool_row::terminal_button(head, terminal, cx))
         })
         .child(div().flex_none().child(chevron(
             ElementId::NamedInteger("tool-chain-chevron".into(), head),

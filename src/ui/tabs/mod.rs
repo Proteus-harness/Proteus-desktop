@@ -11,6 +11,7 @@ mod drop;
 pub(super) mod menu;
 mod motion;
 mod split;
+mod strip_tab;
 mod tab;
 mod view;
 
@@ -19,7 +20,7 @@ pub(super) use drop::TabDrop;
 pub(super) use motion::TabMotion;
 pub(super) use split::MIN_WIDTH;
 pub(super) use split::{SplitDrag, SplitResize};
-pub(super) use tab::BAR_HEIGHT;
+pub(super) use strip_tab::{BAR_HEIGHT, StripTab};
 
 use gpui_kit::*;
 use std::borrow::Cow;

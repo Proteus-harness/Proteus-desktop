@@ -26,6 +26,8 @@ mod copy_button;
 mod disclosure;
 mod frame;
 mod icon_button;
+mod prompt;
+pub(crate) use prompt::prompt;
 mod selection;
 mod setting_reset;
 mod settings_row;
@@ -529,6 +531,43 @@ mod hint_tests {
                 Some("model.name")
             ),
             Some(content(Some("Модель"), None, None))
+        );
+    }
+
+    #[test]
+    fn fitting_caption_drops_only_the_repeated_hint() {
+        let hints = Hints::default();
+        let title = Some(("Сохранить", false));
+        let same = Some("Сохранить");
+        assert_eq!(
+            TooltipContent::filtered(hints, title, same, None, None),
+            None
+        );
+        assert_eq!(
+            TooltipContent::filtered(hints, title, same, Some("Ctrl+S"), None),
+            Some(content(None, None, Some("Ctrl+S")))
+        );
+        assert_eq!(
+            TooltipContent::filtered(hints, title, Some("Записать изменения"), None, None),
+            Some(content(None, Some("Записать изменения"), None))
+        );
+        let icon = button_title(None, false, same);
+        assert_eq!(
+            TooltipContent::filtered(hints, icon, same, None, None),
+            Some(content(same, None, None))
+        );
+        assert_eq!(
+            TooltipContent::filtered(
+                Hints {
+                    title: TitleHint::Never,
+                    ..hints
+                },
+                icon,
+                same,
+                None,
+                None
+            ),
+            Some(content(None, same, None))
         );
     }
 

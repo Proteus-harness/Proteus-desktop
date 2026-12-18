@@ -56,9 +56,17 @@ impl Render for Chat {
             .flatten()
             .map(|send| send.id.clone());
         let activity_head = activity_chain.and_then(|(key, open)| {
-            (!open && receipt.is_none() && self.history.at_live_tail(&self.session.transcript))
-                .then_some(key)
+            (!open && self.history.at_live_tail(&self.session.transcript)).then_some(key)
         });
+        let thinking = activity
+            .as_ref()
+            .is_some_and(|a| a.tool_call_id.is_none() && a.text == "Думаю");
+        if thinking {
+            self.thinking_elapsed
+                .get_or_insert_with(|| cx.new(|_| super::tool_row::ElapsedView::thinking()));
+        } else {
+            self.thinking_elapsed = None;
+        }
         let caption_changed = activity.as_ref().is_some_and(|activity| {
             self.thinking_caption.update(cx, |caption, cx| {
                 caption.set_caption(activity.text, activity.animated, cx)
@@ -74,7 +82,21 @@ impl Render for Chat {
                     .as_ref()
                     .is_some_and(|tool| tool.call_id == call_id)
             });
+        let queue = self
+            .session
+            .pending
+            .as_ref()
+            .filter(|p| live && !p.queued_user_messages.is_empty())
+            .map(|p| {
+                (
+                    p.stream_id.clone(),
+                    p.seq,
+                    self.session.connected,
+                    self.queue_busy,
+                )
+            });
         let footer_state = FooterState {
+            queue,
             thinking: activity.is_some() && activity_head.is_none() && !tool_already_shown,
             receipt,
         };
@@ -323,7 +345,9 @@ impl Render for ChatListView {
             .row_context(self.row_context.clone())
             .copy_source(self.copy_source.clone())
             .footer(self.footer.clone(), move |_, cx| {
-                chat.read(cx).render_feedback(thinking, indent_activity, cx)
+                chat.render_part(cx, |chat, cx| {
+                    chat.render_feedback(thinking, indent_activity, cx)
+                })
             })
             .running(self.running)
             .into_any_element()
@@ -331,14 +355,33 @@ impl Render for ChatListView {
 }
 
 impl Chat {
+    pub(super) fn activity_caption(&self) -> AnyElement {
+        h_flex()
+            .min_w_0()
+            .child(self.thinking_caption.clone())
+            .children(self.thinking_elapsed.clone())
+            .into_any_element()
+    }
+
     /// A local send receipt is visible in the first frame after Enter. The
     /// canonical thread stays server-owned and replaces it on its own echo.
-    fn render_feedback(&self, thinking: bool, indent_activity: bool, cx: &App) -> AnyElement {
+    fn render_feedback(
+        &self,
+        thinking: bool,
+        indent_activity: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         if self.archived() {
             return Empty.into_any_element();
         }
         let receipt = self.session.feedback.latest_receipt();
-        if receipt.is_none() && !thinking {
+        let queue = self
+            .session
+            .pending
+            .as_ref()
+            .map(|p| p.queued_user_messages.as_slice())
+            .unwrap_or_default();
+        if receipt.is_none() && !thinking && queue.is_empty() {
             return Empty.into_any_element();
         }
         let theme = cx.theme();
@@ -351,6 +394,22 @@ impl Chat {
                     .w_full()
                     .max_w(prefs::chat_width(cx))
                     .gap_2()
+                    .when(thinking, |footer| {
+                        footer.child(
+                            h_flex()
+                                .debug_selector(|| "chat-activity-tail".into())
+                                .min_w_0()
+                                .when(indent_activity, |row| row.pl_4())
+                                .font_family(theme.font_family.clone())
+                                .text_sm()
+                                .child(self.activity_caption()),
+                        )
+                    })
+                    .children(
+                        queue
+                            .iter()
+                            .map(|message| super::composer::queued_bubble(message, self, cx)),
+                    )
                     .children(receipt.map(|send| {
                         v_flex()
                             .id(SharedString::from(format!("sending-{}", send.id)))
@@ -365,18 +424,7 @@ impl Chat {
                                     cx,
                                 ))
                             })
-                    }))
-                    .when(thinking, |footer| {
-                        footer.child(
-                            h_flex()
-                                .debug_selector(|| "chat-activity-tail".into())
-                                .min_w_0()
-                                .when(indent_activity, |row| row.pl_4())
-                                .font_family(theme.font_family.clone())
-                                .text_sm()
-                                .child(self.thinking_caption.clone()),
-                        )
-                    }),
+                    })),
             )
             .into_any_element()
     }

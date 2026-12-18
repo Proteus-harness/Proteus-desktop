@@ -307,17 +307,18 @@ impl Chat {
                 Change::None
             }
             Event::Usage(usage) => {
-                self.session.context = usage
-                    .pointer("/tokenUsage/modelContextWindow")
-                    .and_then(Value::as_u64)
-                    .filter(|max| *max > 0)
-                    .map(|max| crate::context_usage::ContextUsage {
-                        used: usage
-                            .pointer("/tokenUsage/last/inputTokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0)
-                            .min(u32::MAX as u64) as u32,
-                        max: max.min(u32::MAX as u64) as u32,
+                let count = |path| {
+                    usage
+                        .pointer(path)
+                        .and_then(Value::as_u64)
+                        .map(|n| n.min(u32::MAX as u64) as u32)
+                };
+                let max = count("/tokenUsage/modelContextWindow").filter(|max| *max > 0);
+                self.session.context = count("/tokenUsage/last/inputTokens")
+                    .or_else(|| max.map(|_| 0))
+                    .map(|used| crate::context_usage::ContextUsage {
+                        used,
+                        max,
                         trigger: None,
                     });
                 Change::None

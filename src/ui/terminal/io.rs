@@ -10,7 +10,7 @@ impl Remote {
         spawned: crate::terminal::SpawnedDisplay,
         cx: &mut Context<Self>,
     ) {
-        self.display = Some(spawned.display);
+        self.display = Some(std::rc::Rc::new(spawned.display));
         let redraw = spawned.redraw;
         let signals = spawned.signals;
         let input = spawned.input;

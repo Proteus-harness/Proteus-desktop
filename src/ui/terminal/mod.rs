@@ -9,6 +9,7 @@ mod pending;
 #[cfg(test)]
 mod tests;
 mod view;
+mod viewport;
 
 use crate::ui::{extensions::SurfaceView, workspace::Workspace};
 use crate::{
@@ -76,7 +77,7 @@ pub(super) struct Remote {
     api: Api,
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
-    display: Option<Display>,
+    display: Option<Rc<Display>>,
     palette: palette::Palette,
     area: Rc<Cell<Option<Size<Pixels>>>>,
     grid: Grid,
@@ -96,7 +97,7 @@ pub(super) struct Remote {
     stopping: bool,
     error: Option<String>,
     notice: Option<String>,
-    scroll_rest: f32,
+    viewport: viewport::Viewport,
     _tasks: Vec<Task<()>>,
     _intercept: Subscription,
 }
@@ -182,7 +183,9 @@ impl Workspace {
                     .ok();
             }),
         };
-        self.space_views.documents.insert(id.to_owned(), surface.clone());
+        self.space_views
+            .documents
+            .insert(id.to_owned(), surface.clone());
         Some(surface)
     }
 }

@@ -13,6 +13,7 @@ pub const CODE_MODE: &str = "code_mode";
 pub fn display_name(name: &str) -> &str {
     match name {
         CODE_MODE => "Code Mode",
+        "exec_command" => "shell",
         _ => name,
     }
 }
@@ -198,6 +199,9 @@ pub fn subject<'a>(name: &str, args: &'a Value) -> Option<(&'a str, &'a Value)> 
         let value = args.get(key)?;
         has_subject(value).then_some((key, value))
     };
+    if name == "shell" {
+        return select("cmd").or_else(|| select("command"));
+    }
     match known_subject(name) {
         Some("") => None,
         Some(key) => select(key),

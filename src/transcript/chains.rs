@@ -5,12 +5,9 @@ use std::ops::Range;
 use super::{AppTranscriptTool, Entry, Role};
 
 pub(crate) fn foldable_tool(tool: &AppTranscriptTool) -> bool {
+    // A terminal binding is auxiliary state, not a row boundary. A call
+    // must keep its group while the process starts and finishes.
     !super::subagent::is_task(tool)
-        && (tool.terminal.is_none()
-            || matches!(
-                tool.status.as_str(),
-                "done" | "failed" | "denied" | "interrupted"
-            ))
 }
 
 fn is_tool(entry: &Entry) -> bool {
@@ -39,16 +36,14 @@ pub(crate) enum ToolGroup {
 }
 
 pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
-    let span = tool_run(entries, ix).filter(|span| span.len() > 1)?;
+    let span = tool_run(entries, ix)?;
     let start = span.start;
     let mut end = span.end;
     for (offset, entry) in entries[span.clone()].iter().enumerate().rev() {
         // Candidate spans contain only reasoning and foldable calls.
         if entry.role != Role::Reasoning {
             let run = start..end;
-            return Some(if run.len() < 2 {
-                ToolGroup::Unfolded(span)
-            } else if run.contains(&ix) {
+            return Some(if run.contains(&ix) {
                 ToolGroup::Folded(run)
             } else {
                 ToolGroup::Tail(end..span.end, start)
@@ -242,7 +237,8 @@ mod tests {
         let mut rows = [entry(0, true), entry(1, false), entry(2, false)];
         rows[1].role = Role::Reasoning;
         rows[1].streaming = true;
-        assert_eq!(tool_chain(&rows, 0), None);
+        assert_eq!(tool_chain(&rows[..1], 0), Some(0..1));
+        assert_eq!(tool_chain(&rows, 0), Some(0..1));
         assert_eq!(tool_chain(&rows, 1), None);
         rows[1].streaming = false;
         assert_eq!(tool_chain(&rows, 0), Some(0..2));
@@ -255,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_terminal_splits_the_chain_while_active_and_rejoins_when_done() {
+    fn binding_and_finishing_a_terminal_keep_the_same_fold() {
         let mut rows: Vec<_> = (0..5).map(|key| entry(key, true)).collect();
         Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = "running".into();
         assert_eq!(tool_chain(&rows, 2), Some(0..5));
@@ -265,13 +261,14 @@ mod tests {
                 title: "running command".into(),
                 tty: true,
             });
-        assert_eq!(tool_chain(&rows, 2), None);
-        assert_eq!(affected_rows(&rows, 2), 0..5);
-        assert_eq!(tool_chain(&rows, 0), Some(0..2));
-        assert_eq!(tool_chain(&rows, 4), Some(3..5));
-
-        Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = "waiting_approval".into();
-        assert_eq!(tool_chain(&rows, 2), None);
+        for status in ["running", "waiting_approval", "approved", "failed"] {
+            Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = status.into();
+            for i in 0..5 {
+                let span = tool_chain(&rows, i).unwrap();
+                assert_eq!(span, 0..5);
+                assert_eq!(tool_chain_key(&rows, &span), rows[0].key);
+            }
+        }
         Arc::make_mut(rows[2].tool.as_mut().unwrap()).status = "done".into();
         assert_eq!(tool_chain(&rows, 2), Some(0..5));
         assert_eq!(affected_rows(&rows, 2), 0..5);

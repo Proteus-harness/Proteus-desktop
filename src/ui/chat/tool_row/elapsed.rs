@@ -49,7 +49,8 @@ impl RenderOnce for CommandElapsed {
     }
 }
 
-struct ElapsedView {
+pub(in crate::ui::chat) struct ElapsedView {
+    thinking: bool,
     timestamp: Option<i64>,
     observed: Instant,
     initial_age: Duration,
@@ -57,8 +58,15 @@ struct ElapsedView {
 }
 
 impl ElapsedView {
+    pub(in crate::ui::chat) fn thinking() -> Self {
+        Self {
+            thinking: true,
+            ..Self::new(None)
+        }
+    }
     fn new(timestamp: Option<i64>) -> Self {
         Self {
+            thinking: false,
             timestamp,
             observed: Instant::now(),
             initial_age: known_age(timestamp, chrono::Utc::now().timestamp_millis()),
@@ -74,7 +82,12 @@ impl ElapsedView {
         if self.refresh.is_some() {
             return;
         }
-        let delay = next_update(rendered).saturating_sub(self.age());
+        let next = if self.thinking {
+            Duration::from_secs(rendered.as_secs() + 1)
+        } else {
+            next_update(rendered)
+        };
+        let delay = next.saturating_sub(self.age());
         self.refresh = Some(cx.spawn_in(window, async move |view, cx| {
             cx.background_executor().timer(delay).await;
             view.update(cx, |view, cx| {
@@ -90,15 +103,20 @@ impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let age = self.age();
         let view = cx.weak_entity();
+        let show = self.thinking || age >= SHOW_AFTER;
         div()
             .relative()
             .min_w_0()
-            .when(age >= SHOW_AFTER, |label| {
+            .when(show, |label| {
                 label
                     .pl_2()
                     .text_sm()
                     .text_color(cx.theme().chat_secondary_foreground)
-                    .child(faded(format!("Команда выполняется {} с", age.as_secs())))
+                    .child(faded(if self.thinking {
+                        format!("{} с", age.as_secs())
+                    } else {
+                        format!("Команда выполняется {} с", age.as_secs())
+                    }))
             })
             .on_prepaint(move |bounds, window, cx| {
                 // List measurement and clipped disclosure members do not
@@ -106,7 +124,7 @@ impl Render for ElapsedView {
                 let mask = window.content_mask().bounds;
                 // The unlabelled clock has no area. Its layout anchor must
                 // still be able to start the first tick.
-                let visible = if age < SHOW_AFTER {
+                let visible = if !show {
                     mask.contains(&bounds.origin)
                 } else {
                     mask.intersects(&bounds)

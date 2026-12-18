@@ -669,6 +669,17 @@ mod tests {
         use crate::declarative::presentation::RingDisplay;
 
         let badge = r#"{"type":"badge","view":"badge","session_dir":"/a","title":"Left 8%","lines":["Weekly"],"face":{"type":"ring","percent":92,"tone":"danger"}}"#;
+        let count = r#"{"type":"badge","view":"badge","session_dir":"/a","title":"Context","lines":[],"face":{"type":"count","value":126274}}"#;
+        assert!(matches!(
+            parse(count).unwrap(),
+            Incoming::Badge {
+                face: Face::Count { value: 126274 },
+                ..
+            }
+        ));
+        for invalid in ["-1", "0.1", "4294967296", "null"] {
+            assert!(parse(&count.replace("126274", invalid)).is_err());
+        }
         for (field, expected) in [
             ("", RingDisplay::RingNumber),
             (r#", "display":"ring_number""#, RingDisplay::RingNumber),

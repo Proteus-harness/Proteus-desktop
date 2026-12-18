@@ -5,7 +5,7 @@
 //! activation and Escape hide it until focus changes or Tab advances.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
     time::Duration,
@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use super::{motion, prefs};
-use crate::preferences::Hints;
+use crate::preferences::{Hints, TitleHint};
 
 /// A full caption wraps like Zed's tooltip title rather than widening to
 /// its unconstrained single-line width.
@@ -54,11 +54,16 @@ impl TooltipContent {
         keys: Option<&str>,
         context: Option<&str>,
     ) -> Option<Self> {
+        // Compare before Clipped hides a fitting caption. With titles explicitly
+        // disabled, an icon's description can still be its only explanation.
+        let description = description.filter(|text| {
+            hints.description
+                && !text.is_empty()
+                && (hints.title == TitleHint::Never || title.is_none_or(|(name, _)| name != *text))
+        });
         let title = title
             .filter(|(text, clipped)| !text.is_empty() && hints.title.shows(*clipped))
             .map(|(text, _)| text);
-        let description = description
-            .filter(|text| hints.description && !text.is_empty() && Some(*text) != title);
         let shortcut = keys.filter(|text| hints.shortcut && !text.is_empty());
         let context = context.filter(|text| hints.description && !text.is_empty());
         if title.is_none() && description.is_none() && shortcut.is_none() && context.is_none() {
@@ -138,12 +143,32 @@ pub(super) fn button_hints(
 pub(crate) struct TooltipAnchor {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     placement: Option<Placement>,
+    control: Option<Rc<CaptionOwner>>,
 }
+
+/// A control with one caption can own the trigger as well as the position.
+/// The caption supplies its resolver during render, before focus or hover.
+struct CaptionOwner {
+    focus: FocusHandle,
+    resolve: OnceCell<CaptionResolver>,
+}
+
+type CaptionResolver = Box<dyn Fn(&App) -> Option<TooltipContent>>;
 
 impl TooltipAnchor {
     pub(crate) fn with_placement(mut self, placement: Placement) -> Self {
         self.placement = Some(placement);
         self
+    }
+
+    pub(super) fn for_control(focus: FocusHandle) -> Self {
+        Self {
+            control: Some(Rc::new(CaptionOwner {
+                focus,
+                resolve: OnceCell::new(),
+            })),
+            ..Self::default()
+        }
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
@@ -377,8 +402,17 @@ fn update(
 /// the client goes through the one overlay, so they look and behave the same.
 pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
     /// Measures this control for tooltips requested by a caption inside it.
-    fn tip_anchor(self, anchor: TooltipAnchor) -> Self {
-        self.on_prepaint(move |rect, _, _| anchor.bounds.set(rect))
+    fn tip_anchor(self, mut anchor: TooltipAnchor) -> Self {
+        let Some(owner) = anchor.control.take() else {
+            return self.on_prepaint(move |rect, _, _| anchor.bounds.set(rect));
+        };
+        let bounds = anchor.bounds.clone();
+        let control = self.on_prepaint(move |rect, _, _| bounds.set(rect));
+        let focus = owner.focus.clone();
+        control.tip_resolved_observing_focus(anchor, None, Some(focus), move |_, cx| {
+            let resolve = owner.resolve.get()?;
+            resolve(cx).map(TooltipContent::into_builder)
+        })
     }
 
     /// Shows `build` beside this element while the pointer rests on it. A
@@ -492,6 +526,12 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         anchor: TooltipAnchor,
         resolve: impl Fn(&App) -> Option<TooltipContent> + 'static,
     ) -> Self {
+        if let Some(owner) = anchor.control {
+            // Only the parent listens: crossing the icon or the tab's padding
+            // must not replace the caption's hint or restart its dwell delay.
+            let _ = owner.resolve.set(Box::new(resolve));
+            return self;
+        }
         self.tip_resolved_observing(anchor, None, move |_, cx| {
             resolve(cx).map(TooltipContent::into_builder)
         })

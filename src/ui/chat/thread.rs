@@ -125,6 +125,14 @@ impl Chat {
         if open {
             self.full_blocks.remove(&key);
             self.expanded.insert(key);
+            // Keep an explicit anchor inside the chain if a later page
+            // evicts its first call but retains the opened member.
+            if let Some(row) = self.row_of(key)
+                && let Some(rows) = self.chain_at(row, prefs::visual(cx).view.compact_tools)
+                && self.chain_open(tool_chain_key(self.display_transcript().entries(), &rows))
+            {
+                self.open_chains.insert(key);
+            }
         }
         motion::toggled_in(
             self.thread_view.entity_id(),
@@ -318,7 +326,8 @@ impl Chat {
                     &entries[chain.rows.clone()],
                     chain.open,
                     self.session.connected,
-                    (activity_head == Some(entry.key)).then(|| self.thinking_caption.clone()),
+                    (activity_head == Some(entry.key)).then(|| self.activity_caption()),
+                    self.supports_core(),
                     cx,
                 );
                 let members = if let Some(reveal) = &chain.moving {

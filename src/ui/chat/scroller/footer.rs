@@ -9,13 +9,15 @@ use crate::ui::wheel::fades::Edges;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::ui::chat) struct FooterState {
     pub thinking: bool,
+    // Queue text can change without a transcript splice or a new message ID.
+    pub queue: Option<(String, u64, bool, bool)>,
     /// Receipt text and images are immutable for an id.
     pub receipt: Option<String>,
 }
 
 impl FooterState {
     pub(super) fn visible(&self) -> bool {
-        self.thinking || self.receipt.is_some()
+        self.thinking || self.receipt.is_some() || self.queue.is_some()
     }
 }
 

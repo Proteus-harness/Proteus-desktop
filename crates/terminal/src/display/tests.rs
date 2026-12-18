@@ -194,7 +194,7 @@ fn reset_discards_incomplete_escape_and_scrollback() {
 #[test]
 fn resize_scroll_and_title_bell_are_display_only() {
     for engine in engines() {
-        let mut spawned = Display::with_engine(Grid::new(20, 2), Base::DEFAULT, engine).unwrap();
+        let spawned = Display::with_engine(Grid::new(20, 2), Base::DEFAULT, engine).unwrap();
         assert!(
             spawned
                 .display
@@ -202,7 +202,18 @@ fn resize_scroll_and_title_bell_are_display_only() {
         );
         screen(&spawned.display, |screen| screen.text().contains('d'));
         spawned.display.scroll(1);
-        screen(&spawned.display, |screen| screen.scrolled > 0);
+        let painted = screen(&spawned.display, |screen| screen.scrolled > 0);
+        assert_eq!(painted.history, 2);
+        spawned.display.scroll_to(0);
+        spawned.display.scroll_to(2);
+        screen(&spawned.display, |s| {
+            s.scrolled == 2 && s.text().contains('a')
+        });
+        spawned.display.scroll_to(0);
+        screen(&spawned.display, |s| {
+            s.scrolled == 0 && s.history == 2 && s.text().contains('d')
+        });
+        assert!(spawned.input.try_recv().is_err());
         spawned.display.resize(Grid::new(30, 4));
         screen(&spawned.display, |screen| {
             screen.columns == 30 && screen.rows.len() == 4

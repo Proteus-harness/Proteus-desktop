@@ -11,10 +11,25 @@ pub(in crate::ui) fn capture<V: 'static>(
     let weak = cx.weak_entity();
     let keys = focus.clone();
     let intercept = cx.intercept_keystrokes(move |event, window, cx| {
-        if keys.is_focused(window)
-            && weak
-                .update(cx, |view, cx| key(view, &event.keystroke, cx))
-                .unwrap_or(false)
+        if !keys.is_focused(window) {
+            return;
+        }
+        let chord = &event.keystroke;
+        if chord.modifiers.control
+            && !chord.modifiers.alt
+            && !chord.modifiers.platform
+            && chord.key.eq_ignore_ascii_case("c")
+        {
+            let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+            if !selected.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if weak
+            .update(cx, |view, cx| key(view, &event.keystroke, cx))
+            .unwrap_or(false)
         {
             cx.stop_propagation();
         }

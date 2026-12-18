@@ -35,6 +35,7 @@ pub const FEATURES: &[&str] = &[
     "surfaces.badge.visibility.v1",
     PANEL_VISIBILITY,
     "surfaces.badge.ring_display.v1",
+    "surfaces.badge.count.v1",
     "surfaces.activity.v1",
     "surfaces.preview.v1",
     "surfaces.invalidate.v1",

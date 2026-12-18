@@ -7,7 +7,6 @@ use super::{
     SettingsView,
     catalog::Operation,
     save::ProfileChange,
-    spot,
     widgets::{card, hashed_id, note, row, section},
 };
 use crate::ui::kit::{ButtonLabel as _, Hint as _};
@@ -156,15 +155,7 @@ impl SettingsView {
                         },
                     ));
                 }
-                let view = view.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new("Каталог модулей").on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.go_to(&spot::Destination::new(PageId::Catalog), window, cx)
-                            });
-                        }),
-                    )
+                menu
             },
         )
         .align_end()

@@ -6,11 +6,8 @@ use gpui_kit::*;
 
 use super::{SettingsView, nav::page_icon, widgets::hashed_id};
 use crate::settings::catalog::{MODEL_SLOT, PageId};
-use crate::ui::{
-    extensions,
-    kit::{self, ButtonLabel as _, Hint as _},
-    prefs,
-};
+use crate::ui::tabs::{BAR_HEIGHT, StripTab};
+use crate::ui::{extensions, prefs};
 
 #[derive(Default)]
 pub(super) struct Tabs {
@@ -122,18 +119,25 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn render_tabs(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let strip = h_flex()
+    pub(in crate::ui::settings) fn scroll_to_tab(&self, index: usize) {
+        self.tabs.strip.scroll_to_item(index);
+    }
+
+    pub(super) fn tab_strip(&self, cx: &App) -> Stateful<Div> {
+        h_flex()
             .id("settings-tabs")
             .w_full()
             .min_w_0()
             .flex_none()
-            .h(prefs::scaled(crate::ui::tabs::BAR_HEIGHT))
+            .h(prefs::scaled(BAR_HEIGHT))
             .px_1()
-            .gap_0p5()
             .bg(cx.theme().sidebar)
             .overflow_x_scroll()
-            .track_scroll(&self.tabs.strip);
+            .track_scroll(&self.tabs.strip)
+    }
+
+    pub(super) fn render_tabs(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let strip = self.tab_strip(cx);
         let strip = match &self.page {
             PageId::Extensions | PageId::Extension(_) => strip
                 .child(self.settings_tab(PageId::Extensions, "Расширения", cx))
@@ -175,50 +179,29 @@ impl SettingsView {
 
     fn creation_tab(&self, cx: &Context<Self>) -> AnyElement {
         let active = self.creating_provider();
-        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            if this.catalogs.busy() {
-                return;
-            }
-            this.close_creation_tab(cx);
-            if active {
-                this.page_focus.focus(window, cx);
-            }
-        };
-        h_flex()
-            .flex_none()
-            .pr_1()
-            .rounded(cx.theme().radius)
-            .when(active, |tab| tab.bg(cx.theme().tab_active))
-            .when(!active, |tab| {
-                tab.hover(|tab| tab.bg(cx.theme().list_hover))
-            })
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| close(this, window, cx)),
-            )
-            .child(
-                kit::button("provider-draft-tab")
-                    .quiet(cx)
-                    .small()
-                    .faded_label("Новое подключение")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.show_creation_tab(window, cx)),
-                    ),
-            )
-            .child(
-                kit::button("provider-draft-close")
-                    .quiet(cx)
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .disabled(self.catalogs.busy())
-                    .hint("Закрыть вкладку", cx)
-                    .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
+        StripTab::local("provider-draft-tab", "Новое подключение", active)
+            .on_click(cx.listener(|this, _, window, cx| this.show_creation_tab(window, cx)))
+            .on_close(
+                "provider-draft-close",
+                self.catalogs.busy(),
+                None,
+                cx,
+                move |this, window, cx| {
+                    if this.catalogs.busy() {
+                        return;
+                    }
+                    this.close_creation_tab(cx);
+                    if active {
+                        this.page_focus.focus(window, cx);
+                    }
+                },
             )
             .into_any_element()
     }
 
     fn settings_tab(&self, page: PageId, label: &str, cx: &Context<Self>) -> AnyElement {
-        let provider = (page == PageId::Providers).then(|| label.to_owned());
+        let provider_tab = page == PageId::Providers;
+        let provider = provider_tab.then(|| label.to_owned());
         let active = self.page == page
             && provider
                 .as_deref()
@@ -229,57 +212,47 @@ impl SettingsView {
                 || self.draft.module_config(MODEL_SLOT, id)
                     != self.baseline.module_config(MODEL_SLOT, id)
         });
-        let theme = cx.theme();
-        let mut tab = h_flex()
-            .flex_none()
-            .max_w(prefs::scaled(240.))
-            .rounded(theme.radius)
-            .when(active, |tab| tab.bg(theme.tab_active))
-            .when(!active, |tab| tab.hover(|tab| tab.bg(theme.list_hover)))
-            .child(
-                kit::button(hashed_id("settings-tab", &(&page, &provider)))
-                    .quiet(cx)
-                    .small()
-                    .min_w_0()
-                    .icon(page_icon(&page))
-                    .faded_label(label.to_owned())
-                    .hint(label, cx)
-                    .on_click(cx.listener({
-                        let page = page.clone();
-                        move |this, _, window, cx| {
-                            if let Some(id) = &provider {
-                                this.select_provider(id);
-                            }
-                            this.select_page(page.clone(), window, cx);
-                        }
-                    })),
-            )
-            .when(changed, |tab| {
-                tab.pr_2().child(super::widgets::changed_dot(cx))
-            });
+        let id = hashed_id("settings-tab", &(&page, &provider));
+        let name = provider
+            .as_deref()
+            .and_then(|id| Self::provider_label(id, cx))
+            .unwrap_or(label);
+        let mut tab = StripTab::local(id, name.to_owned(), active)
+            .icon(page_icon(&page).small())
+            .when(changed, |tab| tab.marker(super::widgets::changed_dot(cx)))
+            .on_click(cx.listener({
+                let page = page.clone();
+                move |this, _, window, cx| {
+                    if let Some(id) = &provider {
+                        this.select_provider(id);
+                    }
+                    this.select_page(page.clone(), window, cx);
+                }
+            }));
         if let PageId::Extension(id) = page {
             let close_id = hashed_id("settings-tab-close", &id);
-            let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            tab = tab.on_close(close_id, false, None, cx, move |this, window, cx| {
                 this.forget_extension_tab(&id, cx);
                 if active {
                     this.page_focus.focus(window, cx);
                 }
-            };
-            let middle = close.clone();
-            tab = tab
-                .pr_1()
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| middle(this, window, cx)),
-                )
-                .child(
-                    kit::button(close_id)
-                        .quiet(cx)
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .hint("Закрыть вкладку", cx)
-                        .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
-                );
+            });
+        }
+        if provider_tab {
+            use crate::ui::context::RightClickMenu as _;
+            use gpui_kit::component::menu::PopupMenuItem;
+            let id = label.to_owned();
+            return tab
+                .right_click_menu(move |menu, _, _| {
+                    let id = id.clone();
+                    menu.item(PopupMenuItem::new("Переименовать…").on_click(
+                        move |_, window, cx| {
+                            Self::rename_provider(&id, window, cx);
+                        },
+                    ))
+                })
+                .trigger_style(StyleRefinement::default().h_full().flex_none())
+                .into_any_element();
         }
         tab.into_any_element()
     }

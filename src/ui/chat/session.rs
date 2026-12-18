@@ -366,7 +366,7 @@ impl Session {
                         "Думаю"
                     }
                 },
-                |tool| tool.name.as_str(),
+                |tool| crate::tool_display::display_name(&tool.name),
             ),
             animated: true,
             tool_call_id: tool.map(|tool| tool.call_id.as_str()),

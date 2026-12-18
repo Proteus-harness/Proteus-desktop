@@ -171,29 +171,34 @@ pub(in crate::ui) fn indicator(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let diameter = prefs::scaled(28.);
-    let radius = diameter.to_pixels(window.rem_size()) / 2.;
-    v_flex()
+    let radius = prefs::scaled(14.).to_pixels(window.rem_size());
+    let color = cx.theme().foreground;
+    // Leave the origin fixed: only the two directional marks change. The
+    // transparent marker never competes with the scroll surface for input.
+    let mark = |icon, offset: f32| {
+        let side = prefs::scaled(18.).to_pixels(window.rem_size());
+        div()
+            .absolute()
+            .left(radius - side / 2.)
+            .top(radius * offset - side / 2.)
+            .child(Icon::new(icon).with_size(side).text_color(color))
+    };
+    div()
         .absolute()
         .left(origin.x - viewport.x - radius)
         .top(origin.y - viewport.y - radius)
-        .w(diameter)
-        .h(diameter)
-        .items_center()
-        .justify_center()
-        .rounded(cx.theme().radius_full())
-        .border_1()
-        .border_color(cx.theme().transparent)
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().muted_foreground)
-        .children(match arrow {
-            Arrow::Both => vec![
-                Icon::new(IconName::ChevronUp).xsmall(),
-                Icon::new(IconName::ChevronDown).xsmall(),
-            ],
-            Arrow::Up => vec![Icon::new(IconName::ChevronUp).small()],
-            Arrow::Down => vec![Icon::new(IconName::ChevronDown).small()],
-        })
+        .size(radius * 2.)
+        .child(
+            div()
+                .absolute()
+                .left(radius * 0.8)
+                .top(radius * 0.8)
+                .size(radius * 0.4)
+                .rounded_full()
+                .bg(color),
+        )
+        .children((arrow != Arrow::Down).then(|| mark(IconName::ChevronUp, 0.35)))
+        .children((arrow != Arrow::Up).then(|| mark(IconName::ChevronDown, 1.65)))
 }
 
 /// Global capture during an active hold, including release outside the list.
@@ -262,6 +267,8 @@ pub(in crate::ui) enum Target {
     Rows(UniformListScrollHandle),
     Area(ScrollHandle),
     Editor(Entity<EditorState>),
+    /// VT engines own their history rather than a GPUI scroll area.
+    Terminal(std::rc::Rc<dyn Fn(Pixels)>),
 }
 
 impl Target {
@@ -275,6 +282,7 @@ impl Target {
         }
         match self {
             Target::List(list) => list.scroll_by(distance),
+            Target::Terminal(scroll) => scroll(distance),
             Target::Rows(rows) => scroll(rows, distance),
             Target::Area(handle) => scroll(handle, distance),
             Target::Editor(editor) => editor.update(cx, |editor, cx| {
@@ -366,7 +374,7 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> RenderOnce f
             Target::Area(handle) => fades::tracked(element, handle, background, scrollbar),
             // Editor paints inside its own scrollbar presentation. Its synthetic
             // blank tail is not a row and must not cause a bottom fade.
-            Target::Editor(_) => element.into_any_element(),
+            Target::Editor(_) | Target::Terminal(_) => element.into_any_element(),
         }
     }
 }
