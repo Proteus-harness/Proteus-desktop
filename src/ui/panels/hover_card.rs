@@ -4,7 +4,7 @@ use gpui_kit::*;
 
 use crate::ui::{kit, tip};
 
-pub(super) fn row(id: ElementId, trigger: impl IntoElement, cx: &App) -> HoverCard {
+pub(in crate::ui) fn row(id: ElementId, trigger: impl IntoElement, cx: &App) -> HoverCard {
     HoverCard::new(id)
         .side(Placement::Right, Align::Start)
         .dismiss_on_press()
@@ -14,7 +14,7 @@ pub(super) fn row(id: ElementId, trigger: impl IntoElement, cx: &App) -> HoverCa
         .trigger(trigger)
 }
 
-pub(super) fn surface(
+pub(in crate::ui) fn surface(
     title: impl Into<SharedString>,
     action: Option<AnyElement>,
     detail: impl IntoIterator<Item = String>,

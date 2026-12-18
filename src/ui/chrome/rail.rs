@@ -17,6 +17,28 @@ use crate::ui::{kit, panels, prefs};
 /// Rail width before zoom.
 pub(in crate::ui) const RAIL_WIDTH: f32 = 40.;
 
+/// Only invalidate the small glyph on ticks, never the settings tree.
+pub(in crate::ui) struct SessionPulse;
+impl Render for SessionPulse {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::ui::motion;
+        let amount = if motion::moves(cx) && !cx.reduce_motion() {
+            motion::ticker::next_tick(window, cx);
+            let t = motion::ticker::phase(std::time::Duration::from_millis(1700));
+            0.65 - 0.35 * (std::f32::consts::TAU * t).cos()
+        } else {
+            1.
+        };
+        let color = cx
+            .theme()
+            .foreground
+            .blend(cx.theme().success.opacity(amount));
+        Icon::new(Lucide::MessagesSquare)
+            .with_size(gpui_kit::component::Size::Medium)
+            .tone(IconTone::Custom(color))
+    }
+}
+
 impl Workspace {
     pub(in crate::ui) fn render_rail(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -58,6 +80,8 @@ impl Workspace {
                 ElementId::Name(format!("rail-panel-{name}").into()),
                 icon,
                 shown == Some(name),
+                (name == SESSIONS_PANEL && self.settings.is_some() && self.running_chats(cx) > 0)
+                    .then(|| self.session_pulse.clone()),
                 panel.title,
                 keys.as_deref(),
                 cx,
@@ -73,6 +97,7 @@ impl Workspace {
             "rail-settings",
             Lucide::Settings,
             self.settings.is_some(),
+            None,
             "Настройки",
             keys.as_deref(),
             cx,
@@ -86,6 +111,7 @@ fn rail_button(
     id: impl Into<ElementId>,
     icon: Lucide,
     active: bool,
+    pulse: Option<Entity<SessionPulse>>,
     title: &str,
     keys: Option<&str>,
     cx: &App,
@@ -110,8 +136,9 @@ fn rail_button(
             false,
             cx,
         ))
-        .child(
-            Icon::new(icon)
+        .child(match pulse {
+            Some(view) => view.into_any_element(),
+            None => Icon::new(icon)
                 .with_size(gpui_kit::component::Size::Medium)
                 .tone(if active {
                     IconTone::Custom(if theme.mode.is_dark() {
@@ -121,8 +148,9 @@ fn rail_button(
                     })
                 } else {
                     IconTone::Muted
-                }),
-        )
+                })
+                .into_any_element(),
+        })
         // The accessible name is the icon-only title, not a duplicate
         // description. Native button focus shares the common hover tooltip.
         .hint_keys("", keys, cx)

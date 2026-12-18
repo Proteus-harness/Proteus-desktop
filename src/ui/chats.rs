@@ -587,6 +587,11 @@ impl Workspace {
         event: &ChatEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.settings.is_some() && matches!(event, ChatEvent::SessionStateChanged(_)) {
+            // State-only notifications normally bypass the workspace. The
+            // rail needs the start/stop edges, never individual text deltas.
+            cx.notify();
+        }
         match event {
             ChatEvent::OpenSubagent {
                 child_thread_id,

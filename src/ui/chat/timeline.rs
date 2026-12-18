@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::base::{Button, ElementExt as _, Placement};
+use gpui_kit::base::{Button, ElementExt as _, Transition, transition};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,11 +21,7 @@ use super::{
 };
 use crate::api::Api;
 use crate::transcript::{Entry, Role};
-use crate::ui::{
-    context::RightClickMenu as _,
-    format, prefs,
-    tip::{Tip as _, TooltipAnchor},
-};
+use crate::ui::{context::RightClickMenu as _, format, motion, panels::hover_card, prefs};
 
 mod bookmarks;
 use bookmarks::{bookmark_menu, marker_bookmark_item, next_bookmark_request};
@@ -442,7 +438,6 @@ impl Render for Timeline {
             - TOP_INSET * 2.;
         let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
         let marks = self.marks();
-        let saved = prefs::current(cx).sessions.bookmarks(session);
         if capacity.min(marks.len()) == 0 {
             return Empty.into_any_element();
         }
@@ -480,8 +475,24 @@ impl Render for Timeline {
                     row,
                     turn,
                     (strokes.bounds.clone(), turn - strokes.first),
-                    hovered.map(|hovered| hovered.abs_diff(turn)),
-                    saved.is_some_and(|saved| saved.contains_key(&row)),
+                    {
+                        let target = stroke_width(hovered.map(|h| h.abs_diff(turn)));
+                        if motion::moves(cx) && !cx.reduce_motion() {
+                            transition(
+                                ElementId::NamedInteger("turn-wave".into(), row as u64),
+                                target,
+                                Transition::new(motion::BASE),
+                                window,
+                                cx,
+                            )
+                        } else {
+                            target
+                        }
+                    },
+                    prefs::current(cx)
+                        .sessions
+                        .bookmarks(session)
+                        .is_some_and(|saved| saved.contains_key(&row)),
                     cx,
                 )
             }))
@@ -590,29 +601,30 @@ fn display_marks(count: usize, capacity: usize, center: usize) -> Range<usize> {
     start..start + slots
 }
 
-fn marker(
-    chat: &WeakEntity<Chat>,
-    row: usize,
-    ordinal: usize,
-    stroke: (Rc<[Cell<Bounds<Pixels>>]>, usize),
-    hover_distance: Option<usize>,
-    bookmarked: bool,
-    cx: &Context<Timeline>,
-) -> impl IntoElement {
-    let anchor = TooltipAnchor::default().with_placement(Placement::Right);
-    let theme = cx.theme();
-    let width = match hover_distance {
+fn stroke_width(distance: Option<usize>) -> f32 {
+    match distance {
         Some(0) => 16.,
         Some(1) => 12.,
         Some(2) => 9.,
         Some(3) => 7.,
         _ => 6.,
-    };
-    let hover = cx.weak_entity();
+    }
+}
+
+fn marker(
+    chat: &WeakEntity<Chat>,
+    row: usize,
+    ordinal: usize,
+    stroke: (Rc<[Cell<Bounds<Pixels>>]>, usize),
+    width: f32,
+    bookmarked: bool,
+    cx: &Context<Timeline>,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     let preview_chat = chat.clone();
     let jump_chat = chat.clone();
     let bookmark_chat = chat.clone();
-    Button::new(ElementId::NamedInteger("chat-turn".into(), row as u64))
+    let trigger = Button::new(ElementId::NamedInteger("chat-turn".into(), row as u64))
         .accessibility_label(format!("К сообщению пользователя {}", ordinal + 1))
         .w_full()
         .h_full()
@@ -635,24 +647,6 @@ fn marker(
                     )
                 }),
         )
-        .tip_anchor(anchor.clone())
-        .tip_element_observing_at(
-            anchor,
-            Some(Rc::new(move |entered, _, cx| {
-                let _ = hover.update(cx, |this, cx| {
-                    let previous = this.hovered;
-                    if *entered {
-                        this.hovered = Some(row);
-                    } else if previous == Some(row) {
-                        this.hovered = None;
-                    }
-                    if this.hovered != previous {
-                        cx.notify();
-                    }
-                });
-            })),
-            move |_, cx| preview(&preview_chat, row, ordinal, bookmarked, cx),
-        )
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             let _ = jump_chat.update(cx, |chat, cx| {
@@ -671,7 +665,32 @@ fn marker(
                 .w_full()
                 .h(prefs::scaled(MARK_HEIGHT))
                 .flex_none(),
-        )
+        );
+    let trigger = div()
+        .id(("turn-hit", row))
+        .w_full()
+        .h(prefs::scaled(MARK_HEIGHT))
+        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+            let next = if *entered {
+                Some(row)
+            } else {
+                this.hovered.filter(|n| *n != row)
+            };
+            if this.hovered != next {
+                this.hovered = next;
+                cx.notify();
+            }
+        }))
+        .child(trigger);
+    hover_card::row(("turn-card", row).into(), trigger, cx)
+        .flex_none()
+        .h(prefs::scaled(MARK_HEIGHT))
+        .content(move |_, window, cx| {
+            let card = preview(&preview_chat, row, ordinal, window, cx);
+            div()
+                .id("turn-preview")
+                .child(motion::rise_in(card, "turn-enter", cx))
+        })
 }
 
 fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {
@@ -718,7 +737,13 @@ fn turn_preview(
     Some((prompt, reply))
 }
 
-fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, bookmarked: bool, cx: &App) -> Div {
+fn preview(
+    chat: &WeakEntity<Chat>,
+    row: usize,
+    ordinal: usize,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
     let content = chat
         .read_with(cx, |chat, _| {
             turn_preview(
@@ -730,29 +755,13 @@ fn preview(chat: &WeakEntity<Chat>, row: usize, ordinal: usize, bookmarked: bool
         .ok()
         .flatten();
     let (prompt, reply) = content.unwrap_or_default();
-    div().max_w(rems(20.)).text_xs().child(
-        v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if prompt.is_empty() {
-                        format!("Сообщение пользователя {}", ordinal + 1)
-                    } else {
-                        prompt
-                    }),
-            )
-            .children(reply.map(|reply| div().text_color(cx.theme().muted_foreground).child(reply)))
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if bookmarked {
-                        "ПКМ — убрать закладку"
-                    } else {
-                        "ПКМ — добавить закладку"
-                    }),
-            ),
-    )
+    let title = if prompt.is_empty() {
+        format!("Сообщение пользователя {}", ordinal + 1)
+    } else {
+        prompt
+    };
+    let action = bookmarks::bookmark_button(chat, row, ordinal, cx);
+    hover_card::surface(title, action, reply, window, cx)
 }
 
 #[cfg(test)]
@@ -760,6 +769,15 @@ mod tests {
     use super::{
         AppTranscriptTurns, TurnRows, active_center, display_marks, valid_index, visible_marks,
     };
+
+    #[test]
+    fn wave_falls_off_without_changing_the_hit_area() {
+        let widths = (0..=4)
+            .map(|d| super::stroke_width(Some(d)))
+            .collect::<Vec<_>>();
+        assert!(widths.windows(2).all(|w| w[0] > w[1]));
+        assert_eq!(widths[4], super::stroke_width(None));
+    }
 
     #[test]
     fn stroke_reuse_requires_the_same_rows_as_the_button_window() {

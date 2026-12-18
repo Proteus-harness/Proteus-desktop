@@ -143,6 +143,7 @@ pub struct Workspace {
     /// Tab id of the chat that commands and extensions address.
     pub(super) active_chat: Option<String>,
     pub(super) window_title: String,
+    pub(super) session_pulse: Entity<super::chrome::SessionPulse>,
     pub(super) settings: Option<Entity<SettingsView>>,
     pub(super) settings_subscription: Option<Subscription>,
     /// Latest explicit destination; async project discovery may only apply
@@ -367,6 +368,7 @@ impl Workspace {
             creating_chat: None,
             active_chat: None,
             window_title: String::new(),
+            session_pulse: cx.new(|_| super::chrome::SessionPulse),
             settings: None,
             settings_subscription: None,
             navigation_generation: 0,

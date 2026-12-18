@@ -165,6 +165,44 @@ fn has_bookmark(key: &ChatKey, row: usize, cx: &App) -> bool {
         .is_some_and(|saved| saved.contains_key(&row))
 }
 
+pub(super) fn bookmark_button(
+    chat: &WeakEntity<Chat>,
+    row: usize,
+    ordinal: usize,
+    cx: &App,
+) -> Option<AnyElement> {
+    use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
+    use gpui_kit::component::*;
+    let key = chat.upgrade()?.read(cx).session.key.clone();
+    let add = !has_bookmark(&key, row, cx);
+    let target = chat.clone();
+    Some(
+        kit::button(ElementId::NamedInteger("turn-bookmark".into(), row as u64))
+            .quiet(cx)
+            .xsmall()
+            .icon(if add {
+                gpui_kit::assets::IconName::Bookmark
+            } else {
+                gpui_kit::assets::IconName::BookmarkCheck
+            })
+            .hint(
+                if add {
+                    "Добавить закладку"
+                } else {
+                    "Убрать закладку"
+                },
+                cx,
+            )
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let _ = target.update(cx, |chat, cx| {
+                    set_bookmarked(chat, &key, row, ordinal, add, cx)
+                });
+            })
+            .into_any_element(),
+    )
+}
+
 pub(super) fn marker_bookmark_item(
     chat: &WeakEntity<Chat>,
     row: usize,
