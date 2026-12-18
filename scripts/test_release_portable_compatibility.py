@@ -21,6 +21,20 @@ HERE = Path(__file__).resolve().parent
 FEATURE = "documents.active_panes.v1"
 
 
+class LegacyLauncherProbeTests(unittest.TestCase):
+    def test_marker_crosses_read_boundary(self):
+        from portable_state import _launcher_seeds_profiles
+        with tempfile.TemporaryDirectory() as root:
+            launcher = Path(root) / "proteus-native"
+            marker = b"--seed-profiles"
+            for split in range(len(marker)):
+                payload = b"x" * (64 * 1024 - split) + marker
+                launcher.write_bytes(payload)
+                self.assertTrue(_launcher_seeds_profiles(launcher))
+                launcher.write_bytes(payload[:-1])
+                self.assertFalse(_launcher_seeds_profiles(launcher))
+
+
 def forbidden(*args, **kwargs):
     raise AssertionError("Unexpected build, source or command execution")
 

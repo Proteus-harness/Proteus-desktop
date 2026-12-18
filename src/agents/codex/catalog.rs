@@ -1,8 +1,17 @@
 //! Summary pagination never resumes a thread or reads its message history.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::{CodexService, Error, Summary};
+
+/// The final summary wins when a page repeats an opaque thread ID. Consumers
+/// still decide whether winning rows retain their old position or move.
+pub(crate) fn last_catalog_rows(rows: &[Summary]) -> HashMap<&str, usize> {
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| (row.id.as_str(), index))
+        .collect()
+}
 
 #[derive(Default)]
 pub(crate) struct CatalogCursor {
@@ -68,13 +77,12 @@ impl CodexService {
         while let Some(requested) = cursor.request(false) {
             let page = self.list(cwd, requested.as_deref())?;
             cursor.accept(requested.as_deref(), page.next_cursor)?;
+            let winners = last_catalog_rows(&page.data);
             let main = page.data.iter().enumerate().any(|(ix, summary)| {
                 summary.parent_thread_id.is_none()
                     && summary.cwd == cwd
                     && available(&summary.id)
-                    && !page.data[ix + 1..]
-                        .iter()
-                        .any(|later| later.id == summary.id)
+                    && winners[summary.id.as_str()] == ix
             });
             summaries.extend(page.data);
             if main {

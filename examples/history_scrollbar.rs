@@ -19,6 +19,8 @@ const APP_ID: &str = "dev.proteus.history-scrollbar-fixture";
 mod ui {
     pub(crate) use crate::layout_readiness;
     pub(crate) mod chat {
+        #[path = "row_layout/coordinates.rs"]
+        pub(crate) mod row_layout;
         pub(crate) mod scroller {
             #[path = "scrollbar.rs"]
             pub(crate) mod scrollbar;
@@ -35,7 +37,8 @@ mod ui {
     }
 }
 
-use scrollbar::{HistoryRange, HistoryScrollbar, ScrollTarget};
+use scrollbar::HistoryScrollbar;
+use ui::chat::row_layout::{HistoryRange, ScrollTarget};
 use ui::chat::scroller::{self as fixture_scroll, scrollbar};
 
 #[path = "history_scrollbar/probe.rs"]

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
-    let mut block = "";
-    let (mut block_start, mut kept, mut offset) = (0, 0, 0);
+    let mut clipboard = ClipboardBlock::new(0);
+    let mut offset = 0;
     let (mut old, mut new) = (None, None);
     let (mut hunk, mut envelope) = (false, false);
     let mut remaining = None;
@@ -26,8 +26,8 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             && (files.is_empty()
                 || matches!(binary, BinaryPart::Header)
                 || hunk
-                || (block.starts_with("--- ")
-                    && block.lines().any(|line| line.starts_with("+++ "))));
+                || (clipboard.text(patch).starts_with("--- ")
+                    && clipboard.text(patch).lines().any(|line| line.starts_with("+++ "))));
         let start = if plain_header {
             Some(File::default())
         } else if let Some(header) = line.strip_prefix("diff --git ") {
@@ -58,9 +58,8 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         // unified start is also the block's old-file header.
         let consumed_start = start.is_some() && !plain_header;
         if let Some(file) = start {
-            finish_block(&mut files, block, kept, None);
-            block_start = line_start;
-            kept = 0;
+            finish_block(&mut files, patch, &clipboard, None);
+            clipboard = ClipboardBlock::new(line_start);
             new = (file.status == "added").then_some(1);
             old = None;
             hunk = envelope;
@@ -71,12 +70,11 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             if line.trim().is_empty() {
                 continue;
             }
-            block_start = line_start;
+            clipboard = ClipboardBlock::new(line_start);
             files.push(File::default());
         }
         let file = files.last_mut().expect("a file was started");
-        block = &patch[block_start..offset];
-        kept += raw.len();
+        clipboard.keep(line_start, offset);
         if consumed_start || binary.hide(line) {
             continue;
         }
@@ -133,8 +131,14 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             }
         } else if hunk {
             let (kind, text) = match line.as_bytes().first() {
-                Some(b'+') => (Kind::Added, &line[1..]),
-                Some(b'-') => (Kind::Removed, &line[1..]),
+                Some(b'+') => {
+                    file.added += 1;
+                    (Kind::Added, &line[1..])
+                }
+                Some(b'-') => {
+                    file.removed += 1;
+                    (Kind::Removed, &line[1..])
+                }
                 Some(b' ') => (Kind::Context, &line[1..]),
                 _ => {
                     file.lines.push(Line::new(Kind::Note, line));
@@ -164,8 +168,9 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             file.lines.push(Line::new(Kind::Note, line));
         }
     }
-    let shared = shared.filter(|source| files.len() == 1 && std::ptr::eq(block, source.as_str()));
-    finish_block(&mut files, block, kept, shared);
+    let shared = shared
+        .filter(|source| files.len() == 1 && std::ptr::eq(clipboard.text(patch), source.as_str()));
+    finish_block(&mut files, patch, &clipboard, shared);
     files
 }
 
@@ -176,33 +181,76 @@ fn content_line(raw: &str) -> Option<&str> {
     }
 }
 
-fn finish_block(files: &mut [File], block: &str, kept: usize, shared: Option<&Arc<String>>) {
+fn finish_block(
+    files: &mut [File],
+    patch: &str,
+    clipboard: &ClipboardBlock,
+    shared: Option<&Arc<String>>,
+) {
     if let Some(file) = files.last_mut() {
         if file.old_path.as_ref() == Some(&file.path) {
             file.old_path = None;
         }
         // Only empty cards can receive a single metadata note after parsing.
         file.lines.shrink_to_fit();
-        file.patch = clipboard(block, kept, shared);
+        file.patch = clipboard.finish(patch, shared);
     }
 }
 
-// Copy the exact file slice once instead of growing a String row by row.
-// Only markers embedded between kept lines make the clipboard non-contiguous.
-fn clipboard(block: &str, kept: usize, shared: Option<&Arc<String>>) -> FilePatch {
-    if block.len() == kept {
-        return match shared {
-            Some(source) => FilePatch(Some(Arc::clone(source))),
-            None => FilePatch::new(block.to_owned()),
-        };
-    }
-    let mut text = String::with_capacity(kept);
-    for raw in block.split_inclusive('\n') {
-        if content_line(raw).is_some() {
-            text.push_str(raw);
+/// Track the exact source bounds and kept bytes during parsing, not per line.
+struct ClipboardBlock {
+    start: usize,
+    end: usize,
+    kept: usize,
+    first_gap: Option<(usize, usize)>,
+}
+
+impl ClipboardBlock {
+    fn new(start: usize) -> Self {
+        Self {
+            start,
+            end: start,
+            kept: 0,
+            first_gap: None,
         }
     }
-    FilePatch::new(text)
+
+    fn keep(&mut self, start: usize, end: usize) {
+        if start > self.end && self.first_gap.is_none() {
+            self.first_gap = Some((self.end, start));
+        }
+        self.end = end;
+        self.kept += end - start;
+    }
+
+    fn text<'a>(&self, patch: &'a str) -> &'a str {
+        &patch[self.start..self.end]
+    }
+
+    fn finish(&self, patch: &str, shared: Option<&Arc<String>>) -> FilePatch {
+        let block = self.text(patch);
+        let omitted = block.len() - self.kept;
+        if omitted == 0 {
+            return match shared {
+                Some(source) => FilePatch(Some(Arc::clone(source))),
+                None => FilePatch::new(block.to_owned()),
+            };
+        }
+        let mut text = String::with_capacity(self.kept);
+        // An end-of-file marker can sit inside a file block. If its gap
+        // accounts for all excluded bytes, copy the two original slices.
+        if let Some((from, to)) = self.first_gap.filter(|(from, to)| to - from == omitted) {
+            text.push_str(&patch[self.start..from]);
+            text.push_str(&patch[to..self.end]);
+        } else {
+            for raw in block.split_inclusive('\n') {
+                if content_line(raw).is_some() {
+                    text.push_str(raw);
+                }
+            }
+        }
+        FilePatch::new(text)
+    }
 }
 
 // Git can include forward and reverse records. Keep their exact bytes in

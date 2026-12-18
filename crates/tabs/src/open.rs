@@ -48,13 +48,11 @@ impl TabLayout {
         let pane = if matches || opens_chat {
             base
         } else {
-            // All directions query the same immutable geometry.
-            let neighbor = {
-                let rects = self.rects();
-                [Edge::Right, Edge::Left, Edge::Bottom, Edge::Top]
-                    .into_iter()
-                    .find_map(|edge| Self::neighbor_in(&rects, base, edge))
-            };
+            let neighbor = Self::neighbor_ordered(
+                &self.rects(),
+                base,
+                &[Edge::Right, Edge::Left, Edge::Bottom, Edge::Top],
+            );
             if let Some(pane) = neighbor {
                 pane
             } else if can_split(base) && !self.is_locked(base) {

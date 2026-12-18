@@ -1,6 +1,20 @@
 use super::*;
 
 #[::core::prelude::v1::test]
+fn restart_hint_is_the_requested_retained_absolute_session_only() {
+    let retained = std::collections::HashSet::from([
+        PathBuf::from("/fixture/project-a/selected"),
+        PathBuf::from("/fixture/project-b/other"),
+        PathBuf::from("relative"),
+    ]);
+    let selected = Path::new("/fixture/project-a/selected");
+    assert_eq!(restart_preference(selected, &retained), Some(selected));
+    assert!(restart_preference(Path::new("/fixture/missing"), &retained).is_none());
+    assert!(restart_preference(Path::new("relative"), &retained).is_none());
+    assert!(restart_preference(selected, &Default::default()).is_none());
+}
+
+#[::core::prelude::v1::test]
 fn actual_backend_exit_only_releases_the_matching_shared_connection() {
     let cx = ::gpui::TestAppContext::single();
     let windows = WindowGroup::default();

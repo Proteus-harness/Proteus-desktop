@@ -6,7 +6,7 @@ mod router;
 mod subscriptions;
 mod types;
 
-pub(crate) use catalog::CatalogCursor;
+pub(crate) use catalog::{CatalogCursor, last_catalog_rows};
 use proteus_codex_client::{Client, Launch};
 pub use proteus_codex_client::{Error, RpcError};
 pub use router::Events;

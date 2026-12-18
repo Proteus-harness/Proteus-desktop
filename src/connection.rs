@@ -92,10 +92,6 @@ fn spawn_backend(
     Ok((api, guard))
 }
 
-pub fn connect(options: &LaunchOptions) -> Result<(Api, Option<BackendGuard>)> {
-    connect_with_preference(options, None)
-}
-
 pub(crate) fn connect_with_preference(
     options: &LaunchOptions,
     preferred: Option<&Path>,

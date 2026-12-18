@@ -12,10 +12,10 @@ use super::{TabLayout, is_chat};
 #[serde(default, deny_unknown_fields)]
 pub struct ChatSpaces {
     active: Option<String>,
-    // Preferences, window registration, and persistence can retain the
-    // same inactive areas without copying their pane trees and tab history.
+    // A checkpoint can retain any area, including the unbound area,
+    // without copying its pane tree or reopen history.
     roots: BTreeMap<String, Arc<TabLayout>>,
-    loose: TabLayout,
+    loose: Arc<TabLayout>,
 }
 
 impl ChatSpaces {
@@ -34,27 +34,27 @@ impl ChatSpaces {
 
     pub fn active_layout(&self) -> &TabLayout {
         self.active_saved_layout()
-            .map(Arc::as_ref)
-            .unwrap_or(&self.loose)
     }
 
     /// A frozen view for background work, without taking the inactive areas.
     pub fn active_layout_snapshot(&self) -> Arc<TabLayout> {
-        self.active_saved_layout()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(self.loose.clone()))
+        Arc::clone(self.active_saved_layout())
     }
 
-    fn active_saved_layout(&self) -> Option<&Arc<TabLayout>> {
-        self.active.as_ref().and_then(|root| self.roots.get(root))
+    fn active_saved_layout(&self) -> &Arc<TabLayout> {
+        self.active
+            .as_ref()
+            .and_then(|root| self.roots.get(root))
+            .unwrap_or(&self.loose)
     }
 
     /// The UI owns the live layout separately and checkpoints it before a
     /// switch or persistence. Saving an empty detached fragment is valid.
     pub fn save_active(&mut self, layout: TabLayout) {
+        let layout = Arc::new(layout);
         match &self.active {
             Some(root) => {
-                self.roots.insert(root.clone(), Arc::new(layout));
+                self.roots.insert(root.clone(), layout);
             }
             None => self.loose = layout,
         }
@@ -175,21 +175,20 @@ impl ChatSpaces {
         if drafts.is_empty() {
             return;
         }
-        for (id, layout) in self.roots.extract_if(.., |id, _| drafts.contains(id)) {
+        for (id, mut layout) in self.roots.extract_if(.., |id, _| drafts.contains(id)) {
             if self.active.as_ref() == Some(&id) {
                 self.active = None;
-                let mut active = Arc::unwrap_or_clone(layout);
-                active.include_window(&self.loose);
-                self.loose = active;
+                Arc::make_mut(&mut layout).include_window(&self.loose);
+                self.loose = layout;
             } else {
-                self.loose.include_window(&layout);
+                Arc::make_mut(&mut self.loose).include_window(&layout);
             }
         }
         let omit = |layout: &mut TabLayout| {
             layout.retain(|id| !drafts.contains(id));
             layout.closed.retain(|tab| !drafts.contains(&tab.id));
         };
-        omit(&mut self.loose);
+        omit(Arc::make_mut(&mut self.loose));
         for layout in self.roots.values_mut() {
             if drafts.iter().any(|id| layout.contains(id))
                 || layout.closed.iter().any(|tab| drafts.contains(&tab.id))
@@ -213,7 +212,7 @@ impl ChatSpaces {
             layout.contains(id) || layout.closed_ids().any(|closed| closed == id)
         };
         if has_chat(&self.loose) {
-            extract_chat(&mut self.loose, id);
+            extract_chat(Arc::make_mut(&mut self.loose), id);
         }
         for (owner, layout) in &mut self.roots {
             if Some(owner.as_str()) != except && has_chat(layout) {
@@ -226,7 +225,7 @@ impl ChatSpaces {
     /// Merge corresponding areas across native windows, keeping this window's
     /// focus and active root. Distinct roots retain independent pane trees.
     pub fn include_window(&mut self, other: &Self) {
-        self.loose.include_window(&other.loose);
+        Arc::make_mut(&mut self.loose).include_window(&other.loose);
         for (root, layout) in &other.roots {
             match self.roots.get_mut(root) {
                 Some(existing) => Arc::make_mut(existing).include_window(layout),
@@ -238,7 +237,9 @@ impl ChatSpaces {
     }
 
     pub fn all_layouts(&self) -> impl Iterator<Item = &TabLayout> {
-        std::iter::once(&self.loose).chain(self.roots.values().map(Arc::as_ref))
+        std::iter::once(&self.loose)
+            .chain(self.roots.values())
+            .map(Arc::as_ref)
     }
 
     /// Actual tabs, excluding root identities whose tabs were detached.
@@ -263,7 +264,9 @@ impl ChatSpaces {
     }
 
     fn layouts_mut(&mut self) -> impl Iterator<Item = &mut TabLayout> {
-        std::iter::once(&mut self.loose).chain(self.roots.values_mut().map(Arc::make_mut))
+        std::iter::once(&mut self.loose)
+            .chain(self.roots.values_mut())
+            .map(Arc::make_mut)
     }
 
     pub(super) fn root_layout_mut(&mut self, root: &str) -> Option<&mut TabLayout> {

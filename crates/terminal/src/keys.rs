@@ -29,40 +29,64 @@ pub fn encode(key: Key<'_>, app_cursor: bool) -> Option<Vec<u8>> {
             csi(if modified { "1" } else { "" }, end)
         }
     };
-    let bytes = match key.key {
-        "up" => letter('A', app_cursor),
-        "down" => letter('B', app_cursor),
-        "right" => letter('C', app_cursor),
-        "left" => letter('D', app_cursor),
-        "home" => letter('H', app_cursor),
-        "end" => letter('F', app_cursor),
-        "insert" => csi("2", '~'),
-        "delete" => csi("3", '~'),
-        "pageup" => csi("5", '~'),
-        "pagedown" => csi("6", '~'),
-        "f1" => letter('P', true),
-        "f2" => letter('Q', true),
-        "f3" => letter('R', true),
-        "f4" => letter('S', true),
-        "f5" => csi("15", '~'),
-        "f6" => csi("17", '~'),
-        "f7" => csi("18", '~'),
-        "f8" => csi("19", '~'),
-        "f9" => csi("20", '~'),
-        "f10" => csi("21", '~'),
-        "f11" => csi("23", '~'),
-        "f12" => csi("24", '~'),
-        "enter" => alt(key.alt, b"\r"),
-        "escape" => alt(key.alt, b"\x1b"),
-        "tab" if key.shift => b"\x1b[Z".to_vec(),
-        "tab" => alt(key.alt, b"\t"),
-        "backspace" if key.ctrl => alt(key.alt, b"\x08"),
-        "backspace" => alt(key.alt, b"\x7f"),
-        _ if key.ctrl => alt(key.alt, &[control(key.key)?]),
-        "space" => alt(key.alt, b" "),
-        _ => alt(key.alt, key.text?.as_bytes()),
-    };
-    Some(bytes)
+    Some(match sequence(key, app_cursor)? {
+        Sequence::Letter(end, ss3) => letter(end, ss3),
+        Sequence::Tilde(code) => csi(code, '~'),
+        Sequence::WithAlt(bytes) => alt(key.alt, bytes),
+        Sequence::Control(byte) => alt(key.alt, &[byte]),
+        Sequence::ShiftTab => b"\x1b[Z".to_vec(),
+    })
+}
+
+enum Sequence<'a> {
+    Letter(char, bool),
+    Tilde(&'static str),
+    WithAlt(&'a [u8]),
+    Control(u8),
+    ShiftTab,
+}
+
+/// Ghostty encodes its own bytes. Use the legacy key policy without
+/// constructing, formatting or allocating a legacy escape sequence.
+#[cfg(any(test, all(feature = "ghostty-vt", unix)))]
+pub(super) fn accepts(key: Key<'_>) -> bool {
+    sequence(key, false).is_some()
+}
+
+fn sequence(key: Key<'_>, app_cursor: bool) -> Option<Sequence<'_>> {
+    Some(match key.key {
+        "up" => Sequence::Letter('A', app_cursor),
+        "down" => Sequence::Letter('B', app_cursor),
+        "right" => Sequence::Letter('C', app_cursor),
+        "left" => Sequence::Letter('D', app_cursor),
+        "home" => Sequence::Letter('H', app_cursor),
+        "end" => Sequence::Letter('F', app_cursor),
+        "insert" => Sequence::Tilde("2"),
+        "delete" => Sequence::Tilde("3"),
+        "pageup" => Sequence::Tilde("5"),
+        "pagedown" => Sequence::Tilde("6"),
+        "f1" => Sequence::Letter('P', true),
+        "f2" => Sequence::Letter('Q', true),
+        "f3" => Sequence::Letter('R', true),
+        "f4" => Sequence::Letter('S', true),
+        "f5" => Sequence::Tilde("15"),
+        "f6" => Sequence::Tilde("17"),
+        "f7" => Sequence::Tilde("18"),
+        "f8" => Sequence::Tilde("19"),
+        "f9" => Sequence::Tilde("20"),
+        "f10" => Sequence::Tilde("21"),
+        "f11" => Sequence::Tilde("23"),
+        "f12" => Sequence::Tilde("24"),
+        "enter" => Sequence::WithAlt(b"\r"),
+        "escape" => Sequence::WithAlt(b"\x1b"),
+        "tab" if key.shift => Sequence::ShiftTab,
+        "tab" => Sequence::WithAlt(b"\t"),
+        "backspace" if key.ctrl => Sequence::WithAlt(b"\x08"),
+        "backspace" => Sequence::WithAlt(b"\x7f"),
+        _ if key.ctrl => Sequence::Control(control(key.key)?),
+        "space" => Sequence::WithAlt(b" "),
+        _ => Sequence::WithAlt(key.text?.as_bytes()),
+    })
 }
 
 fn alt(alt: bool, bytes: &[u8]) -> Vec<u8> {
@@ -103,6 +127,26 @@ mod tests {
         Key {
             key: name,
             ..Key::default()
+        }
+    }
+
+    #[test]
+    fn admission_matches_legacy_encoding_without_consulting_cursor_mode() {
+        for name in ["up", "f12", "tab", "space", "a", "8", "@", "ы", "shift", ""] {
+            for text in [None, Some(""), Some("ы")] {
+                for flags in 0..8 {
+                    let key = Key {
+                        key: name,
+                        text,
+                        shift: flags & 1 != 0,
+                        alt: flags & 2 != 0,
+                        ctrl: flags & 4 != 0,
+                    };
+                    for app_cursor in [false, true] {
+                        assert_eq!(accepts(key), encode(key, app_cursor).is_some());
+                    }
+                }
+            }
         }
     }
 

@@ -43,6 +43,13 @@ class SourceRecordTests(unittest.TestCase):
         self.git("mv", "--", name, "renamed\nname")
         self.assert_status(dirty=True)
 
+    def test_status_filenames_cannot_spoof_branch_headers(self):
+        self.initialize()
+        (self.root / ("a\n# branch.oid " + "0" * 40)).touch()
+        for i in range(1536):
+            (self.root / (f"untracked-{i:04d}-" + "x" * 80)).touch()
+        self.assert_status(dirty=True)
+
     def test_sha256_checkout_keeps_full_revision(self):
         self.initialize("sha256")
         self.assert_status(dirty=False)

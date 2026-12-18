@@ -104,13 +104,16 @@ impl Chat {
                     reason
                 })
                 .children(can_restart.map(|connection| {
+                    let session = self.session.dir().to_path_buf();
                     kit::button("restart-agent")
                         .faded_label("Перезапустить")
                         .small()
                         .disabled(self.restarting_backend)
                         .on_click(move |_, _, cx| {
                             workspace
-                                .update(cx, |workspace, cx| workspace.restart_core(connection, cx))
+                                .update(cx, |workspace, cx| {
+                                    workspace.restart_core(connection, &session, cx)
+                                })
                                 .ok();
                         })
                 }))

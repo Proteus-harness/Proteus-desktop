@@ -145,13 +145,25 @@ impl TabLayout {
         pane: PaneId,
         edge: Edge,
     ) -> Option<PaneId> {
+        Self::neighbor_ordered(rects, pane, &[edge])
+    }
+
+    /// Among the preferred edges, pick the first that has a neighbor.
+    pub(super) fn neighbor_ordered(
+        rects: &[(PaneId, Rect)],
+        pane: PaneId,
+        edges: &[Edge],
+    ) -> Option<PaneId> {
         let from = rects.iter().find(|(id, _)| *id == pane)?.1;
         let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| a1.min(b1) - a0.max(b0);
-        rects
-            .iter()
-            .copied()
-            .filter(|(id, rect)| *id != pane && rect.w > 0. && rect.h > 0.)
-            .filter_map(|(id, to)| {
+        let mut best: Option<(PaneId, usize, f32, f32)> = None;
+        for &(id, to) in rects {
+            if id == pane || !(to.w > 0. && to.h > 0.) {
+                continue;
+            }
+            // Once a direction has a candidate, lower priorities cannot win.
+            let limit = best.map_or(edges.len(), |(_, priority, _, _)| priority + 1);
+            for (priority, edge) in edges[..limit].iter().enumerate() {
                 let (gap, shared) = match edge {
                     Edge::Right => (
                         to.x - from.right(),
@@ -170,10 +182,21 @@ impl TabLayout {
                         overlap(from.x, from.right(), to.x, to.right()),
                     ),
                 };
-                (gap > -EPSILON && shared > EPSILON).then_some((id, gap, shared))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)))
-            .map(|(id, _, _)| id)
+                if gap > -EPSILON && shared > EPSILON {
+                    if best.is_none_or(|(_, best_priority, best_gap, best_shared)| {
+                        priority
+                            .cmp(&best_priority)
+                            .then(gap.total_cmp(&best_gap))
+                            .then(best_shared.total_cmp(&shared))
+                            .is_lt()
+                    }) {
+                        best = Some((id, priority, gap, shared));
+                    }
+                    break;
+                }
+            }
+        }
+        best.map(|(id, _, _, _)| id)
     }
 
     /// Moves the divider after child `index` of the split at `path` to

@@ -110,11 +110,7 @@ pub fn merge_codex_page(
     mut page: Vec<crate::agents::codex::Summary>,
     deleting: &HashSet<ChatKey>,
 ) {
-    let mut pending: HashMap<_, _> = page
-        .iter()
-        .enumerate()
-        .map(|(index, row)| (row.id.as_str(), index))
-        .collect();
+    let mut pending = crate::agents::codex::last_catalog_rows(&page);
     let mut writes = Vec::with_capacity(pending.len());
     for (index, row) in summaries.iter().enumerate() {
         if let ChatKey::Codex(id) = &row.key

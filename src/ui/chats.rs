@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::*;
 use proteus_contracts::app_protocol::http::SessionOpened;
@@ -14,6 +15,7 @@ use super::chat::{Chat, ChatEvent, ComposerExtras, ComposerSlot};
 use super::extensions::{HostEvent, OpenDocument};
 use super::format;
 use super::workspace::Workspace;
+use crate::api::Api;
 use crate::conversations::AgentKind;
 use crate::preferences::BadgePlace;
 use crate::tabs::{self, ChatKey, PaneId, TabLayout};
@@ -71,6 +73,76 @@ impl ParkedReplies {
                     !view.update(cx, |chat, cx| chat.trim_parked_replies(owner, cx))
                 })
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SessionCatalogReceipt {
+    serial: u64,
+    connection: u64,
+    epoch: u64,
+}
+
+#[derive(Default)]
+pub(super) struct SessionCatalogRead {
+    serial: u64,
+    pending: Option<(SessionCatalogReceipt, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CatalogReceipt {
+    Ignore,
+    Retry,
+    Apply { stale: bool },
+}
+
+impl SessionCatalogRead {
+    fn begin(&mut self, connection: u64, epoch: u64) -> Option<SessionCatalogReceipt> {
+        if let Some((receipt, stale)) = &mut self.pending
+            && receipt.connection == connection
+        {
+            *stale = true;
+            return None;
+        }
+        self.serial = self.serial.checked_add(1).expect("session catalog request");
+        let receipt = SessionCatalogReceipt {
+            serial: self.serial,
+            connection,
+            epoch,
+        };
+        self.pending = Some((receipt, false));
+        Some(receipt)
+    }
+
+    fn complete(
+        &mut self,
+        receipt: SessionCatalogReceipt,
+        current: Option<u64>,
+        epoch: u64,
+    ) -> CatalogReceipt {
+        if current.is_some_and(|connection| connection != receipt.connection) {
+            // Preserve demand until the new lease is bound. Its own read
+            // will replace the old receipt; this reply never retargets it.
+            return CatalogReceipt::Ignore;
+        }
+        let Some((_, stale)) = self.pending.take_if(|(active, _)| *active == receipt) else {
+            return CatalogReceipt::Ignore;
+        };
+        match current {
+            None => CatalogReceipt::Ignore,
+            Some(_) if epoch != receipt.epoch => CatalogReceipt::Retry,
+            Some(_) => CatalogReceipt::Apply { stale },
+        }
+    }
+
+    pub(super) fn stop(&mut self, connection: u64) {
+        self.pending
+            .take_if(|(receipt, _)| receipt.connection == connection);
+    }
+
+    fn pending_on_other_connection(&self, connection: u64) -> bool {
+        self.pending
+            .is_some_and(|(receipt, _)| receipt.connection != connection)
     }
 }
 
@@ -716,49 +788,97 @@ impl Workspace {
         cx.emit(HostEvent::ContextChanged);
     }
 
+    pub(super) fn refresh_sessions_after_rebind(&mut self, cx: &mut Context<Self>) {
+        if let Some(api) = self.api()
+            && self.session_catalog.pending_on_other_connection(api.connection_id())
+        {
+            self.refresh_sessions(cx);
+        }
+    }
+
     pub(super) fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        // Metadata refresh must never create a Core for a Codex-only window.
-        if self.api().is_none() {
-            return;
+        self.refresh_sessions_for(None, cx);
+    }
+
+    pub(super) fn begin_session_catalog_refresh(
+        &mut self,
+        connection: Option<u64>,
+    ) -> Option<(Api, SessionCatalogReceipt)> {
+        // A metadata refresh borrows an existing lease, never creates one.
+        let api = self.current_catalog_api()?;
+        if connection.is_some_and(|connection| connection != api.connection_id()) {
+            return None;
         }
-        if self.sessions_loading {
-            self.sessions_stale = true;
+        let receipt = self
+            .session_catalog
+            .begin(api.connection_id(), self.session_catalog_epoch)?;
+        Some((api, receipt))
+    }
+
+    pub(super) fn refresh_sessions_for(&mut self, connection: Option<u64>, cx: &mut Context<Self>) {
+        let Some((api, receipt)) = self.begin_session_catalog_refresh(connection) else {
             return;
-        }
-        self.sessions_loading = true;
-        let epoch = self.session_catalog_epoch;
-        self.call(
-            cx,
-            |api| Ok(api.sessions()),
-            move |this, sessions, cx| {
-                this.sessions_loading = false;
-                if epoch != this.session_catalog_epoch {
-                    this.sessions_stale = false;
-                    this.refresh_sessions(cx);
-                    return;
+        };
+        let read = cx.background_executor().spawn(async move {
+            let sessions = api.sessions().map_err(Arc::new);
+            (api, sessions)
+        });
+        cx.spawn(async move |this, cx| {
+            let (api, sessions) = read.await;
+            this.update(cx, |this, cx| {
+                if this.finish_session_catalog_refresh(api, receipt, sessions, cx) {
+                    this.refresh_sessions_for(Some(receipt.connection), cx);
                 }
-                match sessions {
-                    Ok(sessions) => {
-                        for summary in &sessions {
-                            if let Some(activity) = &summary.activity {
-                                cx.default_global::<crate::attention::Tracker>()
-                                    .baseline(&summary.session_dir, activity.status);
-                            }
-                        }
-                        // This catalog is provisional: omission does not prove deletion.
-                        // Reconcile the tabs without pruning on that observation.
-                        this.update_tabs(cx, |_| ());
-                        this.sessions_arrived
-                            .get_or_insert_with(std::time::Instant::now);
-                        this.set_sessions(sessions, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Returns whether this same connection needs a fresh admission.
+    pub(super) fn finish_session_catalog_refresh(
+        &mut self,
+        api: Api,
+        receipt: SessionCatalogReceipt,
+        sessions: Result<Vec<AppSessionSummary>, Arc<anyhow::Error>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if api.connection_id() != receipt.connection {
+            return false;
+        }
+        let current = self.current_catalog_api().map(|api| api.connection_id());
+        let stale = match self
+            .session_catalog
+            .complete(receipt, current, self.session_catalog_epoch)
+        {
+            CatalogReceipt::Ignore => return false,
+            CatalogReceipt::Retry => {
+                cx.notify();
+                return true;
+            }
+            CatalogReceipt::Apply { stale } => stale,
+        };
+        let Some(sessions) = self.finish_core_job(Ok((api, Ok(sessions))), cx) else {
+            return false;
+        };
+        match sessions {
+            Ok(sessions) => {
+                for summary in &sessions {
+                    if let Some(activity) = &summary.activity {
+                        cx.default_global::<crate::attention::Tracker>()
+                            .baseline(&summary.session_dir, activity.status);
                     }
-                    Err(error) => this.report(format!("{error:#}"), cx),
                 }
-                if std::mem::take(&mut this.sessions_stale) {
-                    this.refresh_sessions(cx);
-                }
-            },
-        );
+                // Catalog omission does not prove deletion.
+                self.update_tabs(cx, |_| ());
+                self.sessions_arrived
+                    .get_or_insert_with(std::time::Instant::now);
+                self.set_sessions(sessions, cx);
+            }
+            Err(error) => self.report(format!("{error:#}"), cx),
+        }
+        cx.notify();
+        stale
     }
 
     /// Drops chats whose tabs closed and follows the layout to the active

@@ -388,13 +388,13 @@ impl History {
             }
             _ => None,
         };
-        let (change, live_display) = live.reset_with_display_changes(messages, !self.archived());
+        let (change, live_display, live_splice) =
+            live.reset_with_display_changes(messages, !self.archived());
         if change != Change::None {
             let next_start = next.as_ref().map_or(0, |cursor| cursor.before);
             let start = old_live_start.min(next_start).saturating_sub(1);
             self.height_tail = Some(self.height_tail.map_or(start, |old| old.min(start)));
         }
-        let live_splice = live_display.last().copied();
         let display = match preserved {
             Some(trim) => trim.into_iter().collect(),
             None if self.archive.is_some() => self.latest(live),

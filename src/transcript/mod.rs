@@ -102,42 +102,12 @@ impl Transcript {
         &mut self,
         messages: Vec<AppTranscriptMessage>,
         visible: bool,
-    ) -> (Change, Vec<Change>) {
+    ) -> (Change, Vec<Change>, Option<Change>) {
         let old = std::mem::take(&mut self.entries);
         let entries = self.snapshot_rows(messages, &old);
-        let mut display = Vec::new();
-        let mut splice_start = old.len().min(entries.len());
-        for (index, (before, after)) in old.iter().zip(&entries).enumerate() {
-            if !same_row_without_metrics(before, after) {
-                splice_start = index;
-                break;
-            }
-            if before.turn_metrics != after.turn_metrics {
-                display.push(Change::Updated(index));
-            }
-        }
-        let splice = |start| Change::Spliced {
-            start,
-            removed: old.len() - start,
-            inserted: entries.len() - start,
-        };
-        if splice_start < old.len().max(entries.len()) {
-            display.push(splice(splice_start));
-        }
-        let change = match display.as_slice() {
-            [] => Change::None,
-            [change] => *change,
-            [Change::Updated(first), ..] => splice(*first),
-            _ => unreachable!("only one structural change is possible in a snapshot"),
-        };
-        if visible && splice_start < old.len().min(entries.len()) {
-            // The coarse splice is only for subscribers. Keep the known
-            // equal-key prefix and its footer edits for the visible list.
-            display.pop();
-            display = cache::window_changes_after_prefix(&old, &entries, splice_start, display);
-        }
+        let changes = snapshot_changes(&old, &entries, visible);
         self.entries = entries;
-        (change, display)
+        changes
     }
 
     /// Restore the same row identities without planning edits for a native list.
@@ -764,6 +734,51 @@ fn identity<'a>(
 
 /// Time of a row pushed locally, before the server gave it an identity:
 /// the sent message comes back in the snapshot with its id.
+/// Hidden live tails need only the subscriber change and the real structural
+/// splice. Footer-only updates must never mark the parked history as stale.
+fn snapshot_changes(
+    old: &[Entry],
+    entries: &[Entry],
+    visible: bool,
+) -> (Change, Vec<Change>, Option<Change>) {
+    let mut display = Vec::new();
+    let mut first_footer = None;
+    let mut multiple_footers = false;
+    let mut splice_start = old.len().min(entries.len());
+    for (index, (before, after)) in old.iter().zip(entries).enumerate() {
+        if !same_row_without_metrics(before, after) {
+            splice_start = index;
+            break;
+        }
+        if before.turn_metrics != after.turn_metrics {
+            multiple_footers |= first_footer.is_some();
+            first_footer.get_or_insert(index);
+            if visible {
+                display.push(Change::Updated(index));
+            }
+        }
+    }
+    let splice = |start| Change::Spliced {
+        start,
+        removed: old.len() - start,
+        inserted: entries.len() - start,
+    };
+    let structural = (splice_start < old.len().max(entries.len())).then(|| splice(splice_start));
+    let logical = match first_footer {
+        Some(first) if multiple_footers || structural.is_some() => splice(first),
+        Some(first) => Change::Updated(first),
+        None => structural.unwrap_or(Change::None),
+    };
+    if visible {
+        if splice_start < old.len().min(entries.len()) {
+            display = cache::window_changes_after_prefix(old, entries, splice_start, display);
+        } else {
+            display.extend(structural);
+        }
+    }
+    (logical, display, structural)
+}
+
 fn local_time_of(old: &mut &[Entry], entry: &Entry) -> Option<i64> {
     // A suffix with no provisional timestamps cannot serve any lookup in this
     // reset. Forget it once, without indexing or hashing message bodies.

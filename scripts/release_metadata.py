@@ -30,21 +30,27 @@ def version(desktop):
 def worktree_status(root):
     """Read the current commit and worktree state together; unborn HEAD has no commit."""
     # We need dirty/clean, not rename relationships or similarity scores.
-    status = subprocess.check_output(
-        ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames",
-         "--untracked-files=normal", "-z"], cwd=root,
-    )
+    args = ["git", "status", "--porcelain=v2", "--branch", "--no-ahead-behind",
+            "--no-renames", "--untracked-files=normal"]
     revision = None
     prefix = b"# branch.oid "
-    offset = 0
-    # Only the initial headers can report HEAD. In particular, a renamed
-    # filename can itself look like a header after the first status record.
-    while status.startswith(b"# ", offset):
-        end = status.index(b"\0", offset)
-        if status.startswith(prefix, offset):
-            revision = status[offset + len(prefix):end].decode("ascii")
-        offset = end + 1
-    return (None if revision == "(initial)" else revision), offset < len(status)
+    with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE) as git:
+        # Without -z, porcelain quotes names containing LF. Only branch
+        # headers can start with "# "; filenames stay inside status records.
+        for line in git.stdout:
+            if line.startswith(prefix):
+                revision = line[len(prefix):].rstrip(b"\r\n").decode("ascii")
+            elif not line.startswith(b"# "):
+                dirty = True
+                break
+        else:
+            dirty = False
+        # Keep checking Git's exit status, but do not retain the remaining rows.
+        while git.stdout.read(65536):
+            pass
+        if status := git.wait():
+            raise subprocess.CalledProcessError(status, args)
+    return (None if revision == "(initial)" else revision), dirty
 
 
 def source_record(name, root):

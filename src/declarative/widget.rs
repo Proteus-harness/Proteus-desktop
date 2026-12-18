@@ -9,7 +9,7 @@
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 pub use super::tone::{Tone, hex_color};
 
@@ -609,6 +609,18 @@ pub(crate) enum ChildKey<'a> {
     Tab(usize, usize),
 }
 
+/// Admit only valid, distinct keys in declaration order. Callers that
+/// reference the keys later (graph edges) reuse this same membership set.
+fn unique_keys<K: Eq + Hash>(keys: impl Iterator<Item = Option<K>>) -> Option<HashSet<K>> {
+    let mut seen = HashSet::with_capacity(keys.size_hint().0);
+    for key in keys {
+        if !seen.insert(key?) {
+            return None;
+        }
+    }
+    Some(seen)
+}
+
 impl Node {
     /// Enumerate direct children in declaration order. Validation and field
     /// preparation include hidden controls; navigation selects one tab.
@@ -719,16 +731,15 @@ impl Node {
                 }
             }
             Node::RichText { inlines, .. } => {
-                let ids: std::collections::HashSet<_> =
-                    inlines.iter().map(|slot| &slot.id).collect();
                 if inlines.len() > 256
-                    || ids.len() != inlines.len()
-                    || inlines.iter().any(|slot| {
-                        slot.id.is_empty()
-                            || slot.id.len() > 256
-                            || slot.language.is_empty()
-                            || slot.source.len() > 32 * 1024
-                    })
+                    || unique_keys(inlines.iter().map(|slot| {
+                        (!slot.id.is_empty()
+                            && slot.id.len() <= 256
+                            && !slot.language.is_empty()
+                            && slot.source.len() <= 32 * 1024)
+                            .then_some(&slot.id)
+                    }))
+                    .is_none()
                 {
                     bail!("rich_text requires at most 256 bounded, unique inline content slots");
                 }
@@ -770,14 +781,11 @@ impl Node {
                 bail!("code/diff height must be finite and positive")
             }
             Node::Graph { nodes, edges, .. } => {
-                let ids: std::collections::HashSet<_> = nodes.iter().map(|node| &node.id).collect();
-                if ids.len() != nodes.len()
-                    || nodes
-                        .iter()
-                        .any(|node| !node.x.is_finite() || !node.y.is_finite())
-                {
+                let Some(ids) = unique_keys(nodes.iter().map(|node| {
+                    (node.x.is_finite() && node.y.is_finite()).then_some(&node.id)
+                })) else {
                     bail!("graph requires unique ids and finite positions");
-                }
+                };
                 if edges
                     .iter()
                     .any(|edge| !ids.contains(&edge.from) || !ids.contains(&edge.to))
@@ -786,8 +794,9 @@ impl Node {
                 }
             }
             Node::Sortable { items, .. } => {
-                let ids: std::collections::HashSet<_> = items.iter().map(|item| &item.id).collect();
-                if ids.len() != items.len() || items.iter().any(|item| item.id.is_empty()) {
+                if unique_keys(items.iter().map(|item| (!item.id.is_empty()).then_some(&item.id)))
+                    .is_none()
+                {
                     bail!("sortable requires non-empty unique item ids");
                 }
                 *count += items.len();
@@ -803,16 +812,18 @@ impl Node {
                     Text(&'a str),
                     Json(String),
                 }
-                let values: std::collections::HashSet<_> = options
-                    .iter()
-                    .map(|option| match &option.value {
-                        Value::String(text) => Key::Text(text),
-                        other => Key::Json(other.to_string()),
-                    })
-                    .collect();
+                let mut selected = false;
                 if options.len() > MAX_NODES
-                    || values.len() != options.len()
-                    || options.iter().filter(|o| o.selected).count() > 1
+                    || unique_keys(options.iter().map(|option| {
+                        if option.selected && std::mem::replace(&mut selected, true) {
+                            return None;
+                        }
+                        Some(match &option.value {
+                            Value::String(text) => Key::Text(text),
+                            other => Key::Json(other.to_string()),
+                        })
+                    }))
+                    .is_none()
                 {
                     bail!(
                         "picker requires unique values, at most one selected option and at most {MAX_NODES} options"

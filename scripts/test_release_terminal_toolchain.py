@@ -52,7 +52,7 @@ class TerminalToolchainTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "interrupted transfer"):
                     tools.download(source.as_uri(), target, expected)
             self.assertFalse(target.exists())
-            self.assertFalse(target.with_name(target.name + ".download").exists())
+            self.assertEqual(list(root.iterdir()), [source])
             self.assertEqual(tools.download(source.as_uri(), target, expected), expected)
             self.assertEqual(target.read_bytes(), source.read_bytes())
 
@@ -68,7 +68,7 @@ class TerminalToolchainTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "multiple roots"):
                 tools.flatten_archive(source, target)
             self.assertFalse(target.exists())
-            self.assertFalse(target.with_name(target.name + ".partial").exists())
+            self.assertEqual(list(source.parent.iterdir()), [source])
             self.assertEqual(source.read_bytes(), original)
 
     def test_download_hash_failure_never_installs_an_archive(self):
@@ -79,7 +79,7 @@ class TerminalToolchainTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
                 tools.download(source.as_uri(), destination, hashlib.sha256(b"expected").hexdigest())
             self.assertFalse(destination.exists())
-            self.assertFalse(destination.with_name("downloaded.download").exists())
+            self.assertEqual(list(source.parent.iterdir()), [source])
 
     def test_download_returns_actual_archive_digest_on_cold_and_warm_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -95,10 +95,14 @@ class TerminalToolchainTests(unittest.TestCase):
                     with patch.object(tools, "file_sha256", wraps=tools.file_sha256) as digest:
                         self.assertEqual(tools.download(url, destination, pin), expected)
                     hashed = [call.args[0] for call in digest.call_args_list]
-                    temporary = destination.with_name(destination.name + ".download")
-                    self.assertEqual(hashed, [temporary, destination] if pin else [destination])
+                    if pin:
+                        temporary, published = hashed
+                        self.assertEqual(temporary.parent.parent, root)
+                        self.assertEqual(published, destination)
+                    else:
+                        self.assertEqual(hashed, [destination])
                     self.assertEqual(destination.read_bytes(), content)
-                    self.assertFalse(destination.with_suffix(".download").exists())
+                    self.assertEqual(list(root.glob(".zig-download.*")), [])
                     with patch("urllib.request.urlopen") as open_url:
                         self.assertEqual(tools.download(url, destination, pin), expected)
                     open_url.assert_not_called()
@@ -123,14 +127,14 @@ class TerminalToolchainTests(unittest.TestCase):
             source = root / "source"
             source.write_bytes(b"pinned contents")
             destination = root / "archive"
-            temporary = root / "archive.download"
             expected = hashlib.sha256(source.read_bytes()).hexdigest()
             changed = b"synthetic replacement contents"
             actual = hashlib.sha256(changed).hexdigest()
             replace = Path.replace
 
             def change_destination(path, target):
-                self.assertEqual(path, temporary)
+                self.assertEqual(path.parent.parent, root)
+                self.assertNotEqual(path, destination)
                 self.assertEqual(target, destination)
                 output = replace(path, target)
                 output.write_bytes(changed)
@@ -140,7 +144,7 @@ class TerminalToolchainTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as raised:
                     tools.download(source.as_uri(), destination, expected)
             self.assertEqual(str(raised.exception), f"{destination}: SHA256 mismatch: {actual}")
-            self.assertFalse(temporary.exists())
+            self.assertEqual(sorted(root.iterdir()), sorted([source, destination]))
             self.assertEqual(destination.read_bytes(), changed)
 
     def test_receipt_invalidates_when_a_verified_cache_file_changes(self):

@@ -6,8 +6,8 @@ use super::drivers::CoreSlot;
 use crate::agents::codex::{CatalogEvent, CodexService};
 use crate::api::Api;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -63,6 +63,10 @@ impl DetachedWorkspace {
         });
         (view, shell_target)
     }
+}
+
+fn restart_preference<'a>(requested: &'a Path, retained: &HashSet<PathBuf>) -> Option<&'a Path> {
+    (requested.is_absolute() && retained.contains(requested)).then_some(requested)
 }
 
 #[derive(Default, Clone)]
@@ -301,6 +305,7 @@ impl WindowGroup {
                     chat.view
                         .update(cx, |chat, cx| chat.core_stopped(connection, report, cx));
                 }
+                this.session_catalog.stop(connection);
                 if this
                     .api
                     .as_ref()
@@ -309,8 +314,6 @@ impl WindowGroup {
                     return;
                 }
                 this.api = None;
-                this.sessions_loading = false;
-                this.sessions_stale = false;
                 this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
                 this.space_views.notice = Some("Нет связи с агентом".into());
                 // A Core failure cannot hide another driver's running turn or Stop.
@@ -326,6 +329,7 @@ impl WindowGroup {
         &self,
         source: &Workspace,
         connection: u64,
+        session: &Path,
         cx: &mut Context<Workspace>,
     ) {
         {
@@ -353,7 +357,10 @@ impl WindowGroup {
                 view.update(cx, |workspace, cx| collect(workspace, cx)).ok();
             }
         }
-        let dirs: std::collections::HashSet<_> = chats.iter().map(|(dir, _)| dir.clone()).collect();
+        let dirs: HashSet<_> = chats.iter().map(|(dir, _)| dir.clone()).collect();
+        // Core can restore one selected chat before READY. Otherwise it may
+        // build an unrelated runtime that this restart will not display.
+        let preferred = restart_preference(session, &dirs).map(Path::to_owned);
         let group = self.clone();
         let core = self.core_slot();
         let options = source.core_options();
@@ -361,7 +368,8 @@ impl WindowGroup {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let api = core.connect(&options)?;
+                    let api = core.connect(&options, preferred.as_deref())?;
+                    // The startup hint is optional, not an acknowledgement.
                     let resumed: std::collections::HashMap<_, _> = dirs
                         .into_iter()
                         .map(|dir| {
@@ -391,6 +399,7 @@ impl WindowGroup {
                             group.watch_backend(api.connection_id(), cx);
                             view.api = Some(api.clone());
                             view.space_views.notice = None;
+                            view.refresh_sessions_after_rebind(cx);
                             cx.notify();
                         })
                         .ok();

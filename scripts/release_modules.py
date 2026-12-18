@@ -153,7 +153,7 @@ def split_release(bundle: Path, output: Path, version: str, *, modules_source: P
             archives[name].addfile(normalize_member(member), stream)
             if worker is not None and (not member.mode & 0o111 or stream.digest.hexdigest() != worker[1]):
                 raise SystemExit(f"Invalid module executable: {name}")
-    missing = set(workers).difference(*seen.values())
+    missing = sorted(path for path, (name, _, _) in workers.items() if path not in seen[name])
     if missing:
-        raise SystemExit(f"Missing module executables: {sorted(missing)}")
+        raise SystemExit(f"Missing module executables: {missing}")
     return cli, list(paths.values())

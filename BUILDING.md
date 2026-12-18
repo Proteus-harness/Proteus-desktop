@@ -186,7 +186,7 @@ python3 scripts/check_licenses.py
 python3 scripts/test.py -p proteus-remote --lib -- tests::public_relay_without_direct_transport --ignored --exact
 ```
 
-Android собирается [отдельно с Gradle и NDK](https://github.com/Proteus-harness/Proteus-android#readme).
+Android собирается [отдельно с Rust, GPUI и Android NDK](https://github.com/Proteus-harness/Proteus-android#readme).
 Для Desktop Android SDK не нужен.
 
 ### Обновление модуля во время работы

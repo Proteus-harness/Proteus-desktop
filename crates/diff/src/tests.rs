@@ -311,6 +311,26 @@ HcmV?d00001
 }
 
 #[test]
+fn clipboard_omits_separate_and_contiguous_gaps_without_changing_rows() {
+    let prefix = "*** Update File: a\r\n+α\r\n";
+    let gap = "*** End of File\r\n*** End of File\n";
+    let middle = "+β\r\n";
+    let tail = "+γ";
+    for second_gap in ["", "*** End of File\r\n"] {
+        let source = [prefix, gap, middle, second_gap, tail].concat();
+        let file = parse(&source, &[]).remove(0);
+        assert_eq!(file.patch.as_str(), [prefix, middle, tail].concat());
+        assert_eq!(
+            file.lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["α", "β", "γ"]
+        );
+    }
+}
+
+#[test]
 fn clipboard_retains_exact_file_bytes_but_omits_patch_markers() {
     let input = "\n*** Begin Patch\r\n*** Update File: a\n+α\r\n*** End of File\n+β\n*** Add File: b\n+γ\n*** End Patch";
     let files = parse(input, &[]);
@@ -353,4 +373,50 @@ fn invisible_hunks_keep_source_order_and_metadata_rules_without_display_rows() {
     assert_eq!(only_hunk.status, "modified");
     assert!(only_hunk.lines.is_empty());
     assert_eq!(only_hunk.syntax_rows().map(|row| row.map(|(at, _)| at)).collect::<Vec<_>>(), [None]);
+}
+
+#[test]
+fn statistics_follow_only_visible_source_edits() {
+    let patch = "\
+diff --git a/a b/a\r\n\
+--- a/a\r\n\
++++ b/a\r\n\
+@@ -1,2 +1,3 @@\r\n\
+--- original\r\n\
++++ changed\r\n\
++extra\r\n\
+ same\r\n\
+\\ No newline at end of file\r\n\
+diff --git a/b b/b\r\n\
+GIT binary patch\r\n\
+literal 4\r\n\
++encoded\r\n\
+-encoded\r\n\
+\r\n\
+*** Add File: c\r\n\
++new\r\n\
+*** End Patch\r\n";
+    let info = [FileInfo {
+        path: "extra".into(),
+        message: Some("+not a source edit".into()),
+        ..FileInfo::default()
+    }];
+    let files = parse(patch, &info);
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| (file.path.as_str(), file.added, file.removed))
+            .collect::<Vec<_>>(),
+        [("a", 2, 1), ("b", 0, 0), ("c", 1, 0), ("extra", 0, 0)]
+    );
+    for file in files {
+        assert_eq!(
+            file.added,
+            file.lines.iter().filter(|line| line.kind == Kind::Added).count()
+        );
+        assert_eq!(
+            file.removed,
+            file.lines.iter().filter(|line| line.kind == Kind::Removed).count()
+        );
+    }
 }

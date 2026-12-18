@@ -1,5 +1,5 @@
 //! Blocking driver creation runs outside GPUI. Detached windows share leases.
-use std::sync::Mutex;
+use std::{path::Path, sync::Mutex};
 
 use anyhow::{Result, bail};
 use gpui_kit::*;
@@ -47,8 +47,8 @@ impl CoreSlot {
         self.state.lock().unwrap().api().ok().flatten()
     }
 
-    pub(super) fn connect(&self, options: &LaunchOptions) -> Result<Api> {
-        self.connect_with(|| connection::connect(options))
+    pub(super) fn connect(&self, options: &LaunchOptions, preferred: Option<&Path>) -> Result<Api> {
+        self.connect_with(|| connection::connect_with_preference(options, preferred))
     }
 
     fn connect_with(
@@ -170,9 +170,14 @@ impl Workspace {
         matches!(self.target, crate::launch::Target::Spawn { .. })
     }
 
-    pub(in crate::ui) fn restart_core(&self, connection: u64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn restart_core(
+        &self,
+        connection: u64,
+        session: &Path,
+        cx: &mut Context<Self>,
+    ) {
         if self.can_restart_core() {
-            self.windows.restart_core(self, connection, cx);
+            self.windows.restart_core(self, connection, session, cx);
         }
     }
 

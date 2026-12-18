@@ -11,7 +11,8 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::{AppApprovalRequest, AppPendingRequests};
 use proteus_contracts::contracts::ApprovalCacheScope;
 use proteus_contracts::domain::ToolSafety;
-use serde_json::Value;
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::{Map, Value};
 
 use super::Chat;
 use super::activity_dock::ActivityId;
@@ -204,8 +205,7 @@ fn approval_body(request: &AppApprovalRequest) -> Option<Cow<'_, str>> {
     subject.or_else(|| approval_arguments(args).map(Cow::Owned))
 }
 
-/// The ordinary case can format the request directly. Only a mixed object
-/// needs a private map to preserve serde_json's native removal order.
+/// Match serde_json's native removal order without copying any argument value.
 fn approval_arguments(args: &Value) -> Option<String> {
     let object = args.as_object()?;
     if object.is_empty() {
@@ -217,9 +217,25 @@ fn approval_arguments(args: &Value) -> Option<String> {
     if object.len() == 1 {
         return None;
     }
-    let mut rest = object.clone();
-    rest.remove(JUSTIFICATION);
-    serde_json::to_string_pretty(&rest).ok()
+    serde_json::to_string_pretty(&ApprovalArguments(object)).ok()
+}
+
+struct ApprovalArguments<'a>(&'a Map<String, Value>);
+
+impl Serialize for ApprovalArguments<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let args = self.0;
+        // A preserve_order build uses swap removal; a sorted map does not.
+        // Apply the same operation to a key-only map, then borrow its values.
+        let mut order: Map<String, Value> =
+            args.keys().map(|key| (key.clone(), Value::Null)).collect();
+        order.remove(JUSTIFICATION);
+        let mut output = serializer.serialize_map(Some(order.len()))?;
+        for key in order.keys() {
+            output.serialize_entry(key, &args[key])?;
+        }
+        output.end()
+    }
 }
 
 #[cfg(test)]

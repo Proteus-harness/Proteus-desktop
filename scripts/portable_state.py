@@ -20,6 +20,18 @@ COMPONENT_BINARIES = {"core": ("proteus", TUI_BINARY), "desktop": ("proteus-nati
 READY_EXECUTABLES = (*(f"bin/{outputs[0]}" for outputs in COMPONENT_BINARIES.values()), *DESKTOP_ENTRYPOINTS)
 
 
+def _launcher_seeds_profiles(path):
+    marker = b"--seed-profiles"
+    overlap = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(64 * 1024):
+            block = overlap + chunk
+            if marker in block:
+                return True
+            overlap = block[1 - len(marker):]
+    return False
+
+
 def verify_tui_files(base, record):
     """Permit legacy bundles only when they have no signs of an installed TUI."""
     name = SOURCE_NAMES["tui"]
@@ -125,7 +137,7 @@ def read_record(base, *, verify_compatibility=False, desktop_update=None, retain
         # Keep old launchers (including 0.2.0) without a bundled installer usable.
         installer = base / "share/install.py"
         if not installer.is_file() or not installer.stat().st_size:
-            if b"--seed-profiles" in (base / "proteus-native").read_bytes():
+            if _launcher_seeds_profiles(base / "proteus-native"):
                 raise SystemExit("Packaged Desktop requires nonempty share/install.py; "
                                  "include desktop in --components to restore it")
     if verify_compatibility:

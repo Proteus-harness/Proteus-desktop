@@ -125,13 +125,6 @@ impl File {
             };
             self.lines = vec![Line::new(Kind::Note, note)];
         }
-        for line in &self.lines {
-            match line.kind {
-                Kind::Removed => self.removed += 1,
-                Kind::Added => self.added += 1,
-                Kind::Context | Kind::Note => {}
-            }
-        }
         self.hunks.shrink_to_fit();
     }
 }

@@ -63,9 +63,9 @@ impl TabLayout {
             {
                 self.closed.retain(|tab| tab.id != closed.id);
                 if self.closed.len() == MAX_CLOSED {
-                    self.closed.remove(0);
+                    self.closed.pop_front();
                 }
-                self.closed.push(closed);
+                self.closed.push_back(closed);
             }
         }
         self.settle(&before);
@@ -89,7 +89,7 @@ impl TabLayout {
     /// Takes the latest closed page that is still available. A tab already
     /// opened by another action is skipped rather than opened twice.
     pub fn take_closed(&mut self, available: impl Fn(&str) -> bool) -> Option<ClosedTab> {
-        while let Some(tab) = self.closed.pop() {
+        while let Some(tab) = self.closed.pop_back() {
             if !self.contains(&tab.id) && available(&tab.id) {
                 return Some(tab);
             }
@@ -110,5 +110,40 @@ impl TabLayout {
         let before = original.and_then(|pane| pane.tabs.get(tab.index)).cloned();
         let pane = original.map_or(self.focused, |pane| pane.id);
         self.put(&tab.id, pane, before.as_deref(), tab.pinned);
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn closed_record_budget_keeps_reopen_and_duplicate_order_after_wrapping() {
+        let mut layout = TabLayout::default();
+        let id = |n| format!("fixture:{n}");
+        for n in 0..MAX_CLOSED + 17 {
+            let id = id(n);
+            layout.open(&id, |_| false);
+            layout.close(&id);
+        }
+        let before: Vec<_> = (17..MAX_CLOSED + 17).map(id).collect();
+        assert_eq!(layout.closed_ids().collect::<Vec<_>>(), before);
+
+        // Reclosing an existing record refreshes it without evicting a second one.
+        let refreshed = id(19);
+        layout.open(&refreshed, |_| false);
+        layout.set_pinned(&refreshed, true);
+        layout.close(&refreshed);
+        let expected: Vec<_> = (17..MAX_CLOSED + 17)
+            .filter(|&n| n != 19)
+            .map(id)
+            .chain(std::iter::once(refreshed.clone()))
+            .collect();
+        assert_eq!(layout.closed_ids().collect::<Vec<_>>(), expected);
+        let closed = layout.take_closed(|_| true).unwrap();
+        assert_eq!(closed.id, refreshed);
+        assert!(closed.pinned);
+        assert_eq!(layout.closed_ids().next(), Some("fixture:17"));
+        assert_eq!(layout.validate(), Ok(()));
     }
 }

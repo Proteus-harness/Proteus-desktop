@@ -197,11 +197,7 @@ impl Backend for Chats {
             projection::Source::Archive(at) => {
                 let page = self
                     .api
-                    .history_page_with_limit(
-                        &dir,
-                        &at,
-                        proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS,
-                    )
+                    .mobile_archive_page(&dir, &at)
                     .map_err(|_| Error::Unavailable)?;
                 projection::archived(page, &at, cursor)
             }

@@ -1,6 +1,7 @@
 //! Skills, MCP servers and Agent Plugins packages of the profile: edits of
 //! the draft and lookups in the server's addons snapshot.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use proteus_contracts::app_protocol::addons::{
@@ -14,24 +15,42 @@ use super::draft::Draft;
 /// Read-only state of the last assembly, not the editable profile.
 pub struct LiveAddons {
     pub catalogs: Vec<AppSkillCatalog>,
-    pub mcp_servers: Vec<AppMcpServerState>,
+    mcp_servers: Vec<LiveMcpServer>,
     pub plugins: Vec<AppAgentPluginState>,
-    profile_servers: Vec<String>,
     authored_packages: Vec<PathBuf>,
+}
+
+struct LiveMcpServer {
+    state: AppMcpServerState,
+    // Both the profile and live states belong to the same saved assembly.
+    profile: bool,
+}
+
+impl LiveAddons {
+    fn live_mcp_servers(&self) -> impl Iterator<Item = &AppMcpServerState> {
+        self.mcp_servers.iter().map(|server| &server.state)
+    }
 }
 
 impl From<AppAddonsSnapshot> for LiveAddons {
     fn from(wire: AppAddonsSnapshot) -> Self {
+        let profile: HashSet<_> = wire
+            .settings
+            .mcp_servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
         Self {
             catalogs: wire.catalogs,
-            mcp_servers: wire.mcp_servers,
-            plugins: wire.plugins,
-            profile_servers: wire
-                .settings
+            mcp_servers: wire
                 .mcp_servers
                 .into_iter()
-                .map(|server| server.name)
+                .map(|state| LiveMcpServer {
+                    profile: profile.contains(state.name.as_str()),
+                    state,
+                })
                 .collect(),
+            plugins: wire.plugins,
             authored_packages: wire
                 .settings
                 .addons
@@ -156,13 +175,11 @@ impl<'a> McpServer<'a> {
     pub fn state(self, addons: Option<&'a LiveAddons>) -> Option<&'a AppMcpServerState> {
         match self {
             Self::Package(state, _) => Some(state),
-            Self::Profile(_, entry) => {
-                let addons = addons.filter(|a| listed_server(a, &entry.name))?;
-                addons
-                    .mcp_servers
-                    .iter()
-                    .find(|state| state.name == entry.name)
-            }
+            Self::Profile(_, entry) => addons?
+                .mcp_servers
+                .iter()
+                .find(|server| server.profile && server.state.name == entry.name)
+                .map(|server| &server.state),
         }
     }
 }
@@ -184,16 +201,13 @@ pub fn mcp_servers<'a>(
     }))
 }
 
-fn listed_server(addons: &LiveAddons, name: &str) -> bool {
-    addons.profile_servers.iter().any(|server| server == name)
-}
-
 /// Servers of the last assembly that the saved profile does not list.
 pub fn package_servers(addons: &LiveAddons) -> impl Iterator<Item = &AppMcpServerState> {
     addons
         .mcp_servers
         .iter()
-        .filter(|state| !listed_server(addons, &state.name))
+        .filter(|server| !server.profile)
+        .map(|server| &server.state)
 }
 
 /// Name of the loaded package whose `package:item` prefix `name` carries.
@@ -209,8 +223,7 @@ pub fn package_of<'a>(addons: &'a LiveAddons, name: &str) -> Option<&'a str> {
 /// MCP server that registered a tool in the last assembly.
 pub fn tool_server<'a>(addons: &'a LiveAddons, tool: &str) -> Option<&'a str> {
     addons
-        .mcp_servers
-        .iter()
+        .live_mcp_servers()
         .find(|server| server.tools.iter().any(|name| name == tool))
         .map(|server| server.name.as_str())
 }
@@ -380,8 +393,7 @@ pub fn package_contents(addons: &LiveAddons, package: &str) -> (usize, usize) {
     (
         skills(addons).filter(|(_, skill)| owned(&skill.id)).count(),
         addons
-            .mcp_servers
-            .iter()
+            .live_mcp_servers()
             .filter(|server| owned(&server.name))
             .count(),
     )

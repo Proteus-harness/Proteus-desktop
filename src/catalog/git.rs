@@ -371,7 +371,7 @@ fn checkout(repo: &str, commit: &str, files: &[&Item], worktree: &Path, dir: &Pa
     if files.is_empty() {
         return Ok(());
     }
-    fetch_files(repo, &file_oids(files), dir)?;
+    fetch_files(repo, &file_oids(files.iter().copied()), dir)?;
     let worktree = worktree.to_str().context("Путь к кэшу не в UTF-8")?;
     let paths = files
         .iter()
@@ -398,8 +398,13 @@ fn checkout(repo: &str, commit: &str, files: &[&Item], worktree: &Path, dir: &Pa
     Ok(())
 }
 
-fn file_oids(files: &[&Item]) -> String {
-    files.iter().map(|item| format!("{}\n", item.oid)).collect()
+fn file_oids<'a>(files: impl IntoIterator<Item = &'a Item>) -> String {
+    let mut input = String::new();
+    for item in files {
+        input.push_str(&item.oid);
+        input.push('\n');
+    }
+    input
 }
 
 fn check_files(repo: &str, oids: &str, dir: &Path) -> Result<Vec<u8>> {

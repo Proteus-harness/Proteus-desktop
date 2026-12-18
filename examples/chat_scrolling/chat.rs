@@ -15,17 +15,8 @@ mod probe;
 #[path = "../../src/ui/chat/scroller.rs"]
 mod scroller;
 
-// History loading is irrelevant here: all fixture rows are resident. The
-// production scroller's edge notifications still execute and are not mocked.
-mod history {
-    pub(super) const PAGE_ROWS: usize = 50;
-
-    #[derive(PartialEq, Eq)]
-    pub enum Direction {
-        Older,
-        Newer,
-    }
-}
+#[path = "../../src/ui/chat/row_layout/coordinates.rs"]
+mod coordinates;
 
 mod timeline {
     use gpui_kit::{Empty, Entity};
@@ -40,6 +31,8 @@ mod timeline {
 }
 
 mod row_layout {
+    pub(super) use super::coordinates::{Direction, HistoryRange, ScrollTarget};
+
     #[derive(Default)]
     pub(super) struct RowContext;
 
@@ -98,7 +91,7 @@ impl Fixture {
             scroller.splice(0..0, ROWS, cx);
             scroller.set_archived(true, cx);
             scroller.set_history_range(
-                Some(scroller::HistoryRange {
+                Some(row_layout::HistoryRange {
                     start: 0,
                     rows: ROWS,
                     total: ROWS,
@@ -108,7 +101,7 @@ impl Fixture {
                 cx,
             );
             scroller.scroll_to_history(
-                scroller::ScrollTarget {
+                row_layout::ScrollTarget {
                     row: 40,
                     fraction: 0.,
                 },

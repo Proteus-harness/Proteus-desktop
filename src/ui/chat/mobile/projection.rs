@@ -117,8 +117,9 @@ impl View {
                 self.baseline = true;
             }
             AppServerEvent::EventStreamLagged { .. } => {
+                // Pending requests have their own complete snapshots and
+                // clock. A dropped transcript event does not clear them.
                 self.baseline = false;
-                session.pending = None;
                 return Ok(false);
             }
             AppServerEvent::ExecutionUpdated { execution } => session.execution = execution,
@@ -150,7 +151,8 @@ impl View {
                 }
                 session.pending = Some(snapshot.into());
             }
-            AppServerEvent::Shutdown => return Err(Error::NotFound),
+            // Shutdown also stops or restarts Core; it does not identify a deletion.
+            AppServerEvent::Shutdown => return Err(Error::Unavailable),
             _ => return Ok(false),
         }
         Ok(true)
@@ -271,21 +273,11 @@ impl View {
         }
         state.messages.reverse();
         indices.reverse();
-        let complete = !session.running();
-        // Queue rows are not turn boundaries. Use the same ending as the
-        // desktop, skipping reasoning which is never sent over this link.
-        for (&index, msg) in indices.iter().zip(&mut state.messages) {
-            if let Some(end) = turn_end(entries, index + 1, complete, |_, row| {
-                row.role == LocalRole::Reasoning
-            }) {
-                msg.timestamp_ms = end.time;
-                msg.turn = Some(turn_info(&end));
-            }
-        }
-        project_tools(
+        project_details(
             entries,
             &indices,
             &mut state.messages,
+            Some(!session.running()),
             self.tool_stats.as_mut(),
         );
         // A one-shot viewport has nothing to reuse. Only a subsequent
@@ -358,7 +350,8 @@ fn older_page(entries: &[Entry], end: usize, cursor: HistoryCursor, archive: boo
     }
     messages.reverse();
     indices.reverse();
-    project_tools(entries, &indices, &mut messages, None);
+    // Older pages derive turn completion per row below, not from live state.
+    project_details(entries, &indices, &mut messages, None, None);
     for (&index, msg) in indices.iter().zip(&mut messages) {
         let row = &entries[index];
         if let Some(boundary) =
@@ -483,10 +476,11 @@ fn measure_tool(
 
 // Project the same fold decisions as Desktop. Only link visible parents so
 // that a child remains accessible if its parent has left the mobile window.
-fn project_tools(
+fn project_details(
     entries: &[Entry],
     indices: &[usize],
     messages: &mut [Message],
+    complete: Option<bool>,
     mut stats: Option<&mut ToolCountsCache>,
 ) {
     use crate::tool_display::CODE_MODE;
@@ -496,6 +490,16 @@ fn project_tools(
     let mut end = 0;
     let mut chain = None;
     for (&ix, message) in indices.iter().zip(messages) {
+        // The index/message pairs never include queue rows. Use Desktop's
+        // turn ending while skipping reasoning, which is hidden on this link.
+        if let Some(complete) = complete
+            && let Some(end) = turn_end(entries, ix + 1, complete, |_, row| {
+                row.role == LocalRole::Reasoning
+            })
+        {
+            message.timestamp_ms = end.time;
+            message.turn = Some(turn_info(&end));
+        }
         let entry = &entries[ix];
         if entry.role == LocalRole::User {
             calls.clear();
@@ -654,6 +658,70 @@ mod tests {
     use std::collections::BTreeMap;
     use uuid::Uuid;
 
+    #[test]
+    fn transcript_lag_does_not_invent_an_empty_pending_snapshot() {
+        use proteus_contracts::app_protocol::AppQueuedUserMessage;
+
+        let event = |event| BatchItem::Barrier(PumpItem::Event(Box::new(event)));
+        let session_id = Uuid::from_u128(1);
+        let pending = |seq, queued| {
+            let mut pending = AppPendingRequests::new(session_id, "stream".into());
+            pending.seq = seq;
+            if queued {
+                pending.queued_user_messages.push(AppQueuedUserMessage::new(
+                    Uuid::from_u128(2),
+                    "pending",
+                ));
+            }
+            event(AppServerEvent::PendingRequestsUpdated {
+                snapshot: Box::new(pending),
+            })
+        };
+        let snapshot = || {
+            event(AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id,
+                    stream_id: "stream".into(),
+                    seq: 5,
+                    root_thread_id: None,
+                    transcript: Vec::new(),
+                    history: None,
+                    execution: Default::default(),
+                }),
+            })
+        };
+        for update_before_resnapshot in [false, true] {
+            let mut v = view();
+            assert_eq!(v.apply(pending(7, true)), Ok(true));
+            assert_eq!(v.apply(snapshot()), Ok(true));
+            let epoch = v.epoch;
+            assert_eq!(v.state().messages[0].text, "В очереди · pending");
+            assert_eq!(
+                v.apply(event(AppServerEvent::EventStreamLagged { count: 1 })),
+                Ok(false)
+            );
+            assert!(!v.baseline);
+            assert_eq!(v.apply(pending(6, false)), Ok(false));
+
+            if update_before_resnapshot {
+                assert_eq!(v.apply(pending(8, false)), Ok(true));
+                assert!(!v.baseline);
+            }
+            // Activity-channel lag can request a snapshot with the exact
+            // previous transcript sequence. It must reopen publication.
+            assert_eq!(v.apply(snapshot()), Ok(true));
+            assert!(v.baseline);
+            assert_eq!(v.epoch, epoch);
+            if !update_before_resnapshot {
+                assert_eq!(v.state().messages[0].text, "В очереди · pending");
+                assert_eq!(v.apply(pending(8, false)), Ok(true));
+            }
+            assert!(v.state().messages.is_empty());
+            assert_eq!(v.apply(pending(7, true)), Ok(false));
+            assert!(v.state().messages.is_empty());
+        }
+    }
+
     fn question(secret: bool) -> UserInputRequest {
         UserInputRequest::new(
             "q",
@@ -669,6 +737,42 @@ mod tests {
                 .with_other(false),
             ],
         )
+    }
+
+    #[test]
+    fn shutdown_is_unavailable_before_or_after_a_snapshot() {
+        let make = |event| BatchItem::Barrier(PumpItem::Event(Box::new(event)));
+        let mut v = view();
+        assert_eq!(
+            v.apply(make(AppServerEvent::Shutdown)),
+            Err(Error::Unavailable)
+        );
+        assert!(!v.baseline);
+
+        assert_eq!(
+            v.apply(make(AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: Uuid::from_u128(42),
+                    stream_id: "first".into(),
+                    seq: 1,
+                    root_thread_id: None,
+                    transcript: Vec::new(),
+                    history: None,
+                    execution: Default::default(),
+                }),
+            })),
+            Ok(true)
+        );
+        assert!(v.baseline);
+        assert_eq!(
+            v.apply(make(AppServerEvent::Shutdown)),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(
+            v.apply(BatchItem::Barrier(PumpItem::Disconnected("EOF".into()))),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(v.address.id, "test");
     }
 
     fn view() -> View {
@@ -846,10 +950,11 @@ mod tests {
         assert!(layout(1).parent.is_none());
         assert!(!serde_json::to_string(&state).unwrap().contains("private-"));
         let mut clipped = v.state();
-        project_tools(
+        project_details(
             v.session.transcript.entries(),
             &[2],
             &mut clipped.messages[2..],
+            Some(!v.session.running()),
             v.tool_stats.as_mut(),
         );
         assert!(

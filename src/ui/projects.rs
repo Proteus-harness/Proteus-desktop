@@ -320,23 +320,16 @@ fn merge_project_codex_rows(
     sessions: &mut Vec<ConversationSummary>,
     incoming: Vec<crate::agents::codex::Summary>,
 ) {
-    // For a handful of rows, direct ID comparisons are cheaper than an index.
-    if incoming.len() <= 4 {
-        for row in incoming {
-            sessions.retain(|old| !matches!(&old.key, ChatKey::Codex(id) if *id == row.id));
-            sessions.push(crate::conversations::from_codex_owned(row));
-        }
+    if incoming.is_empty() {
         return;
     }
-    // Mark the last occurrence, then release the borrowed IDs before moving
-    // the surviving summaries. The last occurrence also owns the row's order.
-    let mut seen = HashSet::with_capacity(incoming.len());
+    // The last occurrence also owns the row's order for project navigation.
+    let winners = crate::agents::codex::last_catalog_rows(&incoming);
+    sessions.retain(|row| !matches!(&row.key, ChatKey::Codex(id) if winners.contains_key(id.as_str())));
     let mut keep = vec![false; incoming.len()];
-    for (i, row) in incoming.iter().enumerate().rev() {
-        keep[i] = seen.insert(row.id.as_str());
+    for index in winners.into_values() {
+        keep[index] = true;
     }
-    sessions.retain(|row| !matches!(&row.key, ChatKey::Codex(id) if seen.contains(id.as_str())));
-    drop(seen);
     sessions.extend(
         incoming
             .into_iter()

@@ -1,7 +1,7 @@
 //! Keyboard shortcuts of the window's commands: defaults plus the user's
 //! overrides, kept headless so the keymap is rebuilt from data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -151,16 +151,18 @@ impl Shortcuts {
         self.0.clear();
     }
 
-    /// Chords bound to more than one command.
-    fn conflicts(&self) -> BTreeMap<&str, Vec<Command>> {
-        let mut owners: BTreeMap<&str, Vec<Command>> = BTreeMap::new();
+    /// Validation reports only the first duplicate in lexical order.
+    fn first_conflict(&self) -> Option<&str> {
+        let mut seen = BTreeSet::new();
+        let mut first = None;
         for command in Command::ALL {
             for chord in self.bindings(command) {
-                owners.entry(chord).or_default().push(command);
+                if first.is_none_or(|first| chord < first) && !seen.insert(chord) {
+                    first = Some(chord);
+                }
             }
         }
-        owners.retain(|_, commands| commands.len() > 1);
-        owners
+        first
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -174,8 +176,17 @@ impl Shortcuts {
                 }
             }
         }
-        if let Some((chord, commands)) = self.conflicts().into_iter().next() {
-            let ids: Vec<&str> = commands.iter().map(|command| command.id()).collect();
+        if let Some(chord) = self.first_conflict() {
+            // Only the failing chord needs a list. Preserve command order
+            // and report repeated occurrences even within the same command.
+            let ids: Vec<_> = Command::ALL
+                .into_iter()
+                .flat_map(|command| {
+                    self.bindings(command)
+                        .filter(move |bound| *bound == chord)
+                        .map(move |_| command.id())
+                })
+                .collect();
             bail!(
                 "shortcut `{chord}` is bound to several commands: {}",
                 ids.join(", ")
@@ -313,12 +324,12 @@ mod tests {
     #[test]
     fn overrides_move_chords_between_commands() {
         let mut shortcuts = Shortcuts::default();
-        assert!(shortcuts.conflicts().is_empty());
+        assert!(shortcuts.first_conflict().is_none());
         shortcuts.add(Command::NewTerminal, "Ctrl-N").unwrap();
         assert_eq!(shortcuts.chords(Command::NewTerminal), ["ctrl-`", "ctrl-n"]);
         assert!(shortcuts.chords(Command::NewSession).is_empty());
         assert!(!shortcuts.is_default(Command::NewSession));
-        assert!(shortcuts.conflicts().is_empty());
+        assert!(shortcuts.first_conflict().is_none());
         shortcuts.validate().unwrap();
 
         shortcuts.remove(Command::NewTerminal, "ctrl-n");
@@ -332,6 +343,18 @@ mod tests {
         assert!(saved.validate().is_err());
         let saved: Shortcuts = serde_json::from_str(r#"{"new_terminal": ["ctrl-n"]}"#).unwrap();
         assert!(saved.validate().is_err());
+    }
+
+    #[test]
+    fn validation_reports_first_chord_and_keeps_every_occurrence() {
+        let saved: Shortcuts = serde_json::from_str(
+            r#"{"new_session":["ctrl-a","ctrl-z","ctrl-a"],"new_terminal":["ctrl-z","ctrl-a"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            saved.validate().unwrap_err().to_string(),
+            "shortcut `ctrl-a` is bound to several commands: new_session, new_session, new_terminal"
+        );
     }
 
     #[test]

@@ -615,7 +615,8 @@ fn repeated_snapshots_reuse_metrics_and_remeasure_only_changed_footers() {
             elapsed_ms: Some(700),
         }));
     }
-    let (change, display) = transcript.reset_with_display_changes(rows.clone(), true);
+    let (change, display, structural) = transcript.reset_with_display_changes(rows.clone(), true);
+    assert_eq!(structural, None);
     assert_ne!(change, Change::None);
     assert_eq!(display, [Change::Updated(0), Change::Updated(2)]);
     let with_metrics = transcript.entries().to_vec();
@@ -636,6 +637,35 @@ fn repeated_snapshots_reuse_metrics_and_remeasure_only_changed_footers() {
 }
 
 #[test]
+fn archived_snapshot_does_not_construct_visible_footer_edits() {
+    let mut transcript = Transcript::default();
+    let mut rows: Vec<_> = (1..=100)
+        .map(|id| message("assistant", Some(Uuid::from_u128(id)), "text"))
+        .collect();
+    transcript.reset(rows.clone());
+    for row in &mut rows {
+        row.turn_metrics = Some(Box::new(AppTurnMetrics {
+            models: Vec::new(),
+            input_tokens: None,
+            cached_input_tokens: None,
+            output_tokens: Some(12),
+            elapsed_ms: None,
+        }));
+    }
+    let (logical, edits, structural) = transcript.reset_with_display_changes(rows, false);
+    assert_eq!(
+        logical,
+        Change::Spliced {
+            start: 0,
+            removed: 100,
+            inserted: 100,
+        }
+    );
+    assert_eq!(edits.capacity(), 0);
+    assert_eq!(structural, None);
+}
+
+#[test]
 fn known_prefix_footers_are_updated_after_visible_splices() {
     let mut transcript = Transcript::default();
     let mut rows: Vec<_> = (1..=6)
@@ -653,7 +683,15 @@ fn known_prefix_footers_are_updated_after_visible_splices() {
     rows[2].message_id = Some(Uuid::from_u128(50));
     rows[3].message_id = Some(Uuid::from_u128(51));
     rows[5].text = "revised tail".into();
-    let (logical, visible) = transcript.reset_with_display_changes(rows, true);
+    let (logical, visible, structural) = transcript.reset_with_display_changes(rows, true);
+    assert_eq!(
+        structural,
+        Some(Change::Spliced {
+            start: 2,
+            removed: 4,
+            inserted: 4,
+        })
+    );
     assert_eq!(
         logical,
         Change::Spliced {

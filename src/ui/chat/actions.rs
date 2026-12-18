@@ -79,15 +79,34 @@ impl Chat {
         }
         self.config_generation = self.config_generation.wrapping_add(1);
         let generation = self.config_generation;
+        let chat = cx.weak_entity();
+        // A ready pump batch can contain both a cleared reload error and a
+        // module revision. Only the newest request in this effect cycle can
+        // publish a config; don't start the older HTTP pipeline.
+        cx.defer(move |cx| {
+            let _ = chat.update(cx, |this, cx| {
+                if this.config_generation == generation {
+                    this.read_local_config(generation, cx);
+                }
+            });
+        });
+    }
+
+    fn read_local_config(&mut self, generation: u64, cx: &mut Context<Self>) {
         let dir = self.session.dir().to_path_buf();
-        self.call(
+        self.call_result(
             cx,
             move |api| api.local_config(&dir),
-            move |this, config, cx| {
+            move |this, result, cx| {
                 if this.config_generation != generation {
                     return;
                 }
-                this.apply_local_config(config, cx);
+                match result {
+                    Ok(config) => {
+                        this.apply_local_config(config, cx);
+                    }
+                    Err(error) => this.show_notice(format!("{error:#}"), cx),
+                }
             },
         );
     }

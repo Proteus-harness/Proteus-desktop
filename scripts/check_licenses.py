@@ -122,10 +122,15 @@ def check(root):
                 errors.append(f"{notice}: contradicts license {value}")
         if value == "Apache-2.0":
             for source in sorted(apache_sources(crate)):
-                for origin in ADAPTED.findall(source.read_text()):
-                    sources = [part.strip() for part in origin.split(",")]
-                    if not all(ZED_APACHE.match(part) for part in sources):
-                        errors.append(f"{source}: GPL code of Zed ({origin.strip()}) in an Apache-2.0 crate")
+                # Adaptation markers are line-local. Don't retain the whole
+                # source file and a separate list of its matches.
+                with source.open() as lines:
+                    for line in lines:
+                        for match in ADAPTED.finditer(line):
+                            origin = match[1]
+                            sources = [part.strip() for part in origin.split(",")]
+                            if not all(ZED_APACHE.match(part) for part in sources):
+                                errors.append(f"{source}: GPL code of Zed ({origin.strip()}) in an Apache-2.0 crate")
     return errors
 
 

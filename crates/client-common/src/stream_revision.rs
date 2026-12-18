@@ -9,6 +9,20 @@ pub(super) struct StreamRevision<S> {
 }
 
 impl<S> StreamRevision<S> {
+    pub(super) fn new(session: S, stream: String, seq: u64) -> Self {
+        Self { session, stream, seq }
+    }
+
+    /// Reopening can accept an earlier baseline, but only after the caller
+    /// establishes that this is the same session and stream.
+    pub(super) fn advance(&mut self, seq: u64, reopening: bool, allow_equal: bool) -> bool {
+        if !reopening && (seq < self.seq || (seq == self.seq && !allow_equal)) {
+            return false;
+        }
+        self.seq = seq;
+        true
+    }
+
     pub(super) fn accept<T>(
         cursor: &mut Option<Self>,
         session: &T,
@@ -21,22 +35,13 @@ impl<S> StreamRevision<S> {
         T: Eq + ToOwned<Owned = S> + ?Sized,
     {
         if let Some(current) = cursor {
-            if current.session.borrow() != session
-                || current.stream != stream
-                || seq < current.seq
-                || (seq == current.seq && !allow_equal)
-            {
-                return false;
-            }
-            current.seq = seq;
+            current.session.borrow() == session
+                && current.stream == stream
+                && current.advance(seq, false, allow_equal)
         } else {
-            *cursor = Some(Self {
-                session: session.to_owned(),
-                stream: stream.to_owned(),
-                seq,
-            });
+            *cursor = Some(Self::new(session.to_owned(), stream.to_owned(), seq));
+            true
         }
-        true
     }
 }
 

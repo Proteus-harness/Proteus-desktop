@@ -18,7 +18,7 @@ fn populated() -> ChatSpaces {
 }
 
 #[test]
-fn active_snapshot_reuses_a_saved_root_but_outlives_edits() {
+fn active_snapshot_shares_both_areas_but_outlives_edits() {
     let mut spaces = populated();
     let saved = spaces.active_layout_snapshot();
     assert!(std::ptr::eq(saved.as_ref(), spaces.active_layout()));
@@ -32,9 +32,39 @@ fn active_snapshot_reuses_a_saved_root_but_outlives_edits() {
     loose.open("files:loose.rs", |_| false);
     spaces.set_active(None, loose);
     let saved = spaces.active_layout_snapshot();
-    assert_eq!(saved.as_ref(), spaces.active_layout());
+    assert!(std::ptr::eq(saved.as_ref(), spaces.active_layout()));
+    assert!(Arc::ptr_eq(&saved, &spaces.clone().active_layout_snapshot()));
     spaces.save_active(TabLayout::default());
     assert!(saved.contains("files:loose.rs"));
+}
+
+#[test]
+fn unbound_snapshots_keep_open_and_closed_tabs_after_mutation() {
+    let mut spaces = ChatSpaces::default();
+    let mut loose = TabLayout::default();
+    loose.open("files:loose.rs", |_| false);
+    loose.open(CHILD, |_| false);
+    loose.close(CHILD);
+    loose.open(FIRST, |_| false);
+    spaces.save_active(loose);
+    let frozen = spaces.active_layout_snapshot();
+
+    // Same persisted shape as TabLayout-by-value; the reopen stack stays transient.
+    let written = serde_json::to_value(&spaces).unwrap();
+    assert_eq!(
+        written["loose"],
+        serde_json::to_value(frozen.as_ref()).unwrap()
+    );
+    let restored: ChatSpaces = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), written);
+
+    spaces.remove_chats([FIRST, CHILD]);
+    assert!(frozen.contains(FIRST));
+    assert_eq!(frozen.closed_ids().collect::<Vec<_>>(), [CHILD]);
+    assert!(!spaces.active_layout().contains(FIRST));
+    assert_eq!(spaces.active_layout().closed_ids().count(), 0);
+    assert!(spaces.active_layout().contains("files:loose.rs"));
+    assert_eq!(spaces.validate(), Ok(()));
 }
 
 #[test]

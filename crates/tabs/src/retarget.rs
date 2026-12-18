@@ -63,7 +63,7 @@ impl TabLayout {
                 self.closed.remove(source);
             }
             Some(destination) => {
-                let id = self.closed.remove(destination).id;
+                let id = self.closed.remove(destination).expect("matched record").id;
                 self.closed[source - 1].id = id;
             }
             None => self.closed[source].id = to.to_owned(),

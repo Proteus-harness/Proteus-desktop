@@ -3,40 +3,9 @@ use std::ops::Range;
 
 use crate::transcript::{Change, Entry, Role, affected_rows, tool_chain, tool_run};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Direction {
-    Older,
-    Newer,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HistoryRange {
-    pub start: usize,
-    pub rows: usize,
-    pub total: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ScrollTarget {
-    /// `total` addresses the bottom, rather than the top of the last message.
-    pub row: usize,
-    pub fraction: f32,
-}
-
-impl HistoryRange {
-    /// Document rows in memory, excluding the list's synthetic footer.
-    pub(super) fn resident(self) -> Range<usize> {
-        self.start..self.start + self.rows
-    }
-
-    pub(super) fn at_tail(self) -> bool {
-        self.resident().end == self.total
-    }
-
-    pub(super) fn local(self, row: usize) -> Option<usize> {
-        row.checked_sub(self.start).filter(|ix| *ix < self.rows)
-    }
-}
+mod coordinates;
+pub(super) use coordinates::Direction;
+pub(crate) use coordinates::{HistoryRange, ScrollTarget};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct RowContext {

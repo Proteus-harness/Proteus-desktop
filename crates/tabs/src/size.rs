@@ -24,28 +24,47 @@ impl Size {
     }
 }
 
+struct ExtentScale {
+    fixed_scale: f32,
+    rest: f32,
+    weights: f32,
+}
+
+impl ExtentScale {
+    fn new(children: &[Child], total: f32) -> Self {
+        let fixed: f32 = children
+            .iter()
+            .map(|child| match child.size {
+                Size::Fixed(px) => px,
+                Size::Weight(_) => 0.,
+            })
+            .sum();
+        let fixed_scale = if fixed > total && fixed > 0. {
+            total / fixed
+        } else {
+            1.
+        };
+        Self {
+            fixed_scale,
+            rest: (total - fixed).max(0.),
+            weights: children.iter().map(|child| child.size.weight()).sum(),
+        }
+    }
+
+    fn pixels(&self, size: Size) -> f32 {
+        match size {
+            Size::Fixed(px) => px * self.fixed_scale,
+            Size::Weight(weight) => self.rest * weight / self.weights,
+        }
+    }
+}
+
 /// Lengths of `children` along a split `total` pixels long: fixed children
 /// get their pixels, shrunk together when they do not fit, and weighted
 /// ones share the rest.
 pub(super) fn extents(children: &[Child], total: f32) -> impl ExactSizeIterator<Item = f32> {
-    let fixed: f32 = children
-        .iter()
-        .map(|child| match child.size {
-            Size::Fixed(px) => px,
-            Size::Weight(_) => 0.,
-        })
-        .sum();
-    let scale = if fixed > total && fixed > 0. {
-        total / fixed
-    } else {
-        1.
-    };
-    let rest = (total - fixed).max(0.);
-    let weights: f32 = children.iter().map(|child| child.size.weight()).sum();
-    children.iter().map(move |child| match child.size {
-        Size::Fixed(px) => px * scale,
-        Size::Weight(weight) => rest * weight / weights,
-    })
+    let scale = ExtentScale::new(children, total);
+    children.iter().map(move |child| scale.pixels(child.size))
 }
 
 /// Gives children the lengths `lengths`: fixed children among `changed`
@@ -131,16 +150,26 @@ pub(super) fn hand_over<T>(
 /// sized for the parent. Weighted children of a fixed split become fixed
 /// at their current pixels.
 pub(super) fn merge(outer: Size, inner: Vec<Child>) -> impl Iterator<Item = Child> {
-    let weights: f32 = inner.iter().map(|child| child.size.weight()).sum();
-    let lengths = match outer {
-        Size::Fixed(px) => extents(&inner, px).collect(),
-        Size::Weight(_) => Vec::new(),
+    enum MergeScale {
+        Pixels(ExtentScale),
+        Weights { share: f32, weights: f32 },
+    }
+    let scale = match outer {
+        Size::Fixed(px) => MergeScale::Pixels(ExtentScale::new(&inner, px)),
+        Size::Weight(share) => MergeScale::Weights {
+            share,
+            weights: inner.iter().map(|child| child.size.weight()).sum(),
+        },
     };
-    inner.into_iter().enumerate().map(move |(ix, child)| {
-        let size = match (outer, child.size) {
-            (_, Size::Fixed(px)) => Size::Fixed(px),
-            (Size::Weight(share), Size::Weight(weight)) => Size::Weight(share * weight / weights),
-            (Size::Fixed(_), Size::Weight(_)) => Size::Fixed(lengths[ix].max(1.)),
+    inner.into_iter().map(move |child| {
+        let size = match (&scale, child.size) {
+            (_, fixed @ Size::Fixed(_)) => fixed,
+            (MergeScale::Weights { share, weights }, Size::Weight(weight)) => {
+                Size::Weight(share * weight / weights)
+            }
+            (MergeScale::Pixels(scale), Size::Weight(_)) => {
+                Size::Fixed(scale.pixels(child.size).max(1.))
+            }
         };
         Child {
             size,

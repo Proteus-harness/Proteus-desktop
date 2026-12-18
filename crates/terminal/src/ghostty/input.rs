@@ -16,8 +16,10 @@ impl KeyInput {
         if key.key.len() > 64 || key.text.is_some_and(|text| text.len() > 4096) {
             return None;
         }
-        // Use the established host key admission rules, including modifier-only keys.
-        crate::encode(key, false)?;
+        // Keep the same host admission rules without emitting legacy bytes.
+        if !crate::keys::accepts(key) {
+            return None;
+        }
         let mut mods = Mods::empty();
         mods.set(Mods::CTRL, key.ctrl);
         mods.set(Mods::ALT, key.alt);

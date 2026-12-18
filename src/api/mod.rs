@@ -127,14 +127,38 @@ impl Api {
         cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
         limit: usize,
     ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
-        self.get_with(
+        self.named_history_page(session_dir, cursor, limit, None)
+    }
+
+    pub(crate) fn mobile_archive_page(
+        &self,
+        session_dir: &Path,
+        cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
+    ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
+        self.named_history_page(
+            session_dir,
+            cursor,
+            proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS,
+            Some("mobile_archive"),
+        )
+    }
+
+    fn named_history_page(
+        &self,
+        session_dir: &Path,
+        cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
+        limit: usize,
+        view: Option<&str>,
+    ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
+        self.get_with_header(
             "/history/page",
             Some(session_dir),
             &[
                 ("before", &cursor.before.to_string()),
-                ("revision", &cursor.revision),
+                ("revision", cursor.revision.as_str()),
                 ("limit", &limit.to_string()),
             ],
+            view.map(|view| ("x-proteus-history-view", view)),
         )
     }
 
@@ -506,11 +530,24 @@ impl Api {
         session_dir: Option<&Path>,
         query: &[(&str, &str)],
     ) -> Result<T> {
+        self.get_with_header(path, session_dir, query, None)
+    }
+
+    fn get_with_header<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        session_dir: Option<&Path>,
+        query: &[(&str, &str)],
+        header: Option<(&str, &str)>,
+    ) -> Result<T> {
         let _trace = crate::startup_trace::span(path);
         let mut request = self
             .agent
             .get(format!("{}{path}", self.origin))
             .header("Authorization", format!("Bearer {}", self.token));
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
         if let Some(dir) = session_dir {
             request = request.query("session_dir", dir.to_string_lossy());
         }
@@ -810,7 +847,7 @@ mod saved_history_tests {
 
     fn page_request(
         fetch: impl FnOnce(&Api) -> anyhow::Result<proteus_contracts::app_protocol::AppTranscriptPage>,
-    ) -> String {
+    ) -> (String, bool) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -818,16 +855,21 @@ mod saved_history_tests {
             let mut request = BufReader::new(socket.try_clone().unwrap());
             let mut first = String::new();
             request.read_line(&mut first).unwrap();
+            let mut mobile_archive = false;
             loop {
                 let mut line = String::new();
                 request.read_line(&mut line).unwrap();
                 if line == "\r\n" || line.is_empty() {
                     break;
                 }
+                if let Some((name, value)) = line.split_once(':') {
+                    mobile_archive |= name.eq_ignore_ascii_case("x-proteus-history-view")
+                        && value.trim() == "mobile_archive";
+                }
             }
             let body = r#"{"revision":"saved","start":0,"total":0,"messages":[],"base":null}"#;
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            first
+            (first, mobile_archive)
         });
         let mut api = Api::new(&origin, "synthetic");
         api.agent = ureq::Agent::config_builder().proxy(None).build().into();
@@ -838,7 +880,7 @@ mod saved_history_tests {
 
     #[test]
     fn browsing_history_sends_one_bounded_request_for_a_hundred_rows() {
-        let request = page_request(|api| {
+        let (request, mobile_archive) = page_request(|api| {
             api.history_page_with_limit(
                 Path::new("/saved/child"),
                 &proteus_contracts::app_protocol::AppTranscriptCursor {
@@ -852,16 +894,37 @@ mod saved_history_tests {
         assert!(request.starts_with("GET /history/page?"), "{request}");
         assert!(request.contains("before=370") && request.contains("revision=saved"));
         assert!(request.contains("limit=100"));
+        assert!(!request.contains("view="));
+        assert!(!mobile_archive);
+    }
+
+    #[test]
+    fn phone_archived_history_opts_in_without_requiring_a_new_reply_type() {
+        let (request, mobile_archive) = page_request(|api| {
+            api.mobile_archive_page(
+                Path::new("/saved/child"),
+                &proteus_contracts::app_protocol::AppTranscriptCursor {
+                    before: 370,
+                    revision: "saved".into(),
+                    base: None,
+                },
+            )
+        });
+        assert!(request.starts_with("GET /history/page?"), "{request}");
+        assert!(request.contains("before=370") && request.contains("revision=saved"));
+        assert!(request.contains("limit=100") && !request.contains("view="));
+        assert!(mobile_archive);
     }
 
     #[test]
     fn initial_saved_history_is_a_readonly_get_without_resume_or_cursor() {
-        let request = page_request(|api| api.initial_history_page(Path::new("/saved/child")));
+        let (request, mobile_archive) = page_request(|api| api.initial_history_page(Path::new("/saved/child")));
         assert!(!request.contains("limit="));
         assert!(request.starts_with("GET /history/page?"), "{request}");
         assert!(request.contains("session_dir="));
         assert!(!request.contains("before=") && !request.contains("revision="));
         assert!(!request.contains("resume") && !request.contains("events"));
+        assert!(!mobile_archive);
     }
 }
 

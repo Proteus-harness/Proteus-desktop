@@ -1,9 +1,23 @@
 //! The local desktop owns the pairing lifetime, including the decision to
 //! reopen a saved connection. An attached HTTP origin never inherits trust.
 use super::*;
+use proteus_contracts::app_protocol::AppSessionSummary;
 use proteus_remote::{Service, TrustedDevices};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+async fn read_catalog_for(
+    api: Api,
+    recipients: usize,
+) -> Vec<Result<Vec<AppSessionSummary>, Arc<anyhow::Error>>> {
+    let sessions = api.sessions().map_err(Arc::new);
+    let mut replies = Vec::with_capacity(recipients);
+    for _ in 1..recipients {
+        replies.push(sessions.clone());
+    }
+    replies.push(sessions);
+    replies
+}
 
 #[derive(Default)]
 pub(super) struct PhoneAccess {
@@ -284,18 +298,23 @@ impl WindowGroup {
                 let Some(group) = weak.upgrade() else {
                     break;
                 };
-                if !group.borrow().core.has(connection) {
+                let Some(api) = group
+                    .borrow()
+                    .core
+                    .current_api()
+                    .filter(|api| api.connection_id() == connection)
+                else {
                     break;
-                }
+                };
                 let windows: Vec<_> = group
                     .borrow()
                     .windows
                     .iter()
                     .map(|(view, _)| view.clone())
                     .collect();
-                for window in windows {
-                    let _ = window.update(cx, |workspace, cx| {
-                        if let Some(dir) = &change {
+                if let Some(dir) = change {
+                    for window in windows {
+                        let _ = window.update(cx, |workspace, cx| {
                             for open in workspace.chats.values() {
                                 if open.view.read(cx).session.dir() == dir.as_path()
                                     && open.view.read(cx).core_connection() == Some(connection)
@@ -303,11 +322,60 @@ impl WindowGroup {
                                     open.view.update(cx, |chat, cx| chat.load_config(cx));
                                 }
                             }
-                        } else {
-                            workspace.refresh_sessions(cx);
-                        }
-                    });
+                        });
+                    }
+                    continue;
                 }
+                let mut readers = Vec::new();
+                for window in windows {
+                    let admitted = window.update(cx, |workspace, _| {
+                        workspace.begin_session_catalog_refresh(Some(connection))
+                    });
+                    if let Ok(Some((_, receipt))) = admitted {
+                        readers.push((window, receipt));
+                    }
+                }
+                if readers.is_empty() {
+                    continue;
+                }
+                let mut read = cx
+                    .background_executor()
+                    .spawn(read_catalog_for(api.clone(), readers.len()));
+                cx.update(|cx| {
+                    cx.spawn(async move |cx| {
+                        loop {
+                            let replies = read.await;
+                            let mut trailing = Vec::new();
+                            for ((view, receipt), sessions) in readers.into_iter().zip(replies) {
+                                let admitted = view.update(cx, |workspace, cx| {
+                                    if workspace.finish_session_catalog_refresh(
+                                        api.clone(),
+                                        receipt,
+                                        sessions,
+                                        cx,
+                                    ) {
+                                        workspace.begin_session_catalog_refresh(Some(connection))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Ok(Some((_, receipt))) = admitted {
+                                    trailing.push((view, receipt));
+                                }
+                            }
+                            // Only recipients of the just-completed request
+                            // can enroll in its follow-up; no late joins.
+                            if trailing.is_empty() {
+                                break;
+                            }
+                            read = cx
+                                .background_executor()
+                                .spawn(read_catalog_for(api.clone(), trailing.len()));
+                            readers = trailing;
+                        }
+                    })
+                    .detach();
+                });
             }
         })
         .detach();

@@ -217,15 +217,14 @@ fn capture(mut input: impl Read, mut log: impl Write, finished: &AtomicBool) -> 
         let keep = count.min(LOG_BYTES.saturating_sub(written));
         log.write_all(&buffer[..keep])?;
         written += keep;
-        for byte in &buffer[..count] {
-            if tail.len() == TAIL_BYTES {
-                tail.pop_front();
-            }
-            tail.push_back(*byte);
-        }
+        // Retain only the suffix that can still appear in the diagnostic.
+        let suffix = &buffer[count.saturating_sub(TAIL_BYTES)..count];
+        let evict = (tail.len() + suffix.len()).saturating_sub(TAIL_BYTES);
+        tail.drain(..evict);
+        tail.extend(suffix.iter().copied());
     }
     log.flush()?;
-    Ok(String::from_utf8_lossy(&tail.into_iter().collect::<Vec<_>>()).into_owned())
+    Ok(String::from_utf8_lossy(tail.make_contiguous()).into_owned())
 }
 
 #[cfg(test)]

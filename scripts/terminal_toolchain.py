@@ -7,7 +7,6 @@ files. Existing Cargo/Zig caches are retained.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 import argparse
 import hashlib
 import fcntl
@@ -20,7 +19,7 @@ import shutil
 import subprocess
 import tarfile
 
-from package_publication import publish_report
+from package_publication import publish_report, staged_file
 from package_record import file_sha256
 
 if __package__:
@@ -54,26 +53,12 @@ PACKAGES = [
 ]
 
 
-@contextmanager
-def _staged_archive(destination: Path, suffix: str):
-    temporary = destination.with_name(destination.name + suffix)
-    try:
-        yield temporary
-        temporary.replace(destination)
-    except BaseException as error:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError as cleanup_error:
-            error.add_note(f"Could not remove {temporary}: {cleanup_error}")
-        raise
-
-
 def download(url: str, destination: Path, sha256: str | None = None) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
         import urllib.request
 
-        with _staged_archive(destination, ".download") as temporary:
+        with staged_file(destination, prefix=".zig-download.") as temporary:
             with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
                 shutil.copyfileobj(response, output)
             if sha256 and (digest := file_sha256(temporary)) != sha256:
@@ -96,7 +81,7 @@ def flatten_archive(source: Path, destination: Path) -> None:
         return
     prefix = None
     # This is local input to zig fetch, not the shipped release archive.
-    with (_staged_archive(destination, ".partial") as temporary,
+    with (staged_file(destination, prefix=".zig-normalize.") as temporary,
           tarfile.open(source) as archive,
           UnindexedTarWriter.open(temporary, "w:gz", compresslevel=6) as output):
         while (member := archive.next()) is not None:

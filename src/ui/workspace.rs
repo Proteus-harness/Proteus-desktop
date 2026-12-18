@@ -117,10 +117,7 @@ pub struct Workspace {
     pub(super) session_projects: HashMap<PathBuf, PathBuf>,
     /// When the session list first arrived, so its rows can enter in turn.
     pub(super) sessions_arrived: Option<Instant>,
-    /// A session list request is running; `sessions_stale` asks for
-    /// another one when it ends.
-    pub(super) sessions_loading: bool,
-    pub(super) sessions_stale: bool,
+    pub(super) session_catalog: super::chats::SessionCatalogRead,
     /// Activity news of every session, for system notifications.
     pub(super) window_handle: AnyWindowHandle,
     /// Archived sessions are listed.
@@ -354,8 +351,7 @@ impl Workspace {
             deleting_sessions: HashSet::new(),
             session_catalog_epoch: 0,
             session_projects: HashMap::new(),
-            sessions_loading: false,
-            sessions_stale: false,
+            session_catalog: Default::default(),
             window_handle: window.window_handle(),
             show_archived: false,
             renaming: None,
@@ -451,6 +447,11 @@ impl Workspace {
         self.api.clone()
     }
 
+    pub(super) fn current_catalog_api(&self) -> Option<Api> {
+        self.api.as_ref()?;
+        self.windows.core_slot().current_api()
+    }
+
     pub(super) fn has_core_connection(&self, connection: u64) -> bool {
         self.windows.has_core_connection(connection)
     }
@@ -471,7 +472,7 @@ impl Workspace {
         let core = self.windows.core_slot();
         let options = self.core_options();
         cx.background_executor().spawn(async move {
-            let api = core.connect(&options)?;
+            let api = core.connect(&options, None)?;
             let value = job(&api);
             Ok((api, value))
         })
@@ -489,6 +490,7 @@ impl Workspace {
                 }
                 self.windows.watch_backend(api.connection_id(), cx);
                 self.api = Some(api);
+                self.refresh_sessions_after_rebind(cx);
                 value
             }
             Err(error) => Err(error),

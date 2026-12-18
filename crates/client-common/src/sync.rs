@@ -55,18 +55,25 @@ impl SessionCursor {
                                 same_stream: same_session && revision.stream == snapshot.stream_id,
                             }
                         });
-                if matches!(self.phase, Phase::Opening) {
-                    // An explicit connection may establish a different incarnation.
-                    self.revision = None;
-                }
-                if !StreamRevision::accept(
-                    &mut self.revision,
-                    &snapshot.session_id,
-                    &snapshot.stream_id,
-                    snapshot.seq,
-                    matches!(self.phase, Phase::Lagged),
-                ) {
-                    return None;
+                let opening = matches!(self.phase, Phase::Opening);
+                if previous.same_stream {
+                    // One identity comparison supplies both the relation and the gate.
+                    // Reopening the same stream can rebase its sequence without
+                    // recreating the owned stream identifier.
+                    let current = self.revision.as_mut().expect("same stream has a revision");
+                    if !current.advance(snapshot.seq, opening, matches!(self.phase, Phase::Lagged))
+                    {
+                        return None;
+                    }
+                } else {
+                    if !opening && self.revision.is_some() {
+                        return None;
+                    }
+                    self.revision = Some(StreamRevision::new(
+                        snapshot.session_id,
+                        snapshot.stream_id.clone(),
+                        snapshot.seq,
+                    ));
                 }
                 self.phase = Phase::Live;
                 return Some(previous);
@@ -96,6 +103,40 @@ impl SessionCursor {
 mod tests {
     use super::*;
     use proteus_contracts::{app_protocol::AppSessionSnapshot, domain::new_session_id};
+
+    #[test]
+    fn same_stream_reconnect_reuses_id_and_allows_a_lower_baseline() {
+        let session_id = new_session_id();
+        let snapshot = |seq| AppServerEvent::SessionSnapshot {
+            snapshot: Box::new(AppSessionSnapshot {
+                history: None,
+                session_id,
+                stream_id: "persistent-stream".into(),
+                seq,
+                root_thread_id: None,
+                transcript: vec![],
+                execution: Default::default(),
+            }),
+        };
+        let mut cursor = SessionCursor::default();
+        assert!(cursor.accept(&snapshot(90)));
+        let stream = &mut cursor.revision.as_mut().unwrap().stream;
+        stream.reserve(4096);
+        let identity = (stream.as_ptr(), stream.capacity());
+        assert!(!cursor.accept(&snapshot(2)));
+        cursor.begin_connection();
+        assert_eq!(
+            cursor.accept_with_previous(&snapshot(2)),
+            Some(PreviousSnapshot {
+                same_session: true,
+                same_stream: true,
+            }),
+        );
+        let stream = &cursor.revision.as_ref().unwrap().stream;
+        assert_eq!((stream.as_ptr(), stream.capacity()), identity);
+        assert!(!cursor.accept(&snapshot(2)));
+        assert!(cursor.accept(&snapshot(3)));
+    }
 
     #[test]
     fn reconnect_and_lag_require_a_current_baseline() {

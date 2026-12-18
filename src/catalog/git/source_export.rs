@@ -29,7 +29,7 @@ fn validate_revision(revision: &str) -> Result<()> {
 
 fn checked_blobs(
     repo: &str,
-    files: &[&Item],
+    files: &[Item],
     cache: &Path,
     max_bytes: u64,
 ) -> Result<(String, Vec<u64>)> {
@@ -69,7 +69,7 @@ pub(in crate::catalog) fn read_source_file(
             && matches!(item.mode.as_str(), "100644" | "100755"),
         "Нужен обычный файл {path}"
     );
-    let (_, sizes) = checked_blobs(repo, &[item], cache, 1024 * 1024)?;
+    let (_, sizes) = checked_blobs(repo, std::slice::from_ref(item), cache, 1024 * 1024)?;
     let data = run(
         &["--git-dir", repo, "cat-file", "blob", &item.oid],
         cache,
@@ -166,8 +166,7 @@ fn export_bounded(
             .strip_prefix(&root)
             .context("Файл находится вне папки исходников")?;
     }
-    let files = items.iter().collect::<Vec<_>>();
-    let (input, sizes) = checked_blobs(repo, &files, cache, max_bytes)?;
+    let (input, sizes) = checked_blobs(repo, &items, cache, max_bytes)?;
 
     let staging = parent.join(format!(".source-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&staging)?;
@@ -182,7 +181,7 @@ fn export_bounded(
         let snapshot = staging.join("snapshot");
         fs::create_dir(&snapshot)?;
         let mut input = BufReader::new(File::open(&payload)?);
-        for (item, size) in files.iter().zip(sizes) {
+        for (item, size) in items.iter().zip(sizes) {
             let mut header = String::new();
             input.by_ref().take(256).read_line(&mut header)?;
             ensure!(
@@ -225,10 +224,14 @@ fn export_bounded(
     result
 }
 
-fn sizes(metadata: &str, files: &[&Item], max_bytes: u64) -> Result<Vec<u64>> {
+fn sizes(metadata: &str, files: &[Item], max_bytes: u64) -> Result<Vec<u64>> {
     let mut total = 0u64;
     let mut sizes = Vec::with_capacity(files.len());
-    for (line, file) in metadata.lines().zip(files) {
+    let mut lines = metadata.lines();
+    for file in files {
+        let Some(line) = lines.next() else {
+            break;
+        };
         let mut fields = line.split(' ');
         ensure!(
             fields.next() == Some(file.oid.as_str()) && fields.next() == Some("blob"),
@@ -254,7 +257,7 @@ fn sizes(metadata: &str, files: &[&Item], max_bytes: u64) -> Result<Vec<u64>> {
         sizes.push(size);
     }
     ensure!(
-        metadata.lines().count() == files.len(),
+        sizes.len() == files.len() && lines.next().is_none(),
         "Git не сообщил все размеры исходников"
     );
     Ok(sizes)

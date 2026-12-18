@@ -2,7 +2,7 @@
 //! pinning, order and the archive. The server knows nothing about them; deleting a
 //! session goes to the server and only forgets the marks here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::{path::Path, sync::Arc};
 
 use crate::conversations::ConversationSummary;
@@ -50,12 +50,9 @@ impl<'de> Deserialize<'de> for SessionMarks {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut marks = BTreeMap::<String, SessionMark>::deserialize(deserializer)?;
         let paths: Vec<_> = marks
-            .keys()
-            .filter(|key| Path::new(key).is_absolute())
-            .cloned()
+            .extract_if(.., |key, _| Path::new(key).is_absolute())
             .collect();
-        for path in paths {
-            let mark = marks.remove(&path).unwrap();
+        for (path, mark) in paths {
             marks
                 .entry(ChatKey::Proteus(path.into()).tab_id())
                 .or_insert(mark);
@@ -106,11 +103,20 @@ impl SessionMarks {
     }
 
     fn change(&mut self, dir: &ChatKey, change: impl FnOnce(&mut SessionMark)) {
-        let key = key(dir);
-        let mark = self.0.entry(key.clone()).or_default();
-        change(mark);
-        if mark.is_empty() {
-            self.0.remove(&key);
+        match self.0.entry(key(dir)) {
+            Entry::Occupied(mut entry) => {
+                change(entry.get_mut());
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+            Entry::Vacant(entry) => {
+                let mut mark = SessionMark::default();
+                change(&mut mark);
+                if !mark.is_empty() {
+                    entry.insert(mark);
+                }
+            }
         }
     }
 
@@ -201,9 +207,8 @@ impl SessionMarks {
         static UNMARKED: std::sync::LazyLock<SessionMark> =
             std::sync::LazyLock::new(SessionMark::default);
         let unmarked = &*UNMARKED;
-        let marks = if self.0.is_empty() {
-            vec![unmarked; sessions.len()]
-        } else {
+        // An unmarked catalog needs no per-session mark index.
+        let marks: Option<Vec<_>> = (!self.0.is_empty()).then(|| {
             let mut id = String::new();
             sessions
                 .iter()
@@ -217,7 +222,8 @@ impl SessionMarks {
                     self.0.get(id.as_str()).unwrap_or(unmarked)
                 })
                 .collect()
-        };
+        });
+        let mark_at = |index: usize| marks.as_ref().map_or(unmarked, |marks| marks[index]);
         let mut archived_count = 0;
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Inclusion {
@@ -227,8 +233,9 @@ impl SessionMarks {
         }
         let mut included: Vec<_> = sessions
             .iter()
-            .zip(&marks)
-            .map(|(summary, mark)| {
+            .enumerate()
+            .map(|(index, summary)| {
+                let mark = mark_at(index);
                 let matches = !searching || title_holds(summary, mark, &search);
                 archived_count += usize::from(matches && mark.archived);
                 if matches && (!mark.archived || view.archived || searching) {
@@ -256,7 +263,8 @@ impl SessionMarks {
                     let parent = *by_id.get(summary.parent.as_ref()?)?;
                     // An explicit pin is its own root; archive never drags other
                     // sessions with it. Cross-folder children stay with their parent.
-                    (parent != i && !marks[i].pinned && marks[i].archived == marks[parent].archived)
+                    let mark = mark_at(i);
+                    (parent != i && !mark.pinned && mark.archived == mark_at(parent).archived)
                         .then_some(parent)
                 })
                 .collect();
@@ -311,7 +319,7 @@ impl SessionMarks {
         let make_row = |index: usize| Row {
             index,
             summary: &sessions[index],
-            mark: marks[index],
+            mark: mark_at(index),
             direct_match: included[index] == Inclusion::Direct,
             on_active_path: view.active == Some(&sessions[index].key),
             children: Vec::with_capacity(children.get(index).map_or(0, |&(_, _, len)| len)),
@@ -1107,6 +1115,29 @@ mod tests {
 #[cfg(test)]
 mod preference_upgrade {
     use super::*;
+
+    #[test]
+    fn canonical_marks_win_and_empty_updates_do_not_leave_entries() {
+        let legacy = if cfg!(windows) {
+            "C:/sessions/test"
+        } else {
+            "/sessions/test"
+        };
+        let chat = ChatKey::Proteus(legacy.into());
+        let id = chat.tab_id();
+        let json = serde_json::json!({
+            (legacy): {"title": "old", "pinned": true},
+            (id): {"title": "new"}
+        });
+        let mut marks: SessionMarks = serde_json::from_value(json).unwrap();
+        assert_eq!(marks.title(&chat), Some("new"));
+        assert!(!marks.get(&chat).pinned);
+        marks.rename(&chat, "");
+        assert_eq!(marks, SessionMarks::default());
+        marks.set_bookmark(&chat, 7, None);
+        assert_eq!(marks, SessionMarks::default());
+    }
+
     #[test]
     fn old_titles_pins_and_archive_are_preserved_in_canonical_namespace() {
         let marks: SessionMarks = serde_json::from_str(r#"{"/sessions/a":{"title":"Saved","pinned":true},"/sessions/b":{"archived":true},"codex:opaque":{"title":"Codex"}}"#).unwrap();
