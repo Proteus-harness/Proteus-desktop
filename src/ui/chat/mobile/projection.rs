@@ -176,7 +176,7 @@ impl View {
         if end > entries.len() {
             return Err(Error::Stale);
         }
-        Ok(Source::Loaded(older_page(entries, end, cursor, false)))
+        older_page(entries, end, cursor, false).map(Source::Loaded)
     }
 
     #[cfg(test)]
@@ -239,6 +239,7 @@ impl View {
                     role: Role::User,
                     text: format!("{prefix}{text}"),
                     streaming: false,
+                    prefix: None,
                     timestamp_ms: None,
                     tool_name: None,
                     tool_status: None,
@@ -255,19 +256,35 @@ impl View {
                 state.truncated = true;
                 break;
             }
-            if !indices.is_empty()
-                && row.tool.is_none()
-                && row.subagent.is_none()
-                && row.role != LocalRole::Reasoning
-                && row.display_text().len() > remaining
-            {
+            let mut bytes = remaining;
+            let mut short = false;
+            let Some(mut msg) = message(row, &mut bytes, &mut short) else {
+                first = index;
+                continue;
+            };
+            // Do not split an ordinary row simply because other rows (including
+            // queued drafts) spent this frame's budget. Fetch it on the next page.
+            if short && !state.messages.is_empty() {
                 state.truncated = true;
                 break;
             }
             first = index;
-            let Some(msg) = message(row, &mut remaining, &mut state.truncated) else {
-                continue;
-            };
+            remaining = bytes;
+            if short {
+                state.truncated = true;
+                if let Some(watch) = tools {
+                    mark_prefix(
+                        row,
+                        &mut msg,
+                        HistoryCursor {
+                            watch: watch.id,
+                            epoch: self.epoch,
+                            before: self.start() + index + 1,
+                            text_end: None,
+                        },
+                    );
+                }
+            }
             indices.push(index);
             state.messages.push(msg);
         }
@@ -290,6 +307,7 @@ impl View {
                 watch: tools.id,
                 epoch: self.epoch,
                 before,
+                text_end: None,
             });
         }
         state
@@ -319,10 +337,60 @@ pub(super) fn archived(
     let mut transcript = crate::transcript::Transcript::default();
     transcript.replace_snapshot(page.messages);
     let entries = transcript.entries();
-    Ok(older_page(entries, entries.len(), cursor, true))
+    older_page(entries, entries.len(), cursor, true)
 }
 
-fn older_page(entries: &[Entry], end: usize, cursor: HistoryCursor, archive: bool) -> HistoryPage {
+// A continuation must never turn a projected tool name or hidden reasoning
+// into a means of reading raw transcript fields. Only use the exact same
+// display text as message(), and only on a verified watch/revision.
+fn readable_text(row: &Entry) -> Option<&str> {
+    (row.tool.is_none() && row.subagent.is_none() && row.role != LocalRole::Reasoning)
+        .then(|| row.display_text())
+}
+
+fn mark_prefix(row: &Entry, msg: &mut Message, mut cursor: HistoryCursor) {
+    if let Some(text) = readable_text(row)
+        && text.len() > msg.text.len()
+    {
+        cursor.text_end = Some(text.len() - msg.text.len());
+        msg.prefix = Some(cursor);
+    }
+}
+
+fn older_page(
+    entries: &[Entry],
+    end: usize,
+    cursor: HistoryCursor,
+    archive: bool,
+) -> Result<HistoryPage, Error> {
+    if end == 0 || end > entries.len() || cursor.before < end {
+        return Err(Error::Stale);
+    }
+    if let Some(stop) = cursor.text_end {
+        let row = &entries[end - 1];
+        let text = readable_text(row)
+            .and_then(|text| text.get(..stop))
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::Stale)?;
+        let mut partial = false;
+        let chunk = tail(text, TEXT_BUDGET, &mut partial);
+        let mut empty = 0;
+        let mut omitted = false;
+        let mut msg = message(row, &mut empty, &mut omitted).ok_or(Error::Stale)?;
+        if archive {
+            msg.id = format!("saved-{}", cursor.before - 1);
+        }
+        msg.text = chunk.to_owned();
+        msg.prefix = partial.then_some(HistoryCursor {
+            text_end: Some(stop - chunk.len()),
+            ..cursor
+        });
+        return Ok(HistoryPage {
+            messages: vec![msg],
+            older: None,
+            clipped: partial,
+        });
+    }
     let mut remaining = TEXT_BUDGET;
     let mut clipped = false;
     let mut messages = Vec::new();
@@ -332,7 +400,7 @@ fn older_page(entries: &[Entry], end: usize, cursor: HistoryCursor, archive: boo
         let row = &entries[index];
         let mut bytes = remaining;
         let mut short = false;
-        let Some(msg) = message(row, &mut bytes, &mut short) else {
+        let Some(mut msg) = message(row, &mut bytes, &mut short) else {
             first = index;
             continue;
         };
@@ -341,6 +409,17 @@ fn older_page(entries: &[Entry], end: usize, cursor: HistoryCursor, archive: boo
         }
         first = index;
         remaining = bytes;
+        if short {
+            // Only the newest visible row can consume a full page by itself.
+            mark_prefix(
+                row,
+                &mut msg,
+                HistoryCursor {
+                    before: cursor.before - (end - index - 1),
+                    ..cursor
+                },
+            );
+        }
         clipped |= short;
         messages.push(msg);
         indices.push(index);
@@ -383,11 +462,11 @@ fn older_page(entries: &[Entry], end: usize, cursor: HistoryCursor, archive: boo
         }
     }
     let before = cursor.before - (end - first);
-    HistoryPage {
+    Ok(HistoryPage {
         messages,
         older: (before > 0).then_some(HistoryCursor { before, ..cursor }),
         clipped,
-    }
+    })
 }
 
 fn turn_info(end: &TurnEnd) -> proteus_remote::TurnInfo {
@@ -582,6 +661,7 @@ fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option
         role,
         text: visible.to_owned(),
         streaming: entry.streaming,
+        prefix: None,
         timestamp_ms: entry.time,
         tool_name: tool.map(|t| t.name.clone()),
         tool_status: tool.map(|t| t.status.clone()),
@@ -668,10 +748,9 @@ mod tests {
             let mut pending = AppPendingRequests::new(session_id, "stream".into());
             pending.seq = seq;
             if queued {
-                pending.queued_user_messages.push(AppQueuedUserMessage::new(
-                    Uuid::from_u128(2),
-                    "pending",
-                ));
+                pending
+                    .queued_user_messages
+                    .push(AppQueuedUserMessage::new(Uuid::from_u128(2), "pending"));
             }
             event(AppServerEvent::PendingRequestsUpdated {
                 snapshot: Box::new(pending),
@@ -792,6 +871,98 @@ mod tests {
             baseline: false,
             tool_stats: None,
         }
+    }
+
+    #[test]
+    fn long_text_is_read_in_utf8_pages_without_losing_the_previous_row() {
+        let mut v = view();
+        v.baseline = true;
+        let registry = super::super::details::Registry::default();
+        let watch = registry.watch("test");
+        let large = "🌍Я_".repeat(TEXT_BUDGET / 3);
+        v.session.transcript.push_user(None, "first", vec![]);
+        v.session.transcript.push_user(None, &large, vec![]);
+        let tail = v.snapshot(Some(&watch));
+        assert_eq!(tail.older.unwrap().before, 1);
+        let last = tail.messages.last().unwrap();
+        let mut text = last.text.clone();
+        let mut next = last.prefix;
+        let mut pages = 0;
+        while let Some(c) = next {
+            assert_eq!(c.text_end, Some(large.len() - text.len()));
+            assert_eq!(c.before, 2);
+            let Source::Loaded(page) = v.previous(c).unwrap() else {
+                panic!()
+            };
+            assert!(page.older.is_none());
+            let slice = &page.messages[0];
+            assert_eq!(slice.id, last.id);
+            assert!((1..=TEXT_BUDGET).contains(&slice.text.len()));
+            text.insert_str(0, &slice.text);
+            next = slice.prefix;
+            pages += 1;
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(text, large);
+        let Source::Loaded(page) = v.previous(tail.older.unwrap()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(page.messages[0].text, "first");
+        for stop in [0, 1, usize::MAX] {
+            assert!(
+                v.previous(HistoryCursor {
+                    text_end: Some(stop),
+                    ..last.prefix.unwrap()
+                })
+                .is_err()
+            );
+        }
+        v.session.transcript.push_user(None, "next", vec![]);
+        let c = v.snapshot(Some(&watch)).older.unwrap();
+        let Source::Loaded(page) = v.previous(c).unwrap() else {
+            panic!()
+        };
+        assert_eq!(page.messages[0].prefix, last.prefix);
+        assert_eq!(page.older, tail.older);
+    }
+
+    #[test]
+    fn archived_prefix_keeps_global_id_and_never_includes_reasoning() {
+        let text = "д".repeat(TEXT_BUDGET);
+        let message = |role: &str| {
+            serde_json::from_value(serde_json::json!({
+                "role":role,"text":text,"images":[],"streaming":false
+            }))
+            .unwrap()
+        };
+        let read = |role: &str, stop: Option<usize>| {
+            let cursor = HistoryCursor {
+                watch: Uuid::new_v4(),
+                epoch: Uuid::new_v4(),
+                before: 15,
+                text_end: stop,
+            };
+            let at = AppTranscriptCursor {
+                revision: "r".into(),
+                before: 15,
+                base: None,
+            };
+            let page = AppTranscriptPage {
+                revision: "r".into(),
+                start: 14,
+                total: 200,
+                base: None,
+                messages: vec![message(role)],
+            };
+            archived(page, &at, cursor)
+        };
+        let page = read("assistant", None).unwrap();
+        let m = &page.messages[0];
+        assert_eq!(m.id, "saved-14");
+        let before = read("assistant", m.prefix.unwrap().text_end).unwrap();
+        assert_eq!(before.messages[0].id, m.id);
+        assert_eq!(before.messages[0].text.clone() + &m.text, text);
+        assert!(read("reasoning", Some(8)).is_err());
     }
 
     #[test]

@@ -67,6 +67,10 @@ pub struct HistoryCursor {
     pub watch: Uuid,
     pub epoch: Uuid,
     pub before: usize,
+    /// Only present in a Message::prefix, never in an ordinary row cursor.
+    /// Fetch display text ending at this UTF-8 byte offset of row before - 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_end: Option<usize>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,6 +87,9 @@ pub struct Message {
     pub role: Role,
     pub text: String,
     pub streaming: bool,
+    /// Older clients see the original bounded suffix and ignore this capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<HistoryCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

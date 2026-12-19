@@ -83,6 +83,7 @@ impl Turn {
                 tool_status: None,
                 tool_layout: None,
                 turn: None,
+                prefix: None,
                 streaming: false,
             });
             messages.push(Message {
@@ -99,6 +100,7 @@ impl Turn {
                     tps: Some(24.8),
                     model: "Orion".into(),
                 }),
+                prefix: None,
                 streaming: active,
                 text: if active {
                     "Отвечаю…"
@@ -123,6 +125,7 @@ impl Turn {
                 tool_status: None,
                 tool_layout: None,
                 turn: None,
+                prefix: None,
                 streaming: false,
             });
         }
@@ -136,6 +139,7 @@ impl Turn {
                 watch: Uuid::from_u128(15),
                 epoch: Uuid::from_u128(16),
                 before: 101,
+                text_end: None,
             }),
             truncated: true,
         }
@@ -161,6 +165,7 @@ impl Backend for Fixture {
                 } else {
                     "shell · done".into()
                 },
+                prefix: None,
                 streaming: false,
                 timestamp_ms: None,
                 tool_name: None,
