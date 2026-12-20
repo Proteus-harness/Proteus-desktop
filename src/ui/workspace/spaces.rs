@@ -37,7 +37,8 @@ impl Workspace {
     /// In-flight read results may fill the same retained hidden document, but
     /// cannot fill a closed tab or its replacement after a quick reopen.
     pub(in crate::ui) fn document_current(&self, id: &str, entity: EntityId) -> bool {
-        self.space_views.documents
+        self.space_views
+            .documents
             .get(id)
             .is_some_and(|surface| surface.view.entity_id() == entity)
             || self.parked_spaces.values().any(|space| {
@@ -72,7 +73,8 @@ impl Workspace {
         let root = root.tab_id();
         if self.spaces.active_root() == Some(root.as_str()) {
             if self
-                .space_views.titles
+                .space_views
+                .titles
                 .get(id)
                 .is_none_or(|old| old.as_ref() != title)
             {
@@ -228,11 +230,27 @@ fn resolve_space_root(
 fn chat_root<'a>(summaries: &'a [ConversationSummary], key: &'a ChatKey) -> Option<&'a ChatKey> {
     let mut current = summaries.iter().find(|row| &row.key == key)?;
     let mut seen = HashSet::new();
+    let mut index = None;
     while let Some(parent) = &current.parent {
         if !seen.insert(&current.key) {
             return Some(key);
         }
-        let Some(row) = summaries.iter().find(|row| &row.key == parent) else {
+        // A short chain needs no catalog-wide allocation. Beyond that, avoid
+        // rescanning the catalog per edge. As with find(), the first key wins.
+        if seen.len() == 8 {
+            index = Some(
+                summaries
+                    .iter()
+                    .rev()
+                    .map(|row| (&row.key, row))
+                    .collect::<HashMap<_, _>>(),
+            );
+        }
+        let next = match &index {
+            Some(map) => map.get(parent).copied(),
+            None => summaries.iter().find(|row| &row.key == parent),
+        };
+        let Some(row) = next else {
             return Some(parent);
         };
         current = row;
@@ -255,6 +273,21 @@ mod tests {
             preview: None,
             activity: None,
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn deep_chains_preserve_first_duplicate_unknown_parent_and_cycle_fallback() {
+        let mut rows = vec![row("0", Some("missing")), row("0", None)];
+        for i in 1..1000 {
+            rows.push(row(&i.to_string(), Some(&(i - 1).to_string())));
+        }
+        let leaf = ChatKey::Codex("999".into());
+        assert_eq!(
+            chat_root(&rows, &leaf),
+            Some(&ChatKey::Codex("missing".into()))
+        );
+        rows[0].parent = Some(ChatKey::Codex("500".into()));
+        assert_eq!(chat_root(&rows, &leaf), Some(&leaf));
     }
 
     #[::core::prelude::v1::test]

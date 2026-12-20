@@ -202,7 +202,19 @@ impl SessionMarks {
     /// Build a summary-only forest. Pins and archive membership belong to
     /// each session independently; neither action moves its descendants.
     pub fn arrange<'a>(&'a self, sessions: &'a [ConversationSummary], view: &View) -> Listing<'a> {
+        self.arrange_with_limits(sessions, view, |_| usize::MAX)
+    }
+
+    /// A folded project needs only a prefix and the active branch. Still count
+    /// every root and include hidden descendants in the project's latest date.
+    pub fn arrange_with_limits<'a>(
+        &'a self,
+        sessions: &'a [ConversationSummary],
+        view: &View,
+        root_limit: impl Fn(&Path) -> usize,
+    ) -> Listing<'a> {
         let search = view.search.trim().to_lowercase();
+        let mut manually_ordered = false;
         let searching = !search.is_empty();
         static UNMARKED: std::sync::LazyLock<SessionMark> =
             std::sync::LazyLock::new(SessionMark::default);
@@ -219,7 +231,9 @@ impl SessionMarks {
                         id.push_str(prefix);
                         id.push_str(value);
                     });
-                    self.0.get(id.as_str()).unwrap_or(unmarked)
+                    let mark = self.0.get(id.as_str()).unwrap_or(unmarked);
+                    manually_ordered |= mark.order.is_some();
+                    mark
                 })
                 .collect()
         });
@@ -382,13 +396,23 @@ impl SessionMarks {
                             path,
                             rows: Vec::new(),
                             latest: 0,
+                            root_count: 0,
+                            // A later row may sort ahead of the current prefix.
+                            limit: if manually_ordered || searching {
+                                usize::MAX
+                            } else {
+                                root_limit(path)
+                            },
                         });
                         index
                     })
                 };
                 let project = &mut listing.projects[index];
                 project.latest = project.latest.max(latest);
-                project.rows.push(row);
+                project.root_count += 1;
+                if project.root_count <= project.limit || row.on_active_path {
+                    project.rows.push(row);
+                }
             }
         }
         drop(project_indices);
@@ -553,6 +577,9 @@ fn break_cycles(parents: &mut [Option<usize>]) {
 pub struct Project<'a> {
     pub path: &'a Path,
     pub rows: Vec<Row<'a>>,
+    /// Includes roots left out of a folded project's rows.
+    pub root_count: usize,
+    limit: usize,
     /// Latest activity among this project's included roots and descendants.
     latest: u64,
 }
@@ -705,6 +732,49 @@ mod tests {
         assert!(!marks.get(&key("/s/b")).archived);
         marks.forget(&key("/s/b"));
         assert_eq!(marks.get(&key("/s/b")), Default::default());
+    }
+
+    #[test]
+    fn folded_projects_keep_newest_activity_counts_and_active_branch() {
+        let mut sessions = [
+            changed("/1", "/a", Some(1), Some("match")),
+            changed("/2", "/b", Some(5), Some("match")),
+            changed("/3", "/a", Some(9), Some("match")),
+            changed("/4", "/a", Some(1), Some("match")),
+            changed("/5", "/a", Some(1), Some("match")),
+            changed("/6", "/b", Some(1), Some("match")),
+        ];
+        sessions[4].parent = Some(key("/4"));
+        let mut marks = SessionMarks::default();
+        let active = key("/5");
+        let v = View {
+            active: Some(&active),
+            ..view(false, "")
+        };
+        let limit = |path: &Path| {
+            if path == Path::new("/a") {
+                1
+            } else {
+                usize::MAX
+            }
+        };
+        let folded = marks.arrange_with_limits(&sessions, &v, limit);
+        let a = &folded.projects[0];
+        assert_eq!(a.path, Path::new("/a"));
+        assert_eq!(a.root_count, 3);
+        assert_eq!(dirs(&a.rows), [key("/1"), key("/4")]);
+        assert!(a.rows[1].on_active_path);
+        assert_eq!(folded.projects[1].rows.len(), 2);
+
+        let search = view(false, "match");
+        assert_eq!(
+            shown(&marks.arrange_with_limits(&sessions, &search, limit)),
+            shown(&marks.arrange(&sessions, &search))
+        );
+        marks.reorder(&sessions, &key("/3"), &key("/1"), false);
+        let manual = marks.arrange_with_limits(&sessions, &v, limit);
+        assert_eq!(manual.projects[0].rows[0].summary.key, key("/3"));
+        assert_eq!(shown(&manual), shown(&marks.arrange(&sessions, &v)));
     }
 
     #[test]
