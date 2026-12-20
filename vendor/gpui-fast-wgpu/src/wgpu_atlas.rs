@@ -63,6 +63,7 @@ struct PendingUpload {
 }
 
 struct WgpuAtlasTextures {
+    compact_first_sheet: bool,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     max_texture_size: u32,
@@ -91,6 +92,7 @@ impl WgpuAtlas {
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         WgpuAtlas(Mutex::new(AtlasState::new(WgpuAtlasTextures {
+            compact_first_sheet: false,
             device,
             queue,
             max_texture_size,
@@ -107,11 +109,14 @@ impl WgpuAtlas {
     }
 
     pub fn from_context(context: &WgpuContext) -> Self {
-        Self::new(
+        let atlas = Self::new(
             context.device.clone(),
             context.queue.clone(),
             context.color_texture_format(),
-        )
+        );
+        atlas.0.lock().backend.compact_first_sheet =
+            context.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        atlas
     }
 
     pub fn before_frame(&self) {
@@ -258,6 +263,8 @@ impl WgpuAtlas {
     pub fn handle_device_lost(&self, context: &WgpuContext) {
         self.0.lock().clear(|textures| {
             textures.device = context.device.clone();
+            textures.compact_first_sheet =
+                context.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
             textures.queue = context.queue.clone();
             textures.color_texture_format = context.color_texture_format();
             textures.storage = WgpuAtlasStorage::default();
@@ -435,6 +442,14 @@ impl WgpuAtlasTextures {
 
         let size = if dedicated {
             min_size.min(&max_atlas_size)
+        } else if self.compact_first_sheet && self.storage[kind].textures.is_empty() {
+            // A small glyph set shouldn't cost an entire 4 MiB RGBA sheet in
+            // host RAM. Every packed tile fits; overflow uses normal sheets.
+            let edge = DevicePixels(DEDICATED_TEXTURE_THRESHOLD.min(max_texture_size));
+            Size {
+                width: edge,
+                height: edge,
+            }
         } else {
             DEFAULT_ATLAS_SIZE.min(&max_atlas_size)
         };

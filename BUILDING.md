@@ -56,6 +56,12 @@ MALLOC_CONF не передаётся приложением. На других 
 ../Proteus-core/scripts/with-forge python3 scripts/portable.py --no-archive
 ```
 
+В release для клиента и основных графических пакетов размер машинного кода
+оптимизируется через `opt-level = "s"`. При сборке клиента Linux x86_64 GNU
+используются упакованные относительные релокации (DT_RELR) и `--icf=safe`.
+Минимальная версия glibc для поставки остаётся 2.39. Тесты, Core, TUI и модули
+эти флаги линковки не получают.
+
 Для первой частичной сборки с Forge можно взять готовую базу через
 `--base build/Proteus`. Ярлык переключает `./build/Proteus-Forge/install-shortcut`.
 Обёртка задаёт `CARGO_TARGET_DIR`, Core и TUI используют его подкаталоги
