@@ -8,7 +8,7 @@
   },
   "modules": {
     "url": "https://github.com/Proteus-harness/Proteus-modules.git",
-    "rev": "de10c219efffa48641c7a39f026575045a8b6fea",
+    "rev": "5d3d3d23a4f17d9d09b1b248744efa94ef050a1f",
     "env": "PROTEUS_MODULES_SOURCE",
     "local": "../Proteus-modules",
     "marker": "Cargo.toml"
