@@ -228,6 +228,26 @@ fn read_frame_bytes(
 }
 
 #[test]
+fn framing_logs_keep_empty_lines_and_drain_past_the_byte_limit() {
+    let data = format!("\nкофе\r\n{}discard\nlast", "x".repeat(io::MAX_LOG_LINE));
+    for width in [1, 7, 8192, data.len()] {
+        let mut lines = Vec::new();
+        io::read_log(BufReader::with_capacity(width, data.as_bytes()), |line| {
+            lines.push(line);
+        });
+        assert_eq!(
+            lines,
+            [
+                "".to_owned(),
+                "кофе".into(),
+                "x".repeat(io::MAX_LOG_LINE),
+                "last".into()
+            ]
+        );
+    }
+}
+
+#[test]
 fn framing_borrows_a_contiguous_line_and_keeps_its_permit() {
     use std::io::BufRead as _;
 

@@ -378,14 +378,58 @@ impl Host {
     }
 }
 
-async fn send_frame(send: &mut SendStream, reply: &impl Serialize) -> Result<(), Error> {
-    let mut frame = serde_json::to_vec(reply).map_err(|_| Error::Invalid)?;
-    if frame.len() >= MAX_FRAME {
-        return Err(Error::TooLarge);
+/// Stop oversized replies during serialization, before allocating or sending
+/// the remainder. The wire limit includes the trailing newline.
+fn encode_frame(reply: &impl Serialize) -> Result<Vec<u8>, Error> {
+    use std::io;
+
+    struct Frame(Vec<u8>);
+    impl io::Write for Frame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() >= MAX_FRAME - self.0.len() {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            // A large string followed by punctuation can otherwise double
+            // an already multi-MiB allocation, even for valid frames.
+            let required = self.0.len() + bytes.len() + 1;
+            if required > self.0.capacity() && self.0.capacity() > MAX_FRAME / 2 {
+                self.0.reserve_exact(MAX_FRAME - self.0.len());
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
-    frame.push(b'\n');
+
+    let mut frame = Frame(Vec::with_capacity(128));
+    serde_json::to_writer(&mut frame, reply).map_err(|error| match error.io_error_kind() {
+        Some(io::ErrorKind::FileTooLarge) => Error::TooLarge,
+        _ => Error::Invalid,
+    })?;
+    frame.0.push(b'\n');
+    Ok(frame.0)
+}
+
+async fn send_frame(send: &mut SendStream, reply: &impl Serialize) -> Result<(), Error> {
+    let frame = encode_frame(reply)?;
     timeout(IO_TIMEOUT, send.write_all(&frame))
         .await
         .map_err(|_| Error::Unavailable)?
         .map_err(|_| Error::Unavailable)
+}
+
+#[test]
+fn frame_limit_includes_escaped_bytes_and_delimiter() {
+    let text = "я\n".repeat((MAX_FRAME - 4) / 4);
+    let full = format!("{text}x");
+    let encoded = encode_frame(&full).unwrap();
+    assert_eq!(encoded.len(), MAX_FRAME);
+    assert_eq!(encoded.last(), Some(&b'\n'));
+    assert_eq!(encoded[..MAX_FRAME - 1], serde_json::to_vec(&full).unwrap());
+    assert_eq!(encode_frame(&format!("{full}x")), Err(Error::TooLarge));
+    let malformed = std::collections::BTreeMap::from([((0, 1), false)]);
+    assert_eq!(encode_frame(&malformed), Err(Error::Invalid));
 }

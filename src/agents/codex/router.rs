@@ -258,13 +258,15 @@ impl Router {
                 self.disconnect(reason);
                 return None;
             }
-            RawEvent::Notification { method, params } => {
-                let Some(id) = thread_id(&params) else {
+            RawEvent::Notification { method, mut params } => {
+                // The common live path borrows the routing key. Only a pending
+                // registration needs to retain it beyond this dispatch.
+                let event = projection::notification(&method, &mut params)?;
+                let id = thread_id(&params)?;
+                if self.starting == 0 {
+                    self.deliver(id, event);
                     return None;
-                };
-                let Some(event) = projection::notification(&method, &params) else {
-                    return None;
-                };
+                }
                 (id.to_owned(), event)
             }
             RawEvent::Request { id, method, params } => {
@@ -317,15 +319,17 @@ impl Router {
             if let Some(item_id) = item_id {
                 // Recovery performs bounded RPCs. Bound even a continuously
                 // consumed stream of unique ids while those RPCs are pending.
-                if changed.len() >= ROUTE_CAPACITY && !changed.contains(item_id) {
-                    self.disconnect_thread(
-                        id,
-                        "Codex changed too many items while resynchronizing; reopen this chat"
-                            .into(),
-                    );
-                    return;
+                if !changed.contains(item_id) {
+                    if changed.len() >= ROUTE_CAPACITY {
+                        self.disconnect_thread(
+                            id,
+                            "Codex changed too many items while resynchronizing; reopen this chat"
+                                .into(),
+                        );
+                        return;
+                    }
+                    changed.insert(item_id.clone());
                 }
-                changed.insert(item_id.clone());
             }
         }
         if matches!(
@@ -493,7 +497,10 @@ mod tests {
         );
         assert!(matches!(
             events.try_recv().unwrap(),
-            Event::Delta(Delta { kind: DeltaKind::Text, .. })
+            Event::Delta(Delta {
+                kind: DeltaKind::Text,
+                ..
+            })
         ));
         assert!(matches!(
             events.try_recv().unwrap(),

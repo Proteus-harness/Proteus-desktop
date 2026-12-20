@@ -122,3 +122,40 @@ fn commands_without_output_accept_acknowledgements_and_report_rejections() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn stream_accepts_partial_next_record_and_falls_back_for_multiline_data() {
+    use super::{EventStream, StreamItem};
+    use proteus_contracts::app_protocol::AppServerEvent;
+
+    let first = "event: output\ndata: {\"type\":\"event\",\"event\":{\"type\":\"user_message_submitted\",\"text\":\"я\",\"images\":[]}}\n\n";
+    let rest = ": heartbeat\r\n\r\ndata: {\"type\":\"event\",\r\ndata: \"event\":{\"type\":\"user_message_submitted\",\"text\":\"b\",\"images\":[]}}\r\n\r\n";
+    let wire = format!("{first}{rest}");
+    assert_eq!(
+        EventStream::buffered_output(&wire.as_bytes()[..first.len() + 3])
+            .unwrap()
+            .0,
+        first.len()
+    );
+    assert!(EventStream::buffered_output(&first.as_bytes()[..first.len() - 1]).is_none());
+    for capacity in [1, 7, first.len() + 3, wire.len()] {
+        let mut stream = EventStream {
+            reader: BufReader::with_capacity(
+                capacity,
+                Box::new(std::io::Cursor::new(wire.as_bytes().to_vec())),
+            ),
+        };
+        for text in ["я", "b"] {
+            let Some(Ok(StreamItem::Event(event))) = stream.next() else {
+                panic!("missing event");
+            };
+            assert!(
+                matches!(*event, AppServerEvent::UserMessageSubmitted { text: actual, .. } if actual == text)
+            );
+            if text == "я" {
+                assert!(matches!(stream.next(), Some(Ok(StreamItem::Heartbeat))));
+            }
+        }
+        assert!(stream.next().is_none());
+    }
+}

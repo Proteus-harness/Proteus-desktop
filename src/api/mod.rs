@@ -702,10 +702,19 @@ impl EventStream {
         let mut data_start = 0;
         let mut line = String::new();
         loop {
-            if data.is_empty()
-                && let Some(output) = self.buffered_output()
-            {
-                return Some(output);
+            if data.is_empty() {
+                // Try the first record of every socket read as well as subsequent
+                // ones. A fragmented record stays untouched for read_line.
+                let buffered = match self.reader.fill_buf() {
+                    Ok([]) => return None,
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Some(Err(error.into())),
+                };
+                if let Some((consumed, output)) = Self::buffered_output(buffered) {
+                    self.reader.consume(consumed);
+                    return Some(output);
+                }
             }
             line.clear();
             match self.reader.read_line(&mut line) {
@@ -753,31 +762,25 @@ impl EventStream {
 
     /// Parse one complete, already buffered Core SSE record in place.
     /// Fragmentation and all other SSE forms still use the line reader.
-    fn buffered_output(&mut self) -> Option<Result<StreamItem>> {
-        let buffered = self.reader.buffer();
+    fn buffered_output(buffered: &[u8]) -> Option<(usize, Result<StreamItem>)> {
         let data = buffered
             .strip_prefix(b"event: output\n")
             .unwrap_or(buffered)
             .strip_prefix(b"data: ")?;
-        // Do not scan a typical partial JSON line twice. The fast path
-        // only needs to recognize records already present in the buffer.
-        if !data.ends_with(b"\n") {
+        // The rest of the buffer can end midway through a later record.
+        let mut rest = data;
+        let line_len = rest.skip_until(b'\n').ok()?;
+        if !rest.starts_with(b"\n") {
             return None;
         }
-        let end = data.iter().position(|&byte| byte == b'\n')?;
-        if data.get(end + 1) != Some(&b'\n') {
-            return None;
-        }
-        let json = std::str::from_utf8(&data[..end])
+        let json = std::str::from_utf8(&data[..line_len - 1])
             .ok()?
             .trim_end_matches('\r');
         if json.is_empty() {
             return None;
         }
-        let consumed = buffered.len() - data.len() + end + 2;
-        let output = parse_output(json).map(StreamItem::Event);
-        self.reader.consume(consumed);
-        Some(output)
+        let consumed = buffered.len() - rest.len() + 1;
+        Some((consumed, parse_output(json).map(StreamItem::Event)))
     }
 }
 
@@ -918,7 +921,8 @@ mod saved_history_tests {
 
     #[test]
     fn initial_saved_history_is_a_readonly_get_without_resume_or_cursor() {
-        let (request, mobile_archive) = page_request(|api| api.initial_history_page(Path::new("/saved/child")));
+        let (request, mobile_archive) =
+            page_request(|api| api.initial_history_page(Path::new("/saved/child")));
         assert!(!request.contains("limit="));
         assert!(request.starts_with("GET /history/page?"), "{request}");
         assert!(request.contains("session_dir="));
