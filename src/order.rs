@@ -18,6 +18,28 @@ pub(crate) fn saved_then_rest<'a, T: Copy, U>(
         rows.extend(known.filter_map(project));
         return rows;
     }
+    // Avoid a fresh catalog scan for every preference and every remaining
+    // ID. Tiny lists are cheaper to scan than to hash.
+    if known.size_hint().1.is_none_or(|n| n > 32) || saved.len() > 32 {
+        let mut first = std::collections::HashMap::with_capacity(known.size_hint().0);
+        for row in known.clone() {
+            first.entry(id(row)).or_insert((row, false));
+        }
+        let mut project = project;
+        let mut result = Vec::with_capacity(first.len());
+        for key in saved {
+            if let Some((row, seen)) = first.get_mut(key.as_str()) {
+                *seen = true;
+                result.extend(project(*row));
+            }
+        }
+        for row in known {
+            if let Some((_, false)) = first.remove(id(row)) {
+                result.extend(project(row));
+            }
+        }
+        return result;
+    }
     let mut rows: Vec<_> = saved
         .iter()
         .filter_map(|saved| known.clone().find(|row| id(*row) == saved))
@@ -75,7 +97,35 @@ pub(crate) fn shared_ends_by<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{move_before, shared_ends_by};
+    use super::{move_before, saved_then_rest, shared_ends_by};
+
+    #[test]
+    fn large_catalog_keeps_first_row_repeated_preferences_and_projection_order() {
+        let known: Vec<_> = (0..80).map(|i| (format!("id{}", i % 40), i)).collect();
+        let saved = ["id8", "missing", "id3", "id8"].map(String::from);
+        let mut visited = Vec::new();
+        let result = saved_then_rest(
+            &saved,
+            known.iter(),
+            |row| row.0.as_str(),
+            |row| {
+                visited.push(row.1);
+                (row.1 % 2 == 0).then_some(row.1)
+            },
+        );
+        let expected: Vec<_> = [8, 3, 8]
+            .into_iter()
+            .chain((0..40).filter(|i| ![3, 8].contains(i)))
+            .collect();
+        assert_eq!(visited, expected);
+        assert_eq!(
+            result,
+            expected
+                .into_iter()
+                .filter(|i| i % 2 == 0)
+                .collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn shared_ends_do_not_overlap_even_with_duplicate_keys() {

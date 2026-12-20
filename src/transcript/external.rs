@@ -313,8 +313,21 @@ impl Transcript {
     }
 
     pub(crate) fn external_prune(&mut self) {
-        let keys: std::collections::HashSet<_> = self.entries.iter().map(|row| row.key).collect();
-        self.external_ids.retain(|_, key| keys.contains(key));
+        // The live tail normally has consecutive keys. Only archived pages
+        // and gaps from removals need a membership table.
+        if let Some(first) = self.entries.first()
+            && self
+                .entries
+                .iter()
+                .enumerate()
+                .all(|(i, row)| row.key == first.key + i as u64)
+        {
+            let keys = first.key..=self.entries.last().unwrap().key;
+            self.external_ids.retain(|_, key| keys.contains(key));
+        } else {
+            let keys: HashSet<_> = self.entries.iter().map(|row| row.key).collect();
+            self.external_ids.retain(|_, key| keys.contains(key));
+        }
     }
 
     fn external_index(&self, turn: &str, item: &str) -> Option<usize> {
@@ -322,7 +335,8 @@ impl Transcript {
         let key = self
             .external_ids
             .get(&(Cow::Borrowed(turn), Cow::Borrowed(item)))?;
-        self.entries.iter().position(|row| row.key == *key)
+        // A Codex item owns a unique key. Deltas usually target the newest row.
+        self.entries.iter().rposition(|row| row.key == *key)
     }
 
     pub(crate) fn external_prepend(&mut self, items: Vec<Item>) -> Change {

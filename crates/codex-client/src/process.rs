@@ -158,6 +158,9 @@ impl State {
             self.pending.lock().unwrap().remove(&id);
             return Err(error);
         }
+        // The writer owns the serialized frame. Release large inputs (e.g.
+        // inline images) before waiting for the server to answer.
+        drop(params);
         match rx.recv_timeout(timeout) {
             Ok(reply) => reply.result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -218,10 +221,9 @@ impl State {
             return Err(Error::Protocol("expected JSON object".into()));
         };
         if let Some(method) = object.remove("method") {
-            let method = method
-                .as_str()
-                .ok_or_else(|| Error::Protocol("invalid method".into()))?
-                .to_owned();
+            let Value::String(method) = method else {
+                return Err(Error::Protocol("invalid method".into()));
+            };
             let params = object.remove("params").unwrap_or(Value::Null);
             let event = if let Some(id) = object.remove("id") {
                 if !id.is_string() && !id.is_i64() && !id.is_u64() {
@@ -330,12 +332,18 @@ fn read_frames(
                 Err(Error::Protocol("incomplete JSONL frame".into()))
             };
         }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let content = newline.unwrap_or(available.len());
+        // Scan with std's optimized delimiter search on a borrowed cursor.
+        // The real reader advances only after validation and dispatch.
+        let mut cursor = available;
+        let consumed = cursor
+            .skip_until(b'\n')
+            .expect("reading a slice cannot fail");
+        let complete = available[..consumed].ends_with(b"\n");
+        let content = consumed - usize::from(complete);
         if partial.len().saturating_add(content) > limit {
             return Err(Error::Protocol("incoming frame exceeds byte limit".into()));
         }
-        if newline.is_some() {
+        if complete {
             if partial.is_empty() {
                 receive(&available[..content])?;
             } else {
@@ -344,11 +352,10 @@ fn read_frames(
                 // Do not retain a large previous line while the peer is idle.
                 partial = Vec::new();
             }
-            reader.consume(content + 1);
         } else {
             partial.extend_from_slice(available);
-            reader.consume(content);
         }
+        reader.consume(consumed);
     }
 }
 
@@ -376,6 +383,30 @@ mod tests {
                 });
                 assert_eq!(result, expected);
                 assert_eq!(delivered, [b"1234".as_slice(), b""]);
+            }
+        }
+    }
+
+    #[test]
+    fn large_frames_at_buffer_boundaries_preserve_the_following_frame() {
+        let limit = 16 * 1024;
+        for length in [limit - 1, limit, limit + 1] {
+            let input = format!("{}\nnext\n", "x".repeat(length));
+            let mut reader = BufReader::with_capacity(8192, input.as_bytes());
+            let mut lengths = Vec::new();
+            let result = read_frames(&mut reader, limit, |line| {
+                lengths.push(line.len());
+                Ok(())
+            });
+            if length <= limit {
+                assert_eq!(result, Ok(()));
+                assert_eq!(lengths, [length, 4]);
+            } else {
+                assert_eq!(
+                    result,
+                    Err(Error::Protocol("incoming frame exceeds byte limit".into()))
+                );
+                assert!(lengths.is_empty());
             }
         }
     }

@@ -42,8 +42,7 @@ impl Transcript {
             .is_some();
         if !fits {
             // Preserve the shared row-key sequence without constructing rows just to evict them.
-            self.next_key
-                .fetch_add(messages.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            self.reserve_keys(messages.len());
             return None;
         }
         Some(self.prepend(messages))

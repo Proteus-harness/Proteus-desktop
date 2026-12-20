@@ -225,6 +225,7 @@ impl SessionMarks {
         });
         let mark_at = |index: usize| marks.as_ref().map_or(unmarked, |marks| marks[index]);
         let mut archived_count = 0;
+        let mut folded = String::new();
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Inclusion {
             Hidden,
@@ -236,7 +237,7 @@ impl SessionMarks {
             .enumerate()
             .map(|(index, summary)| {
                 let mark = mark_at(index);
-                let matches = !searching || title_holds(summary, mark, &search);
+                let matches = !searching || title_holds(summary, mark, &search, &mut folded);
                 archived_count += usize::from(matches && mark.archived);
                 if matches && (!mark.archived || view.archived || searching) {
                     Inclusion::Direct
@@ -295,12 +296,14 @@ impl SessionMarks {
         // links, writing only indices whose parent was already consumed.
         let mut next_sibling = parents;
         let mut children = vec![(0, 0, 0); next_sibling.len()];
+        // Only trees need to remember roots while linking children. For
+        // flat catalogs walk the visible indices directly in discovery order.
         let mut roots = Vec::new();
-        for i in 0..sessions.len() {
+        for i in 0..next_sibling.len() {
             if included[i] == Inclusion::Hidden {
                 continue;
             }
-            let parent = next_sibling.get(i).copied().flatten();
+            let parent = next_sibling[i];
             match parent.filter(|parent| included[*parent] != Inclusion::Hidden) {
                 Some(parent) => {
                     let (first, last, len) = &mut children[parent];
@@ -331,7 +334,13 @@ impl SessionMarks {
         // Keep the Vec in first-seen order: equal activity dates must stay stable.
         let mut project_indices = HashMap::new();
         let mut pending = Vec::new();
-        for root in roots {
+        let flat_len = if next_sibling.is_empty() {
+            sessions.len()
+        } else {
+            0
+        };
+        let flat = (0..flat_len).filter(|&i| included[i] != Inclusion::Hidden);
+        for root in roots.into_iter().chain(flat) {
             // Only unfinished ancestors need a stack. Build each row in sibling
             // order, using its completed children as the cursor until sorting.
             let mut row = make_row(root);
@@ -486,12 +495,25 @@ pub(crate) fn preview_title(summary: &ConversationSummary) -> &str {
         .unwrap_or(UNTITLED_SESSION)
 }
 
-fn title_holds(summary: &ConversationSummary, mark: &SessionMark, search: &str) -> bool {
-    mark.title
+fn title_holds(
+    summary: &ConversationSummary,
+    mark: &SessionMark,
+    search: &str,
+    folded: &mut String,
+) -> bool {
+    let title = mark
+        .title
         .as_deref()
-        .unwrap_or_else(|| preview_title(summary))
-        .to_lowercase()
-        .contains(search)
+        .unwrap_or_else(|| preview_title(summary));
+    // Reuse one buffer across ASCII titles. Unicode lowercasing can depend
+    // on neighboring characters (e.g. final sigma), so keep str semantics.
+    if !title.is_ascii() {
+        return title.to_lowercase().contains(search);
+    }
+    folded.clear();
+    folded.push_str(title);
+    folded.make_ascii_lowercase();
+    folded.contains(search)
 }
 
 /// Each node has at most one parent: a three-colour walk breaks one edge
@@ -847,6 +869,24 @@ mod tests {
         assert_eq!(listing.projects[0].path, Path::new("/b"));
         assert_eq!(listing.projects[1].path, Path::new("/a"));
         assert!(listing.projects[1].rows[0].children.is_empty());
+    }
+
+    #[test]
+    fn mixed_search_preserves_unicode_and_clears_longer_ascii_matches() {
+        let rows = [
+            changed("/a", "/w", None, Some("LONG TITLE")),
+            changed("/b", "/w", None, Some("a")),
+            changed("/c", "/w", None, Some("ΟΣ")),
+        ];
+        let marks = SessionMarks::default();
+        assert_eq!(
+            shown(&marks.arrange(&rows, &view(false, "TITLE"))),
+            [key("/a")]
+        );
+        assert_eq!(
+            shown(&marks.arrange(&rows, &view(false, "ος"))),
+            [key("/c")]
+        );
     }
 
     #[test]

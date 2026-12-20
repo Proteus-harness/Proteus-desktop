@@ -196,3 +196,35 @@ fn catalog_home_uses_the_explicit_setup_before_home_and_xdg_fallback() {
         Some("/xdg/Proteus-harness".into())
     );
 }
+
+#[test]
+fn folded_titles_use_relative_paths_for_ties_but_keep_exact_duplicate_flags() {
+    let fixture = Fixture::new();
+    for (path, title) in [
+        ("configs/b.json", "Ёж"),
+        ("a.json", "ёж"),
+        ("configs/c.json", "Ёж"),
+        ("z.json", "A"),
+    ] {
+        std::fs::write(
+            fixture.file(path),
+            serde_json::json!({"profile": {"title": title}}).to_string(),
+        )
+        .unwrap();
+    }
+    let catalog = discover(Some(fixture.0.clone()), None);
+    let rows: Vec<_> = catalog
+        .files
+        .iter()
+        .map(|file| (file.relative.as_str(), file.duplicate_name))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("z.json", false),
+            ("a.json", false),
+            ("configs/b.json", true),
+            ("configs/c.json", true)
+        ]
+    );
+}
