@@ -3,7 +3,7 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (the generating caption follows run state and yields to interactive requests).
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Instant};
 
 use gpui_kit::SharedString;
 use proteus_contracts::app_protocol::{AppExecutionState, AppQueuedUserMessage, AppRunStatus};
@@ -19,7 +19,7 @@ pub(super) struct Feedback {
     // The pending protocol only echoes counts. Share local image buffers
     // while their queue entries exist; never reconstruct a partial draft.
     pub queued_images: std::collections::HashMap<MessageId, Attachments>,
-    run: Option<String>,
+    run: Option<(String, Instant)>,
     phase: Phase,
 }
 
@@ -37,6 +37,7 @@ pub(super) struct PendingSend {
 enum Phase {
     #[default]
     Idle,
+    Connecting,
     Thinking,
     Writing,
     Tools,
@@ -197,15 +198,19 @@ impl Feedback {
             .active
             .as_ref()
             .filter(|run| run.status == AppRunStatus::Running);
-        let run = active.map(|run| run.run_id.clone());
-        if self.run != run {
-            self.phase = if run.is_some() {
-                Phase::Thinking
+        let id = active.map(|run| run.run_id.as_str());
+        if self.run.as_ref().map(|(id, _)| id.as_str()) != id {
+            self.phase = if id.is_some() {
+                Phase::Connecting
             } else {
                 Phase::Idle
             };
-            self.run = run;
+            self.run = id.map(|id| (id.to_owned(), Instant::now()));
         }
+    }
+
+    pub fn started_at(&self) -> Option<Instant> {
+        self.run.as_ref().map(|(_, start)| *start)
     }
 
     /// The caller filters child-thread events. Text and tool preparation are
@@ -215,7 +220,8 @@ impl Feedback {
         self.phase = match event {
             Event::TurnStarted { .. }
             | Event::ModelRequestPrepared { .. }
-            | Event::AssistantReasoningDelta { .. }
+            | Event::ToolFinished { .. } => Phase::Connecting,
+            Event::AssistantReasoningDelta { .. }
             | Event::AssistantReasoningTextDelta { .. }
             | Event::AssistantReasoningMessageCompleted { .. } => Phase::Thinking,
             Event::AssistantTextDelta { .. } | Event::AssistantMessageCompleted { .. } => {
@@ -224,7 +230,6 @@ impl Feedback {
             Event::ToolCallRequested { .. }
             | Event::ToolCallResolved { .. }
             | Event::AssistantToolArgsDelta { .. } => Phase::Tools,
-            Event::ToolFinished { .. } => Phase::Thinking,
             Event::TurnFinished { .. } | Event::Error { .. } => Phase::Idle,
             _ => before,
         };
@@ -242,6 +247,10 @@ impl Feedback {
             .as_ref()
             .is_some_and(|run| run.status == AppRunStatus::Running)
             && self.phase != Phase::Idle
+    }
+
+    pub fn connecting(&self) -> bool {
+        self.phase == Phase::Connecting
     }
 
     pub fn preparing_tools(&self) -> bool {

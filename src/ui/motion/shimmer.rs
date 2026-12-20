@@ -14,6 +14,18 @@ pub(in crate::ui) struct Shimmer {
 }
 
 impl Shimmer {
+    pub(in crate::ui) fn phase(window: &mut Window, cx: &mut App) -> Option<f32> {
+        (super::moves(cx) && !cx.reduce_motion()).then(|| {
+            super::ticker::next_tick(window, cx);
+            super::ticker::phase(SWEEP)
+        })
+    }
+
+    pub(in crate::ui) fn strength(position: f32, phase: f32) -> f32 {
+        let center = phase * 1.4 - 0.2;
+        (1. - (position - center).abs() / 0.2).max(0.)
+    }
+
     pub(in crate::ui) fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
@@ -44,11 +56,11 @@ impl Shimmer {
 /// use_keyed_state observes child changes and would invalidate the parent too.
 impl Render for Shimmer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let moving = self.animated && !self.hovered && super::moves(cx) && !cx.reduce_motion();
-        let phase = moving.then(|| {
-            super::ticker::next_tick(window, cx);
-            super::ticker::phase(SWEEP)
-        });
+        let phase = if self.animated && !self.hovered {
+            Self::phase(window, cx)
+        } else {
+            None
+        };
         let theme = cx.theme();
         let base = if self.hovered {
             theme.foreground
@@ -100,11 +112,9 @@ fn caption_runs(
     };
 
     let count = text.chars().count() as f32;
-    let center = phase * 1.4 - 0.2;
     let mut runs: Vec<TextRun> = Vec::new();
     for (index, ch) in text.chars().enumerate() {
-        let distance = (index as f32 / count - center).abs();
-        let opacity = (1. - distance / 0.2).max(0.);
+        let opacity = Shimmer::strength(index as f32 / count, phase);
         let color = base.blend(highlight.opacity(opacity));
         // GPUI merges equal adjacent styles during shaping. Do it before
         // building the runs, so the unlit text does not clone a font per char.

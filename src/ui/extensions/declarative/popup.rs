@@ -4,7 +4,6 @@ use super::SurfaceKind;
 use super::badge::{DeclarativeBadge, local_view};
 use crate::preferences::BadgePlace;
 use crate::ui::{motion, prefs};
-use gpui_kit::base::Placement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -61,13 +60,7 @@ impl DeclarativeBadge {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let placement = if place.is_composer() {
-            Placement::Top
-        } else if place.is_rail() {
-            Placement::Right
-        } else {
-            Placement::Bottom
-        };
+        let placement = super::super::badge::popup_side(place);
         // A changed badge label may resize its anchor while the popup is open.
         // Keep the opening center relative to the same left edge.
         let mut anchor = self.bounds.get();

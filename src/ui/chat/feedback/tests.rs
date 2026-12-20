@@ -199,6 +199,27 @@ fn activity_survives_text_and_yields_to_tools_questions_cancel_and_settlement() 
 }
 
 #[test]
+fn clock_belongs_to_the_run_not_to_a_request_or_activity_caption() {
+    let mut feedback = Feedback::default();
+    let first = running("one");
+    feedback.execution(&first);
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(8);
+    feedback.run.as_mut().unwrap().1 = start;
+    feedback.runtime(&Event::ModelRequestPrepared {
+        model: ModelRef::new("test", "one"),
+    });
+    feedback.runtime(&Event::AssistantReasoningDelta {
+        text: "pause".into(),
+    });
+    feedback.snapshot(&first, || true, |_| false);
+    assert_eq!(feedback.started_at(), Some(start));
+    feedback.execution(&running("two"));
+    assert!(feedback.started_at().unwrap() > start);
+    feedback.execution(&AppExecutionState::default());
+    assert_eq!(feedback.started_at(), None);
+}
+
+#[test]
 fn runtime_error_does_not_reappear_on_an_unchanged_execution_update() {
     let mut feedback = Feedback::default();
     let execution = running("one");

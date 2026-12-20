@@ -288,8 +288,8 @@ python3 scripts/test_operations_upgrade.py \
   RSS/PSS и CPU на 5 000 и 50 000 сообщений. Для сравнения есть [памятка по ОЗУ](https://github.com/Proteus-harness/Proteus-core/blob/main/docs/development/memory.md)
   и пустое окно `cargo run --release --example gpui_floor` с необязательным `-- --assets`.
 - [Прокрутка чата](examples/chat_scrolling/README.md) и
-  [терминал работающей команды](examples/performance/agent-terminal/README.md)
-  проверяются в нативном окне. Для ползунка с разными высотами строк есть два запуска.
+  [HTTP API работающей команды](examples/performance/agent-terminal/README.md)
+  проверяются отдельно. Для ползунка с разными высотами строк есть два запуска в нативном окне.
 
 ```sh
 cargo run --locked --release --example history_scrollbar -- \

@@ -22,17 +22,12 @@ pub(in crate::ui) struct SessionPulse;
 impl Render for SessionPulse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::ui::motion;
-        let amount = if motion::moves(cx) && !cx.reduce_motion() {
-            motion::ticker::next_tick(window, cx);
-            let t = motion::ticker::phase(std::time::Duration::from_millis(1700));
-            0.65 - 0.35 * (std::f32::consts::TAU * t).cos()
-        } else {
-            1.
-        };
-        let color = cx
-            .theme()
-            .foreground
-            .blend(cx.theme().success.opacity(amount));
+        let amount = motion::Shimmer::phase(window, cx)
+            .map_or(1., |phase| motion::Shimmer::strength(0.5, phase));
+        let theme = cx.theme();
+        let color = theme
+            .muted_foreground
+            .blend(theme.foreground.opacity(amount));
         Icon::new(Lucide::MessagesSquare)
             .with_size(gpui_kit::component::Size::Medium)
             .tone(IconTone::Custom(color))

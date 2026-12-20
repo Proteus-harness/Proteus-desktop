@@ -123,22 +123,13 @@ pub(super) fn render_chain_header(
     open: bool,
     connected: bool,
     activity: Option<AnyElement>,
-    terminal: bool,
+    elapsed: Option<Entity<super::tool_row::ElapsedView>>,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.chat_secondary_foreground;
     let summary = summary::summarize(entries);
     let status = summary.status;
-    let shortcut = (terminal && !open)
-        .then(|| {
-            entries
-                .iter()
-                .rev()
-                .filter_map(|row| row.tool.as_deref())
-                .find_map(|tool| tool.terminal.clone())
-        })
-        .flatten();
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
         .font_family(cx.theme().font_family.clone())
@@ -156,15 +147,25 @@ pub(super) fn render_chain_header(
                 .truncate()
                 .child(summary.label()),
         )
-        .when_some(shortcut, |row, terminal| {
-            row.child(super::tool_row::terminal_button(head, terminal, cx))
+        .when_some(elapsed, |row, clock| {
+            row.child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "chat-run-seconds".into())
+                    .child(clock),
+            )
         })
-        .child(div().flex_none().child(chevron(
-            ElementId::NamedInteger("tool-chain-chevron".into(), head),
-            open,
-            muted,
-            cx,
-        )))
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "chat-tool-chain-chevron".into())
+                .child(chevron(
+                    ElementId::NamedInteger("tool-chain-chevron".into(), head),
+                    open,
+                    muted,
+                    cx,
+                )),
+        )
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_chain(head, cx)))
         .into_any_element()
 }

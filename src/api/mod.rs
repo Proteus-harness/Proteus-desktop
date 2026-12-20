@@ -27,7 +27,6 @@ use serde_json::Value;
 
 mod operations;
 mod proxy;
-mod terminals;
 mod transport;
 
 #[cfg(test)]

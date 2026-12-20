@@ -360,7 +360,9 @@ impl Session {
         Some(Activity {
             text: tool.map_or_else(
                 || {
-                    if self.feedback.preparing_tools() {
+                    if self.external.is_none() && self.feedback.connecting() {
+                        "Соединение…"
+                    } else if self.feedback.preparing_tools() {
                         "Подготавливаю инструменты"
                     } else {
                         "Думаю"

@@ -23,7 +23,7 @@ impl Render for GroupedRows {
             stamp::last_visible,
         );
         let mut render =
-            crate::ui::chat::thread::thread_renderer(self.chat.clone(), Instant::now(), None);
+            crate::ui::chat::thread::thread_renderer(self.chat.clone(), Instant::now(), None, None);
         list(bar.list.clone(), move |ix, window, cx| {
             let row = if ix == range.rows {
                 div().h(px(0.)).into_any_element()

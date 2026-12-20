@@ -1,4 +1,4 @@
-//! Shared cell geometry, colors, runs and cursor for local and agent terminals.
+//! Cell geometry, colors, runs and cursor for the terminal.
 use crate::terminal::{Grid, Run, Screen};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,8 +21,7 @@ pub(in crate::ui) fn cell_size(font: &Font, size: Pixels, window: &Window) -> Si
     }
 }
 
-/// Both terminals measure the same padded cell area. The owner decides
-/// when to schedule its resize, and whether a display is already present.
+/// Measure the padded cell area for the next resize.
 pub(in crate::ui) fn viewport(
     area: Rc<Cell<Option<Size<Pixels>>>>,
     cell: Size<Pixels>,

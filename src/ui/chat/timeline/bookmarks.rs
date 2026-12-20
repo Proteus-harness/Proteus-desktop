@@ -169,6 +169,7 @@ pub(super) fn bookmark_button(
     chat: &WeakEntity<Chat>,
     row: usize,
     ordinal: usize,
+    preview: Option<&super::preview::Preview>,
     cx: &App,
 ) -> Option<AnyElement> {
     use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
@@ -176,10 +177,17 @@ pub(super) fn bookmark_button(
     let key = chat.upgrade()?.read(cx).session.key.clone();
     let add = !has_bookmark(&key, row, cx);
     let target = chat.clone();
+    let preview = preview.cloned();
+    let revision = chat
+        .upgrade()?
+        .read(cx)
+        .history
+        .turn_cursor()
+        .map(|c| c.revision.clone());
     Some(
         kit::button(ElementId::NamedInteger("turn-bookmark".into(), row as u64))
             .quiet(cx)
-            .xsmall()
+            .small()
             .icon(if add {
                 gpui_kit::assets::IconName::Bookmark
             } else {
@@ -196,7 +204,9 @@ pub(super) fn bookmark_button(
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 let _ = target.update(cx, |chat, cx| {
-                    set_bookmarked(chat, &key, row, ordinal, add, cx)
+                    if chat.history.turn_cursor().map(|c| &c.revision) == revision.as_ref() {
+                        set_bookmarked(chat, &key, row, ordinal, add, preview.as_ref(), cx)
+                    }
                 });
             })
             .into_any_element(),
@@ -223,7 +233,7 @@ pub(super) fn marker_bookmark_item(
             .icon(Icon::new(icon))
             .on_click(move |_, _, cx| {
                 let _ = chat.update(cx, |chat, cx| {
-                    set_bookmarked(chat, &key, row, ordinal, add, cx)
+                    set_bookmarked(chat, &key, row, ordinal, add, None, cx)
                 });
             }),
     )
@@ -235,6 +245,7 @@ fn set_bookmarked(
     row: usize,
     ordinal: usize,
     add: bool,
+    preview: Option<&super::preview::Preview>,
     cx: &mut Context<Chat>,
 ) {
     // A retained menu describes an action, not a toggle on later preferences.
@@ -249,13 +260,20 @@ fn set_bookmarked(
         )
         .map(|(_, entry)| entry);
         TurnBookmark {
-            message_id: entry.and_then(|entry| entry.message_id),
+            message_id: entry
+                .and_then(|entry| entry.message_id)
+                .or_else(|| preview.and_then(|p| p.id)),
             revision: chat
                 .history
                 .turn_cursor()
                 .map(|cursor| cursor.revision.clone()),
             title: entry.map_or_else(
-                || format!("Сообщение пользователя {}", ordinal + 1),
+                || {
+                    preview.filter(|p| !p.prompt.is_empty()).map_or_else(
+                        || format!("Сообщение пользователя {}", ordinal + 1),
+                        |p| format::peek_block(&p.prompt, 1, 104),
+                    )
+                },
                 |entry| format::peek_block(&entry.text, 1, 104),
             ),
         }

@@ -17,6 +17,17 @@ use crate::ui::kit::Pressable as _;
 use crate::ui::tip::Tip as _;
 use crate::ui::{drag, prefs};
 
+pub(super) fn popup_side(place: BadgePlace) -> gpui_kit::base::Placement {
+    use gpui_kit::base::Placement;
+    if place.is_composer() {
+        Placement::Top
+    } else if place.is_rail() {
+        Placement::Right
+    } else {
+        Placement::Bottom
+    }
+}
+
 /// What a widget shows; drawn again for its drag preview.
 pub(super) type Face = Rc<dyn Fn() -> AnyElement>;
 
@@ -153,6 +164,7 @@ pub(super) fn pressable_badge(
             })
         })
         .right_click_menu(move |menu, _, cx| badge_menu(menu, id, &menu_host, cx))
+        .widget_panel(popup_side(place))
         .trigger_style(StyleRefinement::default().flex_none())
 }
 

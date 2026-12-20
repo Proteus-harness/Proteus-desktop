@@ -152,6 +152,7 @@ impl Styled for ContextMenu {
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let settings_selector = self.settings_selector;
+        let contextual = matches!(&self.trigger, Trigger::Element(_));
         let inset = menu_inset(cx);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| MenuState::default());
         let mut root = div().id(self.id.clone()).relative();
@@ -290,6 +291,8 @@ impl RenderOnce for ContextMenu {
             frame
                 .widget_panel(placement)
                 .border_color(super::kit::settings_selector_border(cx))
+        } else if contextual {
+            frame.fade()
         } else if self.floating {
             frame.floating()
         } else {

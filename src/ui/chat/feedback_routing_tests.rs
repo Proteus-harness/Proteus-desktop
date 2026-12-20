@@ -163,6 +163,14 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
         error: None,
     });
     session.feedback.execution(&session.execution);
+    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    session.feedback.runtime(&Event::ModelRequestPrepared {
+        model: ModelRef::new("test", "test"),
+    });
+    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    session.feedback.runtime(&Event::AssistantReasoningDelta {
+        text: "summary".into(),
+    });
     assert_eq!(session.activity().unwrap().text, "Думаю");
     session.feedback.runtime(&Event::AssistantMessageCompleted {
         message_id: Uuid::from_u128(30),
@@ -207,7 +215,7 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
     session
         .transcript
         .reset(vec![tool("read_file", "done"), tool("shell", "done")]);
-    assert_eq!(session.activity().unwrap().text, "Думаю");
+    assert_eq!(session.activity().unwrap().text, "Соединение…");
     assert!(session.can_submit(), "a running Core accepts queued drafts");
     session.execution.active.as_mut().unwrap().status = AppRunStatus::CancelRequested;
     session.feedback.execution(&session.execution);

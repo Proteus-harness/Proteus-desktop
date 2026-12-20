@@ -111,13 +111,9 @@ pub(super) fn turn_end(
     Some(footer)
 }
 
-pub(super) fn time_text(time: Option<i64>, include_today_date: bool) -> Option<String> {
+pub(super) fn time_text(time: Option<i64>) -> Option<String> {
     let time = Local.timestamp_millis_opt(time?).single()?;
-    Some(if include_today_date {
-        time.format("%H:%M %d.%m.%Y").to_string()
-    } else {
-        short(time, Local::now())
-    })
+    Some(short(time, Local::now()))
 }
 
 fn short(time: DateTime<Local>, now: DateTime<Local>) -> String {

@@ -24,9 +24,10 @@ use crate::transcript::{Entry, Role};
 use crate::ui::{context::RightClickMenu as _, format, motion, panels::hover_card, prefs};
 
 mod bookmarks;
+mod preview;
 use bookmarks::{bookmark_menu, marker_bookmark_item, next_bookmark_request};
 
-const MARK_HEIGHT: f32 = 9.;
+const MARK_HEIGHT: f32 = 8.;
 const TOP_INSET: f32 = 16.;
 const MAX_MARKS: usize = 64;
 
@@ -43,6 +44,7 @@ pub(super) struct Timeline {
     rendered_active: RefCell<Range<usize>>,
     hovered: Option<usize>,
     held_center: Option<usize>,
+    wheel_remainder: f32,
     session: Option<ChatKey>,
     bookmark_request: u64,
     indexed: usize,
@@ -122,6 +124,7 @@ impl Timeline {
             rendered_active: RefCell::new(0..0),
             hovered: None,
             held_center: None,
+            wheel_remainder: 0.,
             session: None,
             bookmark_request: 0,
             indexed: 0,
@@ -238,6 +241,7 @@ impl Timeline {
             self.session = Some(chat.session.key.clone());
             self.hovered = None;
             self.held_center = None;
+            self.wheel_remainder = 0.;
         }
         self.height = height;
         *self.active.get_mut() = active_in_viewport(self.marks(), scroller, range).unwrap_or(0..0);
@@ -459,11 +463,37 @@ impl Render for Timeline {
             .size_full()
             .on_hover(cx.listener(|this, entered: &bool, _, cx| {
                 let held = entered.then(|| active_center(&this.active.borrow()));
-                if this.held_center != held {
+                if this.held_center.is_some() != held.is_some() {
+                    this.wheel_remainder = 0.;
                     this.held_center = held;
                     if !entered {
                         this.hovered = None;
                     }
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                let total = this.marks().len();
+                let slots = this.strokes.bounds.len();
+                if total <= slots || delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+                    return;
+                }
+                cx.stop_propagation();
+                this.wheel_remainder -= prefs::unscaled(delta.y, window) / MARK_HEIGHT;
+                let steps = this.wheel_remainder.trunc() as isize;
+                this.wheel_remainder -= steps as f32;
+                let start = this
+                    .strokes
+                    .first
+                    .saturating_add_signed(steps)
+                    .min(total - slots);
+                if start != this.strokes.first {
+                    this.held_center = Some(start + slots / 2);
+                    this.hovered = this.hovered_turn().map(|old| {
+                        this.marks()
+                            .at(start + old.saturating_sub(this.strokes.first).min(slots - 1))
+                    });
                     cx.notify();
                 }
             }))
@@ -474,6 +504,7 @@ impl Render for Timeline {
                     &self.chat,
                     row,
                     turn,
+                    (turn + 1 < marks.len()).then(|| marks.at(turn + 1)),
                     (strokes.bounds.clone(), turn - strokes.first),
                     {
                         let target = stroke_width(hovered.map(|h| h.abs_diff(turn)));
@@ -615,6 +646,7 @@ fn marker(
     chat: &WeakEntity<Chat>,
     row: usize,
     ordinal: usize,
+    next: Option<usize>,
     stroke: (Rc<[Cell<Bounds<Pixels>>]>, usize),
     width: f32,
     bookmarked: bool,
@@ -686,7 +718,7 @@ fn marker(
         .flex_none()
         .h(prefs::scaled(MARK_HEIGHT))
         .content(move |_, window, cx| {
-            let card = preview(&preview_chat, row, ordinal, window, cx);
+            let card = preview::card(&preview_chat, row, ordinal, next, window, cx);
             div()
                 .id("turn-preview")
                 .child(motion::rise_in(card, "turn-enter", cx))
@@ -717,51 +749,6 @@ fn loaded_user_row(
     let local = row.checked_sub(range.map_or(0, |range| range.start))?;
     let entry = entries.get(local)?;
     (entry.role == Role::User).then_some((local, entry))
-}
-
-fn turn_preview(
-    entries: &[Entry],
-    row: usize,
-    range: Option<HistoryRange>,
-) -> Option<(String, Option<String>)> {
-    let (local, user) = loaded_user_row(entries, row, range)?;
-    let prompt = format::peek_block(&user.text, 2, 112);
-    let reply = entries[local + 1..]
-        .iter()
-        .take_while(|entry| entry.role != Role::User)
-        .filter(|entry| entry.role == Role::Assistant)
-        .find_map(|entry| {
-            let text = format::peek_block(&entry.text, 3, 224);
-            (!text.is_empty()).then_some(text)
-        });
-    Some((prompt, reply))
-}
-
-fn preview(
-    chat: &WeakEntity<Chat>,
-    row: usize,
-    ordinal: usize,
-    window: &Window,
-    cx: &App,
-) -> Stateful<Div> {
-    let content = chat
-        .read_with(cx, |chat, _| {
-            turn_preview(
-                chat.display_transcript().entries(),
-                row,
-                document_range(chat),
-            )
-        })
-        .ok()
-        .flatten();
-    let (prompt, reply) = content.unwrap_or_default();
-    let title = if prompt.is_empty() {
-        format!("Сообщение пользователя {}", ordinal + 1)
-    } else {
-        prompt
-    };
-    let action = bookmarks::bookmark_button(chat, row, ordinal, cx);
-    hover_card::surface(title, action, reply, window, cx)
 }
 
 #[cfg(test)]
@@ -930,6 +917,28 @@ mod tests {
         visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
         tick(visual);
         assert!(!displayed(visual).contains(&target));
+        visual.simulate_mouse_move(hit, None, Default::default());
+        tick(visual);
+        let first = visual.update(|_, cx| timeline.read(cx).strokes.first);
+        let before = visual.update(|_, cx| scroller.read(cx).timeline_rows());
+        visual.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: hit,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(56.))),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        tick(visual);
+        visual.update(|_, cx| {
+            assert!(timeline.read(cx).strokes.first < first);
+            assert_eq!(scroller.read(cx).timeline_rows(), before);
+        });
+        visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
+        tick(visual);
         visual.simulate_mouse_move(hit, None, Default::default());
         tick(visual);
         visual.simulate_click(hit, Default::default());

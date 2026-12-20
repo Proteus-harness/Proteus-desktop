@@ -50,7 +50,7 @@ impl RenderOnce for CommandElapsed {
 }
 
 pub(in crate::ui::chat) struct ElapsedView {
-    thinking: bool,
+    run: bool,
     timestamp: Option<i64>,
     observed: Instant,
     initial_age: Duration,
@@ -58,15 +58,16 @@ pub(in crate::ui::chat) struct ElapsedView {
 }
 
 impl ElapsedView {
-    pub(in crate::ui::chat) fn thinking() -> Self {
+    pub(in crate::ui::chat) fn run(started: Instant) -> Self {
         Self {
-            thinking: true,
+            run: true,
+            observed: started,
             ..Self::new(None)
         }
     }
     fn new(timestamp: Option<i64>) -> Self {
         Self {
-            thinking: false,
+            run: false,
             timestamp,
             observed: Instant::now(),
             initial_age: known_age(timestamp, chrono::Utc::now().timestamp_millis()),
@@ -82,7 +83,7 @@ impl ElapsedView {
         if self.refresh.is_some() {
             return;
         }
-        let next = if self.thinking {
+        let next = if self.run {
             Duration::from_secs(rendered.as_secs() + 1)
         } else {
             next_update(rendered)
@@ -103,16 +104,16 @@ impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let age = self.age();
         let view = cx.weak_entity();
-        let show = self.thinking || age >= SHOW_AFTER;
+        let show = self.run || age >= SHOW_AFTER;
         div()
             .relative()
             .min_w_0()
             .when(show, |label| {
                 label
-                    .pl_2()
+                    .when(!self.run, |label| label.pl_2())
                     .text_sm()
                     .text_color(cx.theme().chat_secondary_foreground)
-                    .child(faded(if self.thinking {
+                    .child(faded(if self.run {
                         format!("{} с", age.as_secs())
                     } else {
                         format!("Команда выполняется {} с", age.as_secs())

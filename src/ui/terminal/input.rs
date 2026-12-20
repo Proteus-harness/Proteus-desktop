@@ -1,4 +1,4 @@
-//! Input routing shared by the local terminal and the tool terminal viewer.
+//! Input routing for the local terminal.
 
 use crate::terminal::Key;
 use gpui_kit::*;

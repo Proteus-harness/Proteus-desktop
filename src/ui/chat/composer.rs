@@ -377,6 +377,7 @@ pub(super) fn queued_bubble(
         "В очереди"
     };
     let actions = h_flex()
+        .h_5()
         .gap_1()
         .items_center()
         .text_xs()
@@ -435,6 +436,7 @@ pub(super) fn queued_bubble(
         );
     v_flex()
         .id(SharedString::from(format!("queue-{id}")))
+        .pt_4()
         .w_full()
         .items_end()
         .gap_0p5()

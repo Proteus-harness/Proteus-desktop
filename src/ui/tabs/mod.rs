@@ -111,9 +111,6 @@ impl Workspace {
     ) -> Option<SurfaceView> {
         let document = match DocumentTarget::resolve(id, cx)? {
             DocumentTarget::Operations => return Some(self.ensure_operations_document(window, cx)),
-            DocumentTarget::AgentTerminal(target) => {
-                return self.ensure_agent_terminal(target, cx);
-            }
             DocumentTarget::SavedSubagent(target) => {
                 return self.ensure_subagent_document(id, target, window, cx);
             }
@@ -132,7 +129,9 @@ impl Workspace {
             None => host,
         };
         let view = extensions::build_document(host, document.argument.to_owned(), window, cx);
-        self.space_views.documents.insert(id.to_string(), view.clone());
+        self.space_views
+            .documents
+            .insert(id.to_string(), view.clone());
         Some(view)
     }
 

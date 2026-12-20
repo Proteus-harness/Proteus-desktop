@@ -2,11 +2,10 @@
 
 use gpui_kit::App;
 
-use crate::ui::{chat, extensions, operations, terminal};
+use crate::ui::{chat, extensions, operations};
 
 pub(super) enum Target<'a> {
     Operations,
-    AgentTerminal(terminal::Address<'a>),
     SavedSubagent(chat::readonly::Target),
     Extension(extensions::Document<'a>),
 }
@@ -15,9 +14,6 @@ impl<'a> Target<'a> {
     pub(super) fn resolve(id: &'a str, cx: &App) -> Option<Self> {
         if id == operations::TAB {
             return Some(Self::Operations);
-        }
-        if let Some(target) = terminal::Address::parse(id) {
-            return Some(Self::AgentTerminal(target));
         }
         if let Some(target) = chat::readonly::Target::parse(id) {
             return Some(Self::SavedSubagent(target));

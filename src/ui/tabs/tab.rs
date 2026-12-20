@@ -114,11 +114,6 @@ impl Workspace {
                 title: "Задачи".into(),
                 tooltip: None,
             },
-            Some(DocumentTarget::AgentTerminal(target)) => TabLabel {
-                icon: Icon::new(Lucide::Terminal),
-                title: target.into_title().into(),
-                tooltip: Some("Терминал команды агента".into()),
-            },
             Some(DocumentTarget::SavedSubagent(target)) => {
                 // A reused path is not the same saved child.
                 let title = self
@@ -145,7 +140,8 @@ impl Workspace {
             Some(DocumentTarget::Extension(document)) => TabLabel {
                 icon: Icon::new(IconName::File),
                 title: self
-                    .space_views.titles
+                    .space_views
+                    .titles
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| document.title()),

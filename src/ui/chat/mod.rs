@@ -220,7 +220,7 @@ pub(super) struct Chat {
     transcript_entered_at: Option<std::time::Instant>,
     /// A separate view owns animation ticks so they never repaint the thread.
     thinking_caption: Entity<super::motion::Shimmer>,
-    thinking_elapsed: Option<Entity<tool_row::ElapsedView>>,
+    run_elapsed: Option<(std::time::Instant, Entity<tool_row::ElapsedView>)>,
     attachments: Attachments,
     attachments_loading: bool,
     /// A delayed picker/read must not land in a newer composer draft.
@@ -510,7 +510,7 @@ impl Chat {
             send_button,
             transcript_entered_at: None,
             thinking_caption: cx.new(|_| super::motion::Shimmer::new("Думаю")),
-            thinking_elapsed: None,
+            run_elapsed: None,
             attachments: Attachments::default(),
             attachments_loading: false,
             attachment_generation: 0,

@@ -1,5 +1,5 @@
 //! Turn identity is owned by Codex. Old completions never settle a newer run.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 
 #[derive(Default, PartialEq)]
 enum Stop {
@@ -13,6 +13,7 @@ enum Stop {
 pub(in crate::ui::chat) struct RunState {
     turn: Option<String>,
     starting: bool,
+    pub started_at: Option<Instant>,
     stop: Stop,
     pub waiting: bool,
     finished: VecDeque<String>,
@@ -40,6 +41,7 @@ impl RunState {
             return false;
         }
         self.starting = true;
+        self.started_at = Some(Instant::now());
         true
     }
     pub fn started(&mut self, id: String) {
@@ -48,6 +50,7 @@ impl RunState {
             return;
         }
         self.starting = false;
+        self.started_at.get_or_insert_with(Instant::now);
         self.turn = Some(id);
     }
     pub fn request_cancel(&mut self) {
@@ -92,12 +95,12 @@ impl RunState {
     }
     pub fn failed_send(&mut self) {
         if self.starting {
-            self.starting = false;
-            self.stop = Stop::Idle;
+            self.clear_turn();
         }
     }
     pub fn clear_turn(&mut self) {
         self.turn = None;
+        self.started_at = None;
         self.starting = false;
         self.stop = Stop::Idle;
         self.waiting = false;
@@ -111,10 +114,13 @@ mod tests {
         let mut state = RunState::default();
         assert!(state.begin());
         assert!(!state.begin());
+        let start = state.started_at.unwrap();
         state.started("opaque:A".into());
+        assert_eq!(state.started_at, Some(start));
         assert!(state.completed("opaque:A"));
         state.started("opaque:A".into());
         assert!(!state.running());
+        assert!(state.started_at.is_none());
         state.begin();
         state.started("opaque:B".into());
         assert!(!state.completed("opaque:A"));

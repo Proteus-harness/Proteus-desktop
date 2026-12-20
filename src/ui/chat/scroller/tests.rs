@@ -99,8 +99,11 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
                 "the request budget is exhausted"
             );
 
-            state.startup_fill = StartupFill::Waiting;
             state.start_tail_fill(true, cx);
+            assert!(
+                matches!(state.startup_fill, StartupFill::Measure(_)),
+                "a replacement live baseline can lose earlier pages"
+            );
         });
     });
     draw(cx, 600.);
@@ -117,7 +120,29 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
             state.finish_tail_fill(false, true, cx);
             assert_eq!(state.history_edges, (false, false));
 
-            state.startup_fill = StartupFill::Waiting;
+            state.start_tail_fill(true, cx);
+            assert!(
+                matches!(state.startup_fill, StartupFill::Done),
+                "a new snapshot must not override a reader"
+            );
+            state.set_archived(true, cx);
+            state.start_tail_fill(true, cx);
+            assert!(matches!(state.startup_fill, StartupFill::Done));
+            state.set_archived(false, cx);
+            state.scrollbar.set_range(
+                Some(HistoryRange {
+                    start: 20,
+                    rows: state.row_count(),
+                    total: 20 + state.row_count(),
+                }),
+                false,
+            );
+            state.scroll_to_end(cx);
+            assert!(matches!(state.startup_fill, StartupFill::Measure(_)));
+            state.toggled(3..4, true, cx);
+            state.start_tail_fill(true, cx);
+            assert!(matches!(state.startup_fill, StartupFill::Done));
+            state.scroll_to_end(cx);
             state.start_tail_fill(true, cx);
         });
     });

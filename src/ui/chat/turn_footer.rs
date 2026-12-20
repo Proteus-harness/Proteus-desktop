@@ -24,9 +24,13 @@ fn footer_row(always: bool, cx: &App) -> Div {
 }
 
 pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<AnyElement> {
-    let time = stamp::time_text(entry.time, true);
+    let view = prefs::visual(cx).view;
+    let time = view
+        .turn_time
+        .then(|| stamp::time_text(entry.time))
+        .flatten();
     (copyable || time.is_some()).then(|| {
-        footer_row(false, cx)
+        footer_row(view.turn_info_always, cx)
             .self_end()
             .when(copyable, |row| {
                 row.child(
@@ -48,10 +52,7 @@ fn turn_label(end: &stamp::TurnEnd, view: ViewPreferences) -> (String, bool) {
     use crate::preferences::TurnField;
     let metrics = end.metrics.as_deref();
     crate::turn_caption::Caption {
-        time: view
-            .turn_time
-            .then(|| stamp::time_text(end.time, false))
-            .flatten(),
+        time: view.turn_time.then(|| stamp::time_text(end.time)).flatten(),
         tps: end.tps(),
         input: metrics.and_then(|m| m.input_tokens),
         cached: metrics.and_then(|m| m.cached_input_tokens),
@@ -122,10 +123,7 @@ impl Chat {
                     .on_click(cx.listener(move |chat, _, _, cx| {
                         chat.copy_turn(key, end_key, cx);
                     }));
-                let slot = div().flex_none().when(view.turn_info_always, |button| {
-                    button.invisible().group_hover(GROUP, |style| style.visible())
-                });
-                row.child(slot.child(copy))
+                row.child(div().flex_none().child(copy))
             })
             .when(!label.is_empty(), |row| {
                 let caption = fade::caption(ElementId::NamedInteger("turn-info".into(), key), label)
@@ -262,7 +260,7 @@ mod tests {
         end.time = Some(1_700_000_000_000);
         assert_eq!(
             turn_label(&end, view).0,
-            stamp::time_text(end.time, false).unwrap()
+            stamp::time_text(end.time).unwrap()
         );
         view.turn_time = false;
         assert_eq!(turn_label(&end, view), (String::new(), false));

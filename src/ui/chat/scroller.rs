@@ -694,17 +694,25 @@ impl ChatScroller {
     }
 
     pub(super) fn start_tail_fill(&mut self, can_fill: bool, cx: &mut Context<Self>) {
-        // The initial saved preview does not consume this budget. An
-        // authoritative baseline invalidates any page already in flight.
-        self.startup_fill = match self.startup_fill {
-            StartupFill::Waiting if can_fill => StartupFill::Measure(STARTUP_FILL_PAGES),
-            StartupFill::Measure(left) if can_fill => StartupFill::Measure(left),
-            _ => StartupFill::Done,
-        };
-        if matches!(self.startup_fill, StartupFill::Measure(_)) {
-            self.list.scroll_to_end();
-            self.changed(cx);
+        // A fresh baseline invalidates an in-flight page. It can also evict
+        // earlier pages that filled a viewport of folded calls. Re-measure
+        // after every such replacement, never while a reader owns the anchor.
+        let initial = self.startup_fill == StartupFill::Waiting;
+        let eligible = (initial || self.following)
+            && !self.archived
+            && !self.list.is_scrollbar_dragging()
+            && self.middle.origin().is_none()
+            && self.hold.is_none()
+            && self.tail.height() <= SETTLED;
+        if !can_fill || !eligible {
+            self.startup_fill = StartupFill::Done;
+            return;
         }
+        self.startup_fill = StartupFill::Measure(STARTUP_FILL_PAGES);
+        if initial {
+            self.list.scroll_to_end();
+        }
+        self.changed(cx);
     }
 
     fn startup_tail_underfilled(&self) -> bool {
@@ -876,7 +884,13 @@ impl ChatScroller {
 
     /// Bring the latest row into view; follows again when autoscroll is on.
     pub(super) fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        self.startup_fill = StartupFill::Done;
+        // Returning from an archive can expose a shorter live page than
+        // the one we left. Don't wait for a new SSE baseline to fill it.
+        self.startup_fill = if !self.archived && self.scrollbar.document_start() > 0 {
+            StartupFill::Measure(STARTUP_FILL_PAGES)
+        } else {
+            StartupFill::Done
+        };
         self.stop_middle(cx);
         if self.scrollbar.cancel_target() {
             cx.emit(HistorySeekCanceled);

@@ -58,14 +58,21 @@ impl Render for Chat {
         let activity_head = activity_chain.and_then(|(key, open)| {
             (!open && self.history.at_live_tail(&self.session.transcript)).then_some(key)
         });
-        let thinking = activity
+        // The stopwatch belongs to the root execution, not to the caption
+        // (which moves below an open chain and can disappear while writing).
+        let started = self
+            .session
+            .external
             .as_ref()
-            .is_some_and(|a| a.tool_call_id.is_none() && a.text == "Думаю");
-        if thinking {
-            self.thinking_elapsed
-                .get_or_insert_with(|| cx.new(|_| super::tool_row::ElapsedView::thinking()));
-        } else {
-            self.thinking_elapsed = None;
+            .map_or_else(|| self.session.feedback.started_at(), |run| run.started_at);
+        let clock_head = activity_chain.map(|(key, _)| key).zip(started);
+        if self.run_elapsed.as_ref().map(|(start, _)| *start) != started {
+            self.run_elapsed = None;
+        }
+        if let Some((_, start)) = clock_head {
+            self.run_elapsed.get_or_insert_with(|| {
+                (start, cx.new(|_| super::tool_row::ElapsedView::run(start)))
+            });
         }
         let caption_changed = activity.as_ref().is_some_and(|activity| {
             self.thinking_caption.update(cx, |caption, cx| {
@@ -111,10 +118,12 @@ impl Render for Chat {
         );
         let thread = self.thread_view.read(cx);
         let previous_head = thread.activity_head;
+        let previous_clock = thread.clock_head;
         if thread.row_context != row_context
             || thread.footer != footer_state
             || thread.indent_activity != indent_activity
             || previous_head != activity_head
+            || previous_clock != clock_head
             || caption_changed
             || thread.running != running
         {
@@ -127,11 +136,19 @@ impl Render for Chat {
                 // still contain the previous caption width and paint.
                 self.remeasure_row(key, cx);
             }
+            if previous_clock != clock_head {
+                for (key, _) in previous_clock.into_iter().chain(clock_head) {
+                    if Some(key) != activity_head && Some(key) != previous_head {
+                        self.remeasure_row(key, cx);
+                    }
+                }
+            }
             self.thread_view.update(cx, |thread, cx| {
                 thread.row_context = row_context;
                 thread.footer = footer_state;
                 thread.indent_activity = indent_activity;
                 thread.activity_head = activity_head;
+                thread.clock_head = clock_head;
                 thread.running = running;
                 cx.notify();
             });
@@ -273,6 +290,7 @@ pub(super) struct ChatListView {
     footer: FooterState,
     indent_activity: bool,
     activity_head: Option<u64>,
+    clock_head: Option<(u64, Instant)>,
     running: bool,
     copy_source: gpui_kit::base::VirtualListCopySource,
     _scroll: Subscription,
@@ -321,6 +339,7 @@ impl ChatListView {
             footer: FooterState::default(),
             indent_activity: false,
             activity_head: None,
+            clock_head: None,
             running: false,
             copy_source,
             _scroll: scroll,
@@ -334,8 +353,12 @@ impl Render for ChatListView {
             return Empty.into_any_element();
         };
         motion::drive_owned(window, cx);
-        let renderer =
-            super::thread::thread_renderer(chat.clone(), Instant::now(), self.activity_head);
+        let renderer = super::thread::thread_renderer(
+            chat.clone(),
+            Instant::now(),
+            self.activity_head,
+            self.clock_head,
+        );
         let thinking = self.footer.thinking;
         let indent_activity = self.indent_activity;
         ChatList::new("thread", self.scroller.clone(), renderer)
@@ -359,7 +382,6 @@ impl Chat {
         h_flex()
             .min_w_0()
             .child(self.thinking_caption.clone())
-            .children(self.thinking_elapsed.clone())
             .into_any_element()
     }
 
@@ -393,7 +415,6 @@ impl Chat {
                 v_flex()
                     .w_full()
                     .max_w(prefs::chat_width(cx))
-                    .gap_2()
                     .when(thinking, |footer| {
                         footer.child(
                             h_flex()
@@ -413,6 +434,8 @@ impl Chat {
                     .children(receipt.map(|send| {
                         v_flex()
                             .id(SharedString::from(format!("sending-{}", send.id)))
+                            .pt_4()
+                            .pb_5()
                             .w_full()
                             .items_end()
                             .gap_0p5()
@@ -641,6 +664,14 @@ mod tests {
         draw(visual);
         let header = visual.debug_bounds("chat-tool-chain-header").unwrap();
         let caption = visual.debug_bounds("chat-status-caption").unwrap();
+        let check_clock = |visual: &mut VisualTestContext| {
+            let count = visual.debug_bounds("chat-tool-chain-count").unwrap();
+            let elapsed = visual.debug_bounds("chat-run-seconds").unwrap();
+            let arrow = visual.debug_bounds("chat-tool-chain-chevron").unwrap();
+            assert!(elapsed.size.width > px(0.));
+            assert!(count.right() <= elapsed.left() && elapsed.right() <= arrow.left());
+        };
+        check_clock(visual);
         assert!(header.contains(&caption.center()));
         assert!(
             caption.right() < header.right(),
@@ -674,6 +705,7 @@ mod tests {
         visual.simulate_click(header.center(), Default::default());
         draw(visual);
         let open_header = visual.debug_bounds("chat-tool-chain-header").unwrap();
+        check_clock(visual);
         let tail = visual.debug_bounds("chat-activity-tail").unwrap();
         assert_eq!(open_header.size.height, header.size.height);
         assert!(tail.top() >= open_header.bottom());
@@ -700,6 +732,7 @@ mod tests {
         visual.update(|_, cx| prefs::update_settings(cx, |prefs| prefs.view.compact_tools = false));
         draw(visual);
         assert!(visual.debug_bounds("chat-tool-chain-header").is_none());
+        assert!(visual.debug_bounds("chat-run-seconds").is_none());
         assert_eq!(
             visual
                 .debug_bounds("chat-activity-tail")

@@ -1,13 +1,11 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (bounded tool previews and output disclosure).
-use crate::ui::kit::ButtonLabel as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{RoundedFrameCover, SelectableText};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
-use proteus_contracts::contracts::ToolTerminalRef;
 use serde_json::Value;
 use std::{collections::HashSet, fmt, sync::Arc};
 
@@ -17,7 +15,7 @@ use crate::tool_display::{self, ArgumentValue, PlanStep, StepStatus};
 use crate::transcript::tool_args;
 use crate::ui::fade::faded;
 use crate::ui::format;
-use crate::ui::kit::{self, Frame as _, Hint as _, Pressable as _};
+use crate::ui::kit::{self, Frame as _, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
 
 mod elapsed;
@@ -122,22 +120,6 @@ pub(super) fn is_running(status: &str) -> bool {
     matches!(status, "running" | "approved")
 }
 
-pub(super) fn terminal_button(
-    key: u64,
-    terminal: ToolTerminalRef,
-    cx: &Context<Chat>,
-) -> impl IntoElement + use<> {
-    kit::button(row_id("tool-terminal", key))
-        .quiet(cx)
-        .xsmall()
-        .icon(Lucide::Terminal)
-        .hint("Открыть терминал", cx)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.open_tool_terminal(terminal.clone(), window, cx);
-        }))
-}
-
 pub(super) fn render_tool(
     chat: &Chat,
     entry: &crate::transcript::Entry,
@@ -214,12 +196,6 @@ pub(super) fn render_tool(
                         .text_color(muted)
                         .child(format!("Вызовов: {count}"))
                 }),
-        )
-        .when_some(
-            chat.supports_core()
-                .then(|| tool.terminal.clone())
-                .flatten(),
-            |header, terminal| header.child(terminal_button(key, terminal, cx)),
         )
         .child(chevron(row_id("tool-chevron", key), expanded, muted, cx))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_expanded(key, cx)));
@@ -391,9 +367,6 @@ impl Chat {
         part.source(tool)
     }
 }
-
-#[cfg(test)]
-mod terminal_tests;
 
 /// The end of a cut block melts into its background.
 fn bottom_fade(background: Hsla) -> Div {
@@ -628,68 +601,5 @@ mod status_tests {
             assert_eq!(status.visible(false), status);
             assert_eq!(status.visible(true), status);
         }
-    }
-}
-
-impl Chat {
-    pub(in crate::ui) fn open_tool_terminal(
-        &self,
-        terminal: ToolTerminalRef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.supports_core() {
-            return;
-        }
-        let Some(api) = &self.api else {
-            return;
-        };
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let connection = api.connection_id();
-        let session = self.session.dir().to_path_buf();
-        let tab = crate::tabs::chat(&session);
-        let (navigation, owner) = {
-            let workspace = workspace.read(cx);
-            let owner = self.readonly_target().map_or_else(
-                || {
-                    workspace
-                        .spaces
-                        .owner_of_chat(&tab)
-                        .unwrap_or(&tab)
-                        .to_owned()
-                },
-                |target| target.owner.clone(),
-            );
-            (workspace.navigation_generation, owner)
-        };
-        let source = cx.entity_id();
-        let workspace = workspace.downgrade();
-        let window = window.window_handle();
-        // A pane change may hide this Chat and update it to release activity
-        // views. Wait until the tool-button listener's Chat lease has ended.
-        cx.defer(move |cx| {
-            window
-                .update(cx, |_, window, cx| {
-                    workspace
-                        .update(cx, |workspace, cx| {
-                            if workspace.navigation_generation != navigation
-                                || workspace
-                                    .api()
-                                    .is_none_or(|api| api.connection_id() != connection)
-                                || workspace
-                                    .chats
-                                    .get(&tab)
-                                    .is_none_or(|chat| chat.view.entity_id() != source)
-                            {
-                                return;
-                            }
-                            workspace.open_agent_terminal(owner, session, terminal, window, cx);
-                        })
-                        .ok();
-                })
-                .ok();
-        });
     }
 }

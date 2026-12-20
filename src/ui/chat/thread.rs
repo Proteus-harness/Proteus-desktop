@@ -74,6 +74,7 @@ pub(super) fn thread_renderer(
     chat: Entity<Chat>,
     frame_at: Instant,
     activity_head: Option<u64>,
+    clock_head: Option<(u64, Instant)>,
 ) -> impl FnMut(usize, &mut Window, &mut App) -> AnyElement {
     // The list element owns this closure for one layout's stable transcript.
     let mut pass = RenderPass::default();
@@ -84,7 +85,15 @@ pub(super) fn thread_renderer(
         // Row rendering may fill per-row presentation caches. Treat it like
         // Chat::render so rendering one row does not invalidate its siblings.
         chat.render_part(cx, |chat, cx| {
-            chat.render_row(index, &mut pass, frame_at, activity_head, window, cx)
+            chat.render_row(
+                index,
+                &mut pass,
+                frame_at,
+                activity_head,
+                clock_head,
+                window,
+                cx,
+            )
         })
     }
 }
@@ -204,6 +213,7 @@ impl Chat {
         pass: &mut RenderPass,
         frame_at: Instant,
         activity_head: Option<u64>,
+        clock_head: Option<(u64, Instant)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -327,7 +337,9 @@ impl Chat {
                     chain.open,
                     self.session.connected,
                     (activity_head == Some(entry.key)).then(|| self.activity_caption()),
-                    self.supports_core(),
+                    self.run_elapsed.as_ref().and_then(|(start, view)| {
+                        (clock_head == Some((entry.key, *start))).then(|| view.clone())
+                    }),
                     cx,
                 );
                 let members = if let Some(reveal) = &chain.moving {
@@ -612,16 +624,25 @@ fn render_assistant(entry: &Entry, reply: super::replies::Part, cx: &App) -> Any
         .into_any_element()
 }
 
-fn render_note(entry: &Entry, cx: &App) -> AnyElement {
+fn render_note(entry: &Entry, cx: &mut Context<Chat>) -> AnyElement {
+    let raw = entry.text.clone();
     div()
         .id(row_id("note", entry.key))
+        .debug_selector(|| "chat-note".into())
         .self_start()
         .max_w_full()
         .text_xs()
         .text_color(cx.theme().chat_secondary_foreground)
         .hover(|style| style.text_color(cx.theme().foreground))
         .min_w_0()
-        .child(faded(format::clip(entry.display_text(), 200)))
+        .whitespace_normal()
+        .cursor_pointer()
+        .child(SharedString::from(entry.display_text().to_owned()))
+        .on_click(cx.listener(move |chat, _, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(raw.to_string()));
+            chat.show_notice("Скопировано", cx);
+        }))
         .into_any_element()
 }
 

@@ -33,6 +33,7 @@ pub(in crate::ui) fn surface(
         .whitespace_normal()
         .child(
             h_flex()
+                .items_start()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(title.into()))
                 .children(action),
