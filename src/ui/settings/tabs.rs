@@ -82,6 +82,7 @@ impl SettingsView {
 
     pub(super) fn sync_tabs(&mut self) {
         let (provider, index) = match &self.page {
+            PageId::Catalog => (None, self.catalogs.tab_index()),
             PageId::Extensions => (None, 0),
             PageId::Extension(id) => {
                 let tabs = &mut self.tabs.extensions;
@@ -117,10 +118,6 @@ impl SettingsView {
             self.tabs.strip.scroll_to_item(index);
             self.tabs.shown = Some(target);
         }
-    }
-
-    pub(in crate::ui::settings) fn scroll_to_tab(&self, index: usize) {
-        self.tabs.strip.scroll_to_item(index);
     }
 
     pub(super) fn tab_strip(&self, cx: &App) -> Stateful<Div> {

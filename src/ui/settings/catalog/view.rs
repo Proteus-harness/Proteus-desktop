@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use super::super::{
     SettingsView,
+    frame::{page_column, page_gutter},
     widgets::{Tone, chip, hashed_id, operation_status, package_heading, package_icon},
 };
 use super::details::DETAILS_WIDTH;
@@ -25,6 +26,21 @@ use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::motion;
 use crate::ui::prefs;
+
+const TAB_ICONS_MIN_WIDTH: f32 = 640.;
+const SPLIT_MIN_WIDTH: f32 = 960.;
+
+/// The viewport spans the pane. Only the header, cards and overview share
+/// the settings width, leaving the scrollbar in the outer gutter.
+pub(super) fn catalog_column(cx: &App, content: impl IntoElement) -> Div {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .items_center()
+        .px(page_gutter())
+        .child(page_column(cx).child(content))
+}
 
 impl SettingsView {
     pub(in crate::ui::settings) fn catalog_page(
@@ -64,14 +80,15 @@ impl SettingsView {
         let installed = &prefs::current(cx).catalogs.installed;
         let browsing = self.catalog_browsing();
         let target = details.filter(|_| phase > 0.).map(|pane| pane.key.as_ref());
-        // Details may refer to a hidden item. Count all updates even when
-        // the filter or the overview does not show them.
+        // Keep closing details alive, but count only updates reachable
+        // in the active tab, source and search.
         let mut empty = true;
         let mut updates = 0;
         let mut selected = None;
         let items = self.iter_catalog_items(installed, None).inspect(|item| {
             empty = false;
-            updates += usize::from(item.status == Status::Update);
+            updates +=
+                usize::from(item.status == Status::Update && self.matches_catalog_query(item));
             if selected.is_none()
                 && target.is_some_and(|(source, id)| item.key() == (source, id.as_str()))
             {
@@ -89,18 +106,16 @@ impl SettingsView {
         let width = self.catalogs.width.clone();
         // Until the first layout the page is taken for wide.
         let measured = if width.get() > 0. { width.get() } else { 1200. };
-        let full = measured < 960.;
+        let compact = measured < TAB_ICONS_MIN_WIDTH;
+        let full = measured < SPLIT_MIN_WIDTH;
+        let showing_details = selected.is_some();
+        let owner = cx.entity_id();
         let extent = if motion::moves(cx) {
             phase
         } else if phase > 0. {
             1.
         } else {
             0.
-        };
-        let list_width = if selected.is_some() && !full {
-            measured - DETAILS_WIDTH * extent
-        } else {
-            measured
         };
         let body = if sources.is_empty() {
             self.catalog_empty(
@@ -117,7 +132,7 @@ impl SettingsView {
                 cx,
             )
         } else if !browsing && !empty {
-            self.catalog_overview(overview, updates, selected.is_some(), list_width, cx)
+            self.catalog_overview(overview, updates, selected.is_some(), cx)
         } else if shown == 0 {
             self.catalog_empty(
                 if empty {
@@ -139,7 +154,7 @@ impl SettingsView {
             div()
                 .id("catalog-list")
                 .relative()
-                .pt_3()
+                .pt_2()
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -153,7 +168,9 @@ impl SettingsView {
                             this.filter_catalog_items(this.iter_catalog_items(installed, None))
                                 .skip(range.start)
                                 .take(range.len())
-                                .map(|item| this.catalog_row(&item, narrow, profile, cx))
+                                .map(|item| {
+                                    catalog_column(cx, this.catalog_row(&item, narrow, profile, cx))
+                                })
                                 .collect::<Vec<_>>()
                         }),
                     )
@@ -205,10 +222,13 @@ impl SettingsView {
                     (format!("Скачиваю: {}", names.join(", ")).into(), false)
                 })
             });
+        let header = v_flex()
+            .child(self.catalog_header(sources.len(), cx))
+            .child(self.catalog_toolbar(updates, cx));
         let page = v_flex()
             .size_full()
-            .child(self.catalog_header(sources.len(), cx))
-            .child(self.catalog_toolbar(cx))
+            .child(self.catalog_tabs(compact, cx))
+            .child(catalog_column(cx, header))
             .child(
                 self.catalog_list_keys(h_flex())
                     .flex_1()
@@ -246,43 +266,35 @@ impl SettingsView {
                             })
                             .child(content)
                     }))
-                    .on_prepaint(move |bounds, window, _| {
+                    .on_prepaint(move |bounds, window, cx| {
                         let next = prefs::unscaled(bounds.size.width, window);
-                        if (width.get() - next).abs() > 1. {
-                            width.set(next);
-                            window.refresh();
+                        width.set(next);
+                        // Cards use the shared responsive column. Only the tab
+                        // breakpoint and the open details pane need another pass.
+                        if compact != (next < TAB_ICONS_MIN_WIDTH)
+                            || (showing_details
+                                && (full != (next < SPLIT_MIN_WIDTH)
+                                    || (full && (measured - next).abs() > 1.)))
+                        {
+                            cx.notify(owner);
                         }
                     }),
             )
-            .child(operation_status(
-                "catalog-operation-status",
-                status,
-                self.catalogs.operation.is_some() || !loading.is_empty(),
-                cx,
-            ));
-        use super::super::frame::{page_column, page_gutter};
-        self.catalog_page_keys(
-            v_flex()
-                .size_full()
-                .child(self.catalog_tabs(updates, cx))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .items_center()
-                        .px(page_gutter())
-                        .child(page_column(cx).h_full().min_h_0().child(page)),
-                ),
-            cx,
-        )
-        .into_any_element()
+            .when_some(status, |page, status| {
+                page.child(operation_status(
+                    "catalog-operation-status",
+                    Some(status),
+                    self.catalogs.operation.is_some() || !loading.is_empty(),
+                    cx,
+                ))
+            });
+        self.catalog_page_keys(page, cx).into_any_element()
     }
 
     pub(super) fn catalog_row(
         &self,
         item: &Item,
-        _narrow: bool,
+        narrow: bool,
         profile: Option<&'static str>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -307,7 +319,7 @@ impl SettingsView {
             })
             .into_iter()
             .chain(
-                (!_narrow && self.catalogs.scope.is_none()).then_some(item.catalog.title.as_str()),
+                (!narrow && self.catalogs.scope.is_none()).then_some(item.catalog.title.as_str()),
             )
         {
             if !facts.iter().any(|known| known == fact) {
@@ -338,7 +350,7 @@ impl SettingsView {
             .w_full()
             .min_w_0()
             .px_4()
-            .py_2p5()
+            .py_2()
             .gap_3()
             .items_center()
             .surface_frame(cx)
@@ -371,11 +383,11 @@ impl SettingsView {
                 }
             }));
         // The inset is outside the card, so its whole visible surface remains
-        // clickable and neighbouring entries have a real eight-pixel gap.
+        // clickable with a gap between neighbouring entries.
         div()
             .w_full()
             .min_w_0()
-            .pb_2()
+            .pb_1p5()
             .child(card)
             .into_any_element()
     }

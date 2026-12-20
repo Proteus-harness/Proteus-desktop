@@ -88,7 +88,7 @@ fn kind_presentation(kind: Kind) -> (Lucide, &'static str) {
         Kind::ClientExtension => (Lucide::Blocks, "Расширения"),
         Kind::AgentPlugin => (Lucide::Puzzle, "Пакеты"),
         Kind::Skill => (Lucide::Sparkles, "Навыки"),
-        Kind::McpServer => (Lucide::Server, "MCP-серверы"),
+        Kind::McpServer => (Lucide::Server, "MCP"),
     }
 }
 
@@ -211,27 +211,27 @@ impl SettingsView {
                     Status::Installed | Status::NewerInstalled | Status::Update | Status::Broken
                 ),
                 Show::Updates => item.status == Status::Update,
-            }) && self
-                .catalogs
-                .kind
-                .is_none_or(|kind| item.entry.kind == kind)
-                && self.catalogs.scope.as_ref().is_none_or(|scope| {
-                    *item.source == scope.source
-                        && scope
-                            .category
-                            .as_ref()
-                            .is_none_or(|category| item.entry.category == *category)
-                })
-                && item.matches(self.catalogs.query.trim())
+            }) && self.matches_catalog_query(item)
         })
+    }
+
+    pub(super) fn matches_catalog_query(&self, item: &Item) -> bool {
+        self.catalogs
+            .kind
+            .is_none_or(|kind| item.entry.kind == kind)
+            && self.catalogs.scope.as_ref().is_none_or(|scope| {
+                *item.source == scope.source
+                    && scope
+                        .category
+                        .as_ref()
+                        .is_none_or(|category| item.entry.category == *category)
+            })
+            && item.matches(self.catalogs.query.trim())
     }
 
     /// The overview stands in for the list until something narrows it.
     pub(super) fn catalog_browsing(&self) -> bool {
-        self.catalogs.show != Show::Overview
-            || self.catalogs.kind.is_some()
-            || self.catalogs.scope.is_some()
-            || !self.catalogs.query.trim().is_empty()
+        self.catalogs.active_filter() != Show::Overview
     }
 }
 
@@ -396,7 +396,6 @@ pub(super) struct Overview<'a> {
     pub updates: Vec<Item<'a>>,
     pub installed: Vec<Item<'a>>,
     pub installed_count: usize,
-    pub kinds: [usize; KINDS.len()],
 }
 
 impl<'a> Overview<'a> {
@@ -407,9 +406,6 @@ impl<'a> Overview<'a> {
                 item.status,
                 Status::Installed | Status::NewerInstalled | Status::Broken
             ));
-            if let Some(index) = KINDS.iter().position(|kind| *kind == item.entry.kind) {
-                page.kinds[index] += 1;
-            }
         }));
         page
     }
