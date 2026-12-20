@@ -1,7 +1,5 @@
 //! Pages of select-one slots: implementation choice and its parameters.
 
-use std::path::Path;
-
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -14,7 +12,6 @@ use crate::settings::catalog::{
     CONTEXT_PROVIDER_SLOT, CONTEXT_SLOT, POLICY_SLOT, SESSION_STORAGE_SLOT, editable_field,
     editable_params, exports, find_slot, permission_description, selected_module,
 };
-use crate::ui::kit::{self, ButtonLabel as _};
 
 pub(super) const POLICY_RULES: &str = "policy-tool-rules";
 
@@ -81,29 +78,12 @@ impl SettingsView {
             Some("conversation") => "Conversation",
             Some(id) => id,
         };
-        let file = snapshot
-            .config_path
-            .clone()
-            .or_else(|| snapshot.target_path.clone());
-        let action = file.map(|path| {
-            kit::button("storage-profile")
-                .faded_label("Файл профиля")
-                .quiet(cx)
-                .xsmall()
-                .on_click(move |_, _, cx| {
-                    let file = path
-                        .split_once("#agent=")
-                        .map_or(path.as_str(), |(file, _)| file);
-                    cx.open_with_system(Path::new(file))
-                })
-                .into_any_element()
-        });
         let row = item_row(
             h_flex()
                 .gap_2()
                 .child("Хранилище профиля")
                 .child(mono(title, cx)),
-            action,
+            None,
         )
         .into_any_element();
         let row = match selected {

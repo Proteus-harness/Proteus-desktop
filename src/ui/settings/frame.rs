@@ -16,7 +16,7 @@ use crate::ui::extensions::SettingsSurface;
 use crate::ui::fade::{caption, faded};
 use crate::ui::floor::floor;
 use crate::ui::kit;
-use crate::ui::kit::Hint as _;
+use crate::ui::kit::{Hint as _, Pressable as _};
 use crate::ui::motion::{Spinner, late_in, switch_in};
 use crate::ui::prefs;
 
@@ -338,8 +338,29 @@ impl SettingsView {
         } else {
             ("Изменений нет".to_string(), theme.muted_foreground)
         };
-        let target = snapshot.and_then(|snapshot| snapshot.target_path.as_deref());
+        let target = snapshot
+            .and_then(|s| s.target_path.as_deref().or(s.config_path.as_deref()))
+            .map(|path| path.split_once("#agent=").map_or(path, |(file, _)| file))
+            .filter(|path| !path.is_empty());
         let profile = profile_label(target, snapshot.is_some_and(|snapshot| snapshot.writable));
+        let profile = if let Some(path) = target {
+            let file = std::path::PathBuf::from(path);
+            let foreground = theme.foreground;
+            h_flex()
+                .id("settings-open-profile")
+                .min_w_0()
+                .gap_1()
+                .aria_label(format!("Открыть {profile}"))
+                .pressable(cx)
+                .cursor_pointer()
+                .hover(move |link| link.text_color(foreground))
+                .child(caption("settings-profile", profile).description(Some(path)))
+                .child(Icon::new(IconName::ExternalLink).xsmall().flex_none())
+                .on_click(move |_, _, cx| cx.open_with_system(&file))
+                .into_any_element()
+        } else {
+            div().child(profile).into_any_element()
+        };
         let actions = h_flex()
             .flex_none()
             .flex_wrap()
@@ -412,11 +433,11 @@ impl SettingsView {
                             .child(div().min_w_0().child(faded(status))),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(caption("settings-profile", profile).description(target)),
+                            .child(profile),
                     ),
             )
             .child(actions)
@@ -428,7 +449,7 @@ fn profile_label(target: Option<&str>, writable: bool) -> String {
         .and_then(|path| std::path::Path::new(path).file_name())
         .and_then(|name| name.to_str())
     else {
-        return "Файл профиля недоступен".into();
+        return "Профиль недоступен".into();
     };
     if writable {
         format!("Профиль · {name}")

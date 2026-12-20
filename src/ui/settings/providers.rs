@@ -183,13 +183,18 @@ impl SettingsView {
                 .gap_y_1()
                 .child(title)
                 .children(self.provider_auth_action(id, cx))
-                .when(form.compact && !json, |line| {
-                    line.child(self.preset_menu(id, cx))
-                });
+                .when(!form.compact || json, |line| {
+                    line.children(self.mode_switch(MODEL_SLOT, id, cx))
+                })
+                .child(self.provider_menu(id, cx));
             let mut rows = vec![header.into_any_element()];
             if json {
-                // Explicit JSON mode has its own search anchor and return button.
-                rows.push(self.params_nested(MODEL_SLOT, id, cx));
+                rows.push(
+                    div()
+                        .pb_3()
+                        .child(self.params_body(MODEL_SLOT, id, true, cx))
+                        .into_any_element(),
+                );
             } else {
                 rows.extend(form.primary().map(|field| {
                     self.render_field(&FieldPath::new(MODEL_SLOT, id, &field.key), field, cx)
@@ -256,7 +261,7 @@ impl SettingsView {
             cx,
         );
         let content = self.reveal(&key, cx, || {
-            let mut rows = vec![self.provider_tools(id, cx)];
+            let mut rows = Vec::new();
             if raw {
                 rows.push(self.params_body(MODEL_SLOT, id, true, cx));
             } else {
@@ -285,7 +290,7 @@ impl SettingsView {
         nested_group(header, content, cx)
     }
 
-    fn preset_menu(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+    fn provider_menu(&self, id: &str, cx: &Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         let provider = id.to_owned();
         let revision = self.profile_revision;
@@ -304,11 +309,6 @@ impl SettingsView {
                 let settings = owner.read(cx);
                 if settings.profile_revision != revision {
                     return menu;
-                }
-                if let Some(path) = settings.snapshot().and_then(|s| s.target_path.clone()) {
-                    menu = menu.item(PopupMenuItem::new("Открыть файл профиля").on_click(
-                        move |_, _, cx| cx.open_with_system(std::path::Path::new(&path)),
-                    ));
                 }
                 let mut users = settings.provider_models(&provider);
                 let first = users.next();
@@ -342,40 +342,6 @@ impl SettingsView {
             },
         )
         .into_any_element()
-    }
-
-    fn provider_tools(&self, id: &str, cx: &Context<Self>) -> AnyElement {
-        let usage = self.provider_usage(
-            id,
-            "Используется в моделях ",
-            ". Выберите для них другое подключение.",
-        );
-        let blocked = self.profile_blocked();
-        let used = usage.is_some();
-        let hint = usage.unwrap_or_else(|| {
-            blocked
-                .unwrap_or("Удалить подключение из профиля")
-                .to_owned()
-        });
-        let owned = id.to_owned();
-        let remove = kit::button(hashed_id("provider-remove", &id))
-            .faded_label("Удалить")
-            .settings_control(cx)
-            .xsmall()
-            .disabled(used || !self.catalog_idle() || blocked.is_some())
-            .hint(&hint, cx)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.confirm_provider_removal(&owned, window, cx);
-            }));
-        h_flex()
-            .px_4()
-            .py_2()
-            .flex_wrap()
-            .justify_between()
-            .gap_2()
-            .children(self.mode_switch(MODEL_SLOT, id, cx))
-            .child(remove)
-            .into_any_element()
     }
 }
 
