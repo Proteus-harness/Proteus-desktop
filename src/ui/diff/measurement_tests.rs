@@ -284,3 +284,59 @@ fn large_diff_paints_plain_then_matches_synchronous_colors_and_drops_stale_work(
         }
     });
 }
+
+#[::core::prelude::v1::test]
+fn wide_diff_measurement_handles_replacement_and_matches_the_window_shaper() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    cx.update(|window, cx| prefs::initialize_visual_window(window, cx));
+    let patch = |width| {
+        format!(
+            "*** Begin Patch\n*** Add File: demo.rs\n{}+\tкириллица{}\n*** End Patch\n",
+            "+x\n".repeat(513),
+            "字".repeat(width)
+        )
+    };
+    let view = cx.update(|window, cx| {
+        cx.new(|cx| {
+            let mut view = DiffView::embedded(&patch(90), Vec::new(), cx);
+            assert!(!view.measure_widths(Font::default(), px(12.), window, cx));
+            view.set_patch(&patch(18), &[], cx);
+            assert!(!view.measure_widths(Font::default(), px(14.), window, cx));
+            view
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let font = Font::default();
+            let size = px(14.);
+            let expected = view.files[0]
+                .lines
+                .iter()
+                .map(|line| {
+                    let text: SharedString = syntax::expand_tabs(&line.text).into();
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        color: cx.theme().foreground.into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window
+                        .text_system()
+                        .shape_line(text, size, &[run], None)
+                        .width()
+                })
+                .fold(px(0.), |a, b| a.max(b));
+            assert_eq!(view.measured.get(0), expected);
+            assert!(!view.measure_widths(font, size, window, cx));
+        })
+    });
+}

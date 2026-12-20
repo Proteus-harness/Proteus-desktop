@@ -471,34 +471,7 @@ impl Render for DiffView {
             ..Font::default()
         };
         let font_size = prefs::scaled(12.).to_pixels(window.rem_size());
-        if self
-            .measured
-            .measure(&font, font_size, &self.files, |file| {
-                let run = |len| TextRun {
-                    len,
-                    font: font.clone(),
-                    color: cx.theme().foreground.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                file.lines
-                    .iter()
-                    .map(|line| {
-                        let mut text = syntax::expand_tabs(&line.text);
-                        if line.no_newline {
-                            text.to_mut().push_str("  Нет перевода строки");
-                        }
-                        let text: SharedString = text.into();
-                        let run = run(text.len());
-                        window
-                            .text_system()
-                            .shape_line(text, font_size, &[run], None)
-                            .width()
-                    })
-                    .fold(px(0.), |a, b| a.max(b))
-            })
-        {
+        if self.measure_widths(font, font_size, window, cx) {
             self.resized(cx);
         }
         let view = cx.weak_entity();
