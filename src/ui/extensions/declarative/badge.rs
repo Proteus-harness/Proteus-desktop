@@ -11,7 +11,7 @@ use gpui_kit::*;
 use super::super::badge::{BadgeAppearance, Details, Press, pressable_badge, resting_badge};
 use super::view::{DeclarativeView, Snapshot};
 use super::{Host, SurfaceKind, installed, runtime};
-use crate::declarative::presentation::{Face, RingDisplay};
+use crate::declarative::presentation::Face;
 use crate::declarative::widget::Tone;
 use crate::preferences::BadgePlace;
 use crate::ui::kit::MetricText as _;
@@ -310,7 +310,8 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             let text: SharedString = metric::count(*value).into();
             Rc::new(move || {
                 div()
-                    .compact_metric()
+                    .when(place.is_rail(), |label| label.compact_metric())
+                    .when(!place.is_rail(), |label| label.font_medium())
                     .whitespace_nowrap()
                     .child(text.clone())
                     .into_any_element()
@@ -322,16 +323,15 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             display,
         } => {
             let (percent, display) = (*percent, *display);
-            let color = if display == RingDisplay::Number {
-                if place.is_composer() && *tone == Tone::Muted {
-                    cx.theme().foreground
-                } else {
-                    super::tone::tone_color(*tone, cx)
-                }
+            let text_color = if place.is_composer() && *tone == Tone::Muted {
+                cx.theme().foreground
             } else {
-                crate::ui::theme::glyph_color(super::tone::icon_tone(*tone), cx.theme())
+                super::tone::tone_color(*tone, cx)
             };
-            Rc::new(move || metric::face(id.clone(), title.clone(), percent, color, display))
+            let ring_color =
+                crate::ui::theme::glyph_color(super::tone::icon_tone(*tone), cx.theme());
+            let layout = metric::Layout::new(display, place.is_rail());
+            Rc::new(move || layout.face(id.clone(), title.clone(), percent, ring_color, text_color))
         }
     }
 }

@@ -1,6 +1,6 @@
 // Адаптировано из Zed: crates/extensions_ui/src/components/extension_card.rs (shared heading/action grid).
 //! Start screen of the catalog: updates and installed entries first, then
-//! the types and the sources with their categories to narrow the list by.
+//! the sources and their categories. Type selection lives on the tab strip.
 //! The whole list only opens once a search, a filter or a scope asks for it.
 
 use crate::ui::kit::ButtonLabel as _;
@@ -15,7 +15,8 @@ use super::super::{
     SettingsView,
     widgets::{hashed_id, package_heading},
 };
-use super::items::{Item, KINDS, OVERVIEW_ROWS, Overview, kind_filter, kind_icon};
+use super::items::{Item, OVERVIEW_ROWS, Overview};
+use super::view::catalog_column;
 use super::{Scope, Show};
 use crate::catalog::{Source, schema::Catalog};
 use crate::ui::fade::faded;
@@ -29,7 +30,6 @@ impl SettingsView {
         page: Overview,
         update_count: usize,
         narrow: bool,
-        width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let profile = self.profile_blocked();
@@ -56,25 +56,15 @@ impl SettingsView {
         if sections.is_empty() {
             sections.push(
                 div()
-
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(
-                        "Ничего не установлено. Найдите запись поиском или выберите тип или источник.",
+                        "Ничего не установлено. Выберите вкладку или найдите запись через поиск.",
                     )
                     .into_any_element(),
             );
         }
-        // The page padding takes its share before the columns.
-        let columns = |least: f32, most: u16| {
-            // The shared page column already excludes the side gutters.
-            ((width + 12.) / (least + 12.)).clamp(1., most as f32) as u16
-        };
-        sections.extend(self.overview_kinds(page.kinds, columns(200., 4), cx));
-        sections.push(
-            self.overview_sources(columns(280., 3), cx)
-                .into_any_element(),
-        );
+        sections.push(self.overview_sources(cx).into_any_element());
         div()
             .id("catalog-overview")
             .relative()
@@ -85,12 +75,13 @@ impl SettingsView {
                 v_flex()
                     .id("catalog-overview-sections")
                     .size_full()
-                    .pt_4()
-                    .pb_6()
-                    .gap_6()
                     .overflow_y_scroll()
                     .track_scroll(&self.catalogs.overview)
-                    .children(sections),
+                    .lock_scroll_axis()
+                    .child(catalog_column(
+                        cx,
+                        v_flex().pt_2().pb_6().gap_4().children(sections),
+                    )),
             )
             .vertical_scrollbar(&self.catalogs.overview)
             .map(|element| {
@@ -103,60 +94,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn overview_kinds(
-        &self,
-        counts: [usize; KINDS.len()],
-        columns: u16,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let kinds = KINDS
-            .into_iter()
-            .zip(counts)
-            .filter(|(_, count)| *count > 0)
-            .collect::<Vec<_>>();
-        // A single type narrows nothing; «Все» already lists it.
-        if kinds.len() < 2 {
-            return None;
-        }
-        let columns = columns.min(kinds.len() as u16);
-        let cards = kinds.into_iter().map(|(kind, count)| {
-            card(
-                ElementId::Name(format!("catalog-overview-kind-{kind:?}").into()),
-                cx,
-            )
-            .child(
-                package_heading(
-                    kind_icon(kind).text_color(cx.theme().muted_foreground),
-                    div()
-                        .min_w_0()
-                        .h(prefs::scaled(20.))
-                        .child(faded(kind_filter(kind))),
-                    [muted(plural(count, "запись", "записи", "записей"), cx).into_any_element()],
-                )
-                .flex_none(),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.catalogs.kind = Some(kind);
-                cx.notify();
-            }))
-        });
-        Some(
-            v_flex()
-                .child(heading("Типы", cx))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(columns)
-                        .gap_3()
-                        .items_stretch()
-                        .children(cards),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn overview_sources(&self, columns: u16, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let columns = usize::from(columns).min(self.catalogs.loaded.len()).max(1) as u16;
+    fn overview_sources(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let cards = self.catalogs.loaded.iter().map(|(source, catalog)| {
             let count = plural(catalog.entries.len(), "запись", "записи", "записей");
             let name = source.name();
@@ -174,6 +112,8 @@ impl SettingsView {
             let whole = scope(None);
             let source_key = source.key();
             card(hashed_id("catalog-overview-source", &source_key), cx)
+                .flex_1()
+                .flex_basis(prefs::scaled(280.))
                 .child(
                     package_heading(
                         Icon::new(Lucide::GitBranch).tone(IconTone::Muted),
@@ -195,24 +135,19 @@ impl SettingsView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.catalogs.scope = Some(scope.clone());
-                                    cx.notify();
+                                    this.reset_catalog_results(cx);
                                 }))
                         }),
                     ))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.catalogs.scope = Some(whole.clone());
-                    cx.notify();
+                    this.reset_catalog_results(cx);
                 }))
         });
-        v_flex().child(heading("Источники", cx)).child(
-            div()
-                .grid()
-                .grid_cols(columns)
-                .gap_3()
-                .items_stretch()
-                .children(cards),
-        )
+        v_flex()
+            .child(heading("Источники", cx))
+            .child(h_flex().flex_wrap().gap_3().items_stretch().children(cards))
     }
 
     /// Title of the scope for its chip in the toolbar.
@@ -251,7 +186,7 @@ impl SettingsView {
                 return false;
             }
         }
-        cx.notify();
+        self.reset_catalog_results(cx);
         true
     }
 
@@ -347,7 +282,7 @@ fn section(title: &'static str, count: usize, show: Show, cx: &Context<SettingsV
                         .xsmall()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.catalogs.show = show;
-                            cx.notify();
+                            this.reset_catalog_results(cx);
                         })),
                 )
             }),

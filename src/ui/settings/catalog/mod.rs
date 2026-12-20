@@ -49,7 +49,6 @@ pub(super) struct State {
     pub search: Entity<InputState>,
     pub query: String,
     pub show: Show,
-    pub tab: Cell<usize>,
     pub kind: Option<Kind>,
     /// One catalog, or one category of it, picked on the overview.
     pub scope: Option<Scope>,
@@ -155,6 +154,23 @@ pub(super) enum Operation {
 }
 
 impl State {
+    pub(super) fn tab_index(&self) -> usize {
+        items::KINDS
+            .iter()
+            .position(|kind| Some(*kind) == self.kind)
+            .map_or(0, |index| index + 1)
+    }
+
+    fn active_filter(&self) -> Show {
+        if self.show == Show::Overview
+            && (self.kind.is_some() || self.scope.is_some() || !self.query.trim().is_empty())
+        {
+            Show::All
+        } else {
+            self.show
+        }
+    }
+
     pub(super) fn busy(&self) -> bool {
         matches!(self.first_load, FirstLoad::Reading) || self.operation.is_some()
     }
@@ -187,7 +203,7 @@ impl State {
             |this, state, event, window, cx| match event {
                 InputEvent::Change => {
                     this.catalogs.query = state.read(cx).value().to_lowercase();
-                    cx.notify();
+                    this.reset_catalog_results(cx);
                 }
                 InputEvent::PressEnter { .. } => this.enter_catalog_list(window, cx),
                 _ => {}
@@ -200,7 +216,6 @@ impl State {
                 search,
                 query: String::new(),
                 show: Show::Overview,
-                tab: Cell::new(usize::MAX),
                 kind: None,
                 scope: None,
                 loaded: Vec::new(),
@@ -223,6 +238,22 @@ impl State {
 }
 
 impl SettingsView {
+    fn select_catalog_kind(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
+        if self.catalogs.kind != kind {
+            self.catalogs.kind = kind;
+            // A source category can be exclusive to the previous type.
+            self.catalogs.scope = None;
+            self.reset_catalog_results(cx);
+        }
+    }
+
+    // A filter change invalidates both the old row index and the action
+    // target of Enter, even if a details panel is still animating out.
+    fn reset_catalog_results(&mut self, cx: &mut Context<Self>) {
+        self.catalogs.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.deselect_catalog_entry(cx);
+    }
+
     /// The installed-extension manager and catalog are two views of the
     /// same package kind. Enter the catalog with a fresh, explicit filter.
     pub(in crate::ui::settings) fn open_extension_catalog(
@@ -237,7 +268,7 @@ impl SettingsView {
         self.catalogs.search.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
-        self.deselect_catalog_entry(cx);
+        self.reset_catalog_results(cx);
         self.select_page(crate::settings::catalog::PageId::Catalog, window, cx);
     }
 }
@@ -291,6 +322,60 @@ mod tests {
         assert_eq!(loading.finish(parallel), Some(other));
         assert!(loading.is_empty());
         assert!(loading.start(source).is_some());
+    }
+
+    #[::core::prelude::v1::test]
+    fn type_tabs_keep_the_query_and_status_but_release_the_old_action_target() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let view = cx.new(|cx| {
+                SettingsView::new(
+                    WeakEntity::new_invalid(),
+                    SettingsContext::for_chat(None, || None),
+                    window,
+                    cx,
+                )
+            });
+            view.update(cx, |view, cx| {
+                assert_eq!(view.catalogs.tab_index(), 0);
+                assert!(!view.catalog_browsing());
+                for (index, kind) in items::KINDS.into_iter().enumerate() {
+                    view.select_catalog_kind(Some(kind), cx);
+                    assert_eq!(view.catalogs.tab_index(), index + 1);
+                    assert_eq!(view.catalogs.active_filter(), Show::All);
+                }
+                let source = Source {
+                    url: "https://example.invalid/catalog".into(),
+                    branch: None,
+                };
+                view.catalogs.scope = Some(Scope {
+                    source: source.clone(),
+                    category: None,
+                });
+                view.catalogs.details = Some(Details {
+                    key: (source, "selected".to_owned()).into(),
+                    closing: false,
+                    readme: None,
+                });
+                view.catalogs.query = "read".into();
+                view.catalogs.show = Show::Installed;
+                view.select_catalog_kind(Some(Kind::Skill), cx);
+                assert!(view.catalogs.selected().is_none());
+                assert!(view.catalogs.scope.is_none());
+                assert_eq!(view.catalogs.query, "read");
+                assert_eq!(view.catalogs.active_filter(), Show::Installed);
+                view.select_catalog_kind(None, cx);
+                assert_eq!(view.catalogs.active_filter(), Show::Installed);
+                view.catalogs.show = Show::Overview;
+                assert_eq!(view.catalogs.active_filter(), Show::All);
+                view.catalogs.query.clear();
+                assert_eq!(view.catalogs.active_filter(), Show::Overview);
+            });
+        });
     }
 
     #[::core::prelude::v1::test]

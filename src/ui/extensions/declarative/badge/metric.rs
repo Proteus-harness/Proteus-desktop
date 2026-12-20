@@ -1,12 +1,13 @@
 use std::sync::{Arc, LazyLock};
 
+use gpui_kit::component::h_flex;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::*;
 
 use crate::declarative::presentation::RingDisplay;
 use crate::ui::{motion::Number, prefs};
 
-const DIAMETER: f32 = 20.;
+const RAIL_DIAMETER: f32 = 26.;
 const STROKE_RATIO: f32 = 0.12;
 const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
 static TABULAR: LazyLock<FontFeatures> =
@@ -24,37 +25,76 @@ pub(super) fn count(value: u32) -> String {
     }
 }
 
-pub(super) fn face(
-    id: ElementId,
-    label: SharedString,
-    percent: f32,
-    color: Hsla,
-    display: RingDisplay,
-) -> AnyElement {
-    let number_id = (id.clone(), "number");
-    if display == RingDisplay::Number {
-        return div()
-            .line_height(relative(1.))
-            .font_features(TABULAR.clone())
-            .text_color(color)
-            .child(Number::new(number_id, percent, |value| {
-                format!("{value:.0}%")
-            }))
-            .into_any_element();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layout {
+    Number,
+    Ring,
+    Inside,
+    Beside,
+}
+
+impl Layout {
+    pub(super) fn new(display: RingDisplay, rail: bool) -> Self {
+        match display {
+            RingDisplay::Number => Self::Number,
+            RingDisplay::Ring => Self::Ring,
+            RingDisplay::RingNumber if rail => Self::Inside,
+            RingDisplay::RingNumber => Self::Beside,
+        }
     }
-    ProgressCircle::new(id)
-        .value(percent)
-        .color(color)
-        .stroke_ratio(STROKE_RATIO)
-        .accessibility_label(label)
-        .relative()
-        .size(prefs::scaled(DIAMETER))
-        .children((display == RingDisplay::RingNumber).then(|| {
-            RingNumber(Number::new(number_id, percent, |value| {
-                format!("{value:.0}")
-            }))
-        }))
-        .into_any_element()
+
+    pub(super) fn face(
+        self,
+        id: ElementId,
+        label: SharedString,
+        percent: f32,
+        ring_color: Hsla,
+        text_color: Hsla,
+    ) -> AnyElement {
+        let number_id = (id.clone(), "number");
+        let number = || {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .line_height(relative(1.))
+                .font_features(TABULAR.clone())
+                .text_color(text_color)
+                .child(Number::new(number_id.clone(), percent, |value| {
+                    format!("{value:.0}%")
+                }))
+        };
+        if self == Self::Number {
+            return number().into_any_element();
+        }
+        let diameter = match self {
+            Self::Inside => RAIL_DIAMETER,
+            Self::Beside => 18.,
+            _ => 20.,
+        };
+        let ring = ProgressCircle::new(id)
+            .value(percent)
+            .color(ring_color)
+            .stroke_ratio(STROKE_RATIO)
+            .accessibility_label(label)
+            .relative()
+            .size(prefs::scaled(diameter))
+            .flex_none();
+        match self {
+            Self::Beside => h_flex()
+                .flex_none()
+                .gap_1p5()
+                .items_center()
+                .child(ring)
+                .child(number())
+                .into_any_element(),
+            Self::Inside => ring
+                .child(RingNumber(Number::new(number_id, percent, |value| {
+                    format!("{value:.0}")
+                })))
+                .into_any_element(),
+            _ => ring.into_any_element(),
+        }
+    }
 }
 
 #[derive(IntoElement)]
@@ -69,10 +109,10 @@ impl RenderOnce for RingNumber {
         let runs = [style.to_run(text.len())];
         let system = window.text_system();
         let rem = window.rem_size();
-        let mut size = prefs::scaled(8.).to_pixels(rem);
+        let mut size = prefs::scaled(11.).to_pixels(rem);
         let mut line = system.shape_line(text.clone(), size, &runs, None);
         // Fit the centered digits inside the same stroke used by the ring.
-        let inner = prefs::scaled(DIAMETER).to_pixels(rem) * INNER_DIAMETER_RATIO;
+        let inner = prefs::scaled(RAIL_DIAMETER).to_pixels(rem) * INNER_DIAMETER_RATIO;
         if line.width() > inner {
             size *= inner / line.width();
             line = system.shape_line(text, size, &runs, None);
@@ -109,6 +149,16 @@ fn centered_origin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn only_the_vertical_rail_fits_a_percentage_inside_its_ring() {
+        for rail in [false, true] {
+            assert_eq!(Layout::new(RingDisplay::Number, rail), Layout::Number);
+            assert_eq!(Layout::new(RingDisplay::Ring, rail), Layout::Ring);
+        }
+        assert_eq!(Layout::new(RingDisplay::RingNumber, true), Layout::Inside);
+        assert_eq!(Layout::new(RingDisplay::RingNumber, false), Layout::Beside);
+    }
 
     #[::core::prelude::v1::test]
     fn narrow_counts_do_not_overflow_the_rail_or_imply_percentages() {

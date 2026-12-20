@@ -2,7 +2,6 @@
 //! or the raw JSON object.
 
 use crate::ui::kit::ButtonLabel as _;
-use std::path::Path;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -60,37 +59,22 @@ impl SettingsView {
         v_flex()
             .pb_3()
             .gap_2()
-            .child(
-                h_flex()
-                    .px_4()
-                    .justify_end()
-                    .children(self.mode_switch(slot, module, cx)),
+            .children(
+                self.mode_switch(slot, module, cx)
+                    .map(|mode| h_flex().px_4().justify_end().child(mode)),
             )
             .child(self.params_body(slot, module, true, cx))
             .into_any_element()
     }
 
-    /// Opening the profile file and switching between the form and JSON.
+    /// One switch shared by module sections and provider headers.
     pub(super) fn mode_switch(
         &self,
         slot: &str,
         module: &str,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let snapshot = self.snapshot()?;
-        let file = snapshot.target_path.clone().map(|path| {
-            kit::button(hashed_id("params-file", &(slot, module)))
-                .faded_label("Файл профиля")
-                .settings_control(cx)
-                .xsmall()
-                .hint(
-                    &format!("Открыть [module_config.{slot}.{module}] в {path}"),
-                    cx,
-                )
-                .on_click(move |_, _, cx| cx.open_with_system(Path::new(&path)))
-        });
-        let mode = self
-            .parameter_schema(slot, module)
+        self.parameter_schema(slot, module)
             .and_then(form_fields)
             .map(|_| {
                 let json = self.json.contains(&module_key(slot, module));
@@ -139,14 +123,7 @@ impl SettingsView {
                         this.switch_mode(&slot, &module, target, cx)
                     }))
                     .into_any_element()
-            });
-        (file.is_some() || mode.is_some()).then(|| {
-            h_flex()
-                .gap_1()
-                .children(file)
-                .children(mode)
-                .into_any_element()
-        })
+            })
     }
 
     pub(super) fn params_body(
