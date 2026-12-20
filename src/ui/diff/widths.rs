@@ -3,13 +3,13 @@
 
 use crate::diff::File;
 use gpui_kit::{Font, Pixels, px};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Filter the same first-path matches already used by scroll/focus handles.
 /// In particular, a later duplicate old path must not supply an earlier match.
 pub(super) fn retain_unchanged_files(
-    previous: &[Rc<File>],
-    files: &mut [Rc<File>],
+    previous: &[Arc<File>],
+    files: &mut [Arc<File>],
     indices: &mut [Option<usize>],
 ) {
     debug_assert_eq!(files.len(), indices.len());
@@ -18,7 +18,7 @@ pub(super) fn retain_unchanged_files(
         if let Some(i) = *index {
             // A retained row or Copy button may still own this parsed file.
             // Keep one copy of its lines, source block and row maps.
-            *file = Rc::clone(&previous[i]);
+            *file = Arc::clone(&previous[i]);
         }
     }
 }
@@ -50,7 +50,7 @@ impl Measurements {
         &mut self,
         font: &Font,
         size: Pixels,
-        files: &[Rc<File>],
+        files: &[Arc<File>],
         mut measure: impl FnMut(&File) -> Pixels,
     ) -> bool {
         if self
@@ -86,7 +86,7 @@ mod tests {
     use super::*;
     use crate::diff::{self, FileInfo};
 
-    fn parsed(path: &str, added: &str, no_newline: bool) -> Rc<File> {
+    fn parsed(path: &str, added: &str, no_newline: bool) -> Arc<File> {
         let note = if no_newline {
             "\\ No newline at end of file\n"
         } else {
@@ -95,10 +95,10 @@ mod tests {
         let patch = format!(
             "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+{added}\n{note}"
         );
-        Rc::new(diff::parse(&patch, &[]).remove(0))
+        Arc::new(diff::parse(&patch, &[]).remove(0))
     }
 
-    fn matches(previous: &[Rc<File>], files: &[Rc<File>]) -> Vec<Option<usize>> {
+    fn matches(previous: &[Arc<File>], files: &[Arc<File>]) -> Vec<Option<usize>> {
         // Reference the established first-path rule independently of the
         // indexed production lookup. File equality is checked by production.
         let mut paths: Vec<_> = files
@@ -109,7 +109,7 @@ mod tests {
         retain_unchanged_files(previous, &mut files, &mut paths);
         for (file, i) in files.iter().zip(&paths) {
             if let Some(i) = i {
-                assert!(Rc::ptr_eq(file, &previous[*i]));
+                assert!(Arc::ptr_eq(file, &previous[*i]));
             }
         }
         paths
@@ -140,7 +140,7 @@ mod tests {
         let changed_a = parsed("a.txt", "длинная\tстрока", true);
         let b = parsed("b.txt", "another file", false);
         let changed_b = parsed("b.txt", "changed", false);
-        let note = Rc::new(
+        let note = Arc::new(
             diff::parse(
                 "",
                 &[FileInfo {
@@ -186,7 +186,7 @@ mod tests {
         for previous in &states {
             for next in &states {
                 // Do not rely on Rc identity: parsed updates own fresh Files.
-                let next: Vec<_> = next.iter().map(|file| Rc::new((**file).clone())).collect();
+                let next: Vec<_> = next.iter().map(|file| Arc::new((**file).clone())).collect();
                 for (new_font, new_size) in &styles {
                     let mut cache = Measurements::default();
                     let mut cold_calls = 0;

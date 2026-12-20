@@ -186,3 +186,101 @@ fn a_long_document_paints_lines_beyond_its_first_viewport_in_both_directions() {
         "missing visible source rows: {samples:?}"
     );
 }
+
+#[::core::prelude::v1::test]
+fn syntax_is_lazy_for_unseen_files_and_rebuilds_after_parking() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    cx.update(|window, cx| prefs::initialize_visual_window(window, cx));
+    let patch = (0..40).map(|i| format!(
+        "diff --git a/{i}.rs b/{i}.rs\n--- a/{i}.rs\n+++ b/{i}.rs\n@@ -1 +1 @@\n-old\n+new\n"
+    )).collect::<String>();
+    for embedded in [false, true] {
+        let view = cx.update(|_, cx| {
+            cx.new(|cx| {
+                if embedded {
+                    DiffView::embedded(&patch, Vec::new(), cx)
+                } else {
+                    DiffView::new(Arc::new(patch.clone()), Vec::new(), cx)
+                }
+            })
+        });
+        let ready = |view: &DiffView, _: &App| {
+            view.syntax
+                .iter()
+                .filter(|slot| slot.ready.get().is_some())
+                .count()
+        };
+        assert_eq!(view.read_with(cx, ready), 0);
+        for _ in 0..2 {
+            cx.draw(point(px(0.), px(0.)), size(px(600.), px(350.)), |_, _| {
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(view.clone())
+                    .into_any_element()
+            });
+            let count = view.read_with(cx, ready);
+            assert!(
+                (1..40).contains(&count),
+                "initialized {count} files, embedded={embedded}"
+            );
+            let old = view.read_with(cx, |view, _| Rc::downgrade(&view.syntax[0]));
+            cx.draw(point(px(0.), px(0.)), size(px(600.), px(350.)), |_, _| {
+                div().size_full().into_any_element()
+            });
+            update(&view, cx, |view, _| view.release_syntax());
+            assert_eq!(view.read_with(cx, ready), 0);
+            assert!(old.upgrade().is_none());
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn large_diff_paints_plain_then_matches_synchronous_colors_and_drops_stale_work() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    let patch = format!(
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1,600 @@\n{}",
+        "+let x = 123;\n".repeat(600)
+    );
+    let view = cx.update(|_, cx| cx.new(|cx| DiffView::embedded(&patch, Vec::new(), cx)));
+    let request = |cx: &mut ::gpui::VisualTestContext| {
+        update(&view, cx, |view, cx| {
+            let entry = &view.syntax[0];
+            assert!(
+                entry
+                    .visible(&view.files[0], cx.entity_id(), cx)
+                    .line(0, false)
+                    .next()
+                    .is_none()
+            );
+            assert!(entry.started());
+            Rc::downgrade(entry)
+        })
+    };
+    let stale = request(cx);
+    update(&view, cx, |view, _| view.release_syntax());
+    assert!(stale.upgrade().is_none());
+    let current = request(cx);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let entry = current.upgrade().unwrap();
+        let ready = entry.ready.get().unwrap();
+        let expected = syntax::Syntax::new(&view.files[0], &view.syntax_theme);
+        for i in [0, 258, 599] {
+            assert!(ready.line(i, false).eq(expected.line(i, false)));
+            assert!(ready.line(i, false).any(|(_, style)| style.color.is_some()));
+        }
+    });
+}

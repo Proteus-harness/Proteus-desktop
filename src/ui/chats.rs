@@ -40,16 +40,18 @@ const RECENT_PARKED_CHATS: usize = 4;
 pub(super) struct ParkedReplies {
     visible: Vec<WeakEntity<Chat>>,
     hidden: Vec<WeakEntity<Chat>>,
+    // Selection can defer disposal until a later render with the same panes.
+    trim_pending: bool,
 }
 
 impl ParkedReplies {
-    fn show<'a>(&mut self, visible: impl Iterator<Item = &'a Entity<Chat>> + Clone) -> bool {
+    fn show<'a>(&mut self, visible: impl Iterator<Item = &'a Entity<Chat>> + Clone) {
         if visible
             .clone()
             .map(|chat| chat.entity_id())
             .eq(self.visible.iter().map(|chat| chat.entity_id()))
         {
-            return false;
+            return;
         }
         let visible: Vec<_> = visible.map(|chat| chat.downgrade()).collect();
         self.hidden
@@ -59,10 +61,15 @@ impl ParkedReplies {
                 .into_iter()
                 .filter(|chat| chat.is_upgradable() && !self.visible.contains(chat)),
         );
-        true
+        self.request_trim();
+    }
+
+    fn request_trim(&mut self) {
+        self.trim_pending = self.hidden.len() > RECENT_PARKED_CHATS;
     }
 
     fn trim(&mut self, owner: EntityId, cx: &mut App) {
+        self.trim_pending = false;
         let older = self.hidden.len().saturating_sub(RECENT_PARKED_CHATS);
         let mut index = 0;
         self.hidden.retain(|chat| {
@@ -156,8 +163,8 @@ impl Workspace {
         let visible = panes
             .iter()
             .filter_map(|pane| self.chats.get(pane.active.as_ref()?).map(|chat| &chat.view));
-        if !self.parked_replies.show(visible)
-            || self.parked_replies.hidden.len() <= RECENT_PARKED_CHATS
+        self.parked_replies.show(visible);
+        if !self.parked_replies.trim_pending
             || gpui_kit::base::TextSelection::has_selection(window, cx)
         {
             return;
@@ -728,6 +735,9 @@ impl Workspace {
                 return;
             }
             ChatEvent::RunSettled => {
+                // A streaming tab skipped by trim stays in the older prefix.
+                // Retry at the next paint, never on individual text deltas.
+                self.parked_replies.request_trim();
                 self.refresh_subagent_documents(tab, true, cx);
                 self.refresh_sessions(cx);
                 if matches!(tabs::chat_key(tab), Some(ChatKey::Codex(_))) {
@@ -1001,6 +1011,86 @@ fn forget_catalogued_projects(
 mod tests {
     use super::{AppSessionSummary, HashMap, PathBuf, forget_catalogued_projects};
     use proteus_contracts::domain::new_session_id;
+
+    #[test]
+    fn a_delayed_trim_survives_redraws_and_can_be_requested_after_settle() {
+        use super::{
+            AppTranscriptPage, Chat, ChatEvent, ParkedReplies, RECENT_PARKED_CHATS, Workspace,
+        };
+        use gpui_kit::AppContext;
+        use std::{rc::Rc, sync::Arc};
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        let (parked, _tabs, active, closed) = visual.update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            let mut parked = ParkedReplies::default();
+            let mut tabs = Vec::new();
+            for index in 0..RECENT_PARKED_CHATS + 2 {
+                let tab = cx.new(|cx| {
+                    let mut chat = Chat::from_saved_tail(
+                        workspace.downgrade(),
+                        format!("/synthetic/tab-{index}").into(),
+                        AppTranscriptPage {
+                            revision: "r".into(),
+                            start: 0,
+                            total: 0,
+                            messages: Vec::new(),
+                            base: None,
+                        },
+                        Rc::new(|_, _, _| None),
+                        window,
+                        cx,
+                    );
+                    chat.session
+                        .transcript
+                        .push_user(None, &format!("tab {index}"), vec![]);
+                    chat
+                });
+                parked.show(std::iter::once(&tab));
+                assert_eq!(parked.trim_pending, index > RECENT_PARKED_CHATS);
+                tabs.push(tab);
+            }
+            // Selection skipped the first opportunity. An unchanged pane must
+            // not consume the request, even if no further tabs are opened.
+            parked.show(tabs.last().into_iter());
+            assert!(parked.trim_pending);
+            // The oldest chat became visible before the deferred callback ran.
+            // Its successor is now the only chat outside the recent window.
+            parked.show(std::iter::once(&tabs[0]));
+            let active = Arc::downgrade(&tabs[0].read(cx).session.transcript.entries()[0].text);
+            let mut parked = workspace.update(cx, |state, cx| {
+                state.parked_replies = parked;
+                // Simulate a previous pass that skipped a running hidden tab.
+                state.parked_replies.trim_pending = false;
+                state.on_chat_event("tab-1", &tabs[1], &ChatEvent::RunSettled, cx);
+                std::mem::take(&mut state.parked_replies)
+            });
+            assert!(parked.trim_pending);
+            parked.trim(workspace.entity_id(), cx);
+            assert_eq!(parked.visible, [tabs[0].downgrade()]);
+            assert!(
+                parked
+                    .hidden
+                    .iter()
+                    .map(|tab| tab.entity_id())
+                    .eq(tabs[2..].iter().map(|tab| tab.entity_id()))
+            );
+            parked.request_trim();
+            assert!(!parked.trim_pending);
+            // A recent hidden tab can close while the parking list still exists.
+            let closed = Arc::downgrade(&tabs[2].read(cx).session.transcript.entries()[0].text);
+            drop(tabs.remove(2));
+            (parked, tabs, active, closed)
+        });
+        assert_eq!(active.upgrade().as_deref(), Some("tab 0"));
+        assert!(parked.hidden[0].upgrade().is_none());
+        assert!(closed.upgrade().is_none());
+    }
 
     #[test]
     fn catalog_keeps_loaded_tabs_and_matches_saved_tab_text_exactly() {

@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl DiffView {
     pub(super) fn file(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -125,8 +125,8 @@ impl DiffView {
 }
 
 fn code(
-    file: Rc<File>,
-    syntax: Rc<super::syntax::Syntax>,
+    file: Arc<File>,
+    syntax: super::syntax::Cached,
     width: Pixels,
     horizontal: &ScrollHandle,
     cx: &App,

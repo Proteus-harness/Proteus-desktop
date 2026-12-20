@@ -316,7 +316,13 @@ impl Chat {
         owner: EntityId,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.workspace.entity_id() != owner || self.replies.mounted.len() <= NEARBY_REPLIES {
+        if self.workspace.entity_id() != owner {
+            return true;
+        }
+        for diff in self.tool_diffs.values() {
+            diff.release_syntax(cx);
+        }
+        if self.replies.mounted.len() <= NEARBY_REPLIES {
             return true;
         }
         let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();

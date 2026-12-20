@@ -27,6 +27,10 @@ pub(super) struct PreparedDiff {
 }
 
 impl PreparedDiff {
+    pub(super) fn release_syntax(&self, cx: &mut App) {
+        self.view.update(cx, |view, _| view.release_syntax());
+    }
+
     fn matches_source(&self, tool: &AppTranscriptTool) -> bool {
         std::ptr::eq(self.source.as_ptr(), tool)
     }
