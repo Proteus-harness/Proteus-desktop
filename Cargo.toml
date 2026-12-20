@@ -74,6 +74,7 @@ sha2 = "0.10"
 sum_tree = { package = "gpui-pre-sum-tree", version = "=0.3.16" }
 roxmltree = "0.21"
 serde_yaml = "0.9"
+unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }

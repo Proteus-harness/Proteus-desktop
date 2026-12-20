@@ -3,6 +3,6 @@
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [env]
-# Compile the decay settings into jemalloc. No runtime environment changes
-# are needed in the Desktop process or in the providers it launches.
-JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:500,muzzy_decay_ms:500"
+# Keep hot small allocations cached, but release unused pages after layout
+# and shader compilation instead of retaining a working set per worker.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:4,dirty_decay_ms:0,muzzy_decay_ms:0,tcache_max:8192"

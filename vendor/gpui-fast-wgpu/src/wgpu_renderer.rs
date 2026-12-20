@@ -2905,13 +2905,16 @@ where
                 Err(error) => log::debug!("Direct Intel driver unavailable: {error:#}"),
             }
         }
-        // EGL initializes drivers and creates a context even if Vulkan wins.
-        // Only keep a Vulkan-only instance when it can present on real hardware.
-        // Retry the full selection so a hardware GL adapter can beat software Vulkan,
-        // and software Vulkan remains usable on systems with no working EGL.
-        match open(wgpu::Backends::VULKAN, true) {
+        // EGL initializes a second driver and context even if Vulkan wins.
+        // Normally probe it before accepting a CPU adapter: GL may be hardware
+        // accelerated. With software GL explicitly requested, it cannot improve
+        // on a working Vulkan adapter. Device recovery still requires hardware.
+        let software_gl = std::env::var("LIBGL_ALWAYS_SOFTWARE").is_ok_and(|value| {
+            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+        });
+        match open(wgpu::Backends::VULKAN, reject_software || !software_gl) {
             Ok(selected) => return Ok(selected),
-            Err(error) => log::warn!("Vulkan hardware initialization failed: {error:#}"),
+            Err(error) => log::warn!("Vulkan initialization failed: {error:#}"),
         }
     }
     open(native, reject_software)

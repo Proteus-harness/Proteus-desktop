@@ -16,9 +16,12 @@ use crate::transcript::{Entry, Role};
 use crate::ui::extensions::{Host, content};
 use crate::ui::workspace::Workspace;
 
+mod page;
+
 #[derive(Default)]
 pub(super) struct Replies {
     mounted: HashMap<u64, Reply>,
+    pages: HashMap<u64, page::Page>,
     body_context: content::BodyContext,
 }
 
@@ -26,12 +29,21 @@ pub(super) struct Replies {
 pub(super) enum Part {
     Plain(Arc<str>),
     Content(Entity<content::ContentView>),
+    Paged(Box<page::Paged>),
 }
 
 impl Part {
+    fn on_page(self, key: u64, page: Option<&page::Page>) -> Self {
+        match page {
+            Some(page) => page.part(key, self),
+            None => self,
+        }
+    }
+
     pub(super) fn element(self, key: u64) -> AnyElement {
         match self {
             Self::Content(view) => view.into_any_element(),
+            Self::Paged(page) => (*page).into_any_element(),
             Self::Plain(text) => {
                 SelectableText::new(row_id("plain-reply", key), SharedString::from(text))
                     .into_any_element()
@@ -108,17 +120,26 @@ fn media_type(role: Role) -> Option<&'static str> {
 impl Reply {
     /// A corrected item may retain its row key but need a different renderer.
     /// Never send the new source to the view for the previous format.
-    fn sync(&mut self, entry: &Entry, cx: &mut Context<Chat>) -> bool {
+    fn sync(&mut self, entry: &Entry, page: Option<&page::Page>, cx: &mut Context<Chat>) -> bool {
         let Some(media_type) = media_type(entry.role).filter(|_| self.role == entry.role) else {
             return false;
         };
+        // A stream can cross the paging threshold between two layouts. Never
+        // send its full source to the previously mounted single-body surface.
+        if page::needed(entry) && page.is_none() {
+            return false;
+        }
         if entry.role == Role::User
             && !Arc::ptr_eq(&self.text, &entry.text)
             && blank_user_text(&entry.text)
         {
             return false;
         }
-        self.set_text(&entry.text, media_type, cx);
+        self.set_text(
+            page.map_or(&entry.text, |page| &page.source),
+            media_type,
+            cx,
+        );
         true
     }
 
@@ -135,13 +156,17 @@ impl Reply {
 
 impl Replies {
     pub(super) fn rendered(&self, key: u64) -> Option<Part> {
-        self.mounted
-            .get(&key)
-            .map(|reply| Part::Content(reply.view.clone()))
+        let page = self.pages.get(&key);
+        let body = match self.mounted.get(&key) {
+            Some(reply) => Part::Content(reply.view.clone()),
+            None => Part::Plain(page?.source.clone()),
+        };
+        Some(body.on_page(key, page))
     }
 
     pub(super) fn discard(&mut self, key: u64) {
         self.mounted.remove(&key);
+        self.pages.remove(&key);
     }
 
     pub(super) fn part(
@@ -155,15 +180,23 @@ impl Replies {
         cx: &mut Context<Chat>,
     ) -> Part {
         let key = entry.key;
-        let text = &entry.text;
+        self.sync_page(entry);
+        if page::needed(entry)
+            && let std::collections::hash_map::Entry::Vacant(slot) = self.pages.entry(key)
+        {
+            self.mounted.remove(&key);
+            slot.insert(page::Page::new(entry, cx.weak_entity()));
+        }
+        let page = self.pages.get(&key);
+        let text = page.map_or(&entry.text, |page| &page.source);
         let selected = media_type(entry.role).and_then(|media_type| {
             routes
                 .renderer(media_type)
                 .map(|renderer| (media_type, renderer))
         });
         let Some((media_type, renderer)) = selected else {
-            self.discard(key);
-            return Part::Plain(text.clone());
+            self.mounted.remove(&key);
+            return Part::Plain(text.clone()).on_page(key, page);
         };
         let languages = &routes.languages;
         if let Some(reply) = self.mounted.get_mut(&key)
@@ -181,7 +214,7 @@ impl Replies {
                     let _ = view.update(cx, |view, cx| view.refresh_source_context(cx));
                 });
             }
-            return Part::Content(reply.view.clone());
+            return Part::Content(reply.view.clone()).on_page(key, page);
         }
         let payload = Content {
             language: media_type.into(),
@@ -232,7 +265,7 @@ impl Replies {
                 _resize: resize,
             },
         );
-        Part::Content(view)
+        Part::Content(view).on_page(key, page)
     }
 
     pub(super) fn rehost(
@@ -249,14 +282,26 @@ impl Replies {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.mounted.is_empty()
+        self.mounted.is_empty() && self.pages.is_empty()
+    }
+
+    fn sync_page(&mut self, entry: &Entry) {
+        let Some(page) = self.pages.get_mut(&entry.key) else {
+            return;
+        };
+        if !page::needed(entry) || page.role != entry.role {
+            self.discard(entry.key);
+        } else if page.refresh(entry) {
+            self.mounted.remove(&entry.key);
+        }
     }
 
     pub(super) fn sync_entry(&mut self, entry: &Entry, cx: &mut Context<Chat>) {
+        self.sync_page(entry);
         if self
             .mounted
             .get_mut(&entry.key)
-            .is_some_and(|reply| !reply.sync(entry, cx))
+            .is_some_and(|reply| !reply.sync(entry, self.pages.get(&entry.key), cx))
         {
             self.mounted.remove(&entry.key);
         }
@@ -269,11 +314,22 @@ impl Replies {
         cx: &mut Context<Chat>,
     ) {
         // Releasing historical rows closes their surfaces and child workers.
+        self.pages.retain(|key, page| {
+            let Some(&row) = rows.get(key) else {
+                return false;
+            };
+            let entry = &entries[row];
+            let keep = page::needed(entry) && page.role == entry.role;
+            if !keep || page.refresh(entry) {
+                self.mounted.remove(key);
+            }
+            keep
+        });
         self.mounted.retain(|key, reply| {
             let Some(&row) = rows.get(key) else {
                 return false;
             };
-            reply.sync(&entries[row], cx)
+            reply.sync(&entries[row], self.pages.get(key), cx)
         });
     }
 

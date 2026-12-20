@@ -6920,6 +6920,7 @@ dependencies = [
  "tempfile",
  "tikv-jemallocator",
  "toml 0.8.23",
+ "unicode-segmentation",
  "ureq",
  "url",
  "uuid",
