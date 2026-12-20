@@ -8,21 +8,21 @@
   },
   "modules": {
     "url": "https://github.com/Proteus-harness/Proteus-modules.git",
-    "rev": "bf6a296753535e7a2ba77c12573df2a829031cf7",
+    "rev": "7f104ee28eeec5f3d72cf4b2730ddf69f679037a",
     "env": "PROTEUS_MODULES_SOURCE",
     "local": "../Proteus-modules",
     "marker": "Cargo.toml"
   },
   "extensions": {
     "url": "https://github.com/Proteus-harness/Proteus-desktop-extensions.git",
-    "rev": "72c8e1d07ea6466aebf077b0d0bba041199e8f7c",
+    "rev": "728e3095fb135c463759315c83d765b549dd33cf",
     "env": "PROTEUS_EXTENSIONS_SOURCE",
     "local": "../Proteus-desktop-extensions",
     "marker": "package.py"
   },
   "tui": {
     "url": "https://github.com/Proteus-harness/Proteus-tui.git",
-    "rev": "7335b4a4088c446926be0bd2f69ad1dfc07a82b2",
+    "rev": "84c25ed9c813921c34d19034643aa1e8c7ada7ab",
     "env": "PROTEUS_TUI_SOURCE",
     "local": "../Proteus-tui",
     "marker": "packages/cli-rs/crates/cli/Cargo.toml"
