@@ -2,6 +2,7 @@
 //! extension icons, and the rail along the left edge.
 
 mod logo;
+mod memory;
 mod projects;
 mod rail;
 mod title;

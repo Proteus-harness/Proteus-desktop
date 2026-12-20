@@ -181,6 +181,8 @@ pub struct Preferences {
     pub notifications: Notifications,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub show_frame_meter: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub show_memory_meter: bool,
     pub view: ViewPreferences,
     pub extensions: ExtensionPreferences,
     pub catalogs: crate::catalog::Preferences,
@@ -306,6 +308,7 @@ device_settings! {
     SurfaceRadius => view.surface_radius = ViewPreferences::default().surface_radius,
     Motion => motion = MotionPreference::default(),
     FrameMeter => show_frame_meter = false,
+    MemoryMeter => show_memory_meter = false,
     HintDelay => hints.show_delay_ms = Hints::default().show_delay_ms,
     HintTitle => hints.title = Hints::default().title,
     HintDescription => hints.description = Hints::default().description,
@@ -1007,6 +1010,29 @@ mod tests {
         ] {
             assert!(super::parse(source, path).is_err(), "{source}");
         }
+    }
+
+    #[test]
+    fn memory_meter_is_opt_in_and_resets_independently_of_fps() {
+        use super::Preference::{FrameMeter, MemoryMeter};
+
+        let mut prefs: Preferences = serde_json::from_str(r#"{"show_frame_meter":true}"#).unwrap();
+        assert!(prefs.show_frame_meter);
+        assert!(MemoryMeter.is_default(&prefs));
+        let legacy = serde_json::to_value(&prefs).unwrap();
+        assert!(legacy.get("show_memory_meter").is_none());
+
+        prefs.show_memory_meter = true;
+        let saved = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(saved["show_memory_meter"], true);
+        let mut restored: Preferences = serde_json::from_value(saved).unwrap();
+        assert!(!MemoryMeter.is_default(&restored));
+        FrameMeter.reset(&mut restored);
+        assert!(restored.show_memory_meter);
+        assert!(!restored.show_frame_meter);
+
+        MemoryMeter.reset(&mut prefs);
+        assert_eq!(serde_json::to_value(&prefs).unwrap(), legacy);
     }
 
     #[test]

@@ -227,7 +227,7 @@ fn fold(text: &str) -> String {
 // mistake the end of every https URL for a token rate.
 fn contains(text: &str, term: &str) -> bool {
     text.contains(term)
-        && (!matches!(term, "tps" | "fps" | "mcp" | "api")
+        && (!matches!(term, "tps" | "fps" | "ram" | "pss" | "mcp" | "api")
             || text
                 .split(|ch: char| !ch.is_alphanumeric())
                 .any(|word| word == term))
@@ -620,7 +620,7 @@ fn search_client_rows(finder: &mut Finder) {
     for (page, section, rows) in [
         (PageId::Chat, "", CHAT_ROWS.as_slice()),
         (PageId::Chat, TURN_INFO_SECTION, TURN_INFO_ROWS.as_slice()),
-        (PageId::Appearance, "", APPEARANCE_ROWS.as_slice()),
+        (PageId::Appearance, "", APPEARANCE_ROWS),
     ] {
         let mut place = page_title(None, &page);
         if !section.is_empty() {

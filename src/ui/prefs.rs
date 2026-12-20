@@ -171,6 +171,7 @@ pub(in crate::ui) fn settings(cx: &App) -> Preferences {
     value.send = device.send;
     value.notifications = device.notifications;
     value.show_frame_meter = device.show_frame_meter;
+    value.show_memory_meter = device.show_memory_meter;
     value.shortcuts = device.shortcuts.clone();
     value
 }
@@ -185,6 +186,7 @@ pub(in crate::ui) fn update_settings(cx: &mut App, change: impl FnOnce(&mut Pref
         device.send = value.send;
         device.notifications = value.notifications;
         device.show_frame_meter = value.show_frame_meter;
+        device.show_memory_meter = value.show_memory_meter;
         device.shortcuts = value.shortcuts;
     });
 }
@@ -284,6 +286,7 @@ impl Effects {
                 || previous.visual_configs != value.visual_configs
                 || previous.send != value.send
                 || previous.show_frame_meter != value.show_frame_meter
+                || previous.show_memory_meter != value.show_memory_meter
                 || previous.notifications != value.notifications,
         }
     }
@@ -405,6 +408,27 @@ mod tests {
             .bindings
             .insert("/fixture/agent.toml".into(), "/fixture/desktop.json".into());
         assert!(Effects::between(&before, &after).refresh);
+    }
+
+    #[::core::prelude::v1::test]
+    fn memory_meter_refreshes_windows_but_stays_device_local() {
+        let cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init_in_memory(cx);
+            let before = settings(cx);
+            update(cx, |prefs| prefs.show_memory_meter = true);
+            let after = settings(cx);
+            assert!(after.show_memory_meter);
+            let effects = Effects::between(&before, &after);
+            assert!(effects.refresh);
+            assert!(!effects.visual_defaults);
+            update_settings(cx, |prefs| prefs.show_frame_meter = true);
+            assert!(current(cx).show_memory_meter);
+            update_settings(cx, |prefs| preferences::Preference::MemoryMeter.reset(prefs));
+            assert!(!current(cx).show_memory_meter);
+            assert!(current(cx).show_frame_meter);
+        });
     }
 
     #[::core::prelude::v1::test]

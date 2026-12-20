@@ -19,6 +19,19 @@ fn search_builds_only_admitted_destinations() {
     assert_eq!(finder.finish().len(), LIMIT);
 }
 
+#[cfg(target_os = "linux")]
+#[::core::prelude::v1::test]
+fn memory_meter_search_targets_its_own_appearance_row() {
+    for query in ["память", "ОЗУ", "RAM", "PSS", "show_memory_meter"] {
+        let mut finder = Finder::new(query);
+        search_client_rows(&mut finder);
+        let hits = finder.finish();
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0].target.page, PageId::Appearance);
+        assert_eq!(hits[0].target.spot, Some(spot::row("ОЗУ-метр")));
+    }
+}
+
 #[::core::prelude::v1::test]
 fn assistant_turn_footer_settings_are_searchable_by_section_and_row() {
     let mut finder = Finder::new(TURN_INFO_SECTION);

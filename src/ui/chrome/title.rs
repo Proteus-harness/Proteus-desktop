@@ -20,7 +20,9 @@ pub(super) fn title_bar<L: IntoElement, R: IntoElement>(
     let theme = cx.theme();
     let (background, border) = (theme.title_bar, theme.transparent);
     let height = prefs::scaled(super::BAR_HEIGHT);
-    let frame_meter = prefs::current(cx).show_frame_meter.then(|| {
+    let preferences = prefs::current(cx);
+    let show_memory = cfg!(target_os = "linux") && preferences.show_memory_meter;
+    let frame_meter = preferences.show_frame_meter.then(|| {
         let font = font(theme.mono_font_family.clone());
         let font_size = prefs::scaled(11.).to_pixels(window.rem_size());
         let (foreground, background) = (theme.foreground, theme.secondary);
@@ -37,7 +39,55 @@ pub(super) fn title_bar<L: IntoElement, R: IntoElement>(
     if frame_meter.is_none() {
         window.set_frame_meter(None);
     }
+    // When both meters are visible give the passive GPUI readout its own
+    // bounds. Painting it over the memory button would hide its hit target.
+    let (frame_meter, middle) = if show_memory {
+        let meters = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .when_some(frame_meter, |row, configure| {
+                row.child(
+                    div()
+                        .w(prefs::scaled(148.))
+                        .h(height)
+                        .on_prepaint(configure),
+                )
+            })
+            .child(super::memory::readout(window, cx));
+        (None, Some(meters))
+    } else {
+        (frame_meter, None)
+    };
     let decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+    let content = if let Some(meters) = middle {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .pr_1()
+            .child(h_flex().flex_1().min_w_0().overflow_hidden().child(left))
+            .child(meters)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .justify_end()
+                    .child(right),
+            )
+    } else {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .justify_between()
+            .pr_1()
+            .child(left)
+            .child(right)
+    };
     let moving = window.use_state(cx, |_, _| Cell::new(false));
     let (down, up, out, drag) = (moving.clone(), moving.clone(), moving.clone(), moving);
     h_flex()
@@ -71,17 +121,7 @@ pub(super) fn title_bar<L: IntoElement, R: IntoElement>(
                 window.show_window_menu(event.position)
             })
         })
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .items_center()
-                .justify_between()
-                .pr_1()
-                .child(left)
-                .child(right),
-        )
+        .child(content)
         .when(decorated, |bar| bar.child(controls(window, cx)))
 }
 

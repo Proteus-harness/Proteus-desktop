@@ -123,6 +123,7 @@ pub(super) fn preference(field: Preference) -> &'static [&'static str] {
         Preference::SurfaceRadius => &["view.surface_radius", "радиус"],
         Preference::Motion => &["motion", "animations", "анимация"],
         Preference::FrameMeter => &["show_frame_meter", "fps", "кадры в секунду"],
+        Preference::MemoryMeter => &["show_memory_meter", "память", "озу", "ram", "pss"],
         Preference::HintDelay => &["hints.show_delay_ms", "tooltip delay", "подсказки"],
         Preference::HintTitle => &["hints.title", "tooltip title", "подсказки"],
         Preference::HintDescription => &["hints.description", "tooltip description", "подсказки"],

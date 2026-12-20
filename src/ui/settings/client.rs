@@ -113,6 +113,14 @@ const FRAME_METER: RowText = text(
     "FPS-метр",
     Some("Частота перерисовки окна и пиковое время отрисовки в верхней панели."),
 );
+#[cfg(target_os = "linux")]
+const MEMORY_METER: RowText = text(
+    Preference::MemoryMeter,
+    "ОЗУ-метр",
+    Some(
+        "На верхней панели видно, сколько памяти занимают Desktop и его дочерние процессы. Нажмите на счётчик, чтобы увидеть разбивку по процессам.",
+    ),
+);
 const HINT_DELAY: RowText = text(
     Preference::HintDelay,
     "Задержка подсказок",
@@ -259,7 +267,7 @@ fn turn_row(
     }
 }
 
-pub(super) const APPEARANCE_ROWS: [&RowText; 15] = [
+pub(super) const APPEARANCE_ROWS: &[&RowText] = &[
     &THEME,
     &DARK_PALETTE,
     &LIGHT_PALETTE,
@@ -270,6 +278,8 @@ pub(super) const APPEARANCE_ROWS: [&RowText; 15] = [
     &SETTINGS_WIDTH,
     &MOTION,
     &FRAME_METER,
+    #[cfg(target_os = "linux")]
+    &MEMORY_METER,
     &TRUNCATION,
     &HINT_DELAY,
     &HINT_TITLE,
@@ -415,6 +425,16 @@ impl SettingsView {
                     .checked(current.show_frame_meter)
                     .on_click(|checked, _, cx| {
                         prefs::update(cx, |prefs| prefs.show_frame_meter = *checked);
+                    })
+                    .into_any_element(),
+            ),
+            #[cfg(target_os = "linux")]
+            row(
+                &MEMORY_METER,
+                kit::switch("pref-memory-meter")
+                    .checked(current.show_memory_meter)
+                    .on_click(|checked, _, cx| {
+                        prefs::update(cx, |prefs| prefs.show_memory_meter = *checked);
                     })
                     .into_any_element(),
             ),
