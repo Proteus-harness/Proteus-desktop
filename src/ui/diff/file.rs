@@ -18,14 +18,9 @@ impl DiffView {
     pub(super) fn file(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let file = self.files[index].clone();
         let (horizontal, focus) = &self.handles[index];
+        let width = self.measured.for_display(index, horizontal, window);
         if self.compact() {
-            return code(
-                file,
-                self.syntax[index].clone(),
-                self.measured.get(index),
-                horizontal,
-                cx,
-            );
+            return code(file, self.syntax[index].clone(), width, horizontal, cx);
         }
         let open = !self.folded.contains(&file.path);
         let embedded = self.list.is_none();
@@ -110,7 +105,6 @@ impl DiffView {
         let header = header.when_some(file.old_path.as_ref(), |header, old| {
             header.tip_text(format!("{old} → {}", file.path))
         });
-        let width = self.measured.get(index);
         let syntax = self.syntax[index].clone();
         let body = motion::reveal(self.key(index, cx), open, cx, || {
             code(file, syntax, width, horizontal, cx)

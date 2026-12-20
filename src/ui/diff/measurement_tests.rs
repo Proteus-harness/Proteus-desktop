@@ -286,6 +286,49 @@ fn large_diff_paints_plain_then_matches_synchronous_colors_and_drops_stale_work(
 }
 
 #[::core::prelude::v1::test]
+fn pending_width_keeps_horizontal_scroll_until_the_new_extent_is_known() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    cx.update(|window, cx| prefs::initialize_visual_window(window, cx));
+    let patch = |rows, width| {
+        format!(
+            "*** Begin Patch\n*** Add File: demo.txt\n{}+{}\n*** End Patch\n",
+            "+x\n".repeat(rows),
+            "w".repeat(width)
+        )
+    };
+    let view = cx.update(|_, cx| cx.new(|cx| DiffView::embedded(&patch(1, 250), Vec::new(), cx)));
+    let draw = |cx: &mut ::gpui::VisualTestContext| {
+        cx.draw(point(px(0.), px(0.)), size(px(600.), px(350.)), |_, _| {
+            div()
+                .size_full()
+                .overflow_hidden()
+                .child(view.clone())
+                .into_any_element()
+        });
+    };
+    draw(cx);
+    let handle = view.read_with(cx, |view, _| view.handles[0].0.clone());
+    assert!(handle.max_offset().x > px(100.));
+    handle.set_offset(point(px(-100.), px(0.)));
+    for (width, expected) in [(300, -100.), (1, 0.)] {
+        update(&view, cx, |view, cx| {
+            view.set_patch(&patch(513, width), &[], cx)
+        });
+        draw(cx);
+        assert_eq!(handle.offset().x, px(-100.));
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(handle.offset().x, px(expected));
+    }
+}
+
+#[::core::prelude::v1::test]
 fn wide_diff_measurement_handles_replacement_and_matches_the_window_shaper() {
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {

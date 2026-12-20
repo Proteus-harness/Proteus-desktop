@@ -8,6 +8,10 @@ use crate::ui::prefs;
 use gpui_kit::*;
 use std::sync::Arc;
 
+pub(super) fn gutter_width(window: &Window) -> Pixels {
+    prefs::scaled(112.).to_pixels(window.rem_size())
+}
+
 pub(super) struct Lines {
     file: Arc<File>,
     syntax: super::syntax::Cached,
@@ -45,8 +49,7 @@ impl Element for Lines {
         window: &mut Window,
         _: &mut App,
     ) -> (LayoutId, ()) {
-        let gutter = prefs::scaled(112.).to_pixels(window.rem_size());
-        let width = self.code_width + gutter;
+        let width = self.code_width + gutter_width(window);
         let count = self.file.lines.len();
         let height = prefs::scaled(super::LINE).to_pixels(window.rem_size()) * count as f32;
         let mut style = Style::default();

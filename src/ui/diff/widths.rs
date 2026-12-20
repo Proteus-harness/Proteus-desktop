@@ -3,7 +3,7 @@
 
 use crate::diff::File;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::{Context, Font, Pixels, Task, TextRun, Window, WindowTextSystem, px};
+use gpui_kit::{Context, Font, Pixels, ScrollHandle, Task, TextRun, Window, WindowTextSystem, px};
 use std::sync::Arc;
 
 /// Filter the same first-path matches already used by scroll/focus handles.
@@ -88,6 +88,21 @@ impl Measurements {
 
     pub(super) fn get(&self, index: usize) -> Pixels {
         self.widths.get(index).copied().flatten().unwrap_or(px(0.))
+    }
+
+    pub(super) fn for_display(
+        &self,
+        index: usize,
+        horizontal: &ScrollHandle,
+        window: &Window,
+    ) -> Pixels {
+        // The handle follows the same path across edits. A zero-width frame
+        // would clamp its offset to the left before the new extent arrives.
+        if self.pending && self.widths[index].is_none() && horizontal.max_offset().x > px(0.) {
+            let previous = horizontal.bounds().size.width + horizontal.max_offset().x;
+            return (previous - super::lines::gutter_width(window)).max(px(0.));
+        }
+        self.get(index)
     }
 }
 
