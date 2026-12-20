@@ -59,7 +59,6 @@ const GUTTER_DECORATION_GAP: Pixels = px(4.);
 /// Height of the pill an empty gutter decoration paints on a line boundary.
 const GUTTER_BOUNDARY_MARK_HEIGHT: Pixels = px(8.);
 const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(6.);
-const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const MAX_LINE_NUMBER_DIGITS: usize = 7;
 const MAX_DISPLAYED_LINE_NUMBER: usize = 9_999_999;
 
@@ -2681,7 +2680,7 @@ impl<M: InputModeKind> TextElement<M> {
         while let Some(&line) = visible_iter.next() {
             // Check if this line is too long for highlighting
             let line_len = text.slice_line(line).len();
-            if line_len > MAX_HIGHLIGHT_LINE_LENGTH {
+            if line_len > super::MAX_HIGHLIGHT_LINE_LENGTH {
                 // Flush any accumulated range first
                 if let Some(start) = range_start.take() {
                     flush_range(start, line - 1, false, &mut styles);

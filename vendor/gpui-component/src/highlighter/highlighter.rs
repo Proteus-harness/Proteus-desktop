@@ -9,7 +9,7 @@ use ropey::{ChunkCursor, Rope};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     ops::{ControlFlow, Range},
 };
 use sum_tree::Bias;
@@ -150,7 +150,7 @@ pub fn preview_highlighter_factory(
         return super::input_highlighter_factory();
     };
     if RECENT.with(|recent| recent.borrow().iter().any(|(key, _)| key == &config)) {
-        return super::input_highlighter_factory();
+        return super::input_adapter::preview_input_highlighter_factory();
     }
 
     let owner = Rc::new(());
@@ -183,7 +183,7 @@ pub fn preview_highlighter_factory(
             };
             let (_, waiters) = jobs.swap_remove(index);
             let mut installed = false;
-            let normal = super::input_highlighter_factory();
+            let preview = super::input_adapter::preview_input_highlighter_factory();
             for waiter in waiters {
                 if waiter.owner.upgrade().is_none() {
                     continue;
@@ -201,9 +201,9 @@ pub fn preview_highlighter_factory(
                             queries.remember(&config);
                             installed = true;
                         }
-                        // Keep only the regular factory. Render reads the latest
+                        // Keep only the preview factory. Render reads the latest
                         // source and selection, with no per-row cache of queries.
-                        editor.set_highlighter_factory(normal.clone(), cx);
+                        editor.set_highlighter_factory(preview.clone(), cx);
                     }
                 });
             }
@@ -266,10 +266,131 @@ pub struct SyntaxHighlighter {
     parser: Parser,
     /// The last parsed tree.
     tree: Option<Tree>,
+    preview: Option<PreviewSpans>,
 
     /// Parsed injection trees.
     /// These are built once in update() and queried multiple times in match_styles().
     injection_layers: Vec<InjectionLayer>,
+}
+
+// A dense tree can cost several MiB even for a short code fence. Only
+// background parses of read-only, non-folding previews may discard it.
+const MIN_PREVIEW_NODES: usize = 32 * 1024;
+
+struct PreviewSpan {
+    start: u32,
+    end: u32,
+    capture: u32,
+}
+
+pub(super) struct PreviewSpans {
+    spans: Box<[PreviewSpan]>,
+    names: Box<[SharedString]>,
+}
+
+impl PreviewSpans {
+    fn collect(
+        tree: &Tree,
+        text: &Rope,
+        query: &Query,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        if tree.root_node().descendant_count() < MIN_PREVIEW_NODES || text.len() > u32::MAX as usize
+        {
+            return None;
+        }
+        let mut spans: Vec<PreviewSpan> = Vec::new();
+        let mut cursor = QueryCursor::new();
+        let mut progress = |_: &tree_sitter::QueryCursorState| {
+            if cancelled() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let mut matches = cursor.matches_with_options(
+            query,
+            tree.root_node(),
+            TextProvider(text),
+            QueryCursorOptions::new().progress_callback(&mut progress),
+        );
+        while let Some(m) = matches.next() {
+            if cancelled() {
+                return None;
+            }
+            for cap in m.captures {
+                let start = cap.node.start_byte() as u32;
+                let end = cap.node.end_byte() as u32;
+                if let Some(prev) = spans.last() {
+                    // match_styles gives consecutive identical ranges the
+                    // first capture's name. Keep the tree for nested styles
+                    // or queries whose matches arrive out of source order.
+                    if (start, end) == (prev.start, prev.end) {
+                        continue;
+                    }
+                    if start < prev.end {
+                        return None;
+                    }
+                }
+                spans.push(PreviewSpan {
+                    start,
+                    end,
+                    capture: cap.index,
+                });
+            }
+        }
+        if cancelled() || cursor.did_exceed_match_limit() {
+            return None;
+        }
+        let names = query
+            .capture_names()
+            .iter()
+            .map(|s| SharedString::from(s.to_string()))
+            .collect();
+        Some(Self {
+            spans: spans.into_boxed_slice(),
+            names,
+        })
+    }
+
+    fn highlights(&self, range: Range<usize>) -> Vec<HighlightItem> {
+        let first = self
+            .spans
+            .partition_point(|s| s.end as usize <= range.start);
+        self.spans[first..]
+            .iter()
+            .take_while(|s| (s.start as usize) < range.end)
+            .map(|s| {
+                HighlightItem::new(
+                    s.start as usize..s.end as usize,
+                    self.names[s.capture as usize].clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+pub(super) enum BackgroundParse {
+    Full(Tree, Vec<InjectionLayer>),
+    Preview(PreviewSpans),
+}
+
+impl BackgroundParse {
+    pub(super) fn new(
+        tree: Tree,
+        injections: Vec<InjectionLayer>,
+        text: &Rope,
+        preview_query: Option<&Query>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Self {
+        if injections.is_empty()
+            && let Some(query) = preview_query
+            && let Some(spans) = PreviewSpans::collect(&tree, text, query, cancelled)
+        {
+            return Self::Preview(spans);
+        }
+        Self::Full(tree, injections)
+    }
 }
 
 /// A parsed injection layer.
@@ -626,6 +747,7 @@ impl SyntaxHighlighter {
             background_pending: false,
             parser: Parser::new(),
             tree: None,
+            preview: None,
             injection_layers: Vec::new(),
         }
     }
@@ -719,6 +841,7 @@ impl SyntaxHighlighter {
             background_pending: false,
             parser,
             tree: None,
+            preview: None,
             injection_layers: Vec::new(),
         })
     }
@@ -738,6 +861,7 @@ impl SyntaxHighlighter {
         if let (Some(edit), Some(tree)) = (edit, self.tree.as_mut()) {
             tree.edit(&edit);
         }
+        self.preview = None;
         self.edit_injection_layers(edit.as_ref());
         self.text = text.clone();
         self.background_pending = true;
@@ -805,6 +929,7 @@ impl SyntaxHighlighter {
             return !self.background_pending;
         }
 
+        self.preview = None;
         // If there's no grammar for the language, just update the text.
         if self.parser.language().is_none() {
             self.text = text.clone();
@@ -1268,23 +1393,30 @@ impl SyntaxHighlighter {
         })
     }
 
-    /// Apply a tree that was parsed on a background thread.
-    ///
-    /// `injection_layers` must also be pre-computed in the background via
-    /// [`compute_injection_layers`] to avoid blocking the main thread.
-    pub(crate) fn apply_background_tree(
-        &mut self,
-        tree: Tree,
-        text: &Rope,
-        injection_layers: Vec<InjectionLayer>,
-    ) {
-        // Only apply if the text still matches what was parsed.
+    pub(super) fn preview_query(&self) -> Option<Arc<Query>> {
+        if self.injections_query.is_some() {
+            return None;
+        }
+        self.query.clone()
+    }
+
+    pub(super) fn apply_background_tree(&mut self, parsed: BackgroundParse, text: &Rope) {
+        // A result from an earlier preview must never replace a newer edit.
         if !self.text.eq(text) {
             return;
         }
-
-        self.tree = Some(tree);
-        self.injection_layers = injection_layers;
+        match parsed {
+            BackgroundParse::Full(tree, injections) => {
+                self.tree = Some(tree);
+                self.injection_layers = injections;
+                self.preview = None;
+            }
+            BackgroundParse::Preview(spans) => {
+                self.tree = None;
+                self.injection_layers.clear();
+                self.preview = Some(spans);
+            }
+        }
         self.background_pending = false;
     }
 
@@ -1310,6 +1442,9 @@ impl SyntaxHighlighter {
 
     /// Match the visible ranges of nodes in the Tree for highlighting.
     fn match_styles(&self, range: Range<usize>) -> Vec<HighlightItem> {
+        if let Some(preview) = &self.preview {
+            return preview.highlights(range);
+        }
         let mut highlights = vec![];
         let mut injection_highlights = vec![];
         let Some(tree) = &self.tree else {
@@ -1421,15 +1556,21 @@ impl SyntaxHighlighter {
         highlights
     }
 
+    pub(super) fn reset_document(&mut self) {
+        self.tree = None;
+        self.preview = None;
+        self.text = Rope::new();
+        self.injection_layers.clear();
+        self.background_pending = false;
+    }
+
     /// Parses `text` without reusing a tree from unrelated text and returns
     /// every capture in precedence order: later captures override earlier ones.
     ///
     /// Injected languages are skipped: building their layers compiles a query
     /// on every parse, which dominates the cost of many short fragments.
     pub(crate) fn capture_names(&mut self, text: &Rope) -> Vec<(Range<usize>, SharedString)> {
-        self.tree = None;
-        self.text = Rope::new();
-        self.injection_layers.clear();
+        self.reset_document();
         let injections_query = self.injections_query.take();
         self.update(None, text, None);
         self.injections_query = injections_query;
@@ -1531,87 +1672,107 @@ impl SyntaxHighlighter {
 /// AABCCDDCEEEE
 pub(crate) fn unique_styles(
     total_range: &Range<usize>,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+    mut styles: Vec<(Range<usize>, HighlightStyle)>,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let styles: Vec<_> = styles
-        .into_iter()
-        .filter(|(range, _)| !range.is_empty())
-        .collect();
-
+    styles.retain(|(range, _)| !range.is_empty());
     if styles.is_empty() {
+        return Vec::new();
+    }
+
+    // Ordered captures need only their gaps filled. Each real end is a
+    // boundary, so a default style absorbs the gap before it, never after it.
+    let plain = HighlightStyle::default();
+    let mut end = total_range.start;
+    let mut needs_fill = false;
+    let mut extra = 0;
+    let ordered = styles.iter().all(|(range, style)| {
+        if range.start < end || range.end > total_range.end {
+            return false;
+        }
+        if range.start > end {
+            needs_fill = true;
+            extra += usize::from(*style != plain);
+        }
+        end = range.end;
+        true
+    });
+    if ordered {
+        // Expand backwards in the input allocation, keeping the unread
+        // prefix intact. No second buffer of full HighlightStyles is needed.
+        let len = styles.len();
+        let mut dst = len + extra;
+        styles.reserve_exact(extra + usize::from(end < total_range.end));
+        styles.resize(dst, (0..0, plain));
+        if end < total_range.end {
+            styles.push((end..total_range.end, plain));
+        }
+        if !needs_fill {
+            return styles;
+        }
+        for src in (0..len).rev() {
+            let prev = if src == 0 {
+                total_range.start
+            } else {
+                styles[src - 1].0.end
+            };
+            dst -= 1;
+            if dst != src {
+                styles[dst] = styles[src].clone();
+            }
+            if styles[dst].1 == plain {
+                styles[dst].0.start = prev;
+            } else if prev < styles[dst].0.start {
+                styles[dst - 1] = (prev..styles[dst].0.start, plain);
+                dst -= 1;
+            }
+        }
+        debug_assert_eq!(dst, 0);
         return styles;
     }
 
-    // Create intervals: (position, is_start, style_index)
-    let mut intervals: Vec<(usize, bool, usize)> = Vec::with_capacity(styles.len() * 2 + 2);
+    // End events precede starts. The original index breaks ties so a later
+    // capture at the same byte still overrides an earlier one.
+    let mut events = Vec::with_capacity(styles.len() * 2 + 2);
     for (i, (range, _)) in styles.iter().enumerate() {
-        intervals.push((range.start, true, i));
-        intervals.push((range.end, false, i));
+        events.push((range.start, true, i));
+        events.push((range.end, false, i));
     }
+    events.push((total_range.start, true, usize::MAX));
+    events.push((total_range.end, false, usize::MAX));
+    events.sort_unstable();
 
-    intervals.push((total_range.start, true, usize::MAX));
-    intervals.push((total_range.end, false, usize::MAX));
-
-    // Sort by position, with ends before starts at same position
-    // This ensures we close ranges before opening new ones at the same position
-    intervals.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-    // Track significant intervals (where style ranges end) for merging decisions
-    let mut significant_intervals: BTreeSet<usize> = BTreeSet::new();
-    for (range, _) in &styles {
-        significant_intervals.insert(range.end);
-    }
-
-    let mut result: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut active_styles: Vec<usize> = Vec::new();
-    let mut last_pos = total_range.start;
-
-    for (pos, is_start, style_idx) in intervals {
-        // Skip total_range boundaries in active set management
-        let is_boundary = style_idx == usize::MAX;
-
-        if pos > last_pos {
-            let interval = last_pos..pos;
-            let combined_style = if active_styles.is_empty() {
-                HighlightStyle::default()
-            } else {
-                let mut combined = HighlightStyle::default();
-                for &idx in &active_styles {
-                    merge_highlight_style(&mut combined, &styles[idx].1);
-                }
-                combined
-            };
-            result.push((interval, combined_style));
-        }
-
-        if !is_boundary {
-            if is_start {
-                active_styles.push(style_idx);
-            } else {
-                active_styles.retain(|&i| i != style_idx);
+    let mut result: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(styles.len() + 1);
+    let mut active: Vec<usize> = Vec::new();
+    let mut last = total_range.start;
+    let mut ended_here = false;
+    for (pos, is_start, index) in events {
+        if pos > last {
+            let mut combined = plain;
+            for &i in &active {
+                merge_highlight_style(&mut combined, &styles[i].1);
             }
-        }
-
-        last_pos = pos;
-    }
-
-    // Merge adjacent ranges with the same style, but not across significant boundaries
-    let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(result.len());
-    for (range, style) in result {
-        if let Some((last_range, last_style)) = merged.last_mut() {
-            if last_range.end == range.start
-                && *last_style == style
-                && !significant_intervals.contains(&range.start)
+            if !ended_here
+                && let Some((range, style)) = result.last_mut()
+                && *style == combined
             {
-                // Merge adjacent ranges with same style, but not across significant boundaries
-                last_range.end = range.end;
-                continue;
+                range.end = pos;
+            } else {
+                result.push((last..pos, combined));
+            }
+            ended_here = false;
+        }
+        if index != usize::MAX {
+            if is_start {
+                active.push(index);
+            } else if !ended_here {
+                // All ends precede all starts here. Retire ties together.
+                active.retain(|&i| styles[i].0.end != pos);
+                ended_here = true;
             }
         }
-        merged.push((range, style));
+        last = pos;
     }
-
-    merged
+    result
 }
 
 /// Merge other style (Other on top)
@@ -1681,6 +1842,87 @@ mod tests {
     }
 
     #[test]
+    fn compact_preview_keeps_json_styles_for_themes_ranges_and_replacements() {
+        let row = r#"{"ok":true,"text":"Привет 🦀","n":-12.45,"nothing":null}"#;
+        let text = Rope::from(format!("[{}{}]", format!("{row},\n").repeat(2_000), row));
+        let mut full = SyntaxHighlighter::new("json");
+        assert!(full.update(None, &text, None));
+        let tree = full.tree().unwrap();
+        let query = full.preview_query().unwrap();
+        let parsed = BackgroundParse::new(tree.clone(), vec![], &text, Some(&query), &|| false);
+        let mut preview = SyntaxHighlighter::new("json");
+        preview.edit_tree(None, &text);
+        preview.apply_background_tree(parsed, &text);
+        assert!(preview.tree().is_none());
+        let spans = preview.preview.as_ref().unwrap();
+        assert!(!spans.spans.is_empty());
+        assert!(std::mem::size_of_val(spans.spans.as_ref()) < 12 * text.len());
+
+        for theme in [
+            HighlightTheme::default_dark(),
+            HighlightTheme::default_light(),
+        ] {
+            for range in [
+                0..text.len(),
+                3..35,
+                1000..1400,
+                text.len() - row.len()..text.len(),
+                0..0,
+            ] {
+                assert_eq!(
+                    preview.styles(&range, theme.as_ref()),
+                    full.styles(&range, theme.as_ref())
+                );
+            }
+            // A request starting inside a UTF-8 code point may split two
+            // identical styles when a parent capture is clipped. Compare
+            // the style at each byte, independent of redundant splits.
+            let inside = text.len() - row.len() + row.find('🦀').unwrap();
+            let per_byte = |highlighter: &SyntaxHighlighter| {
+                highlighter
+                    .styles(&(inside..text.len()), theme.as_ref())
+                    .into_iter()
+                    .flat_map(|(range, style)| range.map(move |byte| (byte, style)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(per_byte(&preview), per_byte(&full));
+        }
+
+        let replacement = Rope::from(r#"{"fresh":"🦀"}"#);
+        assert!(preview.update(None, &replacement, None));
+        assert!(preview.preview.is_none());
+        assert!(preview.tree().is_some());
+        let stale = BackgroundParse::new(tree.clone(), vec![], &text, Some(&query), &|| false);
+        preview.apply_background_tree(stale, &text);
+        assert_eq!(preview.text, replacement);
+        assert!(preview.tree().is_some());
+    }
+
+    #[test]
+    fn compact_preview_preserves_full_trees_for_sparse_nested_and_regular_inputs() {
+        let mut full = SyntaxHighlighter::new("json");
+        let query = full.preview_query().unwrap();
+        let sparse = Rope::from(format!(r#""{}""#, "a".repeat(MIN_PREVIEW_NODES * 2)));
+        assert!(full.update(None, &sparse, None));
+        assert!(PreviewSpans::collect(full.tree().unwrap(), &sparse, &query, &|| false).is_none());
+
+        let nested = Rope::from(format!(
+            r#"["a\nb",{}0]"#,
+            "0,".repeat(MIN_PREVIEW_NODES / 2)
+        ));
+        assert!(full.update(None, &nested, None));
+        let tree = full.tree().unwrap();
+        assert!(tree.root_node().descendant_count() >= MIN_PREVIEW_NODES);
+        assert!(PreviewSpans::collect(tree, &nested, &query, &|| false).is_none());
+        let dense = Rope::from(format!("[{}0]", "0,".repeat(MIN_PREVIEW_NODES / 2)));
+        assert!(full.update(None, &dense, None));
+        let tree = full.tree().unwrap();
+        assert!(PreviewSpans::collect(tree, &dense, &query, &|| true).is_none());
+        let ordinary = BackgroundParse::new(tree.clone(), vec![], &dense, None, &|| false);
+        assert!(matches!(ordinary, BackgroundParse::Full(..)));
+    }
+
+    #[test]
     fn an_existing_tree_is_reparsed_without_an_unused_empty_parse() {
         let mut highlighter = SyntaxHighlighter::new("json");
         let old = Rope::from(r#"{"old":1}"#);
@@ -1727,7 +1969,8 @@ mod tests {
                 let (mut parser, grammar) = LanguageRegistry::singleton().parser("json").unwrap();
                 parser.set_language(&grammar).unwrap();
                 let tree = parser.parse(unfinished.to_string(), None).unwrap();
-                highlighter.apply_background_tree(tree, &unfinished, Vec::new());
+                highlighter
+                    .apply_background_tree(BackgroundParse::Full(tree, Vec::new()), &unfinished);
                 assert!(!highlighter.background_pending);
             }
 
@@ -2323,6 +2566,28 @@ $x = 1;
     }
 
     #[test]
+    fn unique_styles_preserves_real_ends_gaps_and_tied_capture_order() {
+        let red = color_style(gpui::red());
+        let blue = color_style(gpui::blue());
+        let plain = HighlightStyle::default();
+        assert_eq!(
+            unique_styles(&(1..12), vec![(2..3, plain), (5..7, red), (7..9, red)]),
+            vec![
+                (1..3, plain),
+                (3..5, plain),
+                (5..7, red),
+                (7..9, red),
+                (9..12, plain)
+            ]
+        );
+        // Total-range markers alone do not split an active style.
+        assert_eq!(
+            unique_styles(&(2..6), vec![(1..4, red), (1..8, blue), (4..5, plain)]),
+            vec![(1..4, blue), (4..5, blue), (5..8, blue)]
+        );
+    }
+
+    #[test]
     fn test_unique_styles() {
         let red = color_style(gpui::red());
         let green = color_style(gpui::green());
@@ -2596,7 +2861,8 @@ mod audit_regressions {
             &text,
         );
         assert!(!layers.is_empty());
-        highlighter.apply_background_tree(tree, &text, layers);
+        assert!(highlighter.preview_query().is_none());
+        highlighter.apply_background_tree(BackgroundParse::Full(tree, layers), &text);
         assert!(highlighter.update(None, &text, Some(Duration::from_secs(1))));
     }
 }
