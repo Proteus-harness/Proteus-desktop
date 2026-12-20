@@ -2,14 +2,15 @@
 //! A patch update can retain an exact file's width while its neighbors change.
 
 use crate::diff::File;
-use gpui_kit::{Font, Pixels, px};
-use std::rc::Rc;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::{Context, Font, Pixels, ScrollHandle, Task, TextRun, Window, WindowTextSystem, px};
+use std::sync::Arc;
 
 /// Filter the same first-path matches already used by scroll/focus handles.
 /// In particular, a later duplicate old path must not supply an earlier match.
 pub(super) fn retain_unchanged_files(
-    previous: &[Rc<File>],
-    files: &mut [Rc<File>],
+    previous: &[Arc<File>],
+    files: &mut [Arc<File>],
     indices: &mut [Option<usize>],
 ) {
     debug_assert_eq!(files.len(), indices.len());
@@ -18,7 +19,7 @@ pub(super) fn retain_unchanged_files(
         if let Some(i) = *index {
             // A retained row or Copy button may still own this parsed file.
             // Keep one copy of its lines, source block and row maps.
-            *file = Rc::clone(&previous[i]);
+            *file = Arc::clone(&previous[i]);
         }
     }
 }
@@ -30,6 +31,9 @@ pub(super) struct Measurements {
     /// Preserve the constant-time warm render path instead of scanning every
     /// file's optional slot on each animation frame.
     pending: bool,
+    font_generation: usize,
+    // Replacing the input or font cancels any incomplete batch.
+    task: Option<Task<()>>,
 }
 
 impl Measurements {
@@ -37,11 +41,28 @@ impl Measurements {
         if self.style.is_none() {
             return;
         }
+        self.task = None;
         self.widths = unchanged
             .iter()
             .map(|index| index.and_then(|index| self.widths[index]))
             .collect();
         self.pending = self.widths.iter().any(Option::is_none);
+    }
+
+    fn prepare(&mut self, font: &Font, size: Pixels, count: usize) -> bool {
+        if self
+            .style
+            .as_ref()
+            .is_none_or(|(cached_font, cached_size)| cached_font != font || *cached_size != size)
+        {
+            self.task = None;
+            self.style = Some((font.clone(), size));
+            self.widths.clear();
+            self.widths.resize(count, None);
+            self.pending = true;
+        }
+        debug_assert_eq!(self.widths.len(), count);
+        self.pending && self.task.is_none()
     }
 
     /// Return whether measurement ran, so the owning list still invalidates
@@ -50,21 +71,10 @@ impl Measurements {
         &mut self,
         font: &Font,
         size: Pixels,
-        files: &[Rc<File>],
+        files: &[Arc<File>],
         mut measure: impl FnMut(&File) -> Pixels,
     ) -> bool {
-        if self
-            .style
-            .as_ref()
-            .is_none_or(|(cached_font, cached_size)| cached_font != font || *cached_size != size)
-        {
-            self.style = Some((font.clone(), size));
-            self.widths.clear();
-            self.widths.resize(files.len(), None);
-            self.pending = true;
-        }
-        debug_assert_eq!(self.widths.len(), files.len());
-        if !self.pending {
+        if !self.prepare(font, size, files.len()) {
             return false;
         }
         for (width, file) in self.widths.iter_mut().zip(files) {
@@ -79,6 +89,130 @@ impl Measurements {
     pub(super) fn get(&self, index: usize) -> Pixels {
         self.widths.get(index).copied().flatten().unwrap_or(px(0.))
     }
+
+    pub(super) fn for_display(
+        &self,
+        index: usize,
+        horizontal: &ScrollHandle,
+        window: &Window,
+    ) -> Pixels {
+        // The handle follows the same path across edits. A zero-width frame
+        // would clamp its offset to the left before the new extent arrives.
+        if self.pending && self.widths[index].is_none() && horizontal.max_offset().x > px(0.) {
+            let previous = horizontal.bounds().size.width + horizontal.max_offset().x;
+            return (previous - super::lines::gutter_width(window)).max(px(0.));
+        }
+        self.get(index)
+    }
+}
+
+fn max_width(
+    lines: &[crate::diff::Line],
+    system: &WindowTextSystem,
+    run: &mut TextRun,
+    size: Pixels,
+) -> Pixels {
+    lines
+        .iter()
+        .map(|line| {
+            let mut text = super::syntax::expand_tabs(&line.text);
+            if line.no_newline {
+                text.to_mut().push_str("  Нет перевода строки");
+            }
+            run.len = text.len();
+            let text: gpui_kit::SharedString = text.into();
+            system
+                .layout_line(text, size, std::slice::from_ref(run), None)
+                .width
+        })
+        .fold(px(0.), |a, b| a.max(b))
+}
+
+impl super::DiffView {
+    pub(super) fn measure_widths(
+        &mut self,
+        font: Font,
+        size: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let generation = cx.text_system().font_database_generation();
+        if self.measured.font_generation != generation {
+            self.measured.font_generation = generation;
+            self.measured.style = None;
+        }
+        if !self.measured.prepare(&font, size, self.files.len()) {
+            return false;
+        }
+        let mut run = TextRun {
+            len: 0,
+            font: font.clone(),
+            color: cx.theme().foreground.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut rows = 0usize;
+        let mut bytes = 0usize;
+        let large = self
+            .files
+            .iter()
+            .zip(&self.measured.widths)
+            .any(|(file, width)| {
+                if width.is_none() {
+                    rows += file.lines.len();
+                    bytes += file.patch.as_str().len();
+                }
+                rows >= 512 || bytes >= 32 * 1024
+            });
+        if !large {
+            return self.measured.measure(&font, size, &self.files, |file| {
+                max_width(&file.lines, window.text_system(), &mut run, size)
+            });
+        }
+
+        // The list already knows every row's height. Show it immediately and
+        // publish the exact horizontal extents once. A short-lived layout cache
+        // per chunk prevents a large patch from filling the window's cache.
+        let pending: Vec<_> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.measured.widths[*i].is_none())
+            .map(|(i, file)| (i, Arc::clone(file)))
+            .collect();
+        let system = Arc::clone(cx.text_system());
+        let work = cx.background_executor().spawn(async move {
+            let mut result = Vec::with_capacity(pending.len());
+            for (i, file) in pending {
+                let mut width = px(0.);
+                for chunk in file.lines.chunks(128) {
+                    let measured = max_width(
+                        chunk,
+                        &WindowTextSystem::new(system.clone()),
+                        &mut run,
+                        size,
+                    );
+                    width = width.max(measured);
+                    futures_lite::future::yield_now().await;
+                }
+                result.push((i, width));
+            }
+            result
+        });
+        self.measured.task = Some(cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                for (index, width) in result {
+                    view.measured.widths[index] = Some(width);
+                }
+                view.measured.pending = false;
+                view.resized(cx);
+                cx.notify();
+            });
+        }));
+        false
+    }
 }
 
 #[cfg(test)]
@@ -86,7 +220,7 @@ mod tests {
     use super::*;
     use crate::diff::{self, FileInfo};
 
-    fn parsed(path: &str, added: &str, no_newline: bool) -> Rc<File> {
+    fn parsed(path: &str, added: &str, no_newline: bool) -> Arc<File> {
         let note = if no_newline {
             "\\ No newline at end of file\n"
         } else {
@@ -95,10 +229,10 @@ mod tests {
         let patch = format!(
             "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+{added}\n{note}"
         );
-        Rc::new(diff::parse(&patch, &[]).remove(0))
+        Arc::new(diff::parse(&patch, &[]).remove(0))
     }
 
-    fn matches(previous: &[Rc<File>], files: &[Rc<File>]) -> Vec<Option<usize>> {
+    fn matches(previous: &[Arc<File>], files: &[Arc<File>]) -> Vec<Option<usize>> {
         // Reference the established first-path rule independently of the
         // indexed production lookup. File equality is checked by production.
         let mut paths: Vec<_> = files
@@ -109,7 +243,7 @@ mod tests {
         retain_unchanged_files(previous, &mut files, &mut paths);
         for (file, i) in files.iter().zip(&paths) {
             if let Some(i) = i {
-                assert!(Rc::ptr_eq(file, &previous[*i]));
+                assert!(Arc::ptr_eq(file, &previous[*i]));
             }
         }
         paths
@@ -140,7 +274,7 @@ mod tests {
         let changed_a = parsed("a.txt", "длинная\tстрока", true);
         let b = parsed("b.txt", "another file", false);
         let changed_b = parsed("b.txt", "changed", false);
-        let note = Rc::new(
+        let note = Arc::new(
             diff::parse(
                 "",
                 &[FileInfo {
@@ -186,7 +320,7 @@ mod tests {
         for previous in &states {
             for next in &states {
                 // Do not rely on Rc identity: parsed updates own fresh Files.
-                let next: Vec<_> = next.iter().map(|file| Rc::new((**file).clone())).collect();
+                let next: Vec<_> = next.iter().map(|file| Arc::new((**file).clone())).collect();
                 for (new_font, new_size) in &styles {
                     let mut cache = Measurements::default();
                     let mut cold_calls = 0;

@@ -89,6 +89,14 @@ impl PathTiles {
         &self.curves
     }
 
+    /// Merging adjacent cells can leave much of the reserved curve table unused.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of::<Vec<PathCurve>>()
+            + buffer_bytes(&self.tiles)
+            + buffer_bytes(&self.curves)
+    }
+
     /// These tiles moved by `delta` device pixels, as gpui-fast's layers
     /// move what they reuse. Curves keep their shape: only their end points
     /// carry a position.
@@ -145,12 +153,14 @@ pub(crate) fn bin(curves: &[PathCurve], even_odd: bool, scale: f32) -> PathTiles
     BINNER.with_borrow_mut(|binner| {
         let (min, max, length) = binner.scale(curves, scale);
         let Some(grid) = Grid::covering(min, max, curves.len(), length) else {
+            binner.release_oversized();
             log::warn!("path spanning {min:?} to {max:?} device pixels overflows; skipping");
             return PathTiles::default();
         };
         binner.find_spans(&grid);
         binner.fill_cells();
         let (tiles, curves) = binner.merge_cells(&grid, even_odd);
+        binner.release_oversized();
         let device = |p: Point<f32>| point(ScaledPixels(p.x), ScaledPixels(p.y));
         PathTiles {
             bounds: Bounds::from_corners(device(min), device(max)),
@@ -249,6 +259,12 @@ thread_local! {
     static BINNER: RefCell<Binner> = Default::default();
 }
 
+const MAX_RETAINED_SCRATCH: usize = 16 * 1024 * 1024;
+
+fn buffer_bytes<T>(buffer: &Vec<T>) -> usize {
+    buffer.capacity() * size_of::<T>()
+}
+
 /// A curve's run of consecutive cells within a row.
 struct Span {
     cell: usize,
@@ -257,6 +273,20 @@ struct Span {
 }
 
 impl Binner {
+    /// Reuse scratch across frames without pinning one exceptionally large path.
+    fn release_oversized(&mut self) {
+        let bytes = buffer_bytes(&self.input)
+            + buffer_bytes(&self.spans)
+            + buffer_bytes(&self.cell_ends)
+            + buffer_bytes(&self.steps)
+            + buffer_bytes(&self.keys)
+            + buffer_bytes(&self.runs)
+            + buffer_bytes(&self.above);
+        if bytes > MAX_RETAINED_SCRATCH {
+            *self = Self::default();
+        }
+    }
+
     fn scale(&mut self, curves: &[PathCurve], scale: f32) -> (Point<f32>, Point<f32>, f32) {
         let mut min = point(f32::INFINITY, f32::INFINITY);
         let mut max = point(f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -756,6 +786,38 @@ mod tests {
     fn rectangle_is_nine_tiles() {
         let path = square(100., 40., 900., 600.);
         assert_eq!(path.bin(1.25).tiles().len(), 9);
+    }
+
+    #[test]
+    fn retained_bytes_include_spare_tile_and_curve_capacity() {
+        let empty = PathTiles::default();
+        let reserved = PathTiles {
+            tiles: Vec::with_capacity(13),
+            curves: Arc::new(Vec::with_capacity(51)),
+            ..Default::default()
+        };
+        assert_eq!(
+            reserved.retained_bytes() - empty.retained_bytes(),
+            reserved.tiles.capacity() * size_of::<PathTile>()
+                + reserved.curves.capacity() * size_of::<PathCurve>()
+        );
+    }
+
+    #[test]
+    fn oversized_scratch_is_released_without_changing_the_result() {
+        let path = square(100., 40., 900., 600.);
+        let first = path.bin(1.25);
+        BINNER.with_borrow_mut(|binner| {
+            assert!(binner.input.capacity() > 0);
+            // The keys alone fit, but the other buffers push the total over budget.
+            binner.keys = Vec::with_capacity(MAX_RETAINED_SCRATCH / size_of::<u64>());
+        });
+        let second = path.bin(1.25);
+        assert_eq!(first.tiles(), second.tiles());
+        assert_eq!(first.curves(), second.curves());
+        BINNER.with_borrow(|binner| assert_eq!(binner.keys.capacity(), 0));
+        assert_eq!(path.bin(1.25).tiles(), first.tiles());
+        BINNER.with_borrow(|binner| assert!(binner.keys.capacity() > 0));
     }
 
     #[test]

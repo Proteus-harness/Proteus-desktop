@@ -60,8 +60,22 @@ impl Graph {
         cx: &mut Context<Self>,
     ) {
         if self.nodes != nodes {
+            // Move matching entries directly, so a large set of dragged cards
+            // needs one node scan and no extra index of untouched cards.
             let present = |id: &str| nodes.iter().any(|node| node.id == id);
-            self.positions.retain(|id, _| present(id));
+            if self.positions.len() >= 16 {
+                let mut old = std::mem::take(&mut self.positions);
+                for node in nodes.iter() {
+                    if let Some((id, point)) = old.remove_entry(&node.id) {
+                        self.positions.insert(id, point);
+                        if old.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                self.positions.retain(|id, _| present(id));
+            }
             if matches!(&self.drag, Some(Drag::Node(id, ..)) if !present(id)) {
                 self.drag = None;
             }
@@ -294,13 +308,16 @@ impl Render for Graph {
                     }
                     Some(Drag::Node(id, start, at)) => {
                         let delta = event.position - *start;
-                        this.positions.insert(
-                            id.clone(),
-                            *at + point(
+                        let next = *at
+                            + point(
                                 f32::from(delta.x) / this.zoom,
                                 f32::from(delta.y) / this.zoom,
-                            ),
-                        );
+                            );
+                        if let Some(position) = this.positions.get_mut(id) {
+                            *position = next;
+                        } else {
+                            this.positions.insert(id.clone(), next);
+                        }
                     }
                     None => return,
                 }
@@ -500,6 +517,15 @@ mod fit_tests {
 
                 graph.begin_node_drag(0, "first", point(px(0.), px(0.)));
                 assert!(matches!(graph.drag, Some(Drag::Node(..))));
+                for i in 0..64 {
+                    graph.positions.insert(format!("old-{i}"), point(0., 0.));
+                }
+                let mut other = nodes[0].clone();
+                other.id = "old-9".into();
+                graph.set_data(Arc::new(vec![other]), Arc::default(), cx);
+                assert_eq!(graph.positions.len(), 1);
+                assert_eq!(graph.positions["old-9"], point(0., 0.));
+                assert!(graph.drag.is_none());
                 graph.set_data(Arc::default(), Arc::default(), cx);
                 assert!(graph.positions.is_empty());
                 assert!(graph.drag.is_none());

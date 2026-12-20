@@ -12,6 +12,17 @@ use super::budget::{Budget, Permit};
 pub(super) const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub(super) const MAX_LOG_LINE: usize = 8 * 1024;
 
+// Search a borrowed cursor with std's buffered delimiter scan. The real
+// reader advances only after the frame limit and borrowed decode are settled.
+fn line_chunk(bytes: &[u8]) -> (usize, bool) {
+    let mut cursor = bytes;
+    let consumed = cursor
+        .skip_until(b'\n')
+        .expect("reading a slice cannot fail");
+    let complete = bytes[..consumed].ends_with(b"\n");
+    (consumed - usize::from(complete), complete)
+}
+
 /// Decode while the bytes are borrowed or locally owned. The parsed result
 /// cannot borrow the pipe buffer, and the permit still follows delivery.
 pub(super) fn read_frame<T>(
@@ -36,12 +47,11 @@ pub(super) fn read_frame<T>(
             permit.shrink(output.len());
             return Ok(Some((decode(&output), permit)));
         }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let content = newline.unwrap_or(available.len());
+        let (content, complete) = line_chunk(available);
         if output.len().saturating_add(content) > MAX_FRAME {
             bail!("сообщение расширения превышает лимит 16 МиБ");
         }
-        if output.is_empty() && newline.is_some() {
+        if output.is_empty() && complete {
             permit.shrink(content + 1);
             let result = decode(&available[..content]);
             reader.consume(content + 1);
@@ -54,8 +64,8 @@ pub(super) fn read_frame<T>(
             output.reserve_exact(desired - output.len());
         }
         output.extend_from_slice(&available[..content]);
-        reader.consume(newline.map_or(content, |index| index + 1));
-        if newline.is_some() {
+        reader.consume(content + usize::from(complete));
+        if complete {
             permit.shrink(output.len() + 1);
             return Ok(Some((decode(&output), permit)));
         }
@@ -75,12 +85,11 @@ pub(super) fn read_log(mut reader: impl BufRead, mut each: impl FnMut(String)) {
             }
             Ok(available) => available,
         };
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let content = newline.unwrap_or(available.len());
+        let (content, complete) = line_chunk(available);
         let retained = content.min(MAX_LOG_LINE - line.len());
         line.extend_from_slice(&available[..retained]);
-        reader.consume(newline.map_or(content, |index| index + 1));
-        if newline.is_some() {
+        reader.consume(content + usize::from(complete));
+        if complete {
             let text = String::from_utf8_lossy(&line);
             each(text.trim_end_matches('\r').to_owned());
             line.clear();

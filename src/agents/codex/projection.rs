@@ -292,20 +292,33 @@ fn item_with_primary_text(
     })
 }
 
-pub fn notification(method: &str, params: &Value) -> Option<Event> {
-    let turn_id = || text(params, "turnId");
-    let delta = |kind, separator: Option<&str>| {
+// The router owns the wire object. Move tight delta fields into the queue,
+// retaining the same UTF-8 clipping and no spare capacity for oversized inputs.
+fn take_text(params: &mut Value, key: &str) -> String {
+    match params.get_mut(key) {
+        Some(Value::String(value))
+            if value.len() <= MAX_TEXT && value.capacity() == value.len() =>
+        {
+            std::mem::take(value)
+        }
+        Some(Value::String(value)) => clipped(value),
+        _ => String::new(),
+    }
+}
+
+pub(super) fn notification(method: &str, params: &mut Value) -> Option<Event> {
+    let mut delta = |kind, separator: Option<&str>| {
         Event::Delta(Delta {
             kind,
-            id: text(params, "itemId"),
-            turn_id: turn_id(),
-            text: separator.map_or_else(|| text(params, "delta"), str::to_owned),
+            id: take_text(params, "itemId"),
+            turn_id: take_text(params, "turnId"),
+            text: separator.map_or_else(|| take_text(params, "delta"), str::to_owned),
         })
     };
     Some(match method {
         "item/started" | "item/completed" => Event::ItemUpsert(item(
             &params["item"],
-            turn_id(),
+            text(params, "turnId"),
             method.ends_with("completed"),
             params
                 .get(if method.ends_with("completed") {
@@ -404,7 +417,7 @@ mod tests {
             assert_eq!(
                 notification(
                     "error",
-                    &json!({"threadId":"thread", "turnId":"turn", "willRetry":will_retry,
+                    &mut json!({"threadId":"thread", "turnId":"turn", "willRetry":will_retry,
                 "error":{"message":"synthetic error", "codexErrorInfo":"streamDisconnected"}})
                 ),
                 None
@@ -416,7 +429,7 @@ mod tests {
         assert_eq!(
             notification(
                 "turn/completed",
-                &json!({"threadId":"thread:external","turn":{"id":"opaque-turn","status":"interrupted"}})
+                &mut json!({"threadId":"thread:external","turn":{"id":"opaque-turn","status":"interrupted"}})
             ),
             Some(Event::TurnCompleted {
                 id: "opaque-turn".into(),
@@ -484,7 +497,7 @@ mod tests {
     #[test]
     fn upsert_keeps_the_same_bounded_turn_id_and_started_or_completed_stamp() {
         let turn = format!("{}🦀 tail", "a".repeat(MAX_TEXT - 2));
-        let message = json!({
+        let mut message = json!({
             "turnId": turn,
             "startedAtMs": 12,
             "completedAtMs": 34,
@@ -495,13 +508,36 @@ mod tests {
             ("item/started", 12, "inProgress"),
             ("item/completed", 34, "completed"),
         ] {
-            let Some(Event::ItemUpsert(item)) = notification(method, &message) else {
+            let Some(Event::ItemUpsert(item)) = notification(method, &mut message) else {
                 panic!("expected projected item");
             };
             assert_eq!(item.turn_id, expected);
             assert_eq!(item.timestamp_ms, Some(time));
             assert_eq!(item.status, status);
         }
+    }
+
+    #[test]
+    fn deltas_move_tight_strings_and_clip_without_retaining_spare_capacity() {
+        let mut value = json!({"threadId":"a","turnId":"turn","itemId":"item","delta":"текст"});
+        let original = value["delta"].as_str().unwrap().as_ptr();
+        let Some(Event::Delta(delta)) = notification("item/agentMessage/delta", &mut value) else {
+            panic!("missing delta");
+        };
+        assert_eq!(delta.text.as_ptr(), original);
+        assert_eq!(value["threadId"], "a");
+        let mut padded = String::with_capacity(MAX_TEXT);
+        padded.push_str("small");
+        value["delta"] = Value::String(padded);
+        value["turnId"] = json!("я".repeat(MAX_TEXT));
+        let Some(Event::Delta(delta)) =
+            notification("item/commandExecution/outputDelta", &mut value)
+        else {
+            panic!("missing tool output");
+        };
+        assert_eq!(delta.turn_id, clipped(&"я".repeat(MAX_TEXT)));
+        assert_eq!(delta.text, "small");
+        assert_eq!(delta.text.capacity(), delta.text.len());
     }
 
     #[test]

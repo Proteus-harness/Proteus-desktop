@@ -121,6 +121,7 @@ impl Transcript {
         // its first match repeatedly. Both index just what a short input needs.
         let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
         let mut entries = Vec::with_capacity(messages.len());
+        let first_key = self.reserve_keys(messages.len());
         let mut local_rows = old;
         for (index, message) in messages.into_iter().enumerate() {
             let role = role_of(&message.role);
@@ -144,8 +145,12 @@ impl Transcript {
                         (before, time)
                     }),
             };
-            let mut entry =
-                self.entry_from_message(message, role, reused.map(|(before, _)| before));
+            let mut entry = Entry::from_wire(
+                first_key + index as u64,
+                message,
+                role,
+                reused.map(|(before, _)| before),
+            );
             entry.time = entry.time.or_else(|| match reused {
                 Some((_, time)) => time,
                 None => local_time_of(&mut local_rows, &entry),
@@ -160,11 +165,10 @@ impl Transcript {
         if inserted == 0 {
             return Change::None;
         }
-        let next_key = &self.next_key;
-        let incoming = messages.into_iter().map(|message| {
+        let first_key = self.reserve_keys(inserted);
+        let incoming = messages.into_iter().enumerate().map(|(index, message)| {
             let role = role_of(&message.role);
-            let key = next_key.fetch_add(1, Ordering::Relaxed) + 1;
-            Entry::from_wire(key, message, role, None)
+            Entry::from_wire(first_key + index as u64, message, role, None)
         });
         // Eviction leaves reusable storage in a full paging window. Only
         // reuse an exact fit; a much larger former window must still be freed.
@@ -198,10 +202,11 @@ impl Transcript {
         let start = self.entries.len();
         let live = matching_rows(&messages, known.entries.iter(), |entry| entry);
         self.reserve_window_rows(messages.len());
-        for message in messages {
+        let first_key = self.reserve_keys(messages.len());
+        for (index, message) in messages.into_iter().enumerate() {
             let role = role_of(&message.role);
             let old = wire_identity(&message, role).and_then(|id| live.get(&id).copied());
-            let mut entry = self.entry_from_message(message, role, old);
+            let mut entry = Entry::from_wire(first_key + index as u64, message, role, old);
             if let Some(old) = old {
                 entry.time = entry.time.or(old.time);
             }
@@ -298,7 +303,7 @@ impl Transcript {
                 let Some(message) = AppTranscriptMessage::compaction_notice(&report, None) else {
                     return Change::None;
                 };
-                let entry = self.entry_from_message(message, Role::System, None);
+                let entry = Entry::from_wire(self.allocate_key(), message, Role::System, None);
                 self.entries.push(entry);
                 Change::Pushed
             }
@@ -591,17 +596,14 @@ impl Transcript {
         }
     }
 
-    fn allocate_key(&mut self) -> u64 {
-        self.next_key.fetch_add(1, Ordering::Relaxed) + 1
+    fn allocate_key(&self) -> u64 {
+        self.reserve_keys(1)
     }
 
-    fn entry_from_message(
-        &mut self,
-        message: AppTranscriptMessage,
-        role: Role,
-        known: Option<&Entry>,
-    ) -> Entry {
-        Entry::from_wire(self.allocate_key(), message, role, known)
+    // Reserve one contiguous block per page across live and archived windows.
+    // Reused identities still consume their slot just as a single insert does.
+    fn reserve_keys(&self, count: usize) -> u64 {
+        self.next_key.fetch_add(count as u64, Ordering::Relaxed) + 1
     }
 }
 

@@ -152,14 +152,31 @@ pub fn shutdown_all() {
 }
 
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    let text = text.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed {
-        // A pasted end marker would let the text escape bracketed mode.
-        let text = text.replace("\x1b[201~", "");
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-    } else {
-        text.into_bytes()
+    fn append(bytes: &mut Vec<u8>, mut part: &str) {
+        while let Some((line, rest)) = part.split_once('\n') {
+            bytes.extend_from_slice(line.strip_suffix('\r').unwrap_or(line).as_bytes());
+            bytes.push(b'\r');
+            part = rest;
+        }
+        bytes.extend_from_slice(part.as_bytes());
     }
+
+    // Write directly into the queue payload, without intermediate copies of
+    // the whole clipboard. Strip pasted end markers only in bracketed mode.
+    let mut bytes = Vec::with_capacity(text.len() + if bracketed { 12 } else { 0 });
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+        for part in text.split("\x1b[201~") {
+            append(&mut bytes, part);
+        }
+        bytes.extend_from_slice(b"\x1b[201~");
+    } else {
+        append(&mut bytes, text);
+    }
+    if bytes.len() < bytes.capacity() / 2 {
+        bytes.shrink_to_fit();
+    }
+    bytes
 }
 
 #[cfg(test)]
@@ -175,6 +192,20 @@ mod tests {
             paste_bytes("x\x1b[201~y", true),
             b"\x1b[200~xy\x1b[201~".to_vec()
         );
+    }
+
+    #[test]
+    fn paste_normalizes_each_line_before_stripping_markers() {
+        let text = "я\r\x1b[201~\n\n\r\nlast\r";
+        assert_eq!(
+            paste_bytes(text, false),
+            "я\r\x1b[201~\r\r\rlast\r".as_bytes()
+        );
+        assert_eq!(
+            paste_bytes(text, true),
+            "\x1b[200~я\r\r\r\rlast\r\x1b[201~".as_bytes()
+        );
+        assert_eq!(paste_bytes("", true), b"\x1b[200~\x1b[201~");
     }
 
     #[test]

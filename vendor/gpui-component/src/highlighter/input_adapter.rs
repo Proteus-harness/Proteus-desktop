@@ -12,17 +12,39 @@ use std::{
 use gpui::{HighlightStyle, SharedString, Task};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit, InputHighlighter,
-    InputHighlighterFactory,
+    InputHighlighterFactory, MAX_HIGHLIGHT_LINE_LENGTH, RopeExt as _,
 };
 use ropey::Rope;
 use tree_sitter::{InputEdit, ParseOptions, Point};
 
-use super::{LanguageRegistry, SyntaxHighlighter, highlighter::parse_input_bytes};
+use super::{
+    LanguageRegistry, SyntaxHighlighter,
+    highlighter::{BackgroundParse, parse_input_bytes},
+};
+
+#[cfg(not(target_family = "wasm"))]
+impl SyntaxHighlighter {
+    /// Share the temporary tree budget between large read-only code blocks and diffs.
+    /// Await this on a background executor before parsing, never during paint.
+    pub async fn large_preview_permit() -> impl Drop {
+        static LARGE_PREVIEW: smol::lock::Mutex<()> = smol::lock::Mutex::new(());
+        LARGE_PREVIEW.lock().await
+    }
+}
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
-    Rc::new(|language| {
+    factory(false)
+}
+
+pub(super) fn preview_input_highlighter_factory() -> InputHighlighterFactory {
+    factory(true)
+}
+
+fn factory(preview: bool) -> InputHighlighterFactory {
+    Rc::new(move |language| {
         LanguageRegistry::singleton().has_parser(language).then(|| {
-            Box::new(TreeSitterInputHighlighter::new(language)) as Box<dyn InputHighlighter>
+            Box::new(TreeSitterInputHighlighter::new(language, preview))
+                as Box<dyn InputHighlighter>
         })
     })
 }
@@ -32,16 +54,33 @@ const SYNC_PARSE_MAX_BYTES: usize = 256 * 1024;
 const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 struct TreeSitterInputHighlighter {
+    preview: bool,
     inner: Rc<RefCell<SyntaxHighlighter>>,
     parse_task: Rc<RefCell<Option<Task<()>>>>,
 }
 
 impl TreeSitterInputHighlighter {
-    fn new(language: &str) -> Self {
+    fn new(language: &str, preview: bool) -> Self {
         Self {
+            preview,
             inner: Rc::new(RefCell::new(SyntaxHighlighter::new(language))),
             parse_task: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// A minified, single-line preview never asks the editor for styles.
+    /// Keep parsing mixed documents, where later lines need the context.
+    fn skip_unstyled_preview(&mut self, text: &Rope, folding: bool) -> bool {
+        if !self.preview || folding || text.len() <= MAX_HIGHLIGHT_LINE_LENGTH {
+            return false;
+        }
+        let line = text.slice_line(0).len();
+        if line <= MAX_HIGHLIGHT_LINE_LENGTH || text.len() > line + 1 {
+            return false;
+        }
+        self.parse_task.borrow_mut().take();
+        self.inner.borrow_mut().reset_document();
+        true
     }
 
     /// Settle after the edits reached the tree: drop a pending background
@@ -64,6 +103,11 @@ impl TreeSitterInputHighlighter {
         let language = highlighter.borrow().language().clone();
         let old_tree = highlighter.borrow().tree().cloned();
         let injection_data = highlighter.borrow().injection_parse_data();
+        let preview_query = if self.preview && !folding {
+            highlighter.borrow().preview_query()
+        } else {
+            None
+        };
         let text = text.clone();
         let text_for_apply = text.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -82,6 +126,18 @@ impl TreeSitterInputHighlighter {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    // Several large read-only fences can appear in the same reply.
+                    // Only one temporary syntax tree needs to exist at a time.
+                    // Wait on the executor without blocking a worker or the UI.
+                    #[cfg(not(target_family = "wasm"))]
+                    let _preview_guard = if preview_query.is_some() && text.len() >= 32 * 1024 {
+                        Some(SyntaxHighlighter::large_preview_permit().await)
+                    } else {
+                        None
+                    };
+                    if parse_cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
                     let (mut parser, grammar) =
                         LanguageRegistry::singleton().parser(&language).ok()?;
                     parser.set_language(&grammar).ok()?;
@@ -123,14 +179,21 @@ impl TreeSitterInputHighlighter {
                     if is_cancelled() {
                         return None;
                     }
-                    Some((tree, injections, folds))
+                    let parsed = BackgroundParse::new(
+                        tree,
+                        injections,
+                        &text,
+                        preview_query.as_deref(),
+                        &is_cancelled,
+                    );
+                    (!is_cancelled()).then_some((parsed, folds))
                 })
                 .await;
 
-            if let Some((tree, injections, folds)) = result {
+            if let Some((parsed, folds)) = result {
                 highlighter
                     .borrow_mut()
-                    .apply_background_tree(tree, &text_for_apply, injections);
+                    .apply_background_tree(parsed, &text_for_apply);
                 let _ = entity.update(cx, |state, cx| {
                     state.apply_highlighter_fold_candidates(folds, cx);
                 });
@@ -164,6 +227,9 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<EditorState>,
     ) {
+        if self.skip_unstyled_preview(text, folding) {
+            return;
+        }
         let edit = edit.map(to_tree_sitter_edit);
         let completed = {
             let mut highlighter = self.inner.borrow_mut();
@@ -187,6 +253,9 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         let Some((_, text)) = edits.last() else {
             return;
         };
+        if self.skip_unstyled_preview(text, folding) {
+            return;
+        }
         let edits: Vec<InputEdit> = edits
             .iter()
             .map(|(edit, _)| to_tree_sitter_edit(*edit))
@@ -306,6 +375,26 @@ mod tests {
     use super::*;
     use crate::highlighter::HighlightTheme;
     use gpui_base::input::RopeExt as _;
+
+    #[test]
+    fn long_plain_preview_drops_old_tree_and_accepts_the_next_document() {
+        let mut h = TreeSitterInputHighlighter::new("json", true);
+        let line = "0".repeat(MAX_HIGHLIGHT_LINE_LENGTH);
+        let long = Rope::from_str(&format!("{line}1"));
+        let short = Rope::from_str("[0,1]");
+        assert!(!h.skip_unstyled_preview(&Rope::from_str(&line), false));
+        assert!(!h.skip_unstyled_preview(&long, true));
+        assert!(!h.skip_unstyled_preview(&Rope::from_str(&format!("{line}1\n2")), false));
+        for text in [long.clone(), Rope::from_str(&format!("{line}1\n"))] {
+            assert!(h.inner.borrow_mut().update(None, &short, None));
+            assert!(h.inner.borrow().tree().is_some());
+            assert!(h.skip_unstyled_preview(&text, false));
+            assert!(h.inner.borrow().tree().is_none());
+        }
+        assert!(
+            !TreeSitterInputHighlighter::new("json", false).skip_unstyled_preview(&long, false)
+        );
+    }
 
     #[test]
     fn background_fold_cancellation_stops_during_tree_walk() {

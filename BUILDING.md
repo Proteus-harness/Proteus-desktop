@@ -23,6 +23,21 @@ python3 scripts/portable.py --full --pinned --no-archive
 ./build/Proteus/proteus-native --choose-workspace
 ```
 
+### Аллокатор Desktop
+
+На Linux x86_64 с glibc в обычную сборку входит jemalloc. Замена охватывает
+Rust и вызовы malloc из C внутри клиента, в том числе дерево разбора кода.
+Для сборки нужны также make и компилятор C. В [.cargo/config.toml](.cargo/config.toml)
+задан период освобождения неиспользуемых страниц 500 мс. Запускайте Cargo из
+этого каталога, чтобы он прочитал настройки. В дочерние процессы переменная
+MALLOC_CONF не передаётся приложением. На других платформах остаётся системный аллокатор.
+
+Для сравнения или работы под инструментами диагностики соберите клиент
+с системным аллокатором командой
+`cargo build --locked --release --no-default-features --features ghostty-vt`.
+Для сборки без Ghostty с jemalloc используйте
+`cargo build --locked --release --no-default-features --features jemalloc`.
+
 ## Сборка с Forge
 
 Установите [Forge по инструкции Core](https://github.com/Proteus-harness/Proteus-core#локальная-сборка-с-forge).

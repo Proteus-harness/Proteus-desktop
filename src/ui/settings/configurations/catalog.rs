@@ -103,12 +103,12 @@ pub(super) fn discover(root: Option<PathBuf>, current: Option<PathBuf>) -> Catal
     scan(&mut walk, &root, 0);
     let mut catalog = walk.catalog;
     mark_duplicate_names(&mut catalog.files);
-    catalog.files.sort_by(|a, b| {
-        a.display_name()
-            .to_lowercase()
-            .cmp(&b.display_name().to_lowercase())
-            .then_with(|| a.relative.cmp(&b.relative))
-    });
+    // Stable sorting retains the relative path order for equal folded names.
+    // Keep one temporary title per file without cloning paths into sort keys.
+    catalog.files.sort_by(|a, b| a.relative.cmp(&b.relative));
+    catalog
+        .files
+        .sort_by_cached_key(|file| file.display_name().to_lowercase());
     catalog
 }
 
@@ -193,7 +193,7 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
             }
         }
     }
-    paths.sort();
+    paths.sort_unstable();
     let profiles = depth == 0 || directory.file_name().is_some_and(|name| name == "configs");
     for path in paths {
         // Both branches classify the symlink target from the same lookup.

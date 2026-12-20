@@ -841,7 +841,7 @@ class MetadataTests(unittest.TestCase):
             base = Path(temporary)
             fixtures = {
                 "desktop": ("Proteus-desktop", {
-                    "LICENSE", "LICENSE-APACHE", "LICENSE-GPL",
+                    "LICENSE", "LICENSE-APACHE", "LICENSE-GPL", "LICENSE-JEMALLOC",
                     *(f"vendor/{crate}/{name}"
                       for crate in ("gpui-fast-linux", "gpui-fast-wgpu", "gpui-component")
                       for name in ("LICENSE.upstream", "README.proteus.md")),

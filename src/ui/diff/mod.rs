@@ -47,7 +47,7 @@ enum PatchSource {
 }
 
 impl PatchSource {
-    fn embedded(patch: &str, files: &[Rc<File>]) -> Self {
+    fn embedded(patch: &str, files: &[Arc<File>]) -> Self {
         if let [file] = files {
             let block = file.patch.as_str();
             if block == patch {
@@ -111,15 +111,15 @@ impl<'a> PatchInput<'a> {
         }
     }
 
-    fn files(self, info: &[FileInfo]) -> Vec<Rc<File>> {
+    fn files(self, info: &[FileInfo]) -> Vec<Arc<File>> {
         let files = match self {
             Self::Document(patch) => diff::parse_shared(patch, info),
             Self::Embedded(patch) => diff::parse(patch, info),
         };
-        files.into_iter().map(Rc::new).collect()
+        files.into_iter().map(Arc::new).collect()
     }
 
-    fn into_source(self, files: &[Rc<File>]) -> PatchSource {
+    fn into_source(self, files: &[Arc<File>]) -> PatchSource {
         match self {
             Self::Document(patch) => PatchSource::Document(Arc::clone(patch)),
             Self::Embedded(patch) => PatchSource::embedded(patch, files),
@@ -130,8 +130,8 @@ impl<'a> PatchInput<'a> {
 pub(in crate::ui) struct DiffView {
     patch: PatchSource,
     info: Vec<FileInfo>,
-    files: Vec<Rc<File>>,
-    syntax: Vec<Rc<syntax::Syntax>>,
+    files: Vec<Arc<File>>,
+    syntax: Vec<syntax::Cached>,
     syntax_theme: std::sync::Arc<gpui_kit::component::highlighter::HighlightTheme>,
     syntax_revision: Option<u64>,
     folded: HashSet<String>,
@@ -173,7 +173,7 @@ impl DiffView {
     fn with_viewport(
         patch: PatchSource,
         info: Vec<FileInfo>,
-        files: Vec<Rc<File>>,
+        files: Vec<Arc<File>>,
         scrollable: bool,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -184,10 +184,7 @@ impl DiffView {
             .collect();
         let syntax_theme = cx.theme().highlight_theme.clone();
         let syntax_revision = SyntaxHighlighter::language_revision();
-        let syntax = files
-            .iter()
-            .map(|file| Rc::new(syntax::Syntax::new(file, &syntax_theme)))
-            .collect();
+        let syntax = files.iter().map(|_| syntax::Cached::default()).collect();
         Self {
             patch,
             info,
@@ -216,6 +213,16 @@ impl DiffView {
 
     fn compact(&self) -> bool {
         self.file_in_tab && self.files.len() == 1 && self.list.is_some()
+    }
+
+    /// A parked diff can discard colors without changing the document,
+    /// disclosure state, widths, selection handles or scroll offsets.
+    pub(in crate::ui) fn release_syntax(&mut self) {
+        for slot in &mut self.syntax {
+            if slot.started() || Rc::strong_count(slot) > 1 {
+                *slot = syntax::Cached::default();
+            }
+        }
     }
 
     pub fn has_files(&self) -> bool {
@@ -300,24 +307,22 @@ impl DiffView {
         self.measured.reuse(&indices);
         self.patch = input.into_source(&files);
         self.files = files;
-        self.syntax = self
-            .files
-            .iter()
-            .zip(indices)
-            .map(|(file, i)| {
-                if let Some(i) = i
-                    && same_style
-                {
-                    self.syntax[i].clone()
-                } else {
-                    Rc::new(syntax::Syntax::new(file, &theme))
-                }
+        self.syntax = indices
+            .into_iter()
+            .map(|index| match index {
+                Some(i) if same_style => self.syntax[i].clone(),
+                _ => syntax::Cached::default(),
             })
             .collect();
         self.syntax_theme = theme;
         self.syntax_revision = revision;
-        self.folded
-            .retain(|path| self.files.iter().any(|file| &file.path == path));
+        if self.folded.len() > 1 {
+            let present: HashSet<_> = self.files.iter().map(|file| file.path.as_str()).collect();
+            self.folded.retain(|path| present.contains(path.as_str()));
+        } else {
+            self.folded
+                .retain(|path| self.files.iter().any(|file| &file.path == path));
+        }
         self.resized(cx);
         cx.notify();
     }
@@ -459,45 +464,14 @@ impl Render for DiffView {
         {
             self.syntax_revision = revision;
             self.syntax_theme = cx.theme().highlight_theme.clone();
-            self.syntax = self
-                .files
-                .iter()
-                .map(|file| Rc::new(syntax::Syntax::new(file, &self.syntax_theme)))
-                .collect();
+            self.release_syntax();
         }
         let font = Font {
             family: cx.theme().mono_font_family.clone(),
             ..Font::default()
         };
         let font_size = prefs::scaled(12.).to_pixels(window.rem_size());
-        if self
-            .measured
-            .measure(&font, font_size, &self.files, |file| {
-                let run = |len| TextRun {
-                    len,
-                    font: font.clone(),
-                    color: cx.theme().foreground.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                file.lines
-                    .iter()
-                    .map(|line| {
-                        let mut text = syntax::expand_tabs(&line.text);
-                        if line.no_newline {
-                            text.to_mut().push_str("  Нет перевода строки");
-                        }
-                        let text: SharedString = text.into();
-                        let run = run(text.len());
-                        window
-                            .text_system()
-                            .shape_line(text, font_size, &[run], None)
-                            .width()
-                    })
-                    .fold(px(0.), |a, b| a.max(b))
-            })
-        {
+        if self.measure_widths(font, font_size, window, cx) {
             self.resized(cx);
         }
         let view = cx.weak_entity();

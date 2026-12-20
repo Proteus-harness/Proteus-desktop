@@ -193,3 +193,37 @@ fn overlong_webp_is_an_explicit_error_without_silent_freezing() {
         .to_string();
     assert!(error.contains("WebP превышает лимит 256 кадров"), "{error}");
 }
+
+#[test]
+fn borrowed_quarter_turns_match_full_orientation_pixel_for_pixel() {
+    for (w, h) in [(1, 15), (37, 16), (17, 32), (101, 101), (255, 134)] {
+        let rgba = RgbaImage::from_fn(w, h, |x, y| {
+            Rgba([
+                (x * 13) as u8,
+                (y * 77) as u8,
+                (x + 3 * y) as u8,
+                (x * y) as u8,
+            ])
+        });
+        let rgb = DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba.clone()).into_rgb8());
+        for image in [rgb, DynamicImage::ImageRgba8(rgba)] {
+            for orientation in [
+                Orientation::Rotate90,
+                Orientation::Rotate270,
+                Orientation::Rotate90FlipH,
+                Orientation::Rotate270FlipH,
+            ] {
+                let mut full = image.clone();
+                full.apply_orientation(orientation);
+                for edge in [1, 13, 96, 384] {
+                    let actual = oriented_thumbnail(image.clone(), orientation, edge);
+                    assert_eq!(
+                        actual.as_raw(),
+                        thumbnail(full.clone(), edge).as_raw(),
+                        "{w}x{h}, {orientation:?}, edge={edge}"
+                    );
+                }
+            }
+        }
+    }
+}

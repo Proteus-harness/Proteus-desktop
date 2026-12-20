@@ -2,22 +2,86 @@
 //! Colors use the same tree-sitter registry and theme as native code editors.
 use crate::diff::{File, Kind};
 use gpui_kit::base::input::Rope;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
-use gpui_kit::{HighlightStyle, SharedString};
+use gpui_kit::{App, EntityId, HighlightStyle, SharedString, Task};
 use std::{borrow::Cow, ops::Range};
+use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
 type Span = (Range<usize>, HighlightStyle);
 
 /// A file side owns one span buffer; line endings index borrowed slices for paint.
 struct Side {
     ends: Vec<usize>,
-    spans: Box<[Span]>,
+    // The same handful of colors is used for thousands of tokens. Keep one
+    // copy of each full style and resolve only rows being painted.
+    palette: Vec<HighlightStyle>,
+    spans: Box<[(Range<usize>, usize)]>,
 }
 
 impl Side {
-    fn line(&self, index: usize) -> &[Span] {
+    fn line(&self, index: usize) -> impl Iterator<Item = Span> + '_ {
         let start = if index == 0 { 0 } else { self.ends[index - 1] };
-        &self.spans[start..self.ends[index]]
+        self.spans[start..self.ends[index]]
+            .iter()
+            .map(|(range, style)| (range.clone(), self.palette[*style]))
+    }
+}
+
+/// Rows retained by GPUI can share this file's colors. Construction happens
+/// only after the file intersects the content mask, never during measurement.
+pub(super) type Cached = Rc<Cache>;
+
+#[derive(Default)]
+pub(super) struct Cache {
+    pub(super) ready: OnceCell<Syntax>,
+    pending: OnceCell<Task<()>>,
+}
+
+impl Cache {
+    pub(super) fn started(&self) -> bool {
+        self.ready.get().is_some() || self.pending.get().is_some()
+    }
+
+    pub(super) fn visible(
+        self: &Rc<Self>,
+        file: &Arc<File>,
+        view: EntityId,
+        cx: &mut App,
+    ) -> &Syntax {
+        if file.patch.as_str().len() < 32 * 1024 && file.lines.len() < 512 {
+            return self
+                .ready
+                .get_or_init(|| Syntax::new(file, &cx.theme().highlight_theme));
+        }
+        // Never block prepaint on large files. The row contents, selection,
+        // gutter and geometry are identical before the colors arrive.
+        static PLAIN: Syntax = Syntax {
+            before: None,
+            after: None,
+        };
+        self.pending.get_or_init(|| {
+            let entry = Rc::downgrade(self);
+            let file = Arc::downgrade(file);
+            let theme = cx.theme().highlight_theme.clone();
+            cx.spawn(async move |cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        #[cfg(not(target_family = "wasm"))]
+                        let _permit = SyntaxHighlighter::large_preview_permit().await;
+                        file.upgrade().map(|file| Syntax::new(&file, &theme))
+                    })
+                    .await;
+                // Replacing the file, the theme or the language registry swaps
+                // the slot. A late result cannot populate the new slot.
+                if let (Some(entry), Some(syntax)) = (entry.upgrade(), result) {
+                    let _ = entry.ready.set(syntax);
+                    cx.update(|cx| cx.notify(view));
+                }
+            })
+        });
+        self.ready.get().unwrap_or(&PLAIN)
     }
 }
 
@@ -36,9 +100,9 @@ impl Syntax {
             after: after.then(|| side(file, false, theme)),
         }
     }
-    pub fn line(&self, index: usize, old: bool) -> &[Span] {
+    pub fn line(&self, index: usize, old: bool) -> impl Iterator<Item = Span> + '_ {
         let side = if old { &self.before } else { &self.after };
-        side.as_ref().map_or(&[], |side| side.line(index))
+        side.iter().flat_map(move |side| side.line(index))
     }
 }
 
@@ -123,6 +187,8 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
     let styles = highlighter.styles(&(0..source.len()), theme);
     let mut ends = Vec::with_capacity(file.lines.len());
     let mut spans = Vec::new();
+    let mut palette = Vec::new();
+    let mut ids = std::collections::HashMap::new();
     // Both sequences are ordered; do not rescan every token for every line.
     let mut at = 0;
     for range in ranges {
@@ -140,13 +206,18 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
             let start = span.start.max(range.start) - range.start;
             let end = span.end.min(range.end) - range.start;
             if start < end {
-                spans.push((start..end, *style));
+                let id = *ids.entry(*style).or_insert_with(|| {
+                    palette.push(*style);
+                    palette.len() - 1
+                });
+                spans.push((start..end, id));
             }
         }
         ends.push(spans.len());
     }
     Side {
         ends,
+        palette,
         spans: spans.into_boxed_slice(),
     }
 }
@@ -154,7 +225,7 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
 pub(super) fn code(
     id: gpui_kit::ElementId,
     text: SharedString,
-    highlights: &[Span],
+    highlights: impl Iterator<Item = Span>,
 ) -> gpui_kit::Div {
     use gpui_kit::base::SelectableText;
     use gpui_kit::*;
@@ -173,7 +244,7 @@ pub(super) fn code(
                 .absolute()
                 .top_0()
                 .left_0()
-                .child(StyledText::new(text).with_highlights(highlights.iter().cloned())),
+                .child(StyledText::new(text).with_highlights(highlights)),
         )
 }
 
@@ -227,7 +298,11 @@ mod tests {
                     continue;
                 }
                 let old = line.kind == Kind::Removed;
-                assert_eq!(syntax.line(index, old), side(file, old, &theme).line(index));
+                assert!(
+                    syntax
+                        .line(index, old)
+                        .eq(side(file, old, &theme).line(index))
+                );
             }
         }
     }
@@ -241,7 +316,7 @@ mod tests {
         let syntax = Syntax::new(&files[0], &HighlightTheme::default_dark());
         for (index, old) in [(0, true), (1, false)] {
             let line = &files[0].lines[index].text;
-            let highlights = syntax.line(index, old);
+            let highlights: Vec<_> = syntax.line(index, old).collect();
             assert!(highlights.iter().any(|(_, s)| s.color.is_some()));
             assert!(
                 highlights
@@ -250,7 +325,7 @@ mod tests {
                         && line.is_char_boundary(r.end)
                         && r.end <= line.len())
             );
-            assert!(syntax.line(index, !old).is_empty());
+            assert!(syntax.line(index, !old).next().is_none());
         }
     }
 }

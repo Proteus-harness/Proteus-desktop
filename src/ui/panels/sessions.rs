@@ -222,12 +222,19 @@ impl Workspace {
             first_match: None,
         };
         let preferences = prefs::current(cx);
-        let mut listing = preferences.sessions.arrange(
+        let mut listing = preferences.sessions.arrange_with_limits(
             &self.sessions,
             &View {
                 archived: self.show_archived,
                 search: &self.session_list.search,
                 active: current.as_ref(),
+            },
+            |path| {
+                if layout.searching || self.session_list.expanded.contains(path) {
+                    usize::MAX
+                } else {
+                    PROJECT_ROWS
+                }
             },
         );
         if !preferences.pinned_projects.is_empty() {
@@ -247,7 +254,7 @@ impl Workspace {
             let path: Rc<Path> = project.path.into();
             let open = self.session_list.project_open(project.path);
             let all = layout.searching || self.session_list.expanded.contains(project.path);
-            let animate = !all || project.rows.len() <= layout.limit;
+            let animate = !all || project.root_count <= layout.limit;
             let has_more = self
                 .codex_catalogs
                 .get(project.path)
@@ -258,7 +265,7 @@ impl Workspace {
                 open,
                 animate,
                 count: ProjectCount {
-                    roots: project.rows.len(),
+                    roots: project.root_count,
                     searching: layout.searching,
                     has_more,
                 },
@@ -269,15 +276,17 @@ impl Workspace {
             // The rows exist at their final height from the first frame.
             // A reveal only changes their opacity while the list scrolls.
             let appearing = animate && layout.opening(&fold_key(project.path), cx);
-            let animate_more = project.rows.len().saturating_sub(PROJECT_ROWS) <= layout.limit;
+            let animate_more = project.root_count.saturating_sub(PROJECT_ROWS) <= layout.limit;
             let opening_more = all && animate_more && layout.opening(&more_key(project.path), cx);
             let group =
-                layout.order_group(project.rows.len(), || OrderGroup::Project(path.clone()));
-            let hidden = visit_project_rows(&project.rows, all, |row, extra| {
-                let appearing = appearing || (opening_more && extra);
-                layout.add(row, 1, appearing, group.as_ref(), cx);
-            });
-            if !layout.searching && (project.rows.len() > PROJECT_ROWS || has_more) {
+                layout.order_group(project.root_count, || OrderGroup::Project(path.clone()));
+            let omitted = project.root_count - project.rows.len();
+            let hidden = omitted
+                + visit_project_rows(&project.rows, all, |row, extra| {
+                    let appearing = appearing || (opening_more && extra);
+                    layout.add(row, 1, appearing, group.as_ref(), cx);
+                });
+            if !layout.searching && (project.root_count > PROJECT_ROWS || has_more) {
                 layout.items.push(Item::More {
                     path,
                     index,

@@ -2695,6 +2695,18 @@ impl Window {
 
         platform_window.map_window().unwrap();
 
+        // On a software adapter the extra render targets live in system RAM
+        // and compositing them competes with layout and paint for CPU time.
+        // Keep the explicit scroll-layer override available for comparisons.
+        let mut fast_layers = crate::fast::layers::WindowLayers::default();
+        if cfg!(target_os = "linux")
+            && fast_layers.enabled
+            && std::env::var_os("GPUI_SCROLL_LAYERS").is_none()
+            && platform_window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated)
+        {
+            fast_layers.enabled = false;
+        }
+
         Ok(Window {
             handle,
             invalidator,
@@ -2722,7 +2734,7 @@ impl Window {
             text_style_stack: crate::fast::text_style::TextStyleStack::default(),
             fast_glyph_bounds: crate::fast::glyphs::GlyphBoundsCache::default(),
             fast_glyph_transformation: crate::fast::glyph_transform::GlyphTransformation::default(),
-            fast_layers: crate::fast::layers::WindowLayers::default(),
+            fast_layers,
             fast_composition: crate::fast::composition::WindowCompositionHandle::default(),
             fast_popups: Default::default(),
             rendered_entity_stack: Vec::new(),

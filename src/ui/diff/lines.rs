@@ -6,18 +6,22 @@
 use crate::diff::File;
 use crate::ui::prefs;
 use gpui_kit::*;
-use std::rc::Rc;
+use std::sync::Arc;
+
+pub(super) fn gutter_width(window: &Window) -> Pixels {
+    prefs::scaled(112.).to_pixels(window.rem_size())
+}
 
 pub(super) struct Lines {
-    file: Rc<File>,
-    syntax: Rc<super::syntax::Syntax>,
+    file: Arc<File>,
+    syntax: super::syntax::Cached,
     code_width: Pixels,
 }
 
 impl Lines {
     pub fn new(
-        file: Rc<File>,
-        syntax: Rc<super::syntax::Syntax>,
+        file: Arc<File>,
+        syntax: super::syntax::Cached,
         code_width: Pixels,
         _: &App,
     ) -> Self {
@@ -45,8 +49,7 @@ impl Element for Lines {
         window: &mut Window,
         _: &mut App,
     ) -> (LayoutId, ()) {
-        let gutter = prefs::scaled(112.).to_pixels(window.rem_size());
-        let width = self.code_width + gutter;
+        let width = self.code_width + gutter_width(window);
         let count = self.file.lines.len();
         let height = prefs::scaled(super::LINE).to_pixels(window.rem_size()) * count as f32;
         let mut style = Style::default();
@@ -88,8 +91,12 @@ impl Element for Lines {
         let start = ((mask.top() - bounds.top()) / height).floor().max(0.) as usize;
         let end = (((mask.bottom() - bounds.top()) / height).ceil() as usize).min(count);
         let mut visible = Vec::with_capacity(end.saturating_sub(start));
+        if start >= end {
+            return visible;
+        }
+        let syntax = self.syntax.visible(&self.file, window.current_view(), cx);
         for index in start..end {
-            let mut row = super::row::row(&self.file, &self.syntax, index, cx).into_any_element();
+            let mut row = super::row::row(&self.file, syntax, index, cx).into_any_element();
             row.layout_as_root(
                 size(
                     AvailableSpace::Definite(bounds.size.width),

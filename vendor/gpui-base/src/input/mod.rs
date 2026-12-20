@@ -7,6 +7,9 @@
 
 use gpui::App;
 
+/// In bytes. The editor paints longer lines with the default style.
+pub const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
+
 /// Character used by masked editor modes.
 pub(crate) const MASK_CHAR: char = '•';
 

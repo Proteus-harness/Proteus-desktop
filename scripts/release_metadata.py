@@ -112,6 +112,7 @@ EXTRA_NOTICES = {
         "hook/codex-context-preparation/src/upstream/NOTICE",
     ),
     "Proteus-desktop": (
+        "LICENSE-JEMALLOC",
         "vendor/gpui-fast-linux/LICENSE.upstream",
         "vendor/gpui-fast-linux/README.proteus.md",
         "vendor/gpui-fast-wgpu/LICENSE.upstream",
@@ -166,6 +167,8 @@ NOTICE_README = (
         "The Codex-derived code includes Apache-2.0 LICENSE and NOTICE files below.\n"
         "Patched Apache-2.0 vendored crates keep upstream licenses and source\n"
         "provenance below Proteus-desktop/vendor/.\n"
+        "Desktop builds with jemalloc include notices for the allocator and\n"
+        "its Rust bindings in Proteus-desktop/LICENSE-JEMALLOC.\n"
         "Ghostty VT is MIT licensed; its Rust bindings use Apache-2.0. Their\n"
         "copyright notices and pinned source provenance are included there.\n"
         "Bundled GPUI Kit palettes retain their upstream license and pinned\n"

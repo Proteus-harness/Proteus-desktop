@@ -202,7 +202,19 @@ impl SessionMarks {
     /// Build a summary-only forest. Pins and archive membership belong to
     /// each session independently; neither action moves its descendants.
     pub fn arrange<'a>(&'a self, sessions: &'a [ConversationSummary], view: &View) -> Listing<'a> {
+        self.arrange_with_limits(sessions, view, |_| usize::MAX)
+    }
+
+    /// A folded project needs only a prefix and the active branch. Still count
+    /// every root and include hidden descendants in the project's latest date.
+    pub fn arrange_with_limits<'a>(
+        &'a self,
+        sessions: &'a [ConversationSummary],
+        view: &View,
+        root_limit: impl Fn(&Path) -> usize,
+    ) -> Listing<'a> {
         let search = view.search.trim().to_lowercase();
+        let mut manually_ordered = false;
         let searching = !search.is_empty();
         static UNMARKED: std::sync::LazyLock<SessionMark> =
             std::sync::LazyLock::new(SessionMark::default);
@@ -219,12 +231,15 @@ impl SessionMarks {
                         id.push_str(prefix);
                         id.push_str(value);
                     });
-                    self.0.get(id.as_str()).unwrap_or(unmarked)
+                    let mark = self.0.get(id.as_str()).unwrap_or(unmarked);
+                    manually_ordered |= mark.order.is_some();
+                    mark
                 })
                 .collect()
         });
         let mark_at = |index: usize| marks.as_ref().map_or(unmarked, |marks| marks[index]);
         let mut archived_count = 0;
+        let mut folded = String::new();
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Inclusion {
             Hidden,
@@ -236,7 +251,7 @@ impl SessionMarks {
             .enumerate()
             .map(|(index, summary)| {
                 let mark = mark_at(index);
-                let matches = !searching || title_holds(summary, mark, &search);
+                let matches = !searching || title_holds(summary, mark, &search, &mut folded);
                 archived_count += usize::from(matches && mark.archived);
                 if matches && (!mark.archived || view.archived || searching) {
                     Inclusion::Direct
@@ -295,12 +310,14 @@ impl SessionMarks {
         // links, writing only indices whose parent was already consumed.
         let mut next_sibling = parents;
         let mut children = vec![(0, 0, 0); next_sibling.len()];
+        // Only trees need to remember roots while linking children. For
+        // flat catalogs walk the visible indices directly in discovery order.
         let mut roots = Vec::new();
-        for i in 0..sessions.len() {
+        for i in 0..next_sibling.len() {
             if included[i] == Inclusion::Hidden {
                 continue;
             }
-            let parent = next_sibling.get(i).copied().flatten();
+            let parent = next_sibling[i];
             match parent.filter(|parent| included[*parent] != Inclusion::Hidden) {
                 Some(parent) => {
                     let (first, last, len) = &mut children[parent];
@@ -331,7 +348,13 @@ impl SessionMarks {
         // Keep the Vec in first-seen order: equal activity dates must stay stable.
         let mut project_indices = HashMap::new();
         let mut pending = Vec::new();
-        for root in roots {
+        let flat_len = if next_sibling.is_empty() {
+            sessions.len()
+        } else {
+            0
+        };
+        let flat = (0..flat_len).filter(|&i| included[i] != Inclusion::Hidden);
+        for root in roots.into_iter().chain(flat) {
             // Only unfinished ancestors need a stack. Build each row in sibling
             // order, using its completed children as the cursor until sorting.
             let mut row = make_row(root);
@@ -373,13 +396,23 @@ impl SessionMarks {
                             path,
                             rows: Vec::new(),
                             latest: 0,
+                            root_count: 0,
+                            // A later row may sort ahead of the current prefix.
+                            limit: if manually_ordered || searching {
+                                usize::MAX
+                            } else {
+                                root_limit(path)
+                            },
                         });
                         index
                     })
                 };
                 let project = &mut listing.projects[index];
                 project.latest = project.latest.max(latest);
-                project.rows.push(row);
+                project.root_count += 1;
+                if project.root_count <= project.limit || row.on_active_path {
+                    project.rows.push(row);
+                }
             }
         }
         drop(project_indices);
@@ -486,12 +519,25 @@ pub(crate) fn preview_title(summary: &ConversationSummary) -> &str {
         .unwrap_or(UNTITLED_SESSION)
 }
 
-fn title_holds(summary: &ConversationSummary, mark: &SessionMark, search: &str) -> bool {
-    mark.title
+fn title_holds(
+    summary: &ConversationSummary,
+    mark: &SessionMark,
+    search: &str,
+    folded: &mut String,
+) -> bool {
+    let title = mark
+        .title
         .as_deref()
-        .unwrap_or_else(|| preview_title(summary))
-        .to_lowercase()
-        .contains(search)
+        .unwrap_or_else(|| preview_title(summary));
+    // Reuse one buffer across ASCII titles. Unicode lowercasing can depend
+    // on neighboring characters (e.g. final sigma), so keep str semantics.
+    if !title.is_ascii() {
+        return title.to_lowercase().contains(search);
+    }
+    folded.clear();
+    folded.push_str(title);
+    folded.make_ascii_lowercase();
+    folded.contains(search)
 }
 
 /// Each node has at most one parent: a three-colour walk breaks one edge
@@ -531,6 +577,9 @@ fn break_cycles(parents: &mut [Option<usize>]) {
 pub struct Project<'a> {
     pub path: &'a Path,
     pub rows: Vec<Row<'a>>,
+    /// Includes roots left out of a folded project's rows.
+    pub root_count: usize,
+    limit: usize,
     /// Latest activity among this project's included roots and descendants.
     latest: u64,
 }
@@ -683,6 +732,49 @@ mod tests {
         assert!(!marks.get(&key("/s/b")).archived);
         marks.forget(&key("/s/b"));
         assert_eq!(marks.get(&key("/s/b")), Default::default());
+    }
+
+    #[test]
+    fn folded_projects_keep_newest_activity_counts_and_active_branch() {
+        let mut sessions = [
+            changed("/1", "/a", Some(1), Some("match")),
+            changed("/2", "/b", Some(5), Some("match")),
+            changed("/3", "/a", Some(9), Some("match")),
+            changed("/4", "/a", Some(1), Some("match")),
+            changed("/5", "/a", Some(1), Some("match")),
+            changed("/6", "/b", Some(1), Some("match")),
+        ];
+        sessions[4].parent = Some(key("/4"));
+        let mut marks = SessionMarks::default();
+        let active = key("/5");
+        let v = View {
+            active: Some(&active),
+            ..view(false, "")
+        };
+        let limit = |path: &Path| {
+            if path == Path::new("/a") {
+                1
+            } else {
+                usize::MAX
+            }
+        };
+        let folded = marks.arrange_with_limits(&sessions, &v, limit);
+        let a = &folded.projects[0];
+        assert_eq!(a.path, Path::new("/a"));
+        assert_eq!(a.root_count, 3);
+        assert_eq!(dirs(&a.rows), [key("/1"), key("/4")]);
+        assert!(a.rows[1].on_active_path);
+        assert_eq!(folded.projects[1].rows.len(), 2);
+
+        let search = view(false, "match");
+        assert_eq!(
+            shown(&marks.arrange_with_limits(&sessions, &search, limit)),
+            shown(&marks.arrange(&sessions, &search))
+        );
+        marks.reorder(&sessions, &key("/3"), &key("/1"), false);
+        let manual = marks.arrange_with_limits(&sessions, &v, limit);
+        assert_eq!(manual.projects[0].rows[0].summary.key, key("/3"));
+        assert_eq!(shown(&manual), shown(&marks.arrange(&sessions, &v)));
     }
 
     #[test]
@@ -847,6 +939,24 @@ mod tests {
         assert_eq!(listing.projects[0].path, Path::new("/b"));
         assert_eq!(listing.projects[1].path, Path::new("/a"));
         assert!(listing.projects[1].rows[0].children.is_empty());
+    }
+
+    #[test]
+    fn mixed_search_preserves_unicode_and_clears_longer_ascii_matches() {
+        let rows = [
+            changed("/a", "/w", None, Some("LONG TITLE")),
+            changed("/b", "/w", None, Some("a")),
+            changed("/c", "/w", None, Some("ΟΣ")),
+        ];
+        let marks = SessionMarks::default();
+        assert_eq!(
+            shown(&marks.arrange(&rows, &view(false, "TITLE"))),
+            [key("/a")]
+        );
+        assert_eq!(
+            shown(&marks.arrange(&rows, &view(false, "ος"))),
+            [key("/c")]
+        );
     }
 
     #[test]
