@@ -24,8 +24,8 @@ use crate::{Path, PathBuilder, PathCurve, PathStyle, PathTiles};
 /// How many shapes a generation keeps before the older one is let go.
 const KEPT: usize = 2048;
 
-/// How many bytes of curves and tiles a generation keeps before the older
-/// one is let go. A thread keeps at most two generations.
+/// Buffer budget per generation. Each thread-local cache keeps at
+/// most two generations. Shared buffers are charged in each cache that pins them.
 const KEPT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Two generations of entries: those used since the last turn, and those
@@ -60,6 +60,11 @@ impl<K: Hash + Eq, V: Clone> Generations<K, V> {
     }
 
     fn insert(&mut self, key: K, value: V, bytes: usize) {
+        // An oversized path can still paint this frame. Never let it displace
+        // a useful generation or retain it for subsequent frames.
+        if bytes > KEPT_BYTES {
+            return;
+        }
         if self.newer.len() >= KEPT || self.bytes + bytes > KEPT_BYTES {
             self.older = std::mem::take(&mut self.newer);
             self.bytes = 0;
@@ -137,20 +142,18 @@ pub(crate) fn bin(path: &Path, scale: f32) -> Rc<PathTiles> {
             }
             None => {
                 let tiles = Rc::new(path.bin(scale));
-                let bytes = moved.len() * 4 + tiles_bytes(&tiles);
+                let bytes = moved.len() * 4 + tiles.retained_bytes();
                 MOVED.with_borrow_mut(|kept| kept.insert(moved, (tiles.clone(), at), bytes));
                 tiles
             }
         },
         None => Rc::new(path.bin(scale)),
     };
-    let bytes = tiles_bytes(&tiles);
+    // The identity key keeps the original outline alive independently of
+    // BUILT, even if the binner returned no visible tiles.
+    let bytes = std::mem::size_of_val(&*key.0.0) + tiles.retained_bytes();
     BINNED.with_borrow_mut(|binned| binned.insert(key, tiles.clone(), bytes));
     tiles
-}
-
-fn tiles_bytes(tiles: &PathTiles) -> usize {
-    std::mem::size_of_val(tiles.tiles()) + std::mem::size_of_val(tiles.curves())
 }
 
 /// The key a path's curves are kept by wherever they lie, with the whole
@@ -172,7 +175,11 @@ fn moved_key(
     }
     // On the 1/256 grid the binner snaps end points to.
     let within = |v: f32| ((v * 256.).round() as i32) as u32;
-    let mut key = Vec::with_capacity(curves.len() * 9 + 4);
+    let words = curves.len() * 9 + 4;
+    if words > KEPT_BYTES / std::mem::size_of::<u32>() {
+        return None;
+    }
+    let mut key = Vec::with_capacity(words);
     key.extend([
         within(device.x - at.x),
         within(device.y - at.y),
@@ -297,6 +304,18 @@ mod tests {
     }
 
     #[test]
+    fn oversized_entries_do_not_displace_either_generation() {
+        let mut kept = Generations::new();
+        kept.insert(1, 1, super::KEPT_BYTES);
+        kept.insert(2, 2, 1);
+        kept.insert(3, 3, usize::MAX);
+        assert_eq!(kept.get(&3), None);
+        assert_eq!(kept.bytes, 1);
+        assert_eq!(kept.get(&1), Some(1));
+        assert_eq!(kept.get(&2), Some(2));
+    }
+
+    #[test]
     fn the_same_shape_shares_its_curves_and_tiles() {
         clear();
         let a = build(sparkline(3.)).unwrap();
@@ -305,7 +324,14 @@ mod tests {
             PathBuilder::fast_curves(&a),
             PathBuilder::fast_curves(&b)
         ));
-        assert!(Rc::ptr_eq(&bin(&a, 2.), &bin(&b, 2.)));
+        let tiles = bin(&a, 2.);
+        assert!(Rc::ptr_eq(&tiles, &bin(&b, 2.)));
+        super::BINNED.with_borrow(|cache| {
+            assert_eq!(
+                cache.bytes,
+                tiles.retained_bytes() + std::mem::size_of_val(&**PathBuilder::fast_curves(&a))
+            );
+        });
         assert!(!Rc::ptr_eq(&bin(&a, 2.), &bin(&b, 1.)));
         let c = build(sparkline(4.)).unwrap();
         assert!(!Arc::ptr_eq(
