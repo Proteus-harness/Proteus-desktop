@@ -143,6 +143,17 @@ impl Api {
         )
     }
 
+    /// Browsing backwards accepts a shorter contiguous page. A seek or a
+    /// forward read still needs its exact starting position.
+    pub(crate) fn older_history_page(
+        &self,
+        session_dir: &Path,
+        cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
+        limit: usize,
+    ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
+        self.named_history_page(session_dir, cursor, limit, Some("bounded_older"))
+    }
+
     fn named_history_page(
         &self,
         session_dir: &Path,

@@ -139,6 +139,23 @@ fn active_terminal_disclosure_keeps_earlier_reasoning_out_of_disk_heights() {
 }
 
 #[test]
+fn large_live_tail_defers_older_rows_until_browsing() {
+    let (mut history, mut live) = fixture();
+    let mut messages = rows(999, 1000);
+    messages[0].text = "t".repeat(512 * 1024);
+    history.apply(&mut live, messages, Some(cursor("first", 999)));
+    assert!(!history.can_fill_startup_tail(&live));
+    let request = history.request(Direction::Older, &live).unwrap();
+    assert_eq!(request.before, 999);
+    assert!(
+        history
+            .accept_page(&live, Direction::Older, &request, page(997, 999), 0..1)
+            .is_some()
+    );
+    assert_eq!(history.window_start(), 997);
+}
+
+#[test]
 fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
     let (mut history, mut live) = fixture();
     let first_live = live.entries()[0].key;

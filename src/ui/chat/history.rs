@@ -435,7 +435,17 @@ impl History {
     }
 
     fn can_fill_startup_tail(&self, live: &Transcript) -> bool {
-        self.live_start() > 0 && live.entries().len() < CACHE_ROWS
+        // A single large row already fills the viewport. Do not fetch an
+        // entire preceding archive window only to reject it after decoding.
+        self.live_start() > 0
+            && live.entries().len() < CACHE_ROWS
+            && live
+                .entries()
+                .iter()
+                .try_fold(128 * 1024usize, |budget, entry| {
+                    budget.checked_sub(entry.retained_bytes())
+                })
+                .is_some()
     }
 
     fn prepend_startup_page(
@@ -1078,11 +1088,19 @@ impl Chat {
                 .background_executor()
                 .spawn(async move {
                     if !browsing {
-                        let page = api.history_page(&dir, &cursor);
+                        let page = if startup {
+                            api.older_history_page(&dir, &cursor, PAGE_ROWS)
+                        } else {
+                            api.history_page(&dir, &cursor)
+                        };
                         return (cursor, page);
                     }
                     folded::browse(cursor, newer, live_start, limit, |at, rows| {
-                        api.history_page_with_limit(&dir, at, rows)
+                        if direction == Direction::Older {
+                            api.older_history_page(&dir, at, rows)
+                        } else {
+                            api.history_page_with_limit(&dir, at, rows)
+                        }
                     })
                 })
                 .await;
